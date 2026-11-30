@@ -16,6 +16,7 @@
 
 const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, TFile } = require('obsidian');
 
+/* __GLASS_INLINE__ */
 /* __LOGIC_INLINE__ */
 
 /* ============================ 常量 ============================ */
@@ -284,6 +285,25 @@ class MediaAdapter {
       }
     }
     return false;
+  }
+
+  /** 总时长（秒），用于顶部进度线 */
+  async durationOf(view) {
+    const v = view.containerEl && view.containerEl.querySelector('video');
+    if (v && Number.isFinite(v.duration) && v.duration > 0) return v.duration;
+    const remote = this.plugin.capture.remote;
+    if (remote) {
+      const wc = this.plugin.capture.webContentsFor(view);
+      if (wc) {
+        try {
+          const d = await wc.executeJavaScript(
+            '(function(){var v=document.querySelector("video");return v&&isFinite(v.duration)?v.duration:0})()',
+          );
+          if (Number.isFinite(d) && d > 0) return d;
+        } catch (_) {}
+      }
+    }
+    return 0;
   }
 
   meta(view) {
@@ -614,21 +634,44 @@ class VideoMarginPlugin extends Plugin {
   destroy(s) {
     s.enabled = false;
     clearTimeout(s.collapseTimer);
-    s.dock?.remove();
-    s.island?.remove();
+    s.bar?.remove();
+    try { s.ro?.disconnect() } catch (_) {}
     s.panel?.remove();
     s.view?.containerEl?.classList.remove('vm-host');
     s.frames = [];
   }
 
   /* ---------------- UI 同步 ---------------- */
+  /** 扫描工作区里所有媒体视图（不只活动 leaf） */
+  allMediaViews() {
+    const out = [];
+    for (const type of ['mx-url', 'mx-file', 'webviewer']) {
+      let leaves = [];
+      try {
+        leaves = this.app.workspace.getLeavesOfType(type) || [];
+      } catch (_) {}
+      for (const leaf of leaves) {
+        const v = leaf && leaf.view;
+        if (v && this.media.isMediaView(v)) out.push(v);
+      }
+    }
+    // 兜底：直接扫描 DOM，覆盖上面没枚举到的自定义视图
+    document.querySelectorAll('.workspace-leaf-content').forEach((el) => {
+      if (!el.querySelector('webview,video')) return;
+      const leaf = this.app.workspace.getLeafById?.(el.dataset.id) || null;
+      const v = el.__vmView || (leaf && leaf.view);
+      if (v && !out.includes(v)) out.push(v);
+    });
+    return out;
+  }
+
   sync() {
-    const view = this.activeView();
+    const views = this.allMediaViews();
     const seen = new Set();
-    if (view) {
+    for (const view of views) {
       const s = this.sessionFor(view);
       seen.add(s.id);
-      if (!s.dock) this.mount(s);
+      if (!s.bar || !s.bar.isConnected) this.mount(s);
       this.paint(s);
     }
     for (const [id, s] of [...this.sessions]) {
@@ -638,106 +681,252 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
+  /**
+   * 挂载 UI：全部控件合并成「顶部一行」。
+   * 直接放进 .view-header-always-show（如果存在），否则浮在视图顶部。
+   */
   mount(s) {
     const host = s.view.containerEl;
     host.classList.add('vm-host');
 
-    /* --- 底部胶囊 --- */
-    const dock = document.createElement('div');
-    dock.className = 'vm-dock';
-    dock.dataset.style = this.settings.style;
+    // 顶部标题栏是 Obsidian 的固定区，把工具栏塞进去最稳
+    const header = host.querySelector('.view-header');
+    const bar = document.createElement('div');
+    bar.className = 'vm-bar';
+    bar.dataset.style = this.settings.style;
+    bar.dataset.state = 'idle';
 
+    /* 主开关 */
     const sw = document.createElement('button');
     sw.className = 'vm-switch';
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-checked', 'false');
-    sw.setAttribute('aria-label', '随堂笔记开关');
-    sw.onclick = () => this.toggle(s);
+    sw.setAttribute('aria-label', '跟随笔记开关');
+    sw.onclick = (e) => {
+      e.stopPropagation();
+      this.toggle(s);
+    };
 
-    const chip = document.createElement('span');
-    chip.className = 'vm-chip';
-    const dot = document.createElement('i');
-    dot.className = 'vm-dot';
-    const lbl = document.createElement('span');
-    lbl.textContent = '未开启';
-    chip.append(dot, lbl);
+    /* 状态文字 */
+    const status = document.createElement('span');
+    status.className = 'vm-status';
+    status.textContent = '未开启';
 
-    const grow = document.createElement('span');
-    grow.className = 'vm-grow';
+    /* 时间轴进度点 */
+    const orb = document.createElement('span');
+    orb.className = 'vm-orb';
 
-    const mkBtn = (txt, tip, fn) => {
+    /* 分隔线 */
+    const sep = () => {
+      const d = document.createElement('i');
+      d.className = 'vm-sep';
+      return d;
+    };
+
+    /* 分组容器 */
+    const group = (...kids) => {
+      const g = document.createElement('span');
+      g.className = 'vm-group';
+      g.append(...kids);
+      return g;
+    };
+
+    /*
+     * 图标：Lucide 线性图标（24×24 viewBox / stroke 2 / currentColor），
+     * 与 Obsidian 自身图标体系一致，小尺寸渲染清晰。
+     */
+    const svgIcon = (paths) =>
+      `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+    const ICONS = {
+      capture: svgIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>'),
+      tidy: svgIcon('<path d="M4 7h16M4 12h10M4 17h13"/>'),
+      settings: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+    };
+
+    /* 图标按钮（44 高点击区 / 36 视觉尺寸） */
+    const icon = (glyph, tip, fn) => {
       const b = document.createElement('button');
-      b.className = 'vm-icon-btn';
-      b.textContent = txt;
+      b.className = 'vm-ibtn';
+      b.innerHTML = glyph;
       b.title = tip;
-      b.onclick = fn;
+      b.setAttribute('aria-label', tip);
+      b.onclick = (e) => {
+        e.stopPropagation();
+        fn();
+      };
       return b;
     };
 
-    dock.append(
-      sw,
-      chip,
-      grow,
-      mkBtn('◉', '立即记一条', () => this.step(s, { force: true })),
-      mkBtn('▤', '整理本篇', () => this.tidy(s)),
-      mkBtn('⚙', '设置', () => this.togglePanel(s)),
+    /* 行内数字（间隔） */
+    const stepper = () => {
+      const wrap = document.createElement('span');
+      wrap.className = 'vm-step';
+      const minus = document.createElement('button');
+      minus.className = 'vm-ibtn vm-step-btn';
+      minus.textContent = '−';
+      minus.title = '减少间隔';
+      const val = document.createElement('span');
+      val.className = 'vm-step-val';
+      val.textContent = `${this.settings.intervalSec}s`;
+      val.title = '点数字循环预设';
+      const plus = document.createElement('button');
+      plus.className = 'vm-ibtn vm-step-btn';
+      plus.textContent = '+';
+      plus.title = '增加间隔';
+
+      const apply = async (v) => {
+        const next = GLASS.clamp(Math.round(v / 5) * 5, 15, 300);
+        this.settings.intervalSec = next;
+        val.textContent = `${next}s`;
+        await this.saveData(this.settings);
+      };
+      minus.onclick = async (e) => {
+        e.stopPropagation();
+        await apply(this.settings.intervalSec - 5);
+      };
+      plus.onclick = async (e) => {
+        e.stopPropagation();
+        await apply(this.settings.intervalSec + 5);
+      };
+      val.onclick = async (e) => {
+        e.stopPropagation();
+        const presets = [15, 30, 45, 60, 90, 120, 180, 300];
+        const i = presets.indexOf(this.settings.intervalSec);
+        await apply(presets[(i + 1) % presets.length]);
+      };
+      wrap.append(minus, val, plus);
+      return wrap;
+    };
+
+    bar.append(
+      group(sw, orb, status),
+      sep(),
+      group(stepper()),
+      sep(),
+      group(
+        icon(ICONS.capture, '立即记一条', () => this.step(s, { force: true })),
+        icon(ICONS.tidy, '整理本篇（去重、统一结构）', () => this.tidy(s)),
+        icon(ICONS.settings, '设置', () => this.togglePanel(s)),
+      ),
     );
-    host.appendChild(dock);
-    s.dock = dock;
 
-    /* --- 顶部灵动岛 --- */
-    const island = document.createElement('div');
-    island.className = 'vm-island';
-    island.dataset.style = this.settings.style;
-    island.dataset.state = 'idle';
-    island.onclick = () => this.expandIsland(s);
+    s.bar = bar;
+    s.stepperEl = bar.querySelector('.vm-step-val');
 
-    const orb = document.createElement('span');
-    orb.className = 'vm-orb';
-    const iText = document.createElement('span');
-    iText.className = 'vm-island-text';
-    iText.textContent = '';
-    island.append(orb, iText);
-    host.appendChild(island);
-    s.island = island;
+    /*
+     * 关键：标题栏是纯色（浅色主题为白），玻璃叠在纯色上等于看不见。
+     * 所以把工具栏「浮」到视频上方并居中——折射才有内容可折。
+     */
+    const overlay = this.settings.barOverlay !== false;
+    this.applyLayout(s, overlay);
+    s.overlay = overlay;
+
+    /* 折射过滤器就绪后套上 */
+    this.applyGlass(s);
+
+    /* 鼠标跟随高光：光斑跟着指针在玻璃里移动（Apple 的动态响应） */
+    bar.addEventListener('pointermove', (e) => {
+      const r = bar.getBoundingClientRect();
+      const x = ((e.clientX - r.left) / Math.max(1, r.width)) * 100;
+      const y = ((e.clientY - r.top) / Math.max(1, r.height)) * 100;
+      bar.style.setProperty('--vm-mx', `${x}%`);
+      bar.style.setProperty('--vm-my', `${y}%`);
+    });
+    bar.addEventListener('pointerleave', () => {
+      bar.style.setProperty('--vm-mx', '50%');
+      bar.style.setProperty('--vm-my', '0%');
+    });
+
+    // 布局变化时重算位移图（宽高变化折射要重画）
+    if (s.ro) s.ro.disconnect();
+    try {
+      s.ro = new ResizeObserver(() => this.applyGlass(s));
+      s.ro.observe(bar);
+    } catch (_) {}
+  }
+
+  /** 悬浮 / 嵌入标题栏 两种布局 */
+  applyLayout(s, overlay) {
+    const bar = s.bar;
+    const host = s.view.containerEl;
+    if (!bar || !host) return;
+
+    if (overlay) {
+      /*
+       * 浮层必须进 .view-content（它是定位上下文且被视频填满），
+       * 挂到 .workspace-leaf-content 会因为 contentEl 不是 offsetParent 而尺寸为 0。
+       */
+      const content = host.querySelector('.view-content') || host;
+      if (bar.parentElement !== content) content.appendChild(bar);
+      bar.classList.add('vm-bar-overlay');
+      bar.classList.remove('vm-bar-inheader');
+      // 确保容器是定位上下文
+      try {
+        if (getComputedStyle(content).position === 'static') content.style.position = 'relative';
+      } catch (_) {}
+    } else {
+      const header = host.querySelector('.view-header');
+      if (header) {
+        header.appendChild(bar);
+        bar.classList.add('vm-bar-inheader');
+      }
+      bar.classList.remove('vm-bar-overlay');
+    }
+  }
+
+  /** 生成/更新该工具栏的折射位移图并套用 */
+  applyGlass(s) {
+    const bar = s.bar;
+    if (!bar) return;
+    if (this.settings.style !== 'liquid') {
+      bar.style.backdropFilter = '';
+      bar.style.webkitBackdropFilter = '';
+      bar.style.removeProperty('--vm-specular');
+      return;
+    }
+    const rect = bar.getBoundingClientRect();
+    const w = Math.max(80, Math.round(rect.width));
+    const h = Math.max(24, Math.round(rect.height));
+    // 尺寸没变就跳过，避免每帧重画 canvas
+    const key = `${w}x${h}`;
+    if (s.glassKey === key) return;
+    s.glassKey = key;
+
+    const radius = Math.min(h / 2, 18);
+    // SVG id 必须以字母开头，且只用安全字符
+    const id = `vmg${String(s.id).replace(/[^a-zA-Z0-9]/g, '')}`;
+    const map = GLASS.displacementMap(w, h, radius, 24, Math.min(h * 0.9, 22));
+    const spec = GLASS.specularMap(w, h, radius);
+    GLASS.ensureFilter(id, map, 34, 0.06);
+
+    bar.style.backdropFilter = `url(#${id}) blur(3px) saturate(180%) brightness(1.06)`;
+    bar.style.webkitBackdropFilter = `url(#${id}) blur(3px) saturate(180%) brightness(1.06)`;
+    bar.style.setProperty('--vm-specular', `url(${spec})`);
+    bar.classList.add('vm-glass-on');
   }
 
   paint(s) {
-    if (!s.dock) return;
-    const style = this.settings.style;
-    s.dock.dataset.style = style;
-    s.dock.querySelector('.vm-switch').setAttribute('aria-checked', String(s.enabled));
-    const chip = s.dock.querySelector('.vm-chip');
-    chip.dataset.state = s.state;
-    chip.querySelector('span:last-child').textContent = s.label || (s.enabled ? '已开启' : '未开启');
+    const bar = s.bar;
+    if (!bar) return;
+    bar.dataset.style = this.settings.style;
+    bar.dataset.state = s.enabled ? s.state : 'idle';
+    bar.querySelector('.vm-switch')?.setAttribute('aria-checked', String(s.enabled));
 
-    const isl = s.island;
-    isl.dataset.style = style;
-    isl.dataset.state = s.enabled ? s.state : 'idle';
-    const t = isl.querySelector('.vm-island-text');
-    if (!s.enabled) {
-      t.textContent = '';
-      isl.classList.remove('vm-collapsed');
-    } else if (!s.collapsed) {
-      t.textContent = s.islandText || s.label || '跟随中';
-    } else {
-      t.textContent = '';
+    const st = bar.querySelector('.vm-status');
+    if (st) {
+      st.textContent = s.label || (s.enabled ? '已开启' : '未开启');
     }
-    if (s.panel) s.panel.dataset.style = style;
-  }
+    if (s.stepperEl) s.stepperEl.textContent = `${this.settings.intervalSec}s`;
 
-  /** 灵动岛展开，之后自动收起成小球 */
-  expandIsland(s) {
-    clearTimeout(s.collapseTimer);
-    s.collapsed = false;
-    this.paint(s);
-    s.collapseTimer = setTimeout(() => {
-      s.collapsed = true;
-      this.paint(s);
-    }, Math.max(1500, this.settings.islandAutoCollapseMs));
+    // 进度条：把当前播放进度画成底部细线
+    const prog = bar.querySelector('.vm-progress');
+    if (prog) {
+      const d = s.duration || 0;
+      const t = s.now || 0;
+      prog.style.transform = `scaleX(${d > 0 ? Math.min(1, t / d) : 0})`;
+    }
+    if (s.panel) s.panel.dataset.style = this.settings.style;
   }
-
-  /* ---------------- 开关 ---------------- */
   toggle(s) {
     if (s.enabled) this.stop(s);
     else this.start(s);
@@ -751,8 +940,6 @@ class VideoMarginPlugin extends Plugin {
     s.lastAt = null;
     s.lastSample = -Infinity;
     s.label = '已开启';
-    s.islandText = '跟随中 · 等待播放';
-    this.expandIsland(s);
     new Notice(`Video Margin 已开启：每 ${this.settings.intervalSec} 秒一条`);
   }
 
@@ -778,7 +965,7 @@ class VideoMarginPlugin extends Plugin {
         if (s.state !== 'paused') {
           s.state = 'paused';
           s.label = '播放已暂停';
-          s.islandText = '已暂停';
+          
           this.paint(s);
         }
         continue;
@@ -824,10 +1011,13 @@ class VideoMarginPlugin extends Plugin {
       // 到点
       if (s.lastAt == null) {
         s.lastAt = now;
-        s.islandText = `跟随中 · ${L.formatTime(now)}`;
+        s.now = now;
+        s.duration = await this.media.durationOf(view);
+        s.label = `跟随中 · ${L.formatTime(now)}`;
         this.paint(s);
         continue;
       }
+      s.now = now;
       if (now - s.lastAt >= this.settings.intervalSec) {
         this.step(s).catch((e) => console.error('[VM] step', e));
       }
@@ -850,7 +1040,6 @@ class VideoMarginPlugin extends Plugin {
     s.lastAt = at;
     s.state = 'busy';
     s.label = `${L.formatTime(from)}–${L.formatTime(at)} 生成中`;
-    s.islandText = `生成中 · ${L.formatTime(at)}`;
     this.paint(s);
 
     try {
@@ -869,13 +1058,12 @@ class VideoMarginPlugin extends Plugin {
       s.state = 'rec';
       s.retries = 0;
       s.label = `已记 ${L.formatTime(at)}`;
-      s.islandText = `跟随中 · ${L.formatTime(at)}`;
       this.speak(text).catch(() => {});
     } catch (e) {
       s.retries += 1;
       s.state = 'err';
       s.label = `失败：${this.short(e)}`;
-      s.islandText = '出错';
+      
       console.error('[VM]', e);
       if (s.retries === 1) new Notice(`生成失败：${this.short(e)}`, 7000);
     } finally {
@@ -1388,4 +1576,3 @@ class VMSettingTab extends PluginSettingTab {
 }
 
 module.exports = VideoMarginPlugin;
-

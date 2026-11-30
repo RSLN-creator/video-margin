@@ -1,81 +1,257 @@
-/* Video Margin — Material 3 / 液态玻璃
-   原则：低饱和、少动画、无装饰；所有可点区域 ≥ 28px 高。 */
+/* ============================================================================
+   Video Margin — Liquid Glass（按 Apple HIG 度量）
 
-.vm-host {
-  position: relative;
+   度量依据（Apple Human Interface Guidelines）：
+     · 最小点击区域 44×44 pt（buttons / accessibility）
+     · 8pt 网格，4pt 细分
+     · 工具栏内标准控件高 23 pt（macOS regular）
+     · 圆角与父容器同心（concentric corner radii, toolbars）
+     · Liquid Glass = 半透明层浮于内容之上，并为内容让位
+
+   几何：
+     此刻意做得比毛玻璃高的地方——
+     · 外投影分离主体与背景（depth）
+     · 上缘 1px 高光 + 下缘内阴影（材质厚度）
+     · 边缘一圈折射位移（光在弯折）
+     · 指针跟随的光斑（context 响应）
+     · 状态切换/按压的弹簧形变（physical motion）
+   ============================================================================ */
+
+/* ---------- 设计令牌 ---------- */
+
+.vm-bar {
+  --vm-h: 44px;              /* 符合 44pt 最小点击区 */
+  --vm-pad-x: 10px;
+  --vm-gap: 2px;             /* 组内紧凑 */
+  --vm-group-gap: 10px;      /* 组分隔 */
+  --vm-radius: 999px;
+  --vm-hit: 36px;            /* 控件视觉尺寸（点击仍由 44 高容器承接） */
+  --vm-icon: 18px;
+
+  --vm-accent: #007AFF;      /* systemBlue */
+  --vm-warn: #FF9F0A;        /* systemOrange */
+  --vm-danger: #FF3B30;      /* systemRed */
+  --vm-success: #34C759;     /* systemGreen */
+
+  /* 弹簧曲线：Apple 的 interactive spring */
+  --vm-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --vm-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-/* ============================ 底部胶囊 ============================ */
+/* ============================ 顶部浮层容器 ============================ */
 
-.vm-dock {
+.vm-bar {
   position: absolute;
+  top: 12px;
   left: 50%;
-  transform: translateX(-50%);
-  bottom: 10px;
-  z-index: 40;
-  display: flex;
+  transform: translateX(-50%) translateY(0) scale(1);
+  z-index: 45;
+
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  color: var(--text-muted);
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 999px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  gap: 0;
+  box-sizing: border-box;
+
+  height: var(--vm-h);
+  min-height: var(--vm-h);
+  padding: 0 var(--vm-pad-x);
+  border-radius: var(--vm-radius);
+
+  font-family: -apple-system, "SF Pro Text", "Segoe UI Variable", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--text-normal);
+  white-space: nowrap;
   user-select: none;
-  max-width: calc(100% - 24px);
-}
+  overflow: visible;
 
-.vm-dock[data-style="liquid"] {
-  background: color-mix(in srgb, var(--background-primary) 42%, transparent);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid color-mix(in srgb, var(--text-normal) 14%, transparent);
+  /* 玻璃本体：极淡，颜色来自背后的内容 */
+  background: color-mix(in srgb, #fff 8%, transparent);
+  border: 0.5px solid color-mix(in srgb, #fff 38%, transparent);
+
+  /* 材质层次：外投影分离 / 上缘受光 / 下缘反光 / 内缘一圈亮环 */
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #fff 50%, transparent),
-    0 10px 30px rgba(0, 0, 0, 0.22);
+    /* 上缘受光 */
+    inset 0 1px 0 color-mix(in srgb, #fff 92%, transparent),
+    /* 下缘内阴影（厚度） */
+    inset 0 -1px 0 color-mix(in srgb, #000 26%, transparent),
+    /* 内缘亮环（concentric hairline） */
+    inset 0 0 0 0.5px color-mix(in srgb, #fff 50%, transparent),
+    /* 顶部柔光扩散 */
+    inset 0 9px 16px -10px color-mix(in srgb, #fff 70%, transparent),
+    /* 分离 */
+    0 1px 1px rgba(0, 0, 0, 0.16),
+    0 10px 30px -6px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.12);
+
+  transition:
+    transform 460ms var(--vm-spring),
+    box-shadow 340ms var(--vm-ease),
+    background 340ms var(--vm-ease),
+    border-radius 340ms var(--vm-ease),
+    padding 340ms var(--vm-ease),
+    opacity 260ms var(--vm-ease);
+
+  will-change: transform;
 }
 
-.vm-grow {
-  flex: 1 1 auto;
-  min-width: 4px;
+/* 浮层给内容让位：不遮挡视频顶部控件 */
+.vm-bar-overlay {
+  pointer-events: auto;
 }
 
-/* ============================ M3 开关 ============================ */
+/* 嵌入标题栏时退回紧凑 */
+.vm-bar-inheader {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+  height: 30px;
+  min-height: 30px;
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+/* 纯色模式 */
+.vm-bar[data-style="solid"] {
+  background: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16), 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.vm-bar[data-style="solid"]::before,
+.vm-bar[data-style="solid"]::after {
+  display: none;
+}
+
+/* ---------- 镜面高光（上缘亮线 + 左上光斑，JS 生成贴图） ---------- */
+.vm-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background-image: var(--vm-specular, none);
+  background-size: 100% 100%;
+  opacity: 1;
+  z-index: 0;
+}
+
+/* ---------- 指针跟随光斑（动态响应） ---------- */
+.vm-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    130px 90px at var(--vm-mx, 30%) var(--vm-my, 0%),
+    color-mix(in srgb, #fff 50%, transparent),
+    transparent 70%
+  );
+  opacity: 0.45;
+  transition: opacity 300ms var(--vm-ease);
+  z-index: 1;
+}
+.vm-bar:hover::after {
+  opacity: 0.95;
+}
+
+.vm-bar > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* ---------- 悬停 / 按压：弹簧形变 ---------- */
+.vm-bar:hover {
+  transform: translateX(-50%) translateY(-1px) scale(1.012);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 98%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, #000 24%, transparent),
+    inset 0 0 0 0.5px color-mix(in srgb, #fff 58%, transparent),
+    inset 0 10px 18px -10px color-mix(in srgb, #fff 80%, transparent),
+    0 2px 2px rgba(0, 0, 0, 0.14),
+    0 16px 40px -8px rgba(0, 0, 0, 0.48),
+    0 4px 12px rgba(0, 0, 0, 0.16);
+}
+.vm-bar-inheader:hover {
+  transform: translateY(-1px) scale(1.012);
+}
+
+.vm-bar:active {
+  transform: translateX(-50%) translateY(0) scale(0.982);
+  transition-duration: 120ms;
+}
+.vm-bar-inheader:active {
+  transform: scale(0.982);
+}
+
+/* ---------- 状态色：边缘随状态染色 ---------- */
+.vm-bar[data-state="rec"] {
+  border-color: color-mix(in srgb, var(--vm-accent) 40%, #fff 30%);
+}
+.vm-bar[data-state="busy"] {
+  border-color: color-mix(in srgb, var(--vm-warn) 55%, #fff 20%);
+}
+.vm-bar[data-state="err"] {
+  border-color: color-mix(in srgb, var(--vm-danger) 55%, #fff 20%);
+}
+
+/* ============================ 分组 ============================ */
+
+.vm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vm-gap);
+  height: 100%;
+}
+
+.vm-sep {
+  width: 1px;
+  height: 20px;
+  flex: 0 0 auto;
+  margin: 0 6px;
+  background: color-mix(in srgb, var(--text-normal) 16%, transparent);
+}
+
+/* ============================ 开关（M3→HIG 化） ============================ */
 
 .vm-switch {
   position: relative;
   flex: 0 0 auto;
-  width: 40px;
-  height: 22px;
-  border: none;
+  box-sizing: border-box;
+  width: 44px;
+  height: 26px;
   padding: 0;
+  border: none;
   border-radius: 999px;
   cursor: pointer;
-  background: var(--background-modifier-border);
-  transition: background 160ms ease;
+  background: color-mix(in srgb, var(--text-muted) 34%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: background 300ms var(--vm-ease);
 }
 .vm-switch::after {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #fff;
-  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), width 160ms, height 160ms, top 160ms, left 160ms;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 380ms var(--vm-spring), width 200ms, height 200ms, top 200ms, left 200ms;
 }
 .vm-switch[aria-checked="true"] {
-  background: var(--interactive-accent);
+  background: var(--vm-accent);
 }
 .vm-switch[aria-checked="true"]::after {
   transform: translateX(18px);
 }
+/* 按压时拇指拉伸（Apple 的 physical feel） */
 .vm-switch:active::after {
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 24px;
   top: 1px;
   left: 1px;
 }
@@ -83,200 +259,204 @@
   transform: translateX(14px);
 }
 
-/* ============================ 状态 chip ============================ */
+/* ============================ 状态点 ============================ */
 
-.vm-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--background-secondary);
+.vm-orb {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  margin: 0 6px 0 2px;
+  background: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  transition: background 300ms var(--vm-ease), transform 300ms var(--vm-spring);
+}
+.vm-bar[data-state="rec"] .vm-orb {
+  background: var(--vm-accent);
+  animation: vm-halo 2.4s ease-out infinite;
+}
+.vm-bar[data-state="busy"] .vm-orb {
+  background: var(--vm-warn);
+  animation: vm-halo-warn 1.2s ease-out infinite;
+}
+.vm-bar[data-state="err"] .vm-orb {
+  background: var(--vm-danger);
+  transform: scale(1.15);
+}
+.vm-bar[data-state="paused"] .vm-orb {
+  background: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+
+@keyframes vm-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--vm-accent) 60%, transparent); }
+  70% { box-shadow: 0 0 0 8px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@keyframes vm-halo-warn {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--vm-warn) 60%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* ============================ 状态文字 ============================ */
+
+.vm-status {
+  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  max-width: 24ch;
+  padding: 0 8px 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 34ch;
+  color: var(--text-muted);
+  transition: color 260ms var(--vm-ease), opacity 260ms var(--vm-ease);
 }
-.vm-chip[data-state="rec"] {
-  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+.vm-bar[data-state="rec"] .vm-status,
+.vm-bar[data-state="busy"] .vm-status {
   color: var(--text-normal);
 }
-.vm-chip[data-state="busy"] {
-  background: color-mix(in srgb, #f5a524 24%, transparent);
+
+/* ============================ 数字步进 ============================ */
+
+.vm-step {
+  display: inline-flex;
+  align-items: center;
+  height: var(--vm-hit);
+  padding: 0 2px;
+  border-radius: 999px;
+  transition: background 260ms var(--vm-ease);
 }
-.vm-chip[data-state="err"] {
-  background: color-mix(in srgb, #e5484d 24%, transparent);
+.vm-step:hover {
+  background: color-mix(in srgb, #fff 22%, transparent);
 }
-.vm-chip[data-state="paused"] {
-  background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+.vm-step-val {
+  min-width: 3.6ch;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-normal);
+  cursor: pointer;
+  border-radius: 999px;
+  padding: 0 2px;
+  transition: color 200ms, transform 200ms var(--vm-spring);
 }
-.vm-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  flex: 0 0 auto;
-}
-.vm-chip[data-state="rec"] .vm-dot {
-  animation: vm-pulse 1.8s ease-in-out infinite;
-}
-@keyframes vm-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .vm-chip[data-state="rec"] .vm-dot { animation: none; }
-  .vm-switch, .vm-switch::after, .vm-island { transition: none; }
+.vm-step-val:hover {
+  transform: scale(1.06);
 }
 
-.vm-icon-btn {
+/* ============================ 图标按钮（44 高 / 36 视觉） ============================ */
+
+.vm-ibtn {
+  box-sizing: border-box;
+  width: var(--vm-hit);
+  height: var(--vm-hit);
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 999px;
-  font-size: 13px;
-  line-height: 1;
-}
-.vm-icon-btn:hover {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-
-/* ============================ 顶部灵动岛 ============================ */
-
-.vm-island {
-  position: absolute;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 39;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--text-normal);
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
-  cursor: pointer;
-  overflow: hidden;
-  white-space: nowrap;
-  max-width: min(60ch, calc(100% - 24px));
-  transition: max-width 220ms cubic-bezier(0.2, 0, 0, 1), padding 220ms, border-radius 220ms;
-  user-select: none;
-}
-
-.vm-island[data-style="liquid"] {
-  background: color-mix(in srgb, var(--background-primary) 38%, transparent);
-  backdrop-filter: blur(26px) saturate(190%);
-  -webkit-backdrop-filter: blur(26px) saturate(190%);
-  border: 1px solid color-mix(in srgb, #fff 28%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent),
-    0 12px 34px rgba(0, 0, 0, 0.24);
-}
-
-.vm-island[data-state="idle"] {
-  opacity: 0.55;
-}
-
-.vm-orb {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: var(--text-muted);
-}
-.vm-island[data-state="rec"] .vm-orb {
-  background: var(--interactive-accent);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--interactive-accent) 60%, transparent);
-  animation: vm-halo 2s ease-out infinite;
-}
-.vm-island[data-state="busy"] .vm-orb {
-  background: #f5a524;
-}
-.vm-island[data-state="err"] .vm-orb {
-  background: #e5484d;
-}
-@keyframes vm-halo {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--interactive-accent) 55%, transparent); }
-  70% { box-shadow: 0 0 0 7px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .vm-island[data-state="rec"] .vm-orb { animation: none; }
-}
-
-.vm-island-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 收起成小球 */
-.vm-island.vm-collapsed {
-  max-width: 30px;
-  padding: 0;
   justify-content: center;
   border-radius: 999px;
+  font-size: var(--vm-icon);
+  line-height: 1;
+  transition:
+    background 240ms var(--vm-ease),
+    color 240ms var(--vm-ease),
+    transform 260ms var(--vm-spring);
+}
+.vm-ibtn:hover {
+  background: color-mix(in srgb, #fff 30%, transparent);
+  color: var(--text-normal);
+  transform: scale(1.04);
+}
+.vm-ibtn:active {
+  transform: scale(0.92);
+  transition-duration: 90ms;
+}
+.vm-ibtn.is-on {
+  color: var(--vm-accent);
+  background: color-mix(in srgb, var(--vm-accent) 16%, transparent);
 }
 
-/* ============================ 展开面板 ============================ */
+/* 步进按钮更小但仍有足够点击热区 */
+.vm-step-btn {
+  width: 26px;
+  height: var(--vm-hit);
+  font-size: 15px;
+  color: var(--text-muted);
+}
+
+/* ============================ 展开面板（同心圆角） ============================ */
 
 .vm-panel {
   position: absolute;
-  right: 10px;
-  bottom: 52px;
-  z-index: 41;
-  width: 300px;
-  padding: 14px 16px 16px;
-  border-radius: 24px;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.3);
+  right: 12px;
+  top: 66px;
+  z-index: 60;
+  width: 320px;
+  padding: 16px 18px 18px;
+  border-radius: 26px;
   display: grid;
-  gap: 10px;
-  font-size: 12px;
+  gap: 12px;
+  font-size: 13px;
   color: var(--text-normal);
   max-height: 70vh;
   overflow-y: auto;
+  box-sizing: border-box;
+
+  background: color-mix(in srgb, #fff 14%, var(--background-primary) 62%);
+  border: 0.5px solid color-mix(in srgb, #fff 40%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 88%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, #000 20%, transparent),
+    inset 0 0 0 0.5px color-mix(in srgb, #fff 46%, transparent),
+    0 2px 4px rgba(0, 0, 0, 0.14),
+    0 20px 50px -10px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+
+  transform-origin: top right;
+  animation: vm-panel-in 380ms var(--vm-spring);
 }
 
-.vm-panel[data-style="liquid"] {
-  background: color-mix(in srgb, var(--background-primary) 52%, transparent);
-  backdrop-filter: blur(30px) saturate(190%);
-  -webkit-backdrop-filter: blur(30px) saturate(190%);
-  border: 1px solid color-mix(in srgb, #fff 26%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #fff 50%, transparent),
-    0 20px 48px rgba(0, 0, 0, 0.32);
+.vm-panel[data-style="solid"] {
+  background: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+@keyframes vm-panel-in {
+  0% { opacity: 0; transform: scale(0.92) translateY(-8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 .vm-panel-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
+  padding-bottom: 2px;
 }
 
 .vm-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  min-height: 28px;
 }
 .vm-row label {
   color: var(--text-muted);
+  font-size: 13px;
 }
 .vm-row output {
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 
 .vm-slider {
@@ -285,31 +465,40 @@
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: var(--background-modifier-border);
+  background: color-mix(in srgb, var(--text-normal) 16%, transparent);
   outline: none;
 }
 .vm-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--interactive-accent);
-  cursor: pointer;
+  background: #fff;
   border: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  transition: transform 200ms var(--vm-spring);
+}
+.vm-slider::-webkit-slider-thumb:active {
+  transform: scale(1.15);
 }
 .vm-slider:focus-visible {
-  outline: 2px solid var(--interactive-accent);
-  outline-offset: 3px;
+  outline: 2px solid var(--vm-accent);
+  outline-offset: 4px;
 }
 
 .vm-select {
-  background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-normal) 8%, transparent);
+  border: 0.5px solid color-mix(in srgb, #fff 26%, transparent);
+  border-radius: 11px;
   color: var(--text-normal);
-  padding: 3px 6px;
-  font-size: 12px;
-  max-width: 60%;
+  padding: 5px 9px;
+  font-size: 13px;
+  max-width: 58%;
+  transition: background 200ms var(--vm-ease);
+}
+.vm-select:hover {
+  background: color-mix(in srgb, var(--text-normal) 12%, transparent);
 }
 
 .vm-seg {
@@ -319,25 +508,74 @@
 }
 
 .vm-btn {
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
+  min-height: 34px;
+  padding: 0 16px;
+  border: 0.5px solid color-mix(in srgb, #fff 30%, transparent);
+  background: color-mix(in srgb, #fff 16%, transparent);
   color: var(--text-normal);
   border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    background 200ms var(--vm-ease),
+    transform 220ms var(--vm-spring);
 }
 .vm-btn:hover {
-  background: var(--background-modifier-hover);
+  background: color-mix(in srgb, #fff 28%, transparent);
+}
+.vm-btn:active {
+  transform: scale(0.95);
+  transition-duration: 90ms;
 }
 
 .vm-note {
   color: var(--text-faint);
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-/* 给底部胶囊留出空间 */
-.vm-host > .view-content {
-  padding-bottom: 44px !important;
+/* ============================ 无障碍 ============================ */
+
+@media (prefers-reduced-motion: reduce) {
+  .vm-bar,
+  .vm-bar::after,
+  .vm-switch,
+  .vm-switch::after,
+  .vm-orb,
+  .vm-ibtn,
+  .vm-btn,
+  .vm-step,
+  .vm-step-val,
+  .vm-slider::-webkit-slider-thumb,
+  .vm-panel {
+    transition: none !important;
+    animation: none !important;
+  }
+  .vm-bar:hover,
+  .vm-bar:active {
+    transform: translateX(-50%) !important;
+  }
+  .vm-bar-inheader:hover,
+  .vm-bar-inheader:active {
+    transform: none !important;
+  }
+}
+
+/* 降低透明度偏好：退回不透明背景，去掉折射 */
+@media (prefers-reduced-transparency: reduce) {
+  .vm-bar {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--background-primary) !important;
+  }
+  .vm-bar::before,
+  .vm-bar::after {
+    display: none;
+  }
+  .vm-panel {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--background-primary) !important;
+  }
 }
