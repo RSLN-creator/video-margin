@@ -1,0 +1,343 @@
+/* Video Margin — Material 3 / 液态玻璃
+   原则：低饱和、少动画、无装饰；所有可点区域 ≥ 28px 高。 */
+
+.vm-host {
+  position: relative;
+}
+
+/* ============================ 底部胶囊 ============================ */
+
+.vm-dock {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 10px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  user-select: none;
+  max-width: calc(100% - 24px);
+}
+
+.vm-dock[data-style="liquid"] {
+  background: color-mix(in srgb, var(--background-primary) 42%, transparent);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--text-normal) 14%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 50%, transparent),
+    0 10px 30px rgba(0, 0, 0, 0.22);
+}
+
+.vm-grow {
+  flex: 1 1 auto;
+  min-width: 4px;
+}
+
+/* ============================ M3 开关 ============================ */
+
+.vm-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  border: none;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  background: var(--background-modifier-border);
+  transition: background 160ms ease;
+}
+.vm-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), width 160ms, height 160ms, top 160ms, left 160ms;
+}
+.vm-switch[aria-checked="true"] {
+  background: var(--interactive-accent);
+}
+.vm-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+.vm-switch:active::after {
+  width: 20px;
+  height: 20px;
+  top: 1px;
+  left: 1px;
+}
+.vm-switch[aria-checked="true"]:active::after {
+  transform: translateX(14px);
+}
+
+/* ============================ 状态 chip ============================ */
+
+.vm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--background-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 34ch;
+}
+.vm-chip[data-state="rec"] {
+  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+  color: var(--text-normal);
+}
+.vm-chip[data-state="busy"] {
+  background: color-mix(in srgb, #f5a524 24%, transparent);
+}
+.vm-chip[data-state="err"] {
+  background: color-mix(in srgb, #e5484d 24%, transparent);
+}
+.vm-chip[data-state="paused"] {
+  background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+}
+.vm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+.vm-chip[data-state="rec"] .vm-dot {
+  animation: vm-pulse 1.8s ease-in-out infinite;
+}
+@keyframes vm-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vm-chip[data-state="rec"] .vm-dot { animation: none; }
+  .vm-switch, .vm-switch::after, .vm-island { transition: none; }
+}
+
+.vm-icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+}
+.vm-icon-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* ============================ 顶部灵动岛 ============================ */
+
+.vm-island {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 39;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: min(60ch, calc(100% - 24px));
+  transition: max-width 220ms cubic-bezier(0.2, 0, 0, 1), padding 220ms, border-radius 220ms;
+  user-select: none;
+}
+
+.vm-island[data-style="liquid"] {
+  background: color-mix(in srgb, var(--background-primary) 38%, transparent);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid color-mix(in srgb, #fff 28%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent),
+    0 12px 34px rgba(0, 0, 0, 0.24);
+}
+
+.vm-island[data-state="idle"] {
+  opacity: 0.55;
+}
+
+.vm-orb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-muted);
+}
+.vm-island[data-state="rec"] .vm-orb {
+  background: var(--interactive-accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--interactive-accent) 60%, transparent);
+  animation: vm-halo 2s ease-out infinite;
+}
+.vm-island[data-state="busy"] .vm-orb {
+  background: #f5a524;
+}
+.vm-island[data-state="err"] .vm-orb {
+  background: #e5484d;
+}
+@keyframes vm-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--interactive-accent) 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vm-island[data-state="rec"] .vm-orb { animation: none; }
+}
+
+.vm-island-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 收起成小球 */
+.vm-island.vm-collapsed {
+  max-width: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+/* ============================ 展开面板 ============================ */
+
+.vm-panel {
+  position: absolute;
+  right: 10px;
+  bottom: 52px;
+  z-index: 41;
+  width: 300px;
+  padding: 14px 16px 16px;
+  border-radius: 24px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.3);
+  display: grid;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-normal);
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.vm-panel[data-style="liquid"] {
+  background: color-mix(in srgb, var(--background-primary) 52%, transparent);
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  border: 1px solid color-mix(in srgb, #fff 26%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 50%, transparent),
+    0 20px 48px rgba(0, 0, 0, 0.32);
+}
+
+.vm-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vm-row label {
+  color: var(--text-muted);
+}
+.vm-row output {
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  outline: none;
+}
+.vm-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  cursor: pointer;
+  border: none;
+}
+.vm-slider:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 3px;
+}
+
+.vm-select {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  color: var(--text-normal);
+  padding: 3px 6px;
+  font-size: 12px;
+  max-width: 60%;
+}
+
+.vm-seg {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vm-btn {
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vm-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.vm-note {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* 给底部胶囊留出空间 */
+.vm-host > .view-content {
+  padding-bottom: 44px !important;
+}

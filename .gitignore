@@ -1,0 +1,5 @@
+dist.main.js
+_backup-config/
+node_modules/
+*.log
+.DS_Store
