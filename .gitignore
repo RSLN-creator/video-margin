@@ -1,5 +1,8 @@
 dist.main.js
+_backup/
 _backup-config/
+_fairy/
+_shots/
 node_modules/
 *.log
 .DS_Store

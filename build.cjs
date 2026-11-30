@@ -27,13 +27,19 @@ for (const [tok, name] of [
   }
 }
 
-/** 去掉文件头注释、'use strict'、导出语句 */
-function strip(src, keepComments) {
+/**
+ * 准备内联用的源码体。
+ *
+ * 只做三件确定的事：去掉 'use strict'、去掉末尾的 module.exports、去掉文件头块注释。
+ * 不再"剥掉所有块注释"—— 那是无词法分析的全文替换，将来任何人在提示词、
+ * SVG 路径或字符串里写一个 `/*` 都会被静默截断。注释留在产物里无害。
+ */
+function strip(src) {
   return src
     .replace(/^'use strict';\s*/m, '')
     .replace(/if \(typeof module[\s\S]*?;\s*$/m, '')
     .replace(/module\.exports\s*=\s*\{[\s\S]*?\};\s*$/m, '')
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => (keepComments.some((k) => m.includes(k)) ? '' : m))
+    .replace(/^\/\*[\s\S]*?\*\/\s*/, '') // 仅文件首个块注释
     .trim();
 }
 
@@ -52,10 +58,20 @@ const LOGIC_EXPORTS = [
   'encodeWavPcm16',
   'cleanSourceUrl',
   'timestampUrl',
+  'resolveKey',
+  'maskKey',
+  'preflightReason',
+  'tweenScale',
+  'errorCode',
+  'videoKey',
+  'videoKeyLoose',
+  'removeBlocks',
+  'splitBlockText',
+  'fenceMask',
 ];
 const LOGIC_CONSTS = ['VM_MARK', 'RE_HEAD_BOLD', 'RE_HEAD_MX'];
 
-const logicBody = strip(logic, ['纯逻辑层', '构建时']);
+const logicBody = strip(logic);
 
 for (const name of LOGIC_EXPORTS) {
   if (!new RegExp(`function\\s+${name}\\s*\\(`).test(logicBody)) {
@@ -63,6 +79,20 @@ for (const name of LOGIC_EXPORTS) {
     process.exit(1);
   }
 }
+
+/*
+ * 关键防线：main.js 里凡是用到 L.xxx，必须都在 LOGIC_EXPORTS / LOGIC_CONSTS 里。
+ * 之前漏加 videoKey 时构建照样成功，直到运行时才 TypeError —— 这类错要让构建拦住。
+ */
+const declared = new Set(LOGIC_EXPORTS.concat(LOGIC_CONSTS));
+const used = new Set([...main.matchAll(/\bL\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
+const missing = [...used].filter((n) => !declared.has(n));
+if (missing.length) {
+  console.error(`main.js 引用了未内联的 L.${missing.join(', L.')}（请加入 LOGIC_EXPORTS）`);
+  process.exit(1);
+}
+
+const unused = [...declared].filter((n) => !used.has(n));
 
 const logicInlined = [
   '/* ==== 由 build.cjs 从 logic.js 内联，勿手改 ==== */',
@@ -75,14 +105,23 @@ const logicInlined = [
 
 /* ---- glass.js ---- */
 
-const glassBody = strip(glass, ['Liquid Glass 渲染器', '与「毛玻璃」']);
+const glassBody = strip(glass);
 if (!/const GLASS = \(\(\) => \{/.test(glassBody)) {
   console.error('glass.js 结构与预期不符：找不到 const GLASS = (() => {');
   process.exit(1);
 }
-for (const fn of ['displacementMap', 'specularMap', 'ensureFilter']) {
+for (const fn of ['displacementMap', 'specularMap', 'ensureFilter', 'setScale', 'supportsFilter', 'luminanceOf']) {
   if (!new RegExp(`${fn}`).test(glassBody)) {
     console.error(`glass.js 缺少 ${fn}`);
+    process.exit(1);
+  }
+}
+
+// GLASS.xxx 同样要求存在
+const glassUsed = new Set([...main.matchAll(/\bGLASS\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
+for (const n of glassUsed) {
+  if (!new RegExp(`\\b${n}\\b`).test(glassBody)) {
+    console.error(`main.js 引用了 GLASS.${n}，但 glass.js 里没有`);
     process.exit(1);
   }
 }

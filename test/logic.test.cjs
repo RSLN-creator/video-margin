@@ -182,5 +182,249 @@ t('timestampUrl 拼 t', () => {
   assert.strictEqual(L.timestampUrl('', 440), '');
 });
 
+/* ---------- 密钥与预检 ---------- */
+t('resolveKey 密钥库优先、明文回落、都空为 null', () => {
+  assert.strictEqual(L.resolveKey({ secret: 'sk-secret', legacy: 'sk-legacy' }), 'sk-secret');
+  assert.strictEqual(L.resolveKey({ secret: '', legacy: 'sk-legacy' }), 'sk-legacy');
+  assert.strictEqual(L.resolveKey({ secret: '  ', legacy: '  ' }), null);
+  assert.strictEqual(L.resolveKey({}), null);
+  assert.strictEqual(L.resolveKey(null), null);
+});
+
+t('maskKey 只露首尾', () => {
+  const m = L.maskKey('sk-abcdef1234567890');
+  // 16 字符不足 24，按新规则全打码（13~23 字符露出 7 位反而更不安全）
+  assert.strictEqual(m, '••••••••');
+
+  const long = 'sk-' + 'a'.repeat(28) + '7f3a';
+  const m2 = L.maskKey(long);
+  assert.ok(m2.startsWith('sk-'), m2);
+  assert.ok(m2.endsWith('7f3a'), m2);
+  assert.ok(!m2.includes('aaaa'), m2);
+  assert.strictEqual(L.maskKey(''), '');
+  assert.strictEqual(L.maskKey(null), '');
+});
+
+t('preflightReason 四条失败分支 + 通过', () => {
+  const ok = L.preflightReason({ hasKey: true, model: 'deepseek-flash', withImages: true, hasFile: true, hasView: true });
+  assert.strictEqual(ok.ok, true);
+  assert.strictEqual(ok.code, 'ok');
+
+  const nokey = L.preflightReason({ hasKey: false, model: 'deepseek-flash', withImages: false, hasFile: true });
+  assert.strictEqual(nokey.code, 'nokey');
+  assert.ok(nokey.message.length > 0);
+
+  const novision = L.preflightReason({ hasKey: true, model: 'deepseek-v4-pro', withImages: true, hasFile: true });
+  assert.strictEqual(novision.code, 'novision');
+
+  // 不开图片时 Pro 是合法的
+  assert.strictEqual(
+    L.preflightReason({ hasKey: true, model: 'deepseek-v4-pro', withImages: false, hasFile: true }).ok,
+    true,
+  );
+
+  assert.strictEqual(L.preflightReason({ hasKey: true, model: 'deepseek-flash', withImages: true, hasFile: false }).code, 'nofile');
+  assert.strictEqual(L.preflightReason({ hasKey: true, hasView: false }).code, 'noview');
+});
+
+t('tweenScale 夹取与端点', () => {
+  assert.strictEqual(L.tweenScale(24, 34, 0), 24);
+  assert.strictEqual(L.tweenScale(24, 34, 1), 34);
+  assert.strictEqual(L.tweenScale(24, 34, 0.5), 29);
+  assert.strictEqual(L.tweenScale(24, 200, 1, { min: 10, max: 60 }), 60);
+  assert.strictEqual(L.tweenScale(24, -100, 1, { min: 10, max: 60 }), 10);
+  assert.strictEqual(L.tweenScale(24, 34, NaN), 24);
+});
+
+t('errorCode 归类且不含密钥字样', () => {
+  assert.strictEqual(L.errorCode(new Error('未填写 DeepSeek API Key（设置 → Video Margin）')), 'nokey');
+  assert.strictEqual(L.errorCode(new Error('HTTP 401 {"error":"bad key"}')), 'auth');
+  assert.strictEqual(L.errorCode(new Error('HTTP 429 slow down')), 'quota');
+  assert.strictEqual(L.errorCode(new Error('The operation was aborted')), 'timeout');
+  assert.strictEqual(L.errorCode(new Error('fetch failed')), 'network');
+  assert.strictEqual(L.errorCode(new Error('HTTP 500 oops')), 'server');
+  assert.strictEqual(L.errorCode(new Error('模型返回为空')), 'empty');
+  assert.strictEqual(L.errorCode(new Error('somethin else')), 'error');
+});
+
+t('videoKey 同一视频归一、不同视频区分', () => {
+  const a = 'https://www.bilibili.com/video/BV1mL4y1H7oc/?vd_source=abc';
+  const b = 'https://www.bilibili.com/video/BV1mL4y1H7oc?t=146';
+  const c = 'https://www.bilibili.com/video/BV1At421h7Ui';
+  // 追踪参数与 t 参数不影响
+  assert.strictEqual(L.videoKey(a), L.videoKey(b));
+  assert.notStrictEqual(L.videoKey(a), L.videoKey(c));
+  assert.strictEqual(L.videoKey(a), 'bilibili:BV1mL4y1H7oc');
+  assert.strictEqual(L.videoKey('https://www.bilibili.com/video/av12345/?spm=1'), 'bilibili:av12345');
+  assert.strictEqual(L.videoKey(''), '');
+  // 分 P 是不同的 key（不同内容），但宽松 key 相同（同一视频）
+  const p2 = 'https://www.bilibili.com/video/BV1mL4y1H7oc?p=2';
+  assert.strictEqual(L.videoKey(p2), 'bilibili:BV1mL4y1H7oc#p2');
+  assert.strictEqual(L.videoKeyLoose(p2), L.videoKey(a));
+  // 非 B 站保留能区分内容的参数
+  assert.strictEqual(L.videoKey('https://example.com/a/b'), 'example.com/a/b');
+  assert.notStrictEqual(L.videoKey('https://example.com/w?v=1'), L.videoKey('https://example.com/w?v=2'));
+});
+
+t('AI 条目与 MX 手动截图按时间轴混排', () => {
+  // 真实 MX 笔记格式：手动截图的图片行
+  const mx = [
+    '- ![](img1.png) [02:26](https://x?t=146#t=02:26.32) ',
+    '- ![](img2.png) [05:35](https://x?t=335#t=05:35.31) ',
+    '- ![](img3.png) [10:06](https://x?t=606#t=10:06.56) ',
+  ].join('\n');
+  const head = (t) => `- **${L.formatTime(t)}** · ${L.VM_MARK}`;
+
+  let cur = mx;
+  // 故意乱序写入：中间、最前、最后
+  for (const t of [400, 30, 800]) cur = L.upsertEntry(cur, t, `AI ${t}`, { head: head(t) }).text;
+
+  const { blocks } = L.scanBlocks(cur);
+  const secs = blocks.map((b) => b.sec);
+  assert.deepStrictEqual(secs, [30, 146, 335, 400, 606, 800], `实际 ${secs}`);
+
+  // 混排：AI 与截图交替出现，不是全堆在末尾
+  const kinds = blocks.map((b) => b.kind);
+  assert.deepStrictEqual(kinds, ['bold', 'mx', 'mx', 'bold', 'mx', 'bold'], `实际 ${kinds}`);
+
+  // 原有截图行一字不丢
+  for (const line of mx.split('\n')) assert.ok(cur.includes(line), `丢了：${line}`);
+});
+
+t('插入到已有 MX 笔记时保留手写正文与 frontmatter', () => {
+  const raw = [
+    '---',
+    'title: 测试',
+    'video: https://www.bilibili.com/video/BV1mL4y1H7oc',
+    'mx-uid: abc',
+    '---',
+    '',
+    '- ![](i.png) [01:00](https://x?t=60) ',
+    '手写的一行笔记',
+    '',
+    '- ![](j.png) [03:00](https://x?t=180) ',
+  ].join('\n');
+  const head = `- **${L.formatTime(120)}** · ${L.VM_MARK}`;
+  const out = L.upsertEntry(raw, 120, 'AI 内容', { head }).text;
+  assert.ok(out.includes('mx-uid: abc'), 'frontmatter 丢了');
+  assert.ok(out.includes('手写的一行笔记'), '手写正文丢了');
+  const { blocks } = L.scanBlocks(out);
+  assert.deepStrictEqual(blocks.map((b) => b.sec), [60, 120, 180], `实际 ${blocks.map((b) => b.sec)}`);
+});
+
+/* ---------- 审查回归：数据安全 ---------- */
+
+t('代码块内的示例不被当成条目（围栏保护）', () => {
+  const raw = [
+    '```md',
+    '- **00:30** 示例写法一',
+    '- **09:00** 示例写法二',
+    '```',
+    '- **05:00** 真笔记',
+  ].join('\n');
+  const { blocks } = L.scanBlocks(raw);
+  assert.deepStrictEqual(blocks.map((b) => b.sec), [300], `实际 ${blocks.map((b) => b.sec)}`);
+
+  // 写入后代码块必须原样保留，不能被拆开
+  const head = `- **${L.formatTime(600)}** · ${L.VM_MARK}`;
+  const out = L.upsertEntry(raw, 600, '新笔记', { head }).text;
+  assert.ok(out.includes('```md\n- **00:30** 示例写法一\n- **09:00** 示例写法二\n```'), `代码块被破坏：\n${out}`);
+  assert.ok(out.includes('- **05:00** 真笔记'), '真笔记丢了');
+});
+
+t('~~~ 围栏同样受保护', () => {
+  const raw = ['~~~', '- **01:00** 示例', '~~~', '- **02:00** 真的'].join('\n');
+  const { blocks } = L.scanBlocks(raw);
+  assert.deepStrictEqual(blocks.map((b) => b.sec), [120]);
+});
+
+t('同一秒重写只替换条目自己的行，保留手写续行之外的内容', () => {
+  const raw = [
+    '- **01:00** 旧条目',
+    '  旧正文',
+    '',
+    '手写：我想保留这段',
+    '',
+    '- **05:00** B',
+  ].join('\n');
+  const head = `- **${L.formatTime(60)}** · ${L.VM_MARK}`;
+  const out = L.upsertEntry(raw, 60, '新正文', { head }).text;
+  assert.ok(out.includes('手写：我想保留这段'), `手写段落被吃了：\n${out}`);
+  assert.ok(out.includes('新正文'), '新内容没写进去');
+  assert.ok(!out.includes('旧正文'), '旧正文应被替换');
+  assert.ok(out.includes('- **05:00** B'), '后续条目丢了');
+});
+
+t('夹在条目中间的手写段落写入后不丢', () => {
+  const raw = ['- **01:00** A', '', '## 我自己的标题', '', '手写表格：', '', '- **03:00** C'].join('\n');
+  const head = `- **${L.formatTime(120)}** · ${L.VM_MARK}`;
+  const out = L.upsertEntry(raw, 120, 'B', { head }).text;
+  assert.ok(out.includes('## 我自己的标题'), '标题丢了');
+  assert.ok(out.includes('手写表格：'), '手写内容丢了');
+  const { blocks } = L.scanBlocks(out);
+  assert.deepStrictEqual(blocks.map((b) => b.sec), [60, 120, 180], `实际 ${blocks.map((b) => b.sec)}`);
+});
+
+t('同一秒是 MX 手动截图时不覆盖，排在它后面', () => {
+  const mx = '- ![](img.png) [10:00](https://x?t=600#t=10:00.00) ';
+  const raw = [mx, '- **20:00** 后面那条'].join('\n');
+  const head = `- **${L.formatTime(600)}** · ${L.VM_MARK}`;
+  const out = L.upsertEntry(raw, 600, 'AI 也记这一秒', { head }).text;
+  assert.ok(out.includes(mx), 'MX 截图被覆盖了');
+  assert.ok(out.includes('AI 也记这一秒'), 'AI 条目没写进去');
+  // 截图在前、AI 在后
+  assert.ok(out.indexOf(mx) < out.indexOf('AI 也记这一秒'), '顺序错');
+});
+
+t('applyTidy 语义：removeBlocks 只删指定块', () => {
+  const raw = ['---', 'title: t', '---', '', '- **01:00** A', '  正文A', '', '手写保留', '', '- **02:00** B', '  正文B'].join('\n');
+  const { blocks } = L.scanBlocks(raw);
+  const out = L.removeBlocks(raw, blocks.map((b) => ({ start: b.start, bodyEnd: b.bodyEnd })));
+  assert.ok(out.includes('title: t'), 'frontmatter 丢了');
+  assert.ok(out.includes('手写保留'), '手写内容丢了');
+  assert.ok(!out.includes('正文A'), 'A 没删掉');
+  assert.ok(!out.includes('正文B'), 'B 没删掉');
+});
+
+t('splitBlockText 拆出头部与正文', () => {
+  const r = L.splitBlockText('- **01:00** 头\n  第一行\n  第二行');
+  assert.strictEqual(r.head, '- **01:00** 头');
+  assert.strictEqual(r.body, '第一行\n第二行');
+});
+
+t('videoKey 保留分 P，不同 P 不共用笔记', () => {
+  const p1 = 'https://www.bilibili.com/video/BV1mL4y1H7oc?p=1';
+  const p2 = 'https://www.bilibili.com/video/BV1mL4y1H7oc?p=2';
+  assert.notStrictEqual(L.videoKey(p1), L.videoKey(p2));
+  assert.strictEqual(L.videoKeyLoose(p1), L.videoKeyLoose(p2), '宽松 key 应认为同一视频');
+  // 非 B 站保留内容参数
+  assert.notStrictEqual(L.videoKey('https://x.com/watch?v=AAA'), L.videoKey('https://x.com/watch?v=BBB'));
+  // 追踪参数不影响
+  assert.strictEqual(L.videoKey('https://x.com/watch?v=AAA&utm_source=z'), L.videoKey('https://x.com/watch?v=AAA'));
+});
+
+t('errorCode 先看状态码，不被返回体文本带偏', () => {
+  assert.strictEqual(L.errorCode(new Error('HTTP 500 upstream 401')), 'server');
+  assert.strictEqual(L.errorCode(new Error('ASR 503 unauthorized upstream')), 'server');
+  assert.strictEqual(L.errorCode(new Error('HTTP 400 aborted by upstream')), 'error');
+  assert.strictEqual(L.errorCode(new Error('HTTP 401 {"error":"bad key"}')), 'auth');
+  assert.strictEqual(L.errorCode(new Error('HTTP 429 slow down')), 'quota');
+});
+
+t('maskKey 短密钥全打码', () => {
+  assert.strictEqual(L.maskKey('sk-abcdefgh9012'), '••••••••', '15 字符不应露出 7 位');
+  const long = 'sk-' + 'a'.repeat(28) + '84ed';
+  const m = L.maskKey(long);
+  assert.ok(m.startsWith('sk-') && m.endsWith('84ed'), m);
+  assert.ok(!m.includes('aaaa'), m);
+});
+
+t('timestampUrl 不产生重复 t 参数', () => {
+  const out = L.timestampUrl('https://www.bilibili.com/video/BV1?p=2&t=146', 955);
+  assert.strictEqual((out.match(/[?&]t=/g) || []).length, 1, out);
+  assert.ok(out.includes('t=955'), out);
+  assert.ok(out.includes('p=2'), out);
+});
+
 console.log(`\n${pass} passed, ${fails.length} failed, ${pass + fails.length} total`);
 process.exit(fails.length ? 1 : 0);

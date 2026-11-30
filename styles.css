@@ -21,12 +21,16 @@
 
 .vm-bar {
   --vm-h: 44px;              /* 符合 44pt 最小点击区 */
-  --vm-pad-x: 10px;
+  --vm-pad-x: 14px;
   --vm-gap: 2px;             /* 组内紧凑 */
   --vm-group-gap: 10px;      /* 组分隔 */
   --vm-radius: 999px;
   --vm-hit: 36px;            /* 控件视觉尺寸（点击仍由 44 高容器承接） */
   --vm-icon: 18px;
+
+  /* 文字色由 JS 按背后画面亮度注入（深色底→白字，浅色底→深字） */
+  --vm-fg: var(--text-normal);
+  --vm-fg-dim: var(--text-muted);
 
   --vm-accent: #007AFF;      /* systemBlue */
   --vm-warn: #FF9F0A;        /* systemOrange */
@@ -44,7 +48,9 @@
   position: absolute;
   top: 12px;
   left: 50%;
-  transform: translateX(-50%) translateY(0) scale(1);
+  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
+    scale(1);
+  transform-style: preserve-3d;
   z-index: 45;
 
   display: inline-flex;
@@ -61,7 +67,7 @@
   font-size: 13px;
   line-height: 1;
   letter-spacing: -0.01em;
-  color: var(--text-normal);
+  color: var(--vm-fg);
   white-space: nowrap;
   user-select: none;
   overflow: visible;
@@ -89,6 +95,7 @@
     transform 460ms var(--vm-spring),
     box-shadow 340ms var(--vm-ease),
     background 340ms var(--vm-ease),
+    border-color 300ms var(--vm-ease),
     border-radius 340ms var(--vm-ease),
     padding 340ms var(--vm-ease),
     opacity 260ms var(--vm-ease);
@@ -96,9 +103,74 @@
   will-change: transform;
 }
 
+/* 压在任何画面之上都保持可读：暗玻璃 + 白字（Apple 内容上方工具栏的做法） */
+.vm-bar {
+  background: color-mix(in srgb, #06070a 30%, transparent);
+  border-color: color-mix(in srgb, #fff 16%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 30%, transparent),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    inset 0 0 0 0.5px color-mix(in srgb, #fff 10%, transparent),
+    0 1px 1px rgba(0, 0, 0, 0.22),
+    0 12px 34px -8px rgba(0, 0, 0, 0.48),
+    0 3px 10px rgba(0, 0, 0, 0.22);
+}
+
 /* 浮层给内容让位：不遮挡视频顶部控件 */
 .vm-bar-overlay {
   pointer-events: auto;
+  /* 永远不超出父容器：分栏变窄时靠 fit 分级收起，而不是被裁掉 */
+  max-width: calc(100% - 16px);
+}
+
+/* ---------- 宽度自适应（由 fitBar 按父容器宽度分级） ----------
+   视频面板被分栏压窄时，逐级收起，绝不溢出被 overflow 裁切。 */
+
+/* compact：收起副标题 */
+.vm-bar[data-fit="compact"] .vm-sub,
+.vm-bar[data-fit="tight"] .vm-sub,
+.vm-bar[data-fit="mini"] .vm-sub {
+  display: none;
+}
+
+/* tight：再收起步进加减，只留数字 */
+.vm-bar[data-fit="tight"] .vm-step-btn,
+.vm-bar[data-fit="mini"] .vm-step-btn {
+  display: none;
+}
+.vm-bar[data-fit="tight"] .vm-step-val,
+.vm-bar[data-fit="mini"] .vm-step-val {
+  display: none;
+}
+.vm-bar[data-fit="tight"] .vm-sep:has(+ .vm-group) {
+  display: none;
+}
+
+/* mini：只留眼睛 + 三个图标，状态文字缩到最短 */
+.vm-bar[data-fit="mini"] .vm-status {
+  max-width: 6ch;
+}
+.vm-bar[data-fit="mini"] .vm-orb {
+  display: none;
+}
+.vm-bar[data-fit="mini"] .vm-sep {
+  display: none;
+}
+.vm-bar[data-fit="mini"] {
+  padding: 0 8px;
+}
+
+/* micro：比 mini 再窄（极端分栏），只留眼睛开关，其余全隐 */
+.vm-bar[data-fit="micro"] .vm-status,
+.vm-bar[data-fit="micro"] .vm-sub,
+.vm-bar[data-fit="micro"] .vm-orb,
+.vm-bar[data-fit="micro"] .vm-sep,
+.vm-bar[data-fit="micro"] .vm-step,
+.vm-bar[data-fit="micro"] .vm-group:not(:first-child) {
+  display: none;
+}
+.vm-bar[data-fit="micro"] {
+  padding: 0 8px;
 }
 
 /* 嵌入标题栏时退回紧凑 */
@@ -145,16 +217,27 @@
   border-radius: inherit;
   pointer-events: none;
   background: radial-gradient(
-    130px 90px at var(--vm-mx, 30%) var(--vm-my, 0%),
-    color-mix(in srgb, #fff 50%, transparent),
-    transparent 70%
+    150px 100px at var(--vm-mx, 30%) var(--vm-my, 0%),
+    color-mix(in srgb, #fff 32%, transparent),
+    transparent 68%
   );
-  opacity: 0.45;
-  transition: opacity 300ms var(--vm-ease);
+  opacity: 0;
+  transition: opacity 320ms var(--vm-ease);
   z-index: 1;
 }
 .vm-bar:hover::after {
-  opacity: 0.95;
+  opacity: 0.9;
+}
+.vm-bar[data-over-light="1"]::after {
+  background: radial-gradient(
+    150px 100px at var(--vm-mx, 30%) var(--vm-my, 0%),
+    color-mix(in srgb, #fff 40%, transparent),
+    transparent 68%
+  );
+  opacity: 0;
+}
+.vm-bar[data-over-light="1"]:hover::after {
+  opacity: 0.55;
 }
 
 .vm-bar > * {
@@ -162,9 +245,10 @@
   z-index: 2;
 }
 
-/* ---------- 悬停 / 按压：弹簧形变 ---------- */
+/* ---------- 悬停 / 按压：除 CSS 形变外，折射强度也变（JS 驱动） ---------- */
 .vm-bar:hover {
-  transform: translateX(-50%) translateY(-1px) scale(1.012);
+  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
+    translateY(-1px) scale(1.008);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #fff 98%, transparent),
     inset 0 -1px 0 color-mix(in srgb, #000 24%, transparent),
@@ -174,27 +258,16 @@
     0 16px 40px -8px rgba(0, 0, 0, 0.48),
     0 4px 12px rgba(0, 0, 0, 0.16);
 }
-.vm-bar-inheader:hover {
-  transform: translateY(-1px) scale(1.012);
-}
-
-.vm-bar:active {
-  transform: translateX(-50%) translateY(0) scale(0.982);
+.vm-bar-overlay:active {
+  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
+    translateY(0.5px) scale(0.988);
   transition-duration: 120ms;
 }
+.vm-bar-inheader:hover {
+  transform: translateY(-1px) scale(1.008);
+}
 .vm-bar-inheader:active {
-  transform: scale(0.982);
-}
-
-/* ---------- 状态色：边缘随状态染色 ---------- */
-.vm-bar[data-state="rec"] {
-  border-color: color-mix(in srgb, var(--vm-accent) 40%, #fff 30%);
-}
-.vm-bar[data-state="busy"] {
-  border-color: color-mix(in srgb, var(--vm-warn) 55%, #fff 20%);
-}
-.vm-bar[data-state="err"] {
-  border-color: color-mix(in srgb, var(--vm-danger) 55%, #fff 20%);
+  transform: scale(0.988);
 }
 
 /* ============================ 分组 ============================ */
@@ -214,49 +287,123 @@
   background: color-mix(in srgb, var(--text-normal) 16%, transparent);
 }
 
-/* ============================ 开关（M3→HIG 化） ============================ */
+/* ============================ 录音开关：Fairy H.D.D 眼睛 ============================
+   素材 dsh-fairy-zzz-for-jediliu（MIT, Copyright 2026 Chengzhibense）
+   https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
+   上游 Fairy-DSH 为 Apache-2.0；Fairy / 绝区零 角色与商标归原权利人。
 
-.vm-switch {
+   注意选择器写成 button.vm-rec：Obsidian 内置
+   `button:not(.clickable-icon) { background: var(--interactive-normal) }` 特异度 0-1-1，
+   会盖掉 0-1-0 的 .vm-rec，给按钮刷上白底 —— 眼睛就被裹进一个白圆里。
+
+   交互语义：
+     关闭 → 眼睛闭上（只剩一道缝）
+     开启 → 睁眼 + 外环呼吸
+     发送 → 眼睛专注缩放、外环转暖色
+   ============================================================================ */
+
+button.vm-rec {
   position: relative;
   flex: 0 0 auto;
   box-sizing: border-box;
   width: 44px;
-  height: 26px;
+  height: 44px;
   padding: 0;
+  /* 不用负左边距：会让眼睛落进玻璃圆角被裁掉 */
+  margin: 0 -6px 0 0;
   border: none;
-  border-radius: 999px;
-  cursor: pointer;
-  background: color-mix(in srgb, var(--text-muted) 34%, transparent);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: background 300ms var(--vm-ease);
-}
-.vm-switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 22px;
-  height: 22px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
-  transition: transform 380ms var(--vm-spring), width 200ms, height 200ms, top 200ms, left 200ms;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  color: #6f9bff;              /* Fairy 蓝：外环用 */
+  transition: transform 300ms var(--vm-spring), color 300ms var(--vm-ease);
 }
-.vm-switch[aria-checked="true"] {
-  background: var(--vm-accent);
+button.vm-rec:focus-visible {
+  outline: 2px solid var(--vm-accent);
+  outline-offset: -4px;
 }
-.vm-switch[aria-checked="true"]::after {
-  transform: translateX(18px);
+button.vm-rec:active {
+  transform: scale(0.9);
+  transition-duration: 90ms;
 }
-/* 按压时拇指拉伸（Apple 的 physical feel） */
-.vm-switch:active::after {
+
+.vm-rec .vm-eye {
+  display: block;
   width: 26px;
-  height: 24px;
-  top: 1px;
-  left: 1px;
+  height: 26px;
+  overflow: visible;
+  transition: filter 300ms var(--vm-ease), transform 380ms var(--vm-spring);
+  filter: saturate(0.55) brightness(0.92);
 }
-.vm-switch[aria-checked="true"]:active::after {
-  transform: translateX(14px);
+
+/* 眼睑层：闭眼时竖向压扁 */
+.vm-eye-lid {
+  transform-origin: 0 0;
+  transform: scaleY(0.14);
+  transition: transform 420ms var(--vm-spring);
+}
+
+/* 外环：关闭时暗，开启时亮并呼吸 */
+.vm-eye-halo {
+  opacity: 0.28;
+  transition: opacity 320ms var(--vm-ease);
+}
+
+/* ---- 开启 ---- */
+button.vm-rec[data-on="1"] {
+  color: #8fc0ff;
+}
+.vm-rec[data-on="1"] .vm-eye {
+  filter: saturate(1.15) brightness(1.06) drop-shadow(0 0 6px rgba(96, 148, 255, 0.55));
+}
+.vm-rec[data-on="1"] .vm-eye-lid {
+  transform: scaleY(1);
+}
+.vm-rec[data-on="1"] .vm-eye-halo {
+  opacity: 0.85;
+  animation: vm-eye-breathe 2.2s ease-in-out infinite;
+}
+
+/* ---- 检查 / 发送：瞳孔收窄 ---- */
+.vm-bar[data-phase="checking"] .vm-rec,
+.vm-bar[data-phase="sending"] .vm-rec {
+  color: var(--vm-warn);
+}
+.vm-bar[data-phase="checking"] .vm-rec .vm-eye,
+.vm-bar[data-phase="sending"] .vm-rec .vm-eye {
+  filter: saturate(1.1) brightness(1.02) hue-rotate(-18deg);
+  animation: vm-eye-focus 1.1s ease-in-out infinite;
+}
+
+/* ---- 无密钥 / 出错：眼睛发灰，不整块变红（避免像故障） ---- */
+.vm-bar[data-phase="nokey"] .vm-rec,
+.vm-bar[data-phase="error"] .vm-rec {
+  color: var(--vm-warn);
+}
+.vm-bar[data-phase="error"] .vm-rec .vm-eye {
+  filter: saturate(0.3) brightness(0.85);
+}
+.vm-bar[data-phase="paused"] .vm-rec[data-on="1"] .vm-eye {
+  filter: saturate(0.6) brightness(0.95);
+}
+.vm-bar[data-phase="paused"] .vm-rec[data-on="1"] .vm-eye-halo {
+  animation: none;
+  opacity: 0.4;
+}
+
+@keyframes vm-eye-breathe {
+  0%, 100% { opacity: 0.55; stroke-width: 2.4; }
+  50% { opacity: 1; stroke-width: 3.2; }
+}
+@keyframes vm-eye-focus {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
 }
 
 /* ============================ 状态点 ============================ */
@@ -266,29 +413,30 @@
   height: 8px;
   border-radius: 50%;
   flex: 0 0 auto;
-  margin: 0 6px 0 2px;
+  margin: 0 6px 0 0;
   background: color-mix(in srgb, var(--text-muted) 55%, transparent);
   transition: background 300ms var(--vm-ease), transform 300ms var(--vm-spring);
 }
-.vm-bar[data-state="rec"] .vm-orb {
-  background: var(--vm-accent);
-  animation: vm-halo 2.4s ease-out infinite;
+.vm-bar[data-phase="armed"] .vm-orb {
+  background: var(--vm-success);
+  animation: vm-halo-ok 2.6s ease-out infinite;
 }
-.vm-bar[data-state="busy"] .vm-orb {
+.vm-bar[data-phase="sending"] .vm-orb {
   background: var(--vm-warn);
   animation: vm-halo-warn 1.2s ease-out infinite;
 }
-.vm-bar[data-state="err"] .vm-orb {
+.vm-bar[data-phase="error"] .vm-orb,
+.vm-bar[data-phase="nokey"] .vm-orb {
   background: var(--vm-danger);
   transform: scale(1.15);
 }
-.vm-bar[data-state="paused"] .vm-orb {
+.vm-bar[data-phase="paused"] .vm-orb {
   background: color-mix(in srgb, var(--text-muted) 70%, transparent);
 }
 
-@keyframes vm-halo {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--vm-accent) 60%, transparent); }
-  70% { box-shadow: 0 0 0 8px transparent; }
+@keyframes vm-halo-ok {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--vm-success) 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 @keyframes vm-halo-warn {
@@ -303,16 +451,37 @@
   font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  max-width: 24ch;
-  padding: 0 8px 0 2px;
+  max-width: 18ch;
+  padding: 0 4px 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--text-muted);
+  color: var(--vm-fg-dim);
   transition: color 260ms var(--vm-ease), opacity 260ms var(--vm-ease);
 }
-.vm-bar[data-state="rec"] .vm-status,
-.vm-bar[data-state="busy"] .vm-status {
-  color: var(--text-normal);
+.vm-bar[data-phase="armed"] .vm-status,
+.vm-bar[data-phase="sending"] .vm-status {
+  color: var(--vm-fg);
+}
+.vm-bar[data-phase="error"] .vm-status,
+.vm-bar[data-phase="nokey"] .vm-status {
+  color: var(--vm-danger);
+}
+
+/* 副标题：倒计时 / 上次记录 */
+.vm-sub {
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--vm-fg-dim);
+  opacity: 0.72;
+  padding: 0 8px 0 0;
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vm-sub:empty {
+  display: none;
 }
 
 /* ============================ 数字步进 ============================ */
@@ -334,7 +503,7 @@
   font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-normal);
+  color: var(--vm-fg);
   cursor: pointer;
   border-radius: 999px;
   padding: 0 2px;
@@ -344,16 +513,25 @@
   transform: scale(1.06);
 }
 
-/* ============================ 图标按钮（44 高 / 36 视觉） ============================ */
+/* ============================ 图标按钮（44 高 / 36 视觉） ============================
+   注意选择器写成 button.vm-ibtn：
+   Obsidian 内置 app.css 有 `button:not(.clickable-icon) { background: var(--interactive-normal) }`，
+   特异度 0-1-1 高于单独的 .vm-ibtn（0-1-0），会把 transparent 覆盖成实色 rgb(239,239,239)。
+   抬高到 0-2-1 才能稳赢；同时显式清掉 box-shadow / border / appearance。
+   ============================================================================ */
 
-.vm-ibtn {
+button.vm-ibtn {
   box-sizing: border-box;
   width: var(--vm-hit);
   height: var(--vm-hit);
   padding: 0;
+  margin: 0;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  color: var(--vm-fg-dim);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -366,22 +544,26 @@
     color 240ms var(--vm-ease),
     transform 260ms var(--vm-spring);
 }
-.vm-ibtn:hover {
-  background: color-mix(in srgb, #fff 30%, transparent);
-  color: var(--text-normal);
+button.vm-ibtn:hover {
+  background: color-mix(in srgb, #fff 18%, transparent);
+  color: var(--vm-fg);
   transform: scale(1.04);
 }
-.vm-ibtn:active {
+button.vm-ibtn:active {
   transform: scale(0.92);
   transition-duration: 90ms;
 }
-.vm-ibtn.is-on {
+button.vm-ibtn:focus-visible {
+  outline: 2px solid var(--vm-accent);
+  outline-offset: -4px;
+}
+button.vm-ibtn.is-on {
   color: var(--vm-accent);
   background: color-mix(in srgb, var(--vm-accent) 16%, transparent);
 }
 
 /* 步进按钮更小但仍有足够点击热区 */
-.vm-step-btn {
+button.vm-step-btn {
   width: 26px;
   height: var(--vm-hit);
   font-size: 15px;
@@ -459,7 +641,7 @@
   font-weight: 500;
 }
 
-.vm-slider {
+input[type="range"].vm-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -468,7 +650,7 @@
   background: color-mix(in srgb, var(--text-normal) 16%, transparent);
   outline: none;
 }
-.vm-slider::-webkit-slider-thumb {
+input[type="range"].vm-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 18px;
   height: 18px;
@@ -479,15 +661,15 @@
   cursor: pointer;
   transition: transform 200ms var(--vm-spring);
 }
-.vm-slider::-webkit-slider-thumb:active {
+input[type="range"].vm-slider::-webkit-slider-thumb:active {
   transform: scale(1.15);
 }
-.vm-slider:focus-visible {
+input[type="range"].vm-slider:focus-visible {
   outline: 2px solid var(--vm-accent);
   outline-offset: 4px;
 }
 
-.vm-select {
+select.vm-select {
   background: color-mix(in srgb, var(--text-normal) 8%, transparent);
   border: 0.5px solid color-mix(in srgb, #fff 26%, transparent);
   border-radius: 11px;
@@ -497,7 +679,7 @@
   max-width: 58%;
   transition: background 200ms var(--vm-ease);
 }
-.vm-select:hover {
+select.vm-select:hover {
   background: color-mix(in srgb, var(--text-normal) 12%, transparent);
 }
 
@@ -507,11 +689,14 @@
   flex-wrap: wrap;
 }
 
-.vm-btn {
+button.vm-btn {
   min-height: 34px;
   padding: 0 16px;
   border: 0.5px solid color-mix(in srgb, #fff 30%, transparent);
   background: color-mix(in srgb, #fff 16%, transparent);
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
   color: var(--text-normal);
   border-radius: 999px;
   font-size: 13px;
@@ -521,10 +706,10 @@
     background 200ms var(--vm-ease),
     transform 220ms var(--vm-spring);
 }
-.vm-btn:hover {
+button.vm-btn:hover {
   background: color-mix(in srgb, #fff 28%, transparent);
 }
-.vm-btn:active {
+button.vm-btn:active {
   transform: scale(0.95);
   transition-duration: 90ms;
 }
@@ -535,19 +720,145 @@
   line-height: 1.55;
 }
 
+/* ============================ 面板内迷你开关 ============================ */
+/* 面板里的是「设置项」，用拨动语义是对的；工具栏那个是「正在录」，用圈点。 */
+
+button.vm-mini-switch {
+  position: relative;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--text-muted) 34%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  -webkit-appearance: none;
+  appearance: none;
+  transition: background 300ms var(--vm-ease);
+}
+button.vm-mini-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 380ms var(--vm-spring), width 200ms, height 200ms, top 200ms, left 200ms;
+}
+button.vm-mini-switch[aria-checked="true"] {
+  background: var(--vm-accent);
+}
+button.vm-mini-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+button.vm-mini-switch:active::after {
+  width: 26px;
+  height: 24px;
+  top: 1px;
+  left: 1px;
+}
+button.vm-mini-switch[aria-checked="true"]:active::after {
+  transform: translateX(14px);
+}
+
+/* ============================ 密钥区块（设置页） ============================ */
+
+.vm-keybox {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 13px;
+}
+
+.vm-key-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vm-key-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.vm-key-ok {
+  background: var(--vm-success, #34c759);
+}
+.vm-key-bad {
+  background: var(--vm-danger, #ff3b30);
+}
+
+.vm-key-mask {
+  font-family: var(--font-monospace);
+  letter-spacing: 0.02em;
+}
+
+.vm-key-where {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.vm-key-warn {
+  color: var(--text-warning, #b26b00);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vm-key-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vm-key-input {
+  font-family: var(--font-monospace);
+}
+
+.vm-btn-primary {
+  background: var(--vm-accent, #007aff) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+}
+
+.vm-btn-danger {
+  color: var(--vm-danger, #ff3b30) !important;
+}
+
+.vm-key-editor {
+  display: grid;
+  gap: 8px;
+}
+
 /* ============================ 无障碍 ============================ */
 
 @media (prefers-reduced-motion: reduce) {
   .vm-bar,
   .vm-bar::after,
-  .vm-switch,
-  .vm-switch::after,
+  .vm-rec,
+  .vm-rec .vm-eye,
+  .vm-eye-lid,
+  .vm-eye-halo,
+  .vm-mini-switch,
+  .vm-mini-switch::after,
   .vm-orb,
   .vm-ibtn,
   .vm-btn,
   .vm-step,
   .vm-step-val,
-  .vm-slider::-webkit-slider-thumb,
+  input[type="range"].vm-slider::-webkit-slider-thumb,
   .vm-panel {
     transition: none !important;
     animation: none !important;

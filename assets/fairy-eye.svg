@@ -1,0 +1,53 @@
+<!--
+  工具栏录音按钮图标：Fairy H.D.D 眼睛（绝区零）
+
+  素材来源：dsh-fairy-zzz-for-jediliu（MIT，Copyright 2026 Chengzhibense）
+  https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
+  上游 Fairy-DSH 采用 Apache-2.0；Fairy / 绝区零 角色与商标归原权利人所有。
+  此处仅保留眼睛几何与配色，去掉背景矩形与光晕，改为可随 currentColor 着色的按钮图形。
+  本机个人使用，不再分发。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="22" height="22" role="img" aria-label="Fairy 眼睛">
+  <defs>
+    <linearGradient id="vmfDisc" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#3248d6"/>
+      <stop offset="0.55" stop-color="#2938c0"/>
+      <stop offset="1" stop-color="#222f9d"/>
+    </linearGradient>
+    <linearGradient id="vmfPlate" x1="0.3" y1="0.15" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#363a86"/>
+      <stop offset="1" stop-color="#2a2d70"/>
+    </linearGradient>
+    <radialGradient id="vmfWhite" cx="0.5" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#fbfcff"/>
+      <stop offset="0.6" stop-color="#eef0f6"/>
+      <stop offset="1" stop-color="#e3e7f3"/>
+    </radialGradient>
+    <radialGradient id="vmfIris" cx="0.5" cy="0.34" r="0.72">
+      <stop offset="0" stop-color="#5494d8"/>
+      <stop offset="0.45" stop-color="#2f74c9"/>
+      <stop offset="1" stop-color="#3f84cf"/>
+    </radialGradient>
+    <radialGradient id="vmfPupil" cx="0.42" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#34357f"/>
+      <stop offset="1" stop-color="#292a6d"/>
+    </radialGradient>
+  </defs>
+
+  <g transform="translate(32 32)">
+    <!-- 外环 -->
+    <circle class="vmf-rim" r="29" fill="none" stroke="#9cc2ff" stroke-opacity="0.45" stroke-width="2.2"/>
+    <!-- 圆盘 -->
+    <circle class="vmf-disc" r="25.5" fill="url(#vmfDisc)" stroke="#eef4ff" stroke-width="0.9"/>
+    <!-- 45° 方形板（绝区零 H.D.D 标志性细节） -->
+    <g transform="rotate(45)">
+      <rect x="-18.4" y="-18.4" width="36.8" height="36.8" rx="13" fill="url(#vmfPlate)" opacity="0.95"/>
+    </g>
+    <!-- 眼球 -->
+    <circle r="17" fill="url(#vmfWhite)"/>
+    <circle r="11.5" fill="url(#vmfIris)" stroke="#7fb0dd" stroke-opacity="0.5" stroke-width="0.6"/>
+    <circle r="6.2" fill="url(#vmfPupil)"/>
+    <!-- 高光 -->
+    <circle cx="4.6" cy="5.2" r="3.1" fill="#ffffff"/>
+  </g>
+</svg>

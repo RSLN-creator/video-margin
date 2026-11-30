@@ -1,9 +1,9 @@
 {
   "id": "video-margin",
   "name": "Video Margin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.7.2",
-  "description": "边看边记：从 Media Extended 的应用内播放器定时截帧（webview capturePage，不打断播放）并读取字幕，调用 DeepSeek 按时间轴写入笔记。顶部灵动岛 + 底部胶囊开关。",
+  "description": "边看边记：从 Media Extended 的应用内播放器定时截帧（webview capturePage，不打断播放）并读取字幕，调用 DeepSeek 按时间轴写入笔记。顶部单行液态玻璃工具栏。",
   "author": "RSLN-creator",
   "authorUrl": "https://github.com/RSLN-creator",
   "isDesktopOnly": true
