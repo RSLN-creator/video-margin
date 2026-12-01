@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { FollowSession, collectEvidence, noteInput } = require('../follow');
+const { FollowSession, collectEvidence, noteInput, MIN_ADAPTIVE_SECONDS } = require('../follow');
 const { sliceSubtitle, upsertManagedEntry, normalizeNoteMath, VM_MARK } = require('../logic');
 
 const frame = (t, color) => ({ t, dataUrl: String(t), feature: Array(576).fill(color), playing: true, rate: 1, duration: 200, src: 'player' });
@@ -191,7 +191,7 @@ test('真实课件约 01:03 换页，连续板书不提前结算', async () => {
     const session = new FollowSession({
       identify: () => ({ key: name }), snapshot: async () => current,
       bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
-      generate: async job => { boundaries.push(job.to); },
+      generate: async job => { boundaries.push([job.binding.key, job.page.sceneOrdinal ?? 0, job.to]); },
       report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 45,
     });
     for (const [ms, payload] of samples) {
@@ -199,7 +199,7 @@ test('真实课件约 01:03 换页，连续板书不提前结算', async () => {
       await session.sample();
     }
     await new Promise(setImmediate);
-    assert.deepEqual(boundaries.map(Math.round), name === 'board' ? [] : [63], name);
+    assert.deepEqual(boundaries.map(item => [item[0], item[1], Math.round(item[2])]), name === 'board' ? [] : [[name, 1, 63]], name);
     session.dispose();
   }
 });

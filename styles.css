@@ -227,7 +227,7 @@
 
 /* ---------- 悬停 / 按压：除 CSS 形变外，折射强度也变（JS 驱动） ---------- */
 .vm-bar:hover {
-  transform: translateY(-1px);
+  translate: 0 -1px;
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #fff 98%, transparent),
     inset 0 -1px 0 color-mix(in srgb, #000 24%, transparent),

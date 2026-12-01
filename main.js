@@ -20,7 +20,7 @@ const L = require('./logic');
 const { paintGuestEdges } = require('./glass');
 const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
-const { FollowSession, collectEvidence, recordInterval, noteInput } = require('./follow');
+const { FollowSession, collectEvidence, recordInterval, noteInput, MIN_ADAPTIVE_SECONDS } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createHash } = require('node:crypto');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
@@ -472,6 +472,7 @@ class MediaAdapter {
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
       if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
+      if (!url.pathname.includes(cid)) return status('error');
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
       const body = await this.fetchJson(wc, url.href, webview);
       if (!Array.isArray(body?.body)) return status('error');
@@ -1541,6 +1542,8 @@ class VideoMarginPlugin extends Plugin {
   invalidateGuestGlass(s, clearPanel = true) {
     s.glassEpoch = (s.glassEpoch || 0) + 1;
     s.glassNext = null;
+    s.barGlassCapture?.then(() => s.barWarp?.querySelector('canvas')?.remove());
+    s.panelGlassCapture?.then(() => s.panel?.querySelector('.vm-glass-warp canvas')?.remove());
     s.barWarp?.querySelector('canvas')?.remove();
     if (clearPanel) s.panel?.querySelector('.vm-glass-warp canvas')?.remove();
   }
@@ -1550,7 +1553,8 @@ class VideoMarginPlugin extends Plugin {
     const guest = s.view.containerEl.querySelector('webview');
     if (!guest || !this.playerCapture.trustedGuest(guest)) return;
     if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-    const warp = s.panel ? s.panel.querySelector('.vm-glass-warp') : s.hoverBar ? s.barWarp : null;
+    const target = s.panel ? 'panel' : s.hoverBar ? 'bar' : null;
+    const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : target === 'bar' ? s.barWarp : null;
     if (!warp) return;
     let source;
     try { source = guest.getURL(); } catch (_) { return; }
@@ -1559,19 +1563,22 @@ class VideoMarginPlugin extends Plugin {
     const isCurrent = () => !this.unloading && this.settings.style === 'liquid'
       && s.glassEpoch === epoch && currentWarp() === warp
       && s.view.containerEl.querySelector('webview') === guest && guest.isConnected && guest.getURL() === source;
+    const captureKey = target === 'panel' ? 'panelGlassCapture' : 'barGlassCapture';
     if (s.glassCapture) {
-      if (s.glassTarget !== warp) s.glassNext = warp;
+      if (s.glassTarget !== warp) s.glassNext = target;
       return;
     }
     s.glassTarget = warp;
-    s.glassCapture = paintGuestEdges(warp, guest, this.capture.webContentsFor(s.view), isCurrent)
+    const capture = paintGuestEdges(warp, guest, this.capture.webContentsFor(s.view), isCurrent)
       .catch(() => false)
       .finally(() => {
-        s.glassCapture = s.glassTarget = null;
+        if (s[captureKey] === capture) s[captureKey] = null;
+        if (s.glassCapture === capture) s.glassCapture = s.glassTarget = null;
         const next = s.glassNext;
         s.glassNext = null;
-        if (next && next === currentWarp()) this.refreshGuestGlass(s);
+        if (next && next === (s.panel ? 'panel' : s.hoverBar ? 'bar' : null)) this.refreshGuestGlass(s);
       });
+    s[captureKey] = s.glassCapture = capture;
   }
 
   applyGlass(s) {
