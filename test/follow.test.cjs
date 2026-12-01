@@ -139,3 +139,46 @@ test('智能间隔过滤一帧闪动，稳定换页才提前结算，且新图�
   await new Promise(setImmediate);
   assert.deepEqual(results, [[0, 6, [0, 5]], [6, 8, [6, 8]]]);
 });
+
+test('智能换页以第一帧为边界，候选期间停止仍结算到最新媒体时间', async () => {
+  for (const values of [[20, 120, 120], [20, 120]]) {
+    let current;
+    const jobs = [];
+    const session = new FollowSession({
+      identify: () => ({ key: 'course' }), snapshot: async () => current,
+      bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
+      generate: async job => { jobs.push([job.from, job.to, job.page.lastImage?.t]); },
+      report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 15,
+    });
+    for (let i = 0; i <= 10; i++) {
+      current = frame(i / 2, 20);
+      await session.sample();
+    }
+    for (let i = 0; i < values.length; i++) {
+      current = frame(5.5 + i / 2, values[i]);
+      await session.sample();
+    }
+    session.stop();
+    await new Promise(setImmediate);
+    assert.deepEqual(jobs, values.length === 3 ? [[0, 6, 5.5], [6, 6.5, 6.5]] : [[0, 6, 5.5]]);
+  }
+});
+
+test('智能间隔在画面缺失时重新确认，短闪不会跨采样缺口触发', async () => {
+  let current;
+  const jobs = [];
+  const session = new FollowSession({
+    identify: () => ({ key: 'course' }), snapshot: async () => current,
+    bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
+    generate: async job => { jobs.push([job.from, job.to]); },
+    report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 15,
+  });
+  for (let i = 0; i <= 10; i++) { current = frame(i / 2, 20); await session.sample(); }
+  for (const item of [frame(5.5, 120), { ...frame(6, 0), feature: undefined, dataUrl: undefined }, frame(6.5, 120), frame(7, 20)]) {
+    current = item;
+    await session.sample();
+  }
+  session.stop();
+  await new Promise(setImmediate);
+  assert.deepEqual(jobs, [[0, 7]]);
+});

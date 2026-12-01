@@ -42,7 +42,10 @@ class FollowSession {
       }
       if (!this.binding || this.stopped || this.abort.signal.aborted) return;
       const frame = await this.snapshot(force);
-      if (!frame || this.stopped || this.identify().key !== source.key) return;
+      if (!frame || this.stopped || this.identify().key !== source.key) {
+        if (this.window) this.window.candidate = null;
+        return;
+      }
       this.report({ position: frame.t, duration: frame.duration, playing: frame.playing });
       const previous = this.previous;
       this.previous = { t: frame.t, src: frame.src, wall: performance.now() };
@@ -52,13 +55,17 @@ class FollowSession {
         await this.resetAudio();
         if (frame.seeking || this.stopped) return;
       }
-      if (!frame.playing && !frame.ended && !force) return;
+      if (!frame.playing && !frame.ended && !force) {
+        if (this.window) this.window.candidate = null;
+        return;
+      }
       if (!this.window) {
         if (frame.ended && !force) return;
         this.window = { first: frame, last: frame, firstImage: frame.dataUrl ? frame : undefined };
       }
       const window = this.window;
-      if (!force && frame.playing && this.adaptive() && frame.feature?.length) {
+      window.last = frame;
+      if (!force && frame.playing && this.adaptive() && frame.dataUrl && frame.feature?.length) {
         window.reference ??= frame.feature;
         if (changedArea(window.reference, frame.feature) >= NEW_SCENE_AREA) {
           if (window.candidate && changedArea(window.candidate.feature, frame.feature) < STABLE_SCENE_AREA
@@ -75,8 +82,8 @@ class FollowSession {
           this.window = { first: frame, last: frame, firstImage: frame, lastImage: frame, reference: frame.feature };
           return;
         }
-        window.candidate = null;
       }
+      window.candidate = null;
       if (!window.middle && frame.dataUrl && frame.t - window.first.t >= recordInterval(this.intervalSeconds()) / 2) {
         window.middle = frame;
       }
@@ -85,7 +92,6 @@ class FollowSession {
         window.firstImage ??= frame;
         window.lastImage = frame;
       }
-      window.last = frame;
       if (force || frame.ended) this.settle(force ? 'manual' : 'ended');
       else if (frame.t - window.first.t >= recordInterval(this.intervalSeconds())) {
         this.settle('interval');

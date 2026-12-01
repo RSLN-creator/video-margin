@@ -1,7 +1,7 @@
 {
   "id": "video-margin",
   "name": "Video Margin",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "minAppVersion": "1.7.2",
   "description": "适配 Obsidian 网页浏览器中的 B 站视频及库内视频，按播放间隔生成 Markdown 随堂笔记。",
   "author": "RSLN-creator",
