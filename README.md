@@ -22,7 +22,7 @@ Video Margin 是 Obsidian Desktop 视频笔记插件。B 站视频在 Obsidian �
 
 - `player.js` 把 B 站链接交给官方 `webviewer`，只在 B 站视频页挂载跟随。库内文件优先交给已注册的 Media Extended `mx-file`，本地回退复用其 `vault.getResourcePath()` 路径。
 - `capture.js` 采样媒体时钟、实际画面和可选音轨。音频使用 Chromium captureStream 和 PCM 短缓冲，按段落边界转为 DeepSeek 支持的 WAV。播放器支持差异通过状态提示，缺音轨仍可用截图。
-- `follow.js` 通过媒体时钟划分记录窗口，采样与生成队列独立，跳播和切源隔离证据。智能分段列为未来目标。
+- `follow.js` 通过媒体时钟划分记录窗口，采样与生成队列独立，跳播和切源隔离证据。可选智能间隔在稳定换页时提前结算。
 - `main.js` 接入播放器、B 站字幕、DeepSeek 及工具栏，`logic.js` 管理时间锚与 Markdown 写入。写入通过精确视频身份／绑定文件，按段幂等，保留手写正文和其他小节。
 - `glass.js` 生成位移和高光贴图，`styles.css` 管理同一工具栏的完整与收起形态。折射支持取决于 Electron 渲染环境。
 
