@@ -116,7 +116,26 @@ t('多行正文缩进成同一列表项', () => {
   const r = L.upsertEntry('', 30, '首行\n- 子项\n| a | b |');
   const lines = r.text.trimEnd().split('\n');
   assert.match(lines[0], /^- \*\*00:30\*\*/);
-  for (const l of lines.slice(1)) assert.match(l, /^ {2}\S/);
+  // 标题后允许一个空行（loose list item），其余正文必须缩进两格
+  for (const l of lines.slice(1)) assert.ok(!l.trim() || /^ {2}\S/.test(l), JSON.stringify(l));
+});
+
+t('笔记段落之间的空行保留在同一个块内', () => {
+  const r = L.upsertEntry('', 63, '**概念**：A\n\n**应用**：B');
+  assert.match(r.text, /\*\*概念\*\*：A\n\n  \*\*应用\*\*：B/);
+  const { blocks } = L.scanBlocks(r.text);
+  assert.strictEqual(blocks.length, 1);
+  assert.ok(blocks[0].text.includes('应用'));
+});
+
+t('ensureManagedSection 插在 iframe 之后并留空行', () => {
+  const raw = '---\nvideo: x\n---\n<iframe src="x"></iframe>\n';
+  const sec = L.ensureManagedSection(raw, '## 随堂笔记');
+  assert.strictEqual(sec.created, true);
+  assert.match(sec.text, /<\/iframe>\n\n## 随堂笔记\n/);
+  const again = L.ensureManagedSection(sec.text, '## 随堂笔记');
+  assert.strictEqual(again.created, false);
+  assert.strictEqual(again.text, sec.text);
 });
 
 t('null/undefined 不抛', () => {
@@ -138,14 +157,23 @@ t('sliceSubtitle 取窗口', () => {
   assert.strictEqual(L.sliceSubtitle(null, 0, 9), '');
 });
 
-t('dedupeCues 去滚动重复', () => {
+t('字幕去重保留独立重复句、短句及同句的时间覆盖', () => {
   const out = L.dedupeCues([
-    { start: 1, text: '第一句' },
-    { start: 2, text: '第一句' },
-    { start: 3, text: '第一句后半' },
-    { start: 4, text: '第二句' },
+    { start: 1, end: 3, text: '第一句' },
+    { start: 2, end: 4, text: '第一句' },
+    { start: 4, end: 5, text: '第一句' },
+    { start: 5, end: 6, text: '一句' },
+    { start: 6, end: 7, text: '一句后半' },
+    { start: 6, end: 7, text: '一句后半' },
   ]);
-  assert.deepStrictEqual(out.map((c) => c.text), ['第一句', '第一句后半', '第二句']);
+  assert.deepStrictEqual(out, [
+    { start: 1, end: 4, text: '第一句' },
+    { start: 4, end: 5, text: '第一句' },
+    { start: 5, end: 6, text: '一句' },
+    { start: 6, end: 7, text: '一句后半' },
+  ]);
+  assert.strictEqual(L.sliceSubtitle(out, 3.5, 4), '第一句');
+  assert.strictEqual(L.sliceSubtitle(out, 5, 7), '一句 一句后半');
 });
 
 /* ---------- 其它 ---------- */
@@ -424,6 +452,39 @@ t('timestampUrl 不产生重复 t 参数', () => {
   assert.strictEqual((out.match(/[?&]t=/g) || []).length, 1, out);
   assert.ok(out.includes('t=955'), out);
   assert.ok(out.includes('p=2'), out);
+});
+
+t('时间插入模板保留可解析的时间锚，并拒绝多行及注释', () => {
+  const head = L.timestampHead('**{{time}}** [回放 {{seconds}} 秒]({{url}})', 63.5, 'https://example.org/a(b)?t=63');
+  assert.equal(head, '- **01:03** [回放 63 秒](https://example.org/a%28b%29?t=63)');
+  assert.equal(L.scanBlocks(head).blocks[0].sec, 63);
+  assert.throws(() => L.timestampHead('**{{time}}** <!-- comment -->', 1, 'https://example.org'));
+});
+
+t('笔记目标目录允许嵌套库内路径，拒绝路径穿越及 Windows 绝对路径', () => {
+  assert.equal(L.noteFolderPath('课程\\视频笔记'), '课程/视频笔记');
+  assert.equal(L.noteFolderPath(''), '');
+  assert.throws(() => L.noteFolderPath('课程/../其他'));
+  assert.throws(() => L.noteFolderPath('C:\\其他'));
+});
+
+t('每日笔记链接保留模板、代码示例、下一节和 CRLF，重复添加无变化', () => {
+  const link = '[[课程/数字电路]]';
+  const raw = ['---', 'tags: [daily]', '---', '```md', '## 视频随堂笔记', '```', '', '## 视频随堂笔记', '', '- [[旧课程]]', '', '## 手写', '保留原文', ''].join('\r\n');
+  const next = L.addDailyNoteLink(raw, link);
+  assert.equal(next, raw.replace('- [[旧课程]]', `- [[旧课程]]\r\n- ${link}`));
+  assert.equal(L.addDailyNoteLink(next, link), next);
+  assert.equal(L.addDailyNoteLink('## 视频随堂笔记', link), `## 视频随堂笔记\n\n- ${link}\n`);
+  assert.equal(L.addDailyNoteLink('## 手写\n保留原文\n', link), `## 手写\n保留原文\n\n## 视频随堂笔记\n\n- ${link}\n`);
+});
+
+t('模型输入区分前文与当前证据，保留对同一知识点的新例子', () => {
+  const text = L.buildNoteEvidenceText({ title: '数字逻辑', from: 73, at: 86,
+    context: '与运算对应交集。', subtitle: '例如有 A/B 两个集合。Y 等于 A 交 B。' }, 0);
+  const [background, evidence] = text.split('【当前区间的证据】');
+  assert.match(background, /仅用于理解指代[\s\S]*与运算对应交集/);
+  assert.match(evidence, /例如有 A\/B 两个集合[\s\S]*保留本段补充的例子/);
+  assert.doesNotMatch(evidence, /画面：/);
 });
 
 console.log(`\n${pass} passed, ${fails.length} failed, ${pass + fails.length} total`);

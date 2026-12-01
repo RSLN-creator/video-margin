@@ -35,6 +35,8 @@ function parseTime(text) {
  * 判定优先级：先匹配 B（**mm:ss**），再匹配 A（[mm:ss](...)）
  */
 const VM_MARK = '<!-- vm -->';
+const VM_MARK_SUFFIX = /(?: +·)? +(?:\\)?<!-- vm -->(?: +(?:\\)?<!-- vm-segment:([a-f0-9]{16}-\d+-\d+) -->)?[ \t]*$/;
+const NOTE_HEADING = '## 随堂笔记';
 
 const RE_HEAD_BOLD = /^\s*-\s+\*\*((?:\d+:)?\d{1,2}:\d{2})\*\*/;
 const RE_HEAD_MX = /^\s*-\s+!\[[^\]]*\]\([^)]*\)\s*\[((?:\d+:)?\d{1,2}:\d{2})\]/;
@@ -119,9 +121,21 @@ function scanBlocks(body) {
   const blocks = heads.map((h, idx) => {
     const next = heads[idx + 1];
     const limit = next ? next.start : lines.length;
-    // 只吞紧随其后的缩进续行；遇到空行/不缩进行立即停
+    // 只吞属于这个列表项的缩进续行。
+    // 条目内部允许夹一个空行（`老师讲` / `学生记` 两段之间要留白），但空行
+    // 后面必须紧跟缩进续行；否则空行属于块外，不能把下一段手写内容吞进来。
     let bodyEnd = h.start + 1;
-    while (bodyEnd < limit && /^\s{2,}\S/.test(lines[bodyEnd]) && !fenced[bodyEnd]) bodyEnd += 1;
+    while (bodyEnd < limit && !fenced[bodyEnd]) {
+      if (/^\s{2,}\S/.test(lines[bodyEnd])) {
+        bodyEnd += 1;
+        continue;
+      }
+      if (!lines[bodyEnd].trim() && bodyEnd + 1 < limit && /^\s{2,}\S/.test(lines[bodyEnd + 1])) {
+        bodyEnd += 1;
+        continue;
+      }
+      break;
+    }
     return {
       start: h.start,
       end: bodyEnd,
@@ -137,13 +151,43 @@ function scanBlocks(body) {
   return { blocks, lines, fenced };
 }
 
-/** 把条目正文缩进两格（作为上头列表项的续行） */
+/**
+ * 把条目正文缩进两格（作为上头列表项的续行）。
+ * 空行保留为段落分隔 —— `老师讲` 与 `学生记` 必须是两段，不能挤成一行；
+ * 连续空行折叠成一个，首尾空行去掉。
+ */
 function indentBody(markdown) {
   const out = [];
   for (const raw of String(markdown || '').replace(/\r\n/g, '\n').split('\n')) {
     const t = raw.replace(/\s+$/, '').trim();
-    if (!t) continue;
+    if (!t) {
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      continue;
+    }
     out.push(`  ${t}`);
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return out;
+}
+
+/**
+ * 在 lines 的 [start,end) 处换成一条新条目，并保证条目与上下文之间恰好一个空行。
+ * 所有写入路径共用这一处排版规则，避免「换行时有时无」。
+ */
+function spliceEntry(lines, start, end, entry) {
+  const before = lines.slice(0, start);
+  const after = lines.slice(end);
+  while (before.length && !before[before.length - 1].trim()) before.pop();
+  while (after.length && !after[0].trim()) after.shift();
+
+  const out = before.slice();
+  if (out.length) out.push('');
+  out.push(...entry);
+  if (after.length) {
+    out.push('');
+    out.push(...after);
+  } else {
+    out.push('');
   }
   return out;
 }
@@ -160,43 +204,146 @@ function indentBody(markdown) {
  * @param {string} markdown 条目正文
  * @param {{head:string}} opts head 为完整头部行
  */
+function legacyNoteMarkers(raw, heading) {
+  const lines = raw.split(/(?<=\n)/);
+  const fenced = fenceMask(lines);
+  const segments = [];
+  const heads = [];
+  let inside = false;
+  const depth = /^#+/.exec(heading)?.[0].length || 2;
+  const text = lines.map((line, index) => {
+    if (fenced[index]) return line;
+    const value = line.replace(/\r?\n$/, '');
+    const title = /^(#{1,6})\s/.exec(value);
+    if (title && title[1].length <= depth) inside = value.trimEnd() === heading;
+    if (!inside || !RE_HEAD_BOLD.test(value)) return line;
+    const mark = VM_MARK_SUFFIX.exec(value);
+    if (!mark) return line;
+    if (mark[1]) segments.push(mark[1]);
+    heads.push(index);
+    return value.slice(0, mark.index) + line.slice(value.length);
+  }).join('');
+  return { text, segments, heads };
+}
+
 function upsertEntry(body, atSec, markdown, opts = {}) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const head = opts.head != null ? opts.head : `- **${formatTime(atSec)}**`;
-  const newLines = [head, ...indentBody(markdown)];
+  // 标题行与正文之间留一个空行：Obsidian 会把列表项渲染成「标题 + 两段正文」，
+  // 之前没有空行时 `老师讲` / `学生记` 会挤成一整段。
+  const newLines = [head, '', ...indentBody(markdown)];
   const { blocks, lines } = scanBlocks(src);
 
   if (blocks.length === 0) {
     const trimmed = src.replace(/\s+$/, '');
-    return { text: trimmed ? `${trimmed}\n\n${newLines.join('\n')}\n` : `${newLines.join('\n')}\n`, created: true, replaced: false };
+    const out = trimmed ? `${trimmed}\n\n${newLines.join('\n')}\n` : `${newLines.join('\n')}\n`;
+    return { text: out, created: true, replaced: false };
   }
 
   // 1) 同一秒已有「本插件写的」条目 → 只替换它自己的行
-  const hit = blocks.find((b) => b.managed && Math.abs(b.sec - atSec) < 1);
+  const hit = !opts.insertOnly && blocks.find((b) => b.managed && (opts.id
+    ? lines[b.start].includes(`<!-- vm-segment:${opts.id} -->`)
+    : Math.abs(b.sec - atSec) < 1));
   if (hit) {
-    const out = lines.slice(0, hit.start).concat(newLines, lines.slice(hit.bodyEnd));
+    const out = spliceEntry(lines, hit.start, hit.bodyEnd, newLines);
     return { text: out.join('\n'), created: false, replaced: true, hitSec: hit.sec };
   }
 
   // 2) 同一秒是 MX 手动截图 → 排在它后面，绝不覆盖截图
   const sameSec = blocks.find((b) => Math.abs(b.sec - atSec) < 1);
   if (sameSec) {
-    const at = sameSec.bodyEnd;
-    const out = lines.slice(0, at).concat(newLines, lines.slice(at));
+    const out = spliceEntry(lines, sameSec.bodyEnd, sameSec.bodyEnd, newLines);
     return { text: out.join('\n'), created: true, replaced: false };
   }
 
   // 3) 插到第一个更晚的块之前（时间轴顺序）
   const anchor = blocks.find((b) => b.sec > atSec + 0.5);
   if (anchor) {
-    const out = lines.slice(0, anchor.start).concat(newLines, lines.slice(anchor.start));
+    const out = spliceEntry(lines, anchor.start, anchor.start, newLines);
     return { text: out.join('\n'), created: true, replaced: false };
   }
 
   // 4) 比所有块都晚 → 接在最后一块之后
   const last = blocks[blocks.length - 1];
-  const out = lines.slice(0, last.bodyEnd).concat(newLines, lines.slice(last.bodyEnd));
+  const out = spliceEntry(lines, last.bodyEnd, last.bodyEnd, newLines);
   return { text: out.join('\n'), created: true, replaced: false };
+}
+
+function upsertManagedEntry(raw, heading, at, markdown, options) {
+  const section = ensureManagedSection(raw, heading);
+  const lines = section.text.split('\n');
+  const fenced = fenceMask(lines);
+  const depth = /^#+/.exec(heading)?.[0].length || 2;
+  const start = section.start + 1;
+  let end = lines.length;
+  for (let i = start; i < lines.length; i += 1) {
+    const match = /^(#{1,6})\s/.exec(lines[i]);
+    if (!fenced[i] && match && match[1].length <= depth) { end = i; break; }
+  }
+  const body = upsertEntry(lines.slice(start, end).join('\n'), at, markdown, options).text.trimEnd();
+  return `${lines.slice(0, start).join('\n')}\n\n${body.trimStart()}\n${end < lines.length ? '\n' + lines.slice(end).join('\n') : ''}`;
+}
+
+/**
+ * 确保笔记里有专属的「随堂笔记」章节。
+ *
+ * 位置规则（按优先级）：
+ *   1. 已有同名标题 → 原样返回；
+ *   2. 有受管条目 → 插在第一条之前（旧笔记升级时把已有条目收进章节）；
+ *   3. 有 iframe / 封面图 → 插在最后一块媒体嵌入之后；
+ *   4. 都没有 → 插在 frontmatter 之后。
+ * 标题前后各留一个空行，避免像上次那样直接贴在 iframe 下面。
+ */
+function ensureManagedSection(body, heading) {
+  const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
+  const title = String(heading || NOTE_HEADING).trim() || NOTE_HEADING;
+  const lines = src.split('\n');
+  const fenced = fenceMask(lines);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!fenced[i] && lines[i].trim() === title) return { text: src, start: i, created: false };
+  }
+
+  const { blocks } = scanBlocks(src);
+  let at = 0;
+  if (lines[0] === '---') {
+    for (let i = 1; i < lines.length; i += 1) {
+      if (lines[i].trim() === '---') {
+        at = i + 1;
+        break;
+      }
+    }
+  }
+  while (at < lines.length && !lines[at].trim()) at += 1;
+
+  const limit = blocks.length ? blocks[0].start : lines.length;
+  let lastMedia = at - 1;
+  let inIframe = false;
+  for (let i = at; i < limit; i += 1) {
+    if (/<iframe\b/i.test(lines[i])) inIframe = true;
+    if (inIframe) {
+      if (/<\/iframe>/i.test(lines[i])) {
+        lastMedia = i;
+        inIframe = false;
+      }
+      continue;
+    }
+    if (/^!\[[^\]]*\]\([^)]+\)/.test(lines[i].trim())) lastMedia = i;
+  }
+
+  let insertAt = lastMedia >= 0 ? lastMedia + 1 : at;
+  if (blocks.length) insertAt = Math.min(insertAt, blocks[0].start);
+
+  const before = lines.slice(0, insertAt);
+  const after = lines.slice(insertAt);
+  while (before.length && !before[before.length - 1].trim()) before.pop();
+  while (after.length && !after[0].trim()) after.shift();
+
+  const out = before.slice();
+  if (out.length) out.push('');
+  out.push(title, '');
+  if (after.length) out.push(...after);
+  return { text: `${out.join('\n').replace(/\s+$/, '')}\n`, start: before.length ? before.length + 1 : 0, created: true };
 }
 
 /**
@@ -230,7 +377,7 @@ function sliceSubtitle(cues, fromSec, toSec) {
   const lo = Math.max(0, Math.min(fromSec, toSec));
   const hi = Math.max(fromSec, toSec);
   return cues
-    .filter((c) => c && Number.isFinite(c.start) && c.start >= lo && c.start <= hi && c.text)
+    .filter((c) => c && Number.isFinite(c.start) && (Number.isFinite(c.end) ? c.end > lo : c.start >= lo) && c.start < hi && c.text)
     .sort((a, b) => a.start - b.start)
     .map((c) => String(c.text).replace(/\s+/g, ' ').trim())
     .filter(Boolean)
@@ -238,24 +385,30 @@ function sliceSubtitle(cues, fromSec, toSec) {
     .trim();
 }
 
-/** 相邻重复 cue 去重（滚动字幕）
- *  只删「完全重复」和「前一条是后一条的严格前缀且长度接近」的情况；
- *  不能因为一条是另一条的子串就删，否则「第一句」会吞掉「第一句后半」。 */
+/** Merge identical cues only when their timed ranges overlap. */
 function dedupeCues(cues) {
-  const out = [];
-  for (const c of cues || []) {
-    if (!c || !c.text) continue;
-    const t = String(c.text).replace(/\s+/g, ' ').trim();
-    if (!t) continue;
-    const prev = out[out.length - 1];
-    if (prev) {
-      if (prev.text === t) continue;                       // 完全重复
-      if (prev.text.startsWith(t) && t.length < prev.text.length) continue; // 前缀回退，保留更长的
-      if (prev.text.endsWith(t) && t.length * 2 <= prev.text.length) continue;
-    }
-    out.push({ start: c.start, text: t });
+  const ordered = [];
+  for (const cue of cues || []) {
+    if (!Number.isFinite(cue?.start)) continue;
+    const text = String(cue.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const end = Number.isFinite(cue.end) && cue.end > cue.start ? cue.end : undefined;
+    ordered.push({ start: cue.start, ...(end === undefined ? {} : { end }), text });
   }
-  return out;
+  ordered.sort((a, b) => a.start - b.start);
+
+  const result = [];
+  const lastByText = new Map();
+  for (const cue of ordered) {
+    const previous = lastByText.get(cue.text);
+    if (previous && (previous.start === cue.start || cue.start < previous.end)) {
+      if (cue.end !== undefined) previous.end = Math.max(previous.end ?? cue.end, cue.end);
+      continue;
+    }
+    result.push(cue);
+    lastByText.set(cue.text, cue);
+  }
+  return result;
 }
 
 /** 保留数组尾部最多 max 个 */
@@ -266,12 +419,35 @@ function keepLast(arr, max) {
 }
 
 /** 清洗模型输出 */
+function buildNoteEvidenceText({ title, from, at, context, subtitle, transcript }, imageCount) {
+  const current = [subtitle && `字幕：\n${subtitle}`, transcript && `语音转写：\n${transcript}`].filter(Boolean);
+  if (imageCount) current.push(`画面：${imageCount} 张，按时间排序。`);
+  return [
+    `视频：${title}\n当前区间：${formatTime(from)} – ${formatTime(at)}`,
+    context && `【前文笔记，仅用于理解指代】\n${context}`,
+    `【当前区间的证据】\n${current.join('\n\n')}`,
+    '只根据当前证据，顺着讲述写下定义、理由、具体例子和推导。即使前文已有定义，也保留本段补充的例子或解释。前文不能作为新事实的来源。句子跨过窗口时，只写已讲清的事实，省略断句，不写片段截断之类的说明。',
+  ].filter(Boolean).join('\n\n');
+}
+
 function sanitizeModelText(text) {
   let t = String(text || '').trim();
   t = t.replace(/^```[a-zA-Z]*\s*\n/, '').replace(/\n```\s*$/, '');
+  t = t.replace(/^\s*#{1,6}\s*随堂笔记\s*\n+/, '');
   t = t.replace(/^\s*-\s+\*\*\d{1,2}:\d{2}(?::\d{2})?\*\*\s*/, '');
   t = t.replace(new RegExp(`^${VM_MARK}\\s*`, 'm'), '');
   return t.trim();
+}
+
+function normalizeNoteMath(markdown) {
+  const lines = markdown.split('\n');
+  const fenced = fenceMask(lines);
+  return lines.map((line, index) => {
+    if (fenced[index]) return line;
+    return line.split(/(`+[^`]*`+)/).map((part, i) => i % 2 ? part : part
+      .replace(/\\\((.+?)\\\)/g, (_, expr) => `$${expr}$`)
+      .replace(/^(\s*)\\(?:\[|\])\s*$/, (_, indent) => `${indent}$$`)).join('');
+  }).join('\n');
 }
 
 /** Float32 -> 16bit PCM WAV（DeepSeek ASR 只收 WAV/Ogg） */
@@ -342,6 +518,46 @@ function timestampUrl(url, sec) {
     const sep = base.includes('?') ? '&' : '?';
     return `${base}${sep}t=${t}`;
   }
+}
+
+function noteFolderPath(value) {
+  const parts = String(value ?? '').trim().replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.some((part) => part === '.' || part === '..' || /[:*?"<>|\x00-\x1f]/.test(part) || /[. ]$/.test(part))) {
+    throw new Error('笔记目录必须是库内相对路径');
+  }
+  return parts.join('/');
+}
+
+function addDailyNoteLink(raw, link) {
+  const title = '## 视频随堂笔记';
+  const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = raw.split(/\r?\n/);
+  const fenced = fenceMask(lines);
+  const frontmatterEnd = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+  const start = lines.findIndex((line, index) => index > frontmatterEnd && !fenced[index] && line.trimEnd() === title);
+  const item = `- ${link}`;
+  if (start === -1) {
+    const separator = !raw ? '' : raw.endsWith(newline + newline) ? '' : raw.endsWith(newline) ? newline : newline + newline;
+    return raw + separator + [title, '', item, ''].join(newline);
+  }
+  let end = start + 1;
+  while (end < lines.length && (fenced[end] || !/^#{1,2}\s/.test(lines[end]))) end++;
+  if (lines.slice(start + 1, end).some((line, i) => !fenced[start + 1 + i] && line.trim() === item)) return raw;
+  while (end > start + 1 && !lines[end - 1].trim()) end--;
+  const itemLines = end === start + 1 ? ['', item] : [item];
+  if (end === lines.length || lines[end].trim()) itemLines.push('');
+  lines.splice(end, 0, ...itemLines);
+  return lines.join(newline);
+}
+
+const DEFAULT_TIMESTAMP_TEMPLATE = '**{{time}}** [跳转]({{url}})';
+function timestampHead(template, second, url) {
+  const time = formatTime(second);
+  if (!url) return `- **${time}**`;
+  const value = String(template || DEFAULT_TIMESTAMP_TEMPLATE).trim();
+  if (!value.startsWith('**{{time}}**') || /[\r\n<>]/.test(value)) throw new Error('时间模板必须以 **{{time}}** 开头，且仅允许一行');
+  const safeUrl = url.replace(/[()\s]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return '- ' + value.replaceAll('{{time}}', () => time).replaceAll('{{seconds}}', () => String(Math.floor(second))).replaceAll('{{url}}', () => safeUrl);
 }
 
 /* ============================ 密钥与预检 ============================ */
@@ -497,7 +713,10 @@ module.exports = {
   parseTime,
   scanBlocks,
   indentBody,
+  spliceEntry,
   upsertEntry,
+  upsertManagedEntry,
+  ensureManagedSection,
   removeBlocks,
   splitBlockText,
   fenceMask,
@@ -505,10 +724,18 @@ module.exports = {
   dedupeCues,
   keepLast,
   sanitizeModelText,
+  buildNoteEvidenceText,
+  normalizeNoteMath,
   encodeWavPcm16,
   cleanSourceUrl,
   timestampUrl,
+  timestampHead,
+  noteFolderPath,
+  addDailyNoteLink,
+  DEFAULT_TIMESTAMP_TEMPLATE,
   VM_MARK,
+  legacyNoteMarkers,
+  NOTE_HEADING,
   RE_HEAD_BOLD,
   RE_HEAD_MX,
 };

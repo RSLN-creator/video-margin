@@ -46,11 +46,9 @@
 
 .vm-bar {
   position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
-    scale(1);
-  transform-style: preserve-3d;
+  top: 6px;
+  justify-self: center;
+  transform: none;
   z-index: 45;
 
   display: inline-flex;
@@ -100,7 +98,6 @@
     padding 340ms var(--vm-ease),
     opacity 260ms var(--vm-ease);
 
-  will-change: transform;
 }
 
 /* 压在任何画面之上都保持可读：暗玻璃 + 白字（Apple 内容上方工具栏的做法） */
@@ -114,13 +111,6 @@
     0 1px 1px rgba(0, 0, 0, 0.22),
     0 12px 34px -8px rgba(0, 0, 0, 0.48),
     0 3px 10px rgba(0, 0, 0, 0.22);
-}
-
-/* 浮层给内容让位：不遮挡视频顶部控件 */
-.vm-bar-overlay {
-  pointer-events: auto;
-  /* 永远不超出父容器：分栏变窄时靠 fit 分级收起，而不是被裁掉 */
-  max-width: calc(100% - 16px);
 }
 
 /* ---------- 宽度自适应（由 fitBar 按父容器宽度分级） ----------
@@ -161,29 +151,19 @@
 }
 
 /* micro：比 mini 再窄（极端分栏），只留眼睛开关，其余全隐 */
-.vm-bar[data-fit="micro"] .vm-status,
+.vm-bar[data-fit="micro"]:not([data-collapsed="1"]) .vm-status,
 .vm-bar[data-fit="micro"] .vm-sub,
-.vm-bar[data-fit="micro"] .vm-orb,
+.vm-bar[data-fit="micro"]:not([data-collapsed="1"]) .vm-orb,
 .vm-bar[data-fit="micro"] .vm-sep,
 .vm-bar[data-fit="micro"] .vm-step,
-.vm-bar[data-fit="micro"] .vm-group:not(:first-child) {
+.vm-bar[data-fit="micro"] .vm-group:not(:has(.vm-rec)) {
   display: none;
 }
 .vm-bar[data-fit="micro"] {
   padding: 0 8px;
 }
 
-/* 嵌入标题栏时退回紧凑 */
-.vm-bar-inheader {
-  position: relative;
-  top: auto;
-  left: auto;
-  transform: none;
-  height: 30px;
-  min-height: 30px;
-  margin-left: auto;
-  margin-right: 6px;
-}
+
 
 /* 纯色模式 */
 .vm-bar[data-style="solid"] {
@@ -247,8 +227,7 @@
 
 /* ---------- 悬停 / 按压：除 CSS 形变外，折射强度也变（JS 驱动） ---------- */
 .vm-bar:hover {
-  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
-    translateY(-1px) scale(1.008);
+  transform: translateY(-1px);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #fff 98%, transparent),
     inset 0 -1px 0 color-mix(in srgb, #000 24%, transparent),
@@ -258,18 +237,6 @@
     0 16px 40px -8px rgba(0, 0, 0, 0.48),
     0 4px 12px rgba(0, 0, 0, 0.16);
 }
-.vm-bar-overlay:active {
-  transform: translateX(-50%) perspective(700px) rotateX(var(--vm-rx, 0deg)) rotateY(var(--vm-ry, 0deg))
-    translateY(0.5px) scale(0.988);
-  transition-duration: 120ms;
-}
-.vm-bar-inheader:hover {
-  transform: translateY(-1px) scale(1.008);
-}
-.vm-bar-inheader:active {
-  transform: scale(0.988);
-}
-
 /* ============================ 分组 ============================ */
 
 .vm-group {
@@ -865,10 +832,6 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
   }
   .vm-bar:hover,
   .vm-bar:active {
-    transform: translateX(-50%) !important;
-  }
-  .vm-bar-inheader:hover,
-  .vm-bar-inheader:active {
     transform: none !important;
   }
 }
@@ -889,4 +852,412 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
     -webkit-backdrop-filter: none !important;
     background: var(--background-primary) !important;
   }
+}
+
+/* ============================================================================
+   Liquid Glass v2（2026-11-30）
+   参考：
+     · rdev/liquid-glass-react（MIT，6.8k★）—— backdrop 层独立 + 弹性/高光
+     · shuding/liquid-glass（MIT，1.2k★）—— rounded-rect SDF 位移图
+   关键变化：
+     · 背景只在 .vm-glass-warp 上弯折，容器本身保持透明 → 底部不再像实心板
+     · 折射带缩到边缘 8~16px，中心保持清澈
+     · 按钮之间有滑动的液态高光片；面板、按钮、开关统一同一套材质
+   ============================================================================ */
+
+.vm-bar {
+  --vm-fg: rgba(255, 255, 255, 0.97);
+  --vm-fg-dim: rgba(255, 255, 255, 0.70);
+  --vm-hit: 34px;
+  --vm-tint: rgba(255, 255, 255, 0.035);
+  background: var(--vm-tint);
+  border: 0.5px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.16),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.18),
+    0 2px 6px rgba(0, 0, 0, 0.16),
+    0 16px 42px -10px rgba(0, 0, 0, 0.38);
+
+}
+
+.vm-bar[data-over-light="1"] {
+  --vm-fg: rgba(14, 18, 26, 0.95);
+  --vm-fg-dim: rgba(14, 18, 26, 0.64);
+  --vm-tint: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.78);
+}
+
+.vm-glass-warp {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+
+}
+
+.vm-bar::before { z-index: 0; }
+.vm-bar::after { z-index: 1; }
+.vm-bar > * { position: relative; z-index: 2; }
+.vm-glass-warp { z-index: 0; }
+
+/* 指针跟随的液态高光片：在按钮之间滑动，而不是每个按钮各自亮一下 */
+.vm-lens {
+  position: absolute;
+  top: 5px;
+  height: 34px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0.14);
+  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.50),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
+    0 2px 8px rgba(0, 0, 0, 0.16);
+  transition:
+    left 480ms var(--vm-spring),
+    width 480ms var(--vm-spring),
+    opacity 160ms var(--vm-ease);
+}
+.vm-lens[data-on="1"] { opacity: 1; }
+.vm-bar[data-over-light="1"] .vm-lens {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.65);
+}
+
+/* 纯色模式：不要折射层 */
+.vm-bar[data-style="solid"] { background: var(--background-primary); }
+.vm-bar[data-style="solid"] .vm-glass-warp { display: none; }
+.vm-bar[data-style="solid"] .vm-lens { display: none; }
+
+/* ---------- Fairy：按钮尺寸、外圈、眼睛动效 ---------- */
+button.vm-rec {
+  width: 38px;
+  height: 38px;
+  margin: 0 5px 0 0;
+  padding: 2px;
+  border-radius: 50%;
+  overflow: hidden;
+}
+button.vm-rec::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+.vm-rec .vm-eye {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  overflow: visible;
+}
+.vm-eye-lid { transform: none; }
+.vm-eye-gaze { transform-box: fill-box; transform-origin: center; }
+button.vm-rec[data-on="0"] .vm-eye { filter: grayscale(1) brightness(0.8); }
+button.vm-rec[data-on="1"] .vm-eye { filter: saturate(1.35) brightness(1.18); }
+
+/* 状态点：与开关之间留出真实间距 */
+.vm-orb { margin: 0 6px 0 2px; }
+.vm-group { gap: 4px; }
+
+/* ---------- 控件：统一按压回弹，不再各自刷一层背景 ---------- */
+button.vm-ibtn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    background 200ms var(--vm-ease),
+    color 200ms var(--vm-ease),
+    transform 260ms var(--vm-spring),
+    opacity 200ms var(--vm-ease);
+}
+button.vm-ibtn:hover {
+  background: transparent;
+  color: var(--vm-fg);
+  transform: none;
+}
+button.vm-ibtn:active {
+  transform: scale(0.90);
+  transition-duration: 90ms;
+}
+button.vm-ibtn:focus-visible {
+  outline: 2px solid var(--vm-accent);
+  outline-offset: -3px;
+}
+
+.vm-step {
+  height: 34px;
+  padding: 0 2px;
+  background: transparent;
+}
+.vm-step:hover { background: transparent; }
+.vm-step-val { transition: color 200ms, transform 220ms var(--vm-spring); }
+.vm-step-val:active { transform: scale(0.94); }
+button.vm-step-btn { width: 24px; height: 34px; }
+
+/* ---------- 面板：同一套玻璃，内容保持清晰 ---------- */
+.vm-panel {
+  --vm-fg: rgba(255, 255, 255, 0.96);
+  --vm-fg-dim: rgba(255, 255, 255, 0.66);
+  background: rgba(18, 20, 26, 0.16);
+  border: 0.5px solid rgba(255, 255, 255, 0.34);
+  color: var(--vm-fg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.52),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 2px 8px rgba(0, 0, 0, 0.20),
+    0 24px 64px -14px rgba(0, 0, 0, 0.52);
+
+}
+.vm-panel[data-over-light="1"] {
+  --vm-fg: rgba(14, 18, 26, 0.95);
+  --vm-fg-dim: rgba(14, 18, 26, 0.62);
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.76);
+}
+.vm-panel > * { position: relative; z-index: 2; }
+.vm-panel .vm-glass-warp { z-index: 0; }
+.vm-panel .vm-row label,
+.vm-panel .vm-note { color: var(--vm-fg-dim); }
+.vm-panel .vm-row output { color: var(--vm-fg); }
+.vm-panel .vm-panel-title { color: var(--vm-fg); }
+.vm-panel select.vm-select {
+  color: var(--vm-fg);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.30);
+}
+.vm-panel select.vm-select option { color: #111; background: #f6f6f8; }
+.vm-panel .vm-note { font-size: 11px; }
+
+/* 面板里的迷你开关加一点玻璃高光 */
+button.vm-mini-switch {
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+button.vm-mini-switch::after {
+  background: linear-gradient(180deg, #ffffff, #e9edf5);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.6) inset;
+}
+
+/* 减少动态偏好同样关闭新动画 */
+@media (prefers-reduced-motion: reduce) {
+  .vm-lens,
+  .vm-eye-gaze,
+  .vm-eye-iris-outer,
+  .vm-eye-iris,
+  .vm-eye-pupil,
+  .vm-eye-catch { transition: none !important; animation: none !important; }
+}
+
+.vm-bar > .vm-glass-warp { position: absolute; z-index: 0; }
+.vm-bar > .vm-lens { position: absolute; z-index: 1; }
+
+.vm-panel > .vm-glass-warp { position: absolute; z-index: 0; }
+
+/* 在纯白页头上也要看得见：浅色背景用更实的白玻璃 + 深色细边 */
+.vm-bar[data-over-light="1"] {
+  --vm-tint: rgba(255, 255, 255, 0.56);
+  border-color: rgba(15, 18, 26, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.65),
+    0 1px 2px rgba(0, 0, 0, 0.10),
+    0 12px 30px -10px rgba(0, 0, 0, 0.20);
+}
+.vm-bar[data-over-light="0"] {
+  --vm-tint: rgba(16, 18, 24, 0.20);
+}
+
+.vm-panel[data-over-light="1"] { background: rgba(255, 255, 255, 0.62); }
+
+.vm-bar[data-over-light="1"] { --vm-tint: rgba(255, 255, 255, 0.20); }
+.vm-bar[data-over-light="0"] { --vm-tint: rgba(16, 18, 24, 0.16); }
+.vm-panel[data-over-light="1"] { background: rgba(255, 255, 255, 0.38); }
+.vm-panel[data-over-light="0"] { background: rgba(18, 20, 26, 0.16); }
+
+/* ---------- 自动收起：Fairy 小球 + 跟随状态小栏 ---------- */
+.vm-bar {
+  transition:
+    transform 180ms var(--vm-spring),
+    box-shadow 220ms var(--vm-ease),
+    background 220ms var(--vm-ease),
+    border-color 200ms var(--vm-ease),
+    border-radius 220ms var(--vm-ease),
+    padding 220ms var(--vm-ease),
+    height 220ms var(--vm-ease),
+    opacity 180ms var(--vm-ease);
+}
+.vm-bar[data-collapsed="1"] {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 10px 0 4px;
+}
+.vm-bar[data-collapsed="1"] .vm-sep,
+.vm-bar[data-collapsed="1"] .vm-step,
+.vm-bar[data-collapsed="1"] .vm-sub,
+.vm-bar[data-collapsed="1"] .vm-group:not(:has(.vm-rec)) {
+  display: none;
+}
+.vm-bar[data-collapsed="1"] .vm-rec {
+  width: 34px;
+  height: 34px;
+  margin-right: 4px;
+  padding: 1px;
+}
+.vm-bar[data-collapsed="1"] .vm-rec .vm-eye {
+  width: 32px;
+  height: 32px;
+}
+.vm-bar[data-collapsed="1"] .vm-orb {
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+}
+.vm-bar[data-collapsed="1"] .vm-status {
+  max-width: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #fff 16%, transparent);
+  color: var(--vm-fg);
+  cursor: pointer;
+}
+.vm-bar[data-over-light="1"][data-collapsed="1"] .vm-status {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+/* 跟随优先：指针一动就到位，不做慢吞吞的过渡 */
+.vm-lens {
+  transition:
+    left 140ms cubic-bezier(0.2, 0.9, 0.2, 1),
+    width 160ms cubic-bezier(0.2, 0.9, 0.2, 1),
+    opacity 90ms var(--vm-ease);
+}
+.vm-eye-gaze { transition: transform 45ms linear; }
+
+
+
+/* 固定顶沿保留区。绝对定位的工具栏不会推挤播放器。 */
+.vm-toolbar-slot {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  block-size: 56px; /* 44px control + 6px on both edges */
+  flex: 0 0 56px;
+  pointer-events: none;
+}
+.vm-toolbar-slot > .vm-bar {
+  grid-column: 1;
+  inline-size: max-content;
+  max-inline-size: calc(100% - 12px);
+  pointer-events: auto;
+}
+.vm-toolbar-slot > .vm-panel {
+  grid-column: 1;
+  justify-self: center;
+  inset-inline: auto;
+  top: 56px;
+  inline-size: min(320px, calc(100% - 12px));
+  max-inline-size: none;
+  pointer-events: auto;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .vm-glass-warp { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+}
+.vm-player { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.vm-player-body { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+.vm-player-body > video, .vm-player-body > webview { width: 100%; height: 100%; min-height: 0; }
+.vm-player-body > video { object-fit: contain; }
+.vm-bar[data-style="liquid"], .vm-panel[data-style="liquid"] { background: transparent; }
+.vm-bar[data-style="liquid"] .vm-glass-warp,
+.vm-panel[data-style="liquid"] .vm-glass-warp { background-color: color-mix(in srgb, var(--background-primary) 13%, transparent); }
+.vm-toolbar-slot > .vm-bar[data-collapsed="1"][data-collapse-mode="orb"] {
+  inline-size: 44px;
+  min-inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+}
+.vm-bar[data-collapsed="1"] .vm-rec {
+  flex: 0 0 34px;
+  min-inline-size: 34px;
+}
+.vm-bar[data-collapsed="1"][data-collapse-mode="status"] .vm-group:has(.vm-rec) { min-inline-size: 0; }
+.vm-bar[data-collapsed="1"][data-collapse-mode="status"] .vm-status {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-orb,
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-status { display: none; }
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-rec { margin: 0; }
+.vm-rec:focus-visible, .vm-ibtn:focus-visible, .vm-step-val:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .vm-bar, .vm-rec, .vm-eye-gaze, .vm-lens { transition: none; }
+}
+
+.vm-bar button.vm-status { min-width: 0; height: auto; box-shadow: none; border: 0; background: transparent; padding: 0; }
+.vm-bar[data-collapsed="1"] button.vm-status { padding: 4px 10px; }
+
+.vm-toolbar-backdrop,
+.vm-bar .vm-glass-warp > canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+}
+.vm-toolbar-slot:not([data-vm-glass="1"]) > .vm-toolbar-backdrop { display: none; }
+.vm-toolbar-slot[data-vm-glass="1"] .vm-glass-warp > canvas {
+  background: color-mix(in srgb, var(--background-primary) 93%, transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .vm-toolbar-backdrop,
+  .vm-bar .vm-glass-warp > canvas { display: none; }
+}
+
+.vm-panel-settings .setting-item { padding-block: 8px; }
+.vm-panel-settings .setting-item-name { color: var(--text-normal); }
+.vm-panel-settings .setting-item-description { color: var(--text-muted); }
+.vm-panel-settings .setting-item-control { flex-shrink: 0; }
+.vm-panel-settings h4 { margin-block: 12px 4px; }
+
+.vm-panel-settings .setting-item-control :is(input[type="range"], select) { max-inline-size: 95px; }
+
+.vm-panel { overflow: hidden; grid-template-rows: auto minmax(0, 1fr); }
+.vm-panel-settings { overflow: auto; min-block-size: 0; }
+.vm-panel > .vm-panel-backdrop,
+.vm-panel .vm-glass-warp > canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+.vm-panel:not([data-vm-glass="1"]) > .vm-panel-backdrop,
+.vm-panel:not([data-vm-glass="1"]) > .vm-glass-warp { visibility: hidden; }
+.vm-panel[data-style="liquid"] { background: color-mix(in srgb, var(--background-primary) 76%, transparent); }
+.vm-panel[data-vm-glass="1"] .vm-glass-warp::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--vm-specular, none) center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .vm-panel .vm-panel-backdrop,
+  .vm-panel .vm-glass-warp { display: none; }
+  .vm-panel[data-style="liquid"] { background: var(--background-primary) !important; }
 }

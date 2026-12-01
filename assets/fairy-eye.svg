@@ -5,7 +5,7 @@
   https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
   上游 Fairy-DSH 采用 Apache-2.0；Fairy / 绝区零 角色与商标归原权利人所有。
   此处仅保留眼睛几何与配色，去掉背景矩形与光晕，改为可随 currentColor 着色的按钮图形。
-  本机个人使用，不再分发。
+  分发归属见 licenses/README.md。
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="22" height="22" role="img" aria-label="Fairy 眼睛">
   <defs>

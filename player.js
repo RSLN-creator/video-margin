@@ -1,0 +1,133 @@
+'use strict';
+const { ItemView, Modal, Notice, Setting } = require('obsidian');
+
+const VIEW_TYPE = 'video-margin-player';
+const VIDEO_EXTENSIONS = /^(mp4|webm|ogv|mov|m4v|mkv)$/i;
+
+function isVideoFile(file) { return VIDEO_EXTENSIONS.test(file?.extension || ''); }
+
+async function openVideo(app, source) {
+  const leaf = app.workspace.getLeaf('tab');
+  if (source.kind === 'bilibili') {
+    const viewer = app.internalPlugins?.plugins?.webviewer;
+    if (!viewer?.enabled) {
+      leaf.detach();
+      new Notice('请先启用 Obsidian 核心插件「网页浏览器」');
+      return;
+    }
+    await leaf.setViewState({ type: 'webviewer', active: true, state: { url: source.url, title: source.url, navigate: true } });
+  } else {
+    const file = app.vault.getAbstractFileByPath(source.path);
+    if (!source.native && file?.extension && app.viewRegistry?.typeByExtension?.[file.extension] === 'mx-file') {
+      await leaf.openFile(file);
+    } else {
+      await leaf.setViewState({ type: VIEW_TYPE, active: true, state: { source } });
+    }
+  }
+  await app.workspace.revealLeaf(leaf);
+}
+
+function biliURL(input) {
+  try {
+    const url = new URL(input);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    if (!['www.bilibili.com', 'bilibili.com'].includes(url.hostname)) return '';
+    const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
+    if (!bvid) return '';
+    const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
+    for (const key of ['p', 't']) {
+      const value = Number(url.searchParams.get(key));
+      if (Number.isFinite(value) && value > 0) canonical.searchParams.set(key, String(value));
+    }
+    return canonical.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+class PlayerView extends ItemView {
+  getViewType() { return VIEW_TYPE; }
+  getDisplayText() { return this.mediaFile?.basename || 'Video Margin'; }
+  getIcon() { return 'video'; }
+
+  async setState(state, result) {
+    await super.setState(state, result);
+    this.source = state?.source || null;
+    this.renderPlayer();
+  }
+
+  getState() { return { source: this.source || null }; }
+
+  async onOpen() { this.renderPlayer(); }
+
+  async onClose() { this.contentEl.empty(); }
+
+  renderPlayer() {
+    this.contentEl.empty();
+    this.contentEl.addClass('vm-player');
+    this.contentEl.createDiv({ cls: 'vm-toolbar-slot' });
+    const body = this.contentEl.createDiv({ cls: 'vm-player-body' });
+    this.mediaFile = null;
+    if (this.source?.kind === 'file') {
+      const file = this.app.vault.getFileByPath?.(this.source.path) || this.app.vault.getAbstractFileByPath(this.source.path);
+      if (file?.extension) {
+        this.mediaFile = file;
+        const video = body.createEl('video', { attr: { controls: '', playsinline: '', preload: 'metadata' } });
+        video.crossOrigin = 'anonymous';
+        if (Number.isFinite(this.source.position) && this.source.position > 0) {
+          const position = this.source.position;
+          video.addEventListener('loadedmetadata', () => {
+            video.currentTime = Math.min(position, video.duration || position);
+          }, { once: true });
+        }
+        video.src = this.app.vault.getResourcePath(file);
+        return;
+      }
+    } else if (this.source?.kind === 'bilibili') {
+      const link = biliURL(this.source.url);
+      if (link) body.createEl('button', { text: '在 Obsidian 网页浏览器中打开' }).onclick = () => void openVideo(this.app, { kind: 'bilibili', url: link });
+    }
+    body.createEl('p', { text: '使用「Video Margin：打开视频」选择库内视频或打开 B 站链接。' });
+  }
+}
+
+class PlayerPicker extends Modal {
+  constructor(app, open) {
+    super(app);
+    this.openPlayer = open;
+  }
+
+  onOpen() {
+    this.setTitle('打开视频');
+    let link = '';
+    let path = '';
+    const launch = (source) => {
+      if (!source) return;
+      this.close();
+      this.openPlayer(source).catch(() => new Notice('无法打开播放器'));
+    };
+    new Setting(this.contentEl).setName('B 站视频链接')
+      .addText((text) => text.setPlaceholder('https://www.bilibili.com/video/BV…').onChange((value) => { link = value.trim(); }))
+      .addButton((button) => button.setButtonText('打开').onClick(() => {
+        const url = biliURL(link);
+        if (!url) return new Notice('请输入 www.bilibili.com 的 BV 视频链接');
+        launch({ kind: 'bilibili', url });
+      }));
+    new Setting(this.contentEl).setName('库内视频')
+      .addDropdown((menu) => {
+        menu.addOption('', '选择视频');
+        for (const file of this.app.vault.getFiles()) {
+          if (isVideoFile(file)) menu.addOption(file.path, file.path);
+        }
+        menu.onChange((value) => { path = value; });
+      })
+      .addButton((button) => button.setButtonText('打开').onClick(() => {
+        if (path) launch({ kind: 'file', path });
+      }))
+      .addExtraButton((button) => button.setIcon('audio-lines').setTooltip('以支持取音的库内播放器打开').onClick(() => {
+        if (path) launch({ kind: 'file', path, native: true });
+      }));
+  }
+}
+
+module.exports = { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, biliURL, isVideoFile };

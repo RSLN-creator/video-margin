@@ -1,0 +1,4 @@
+# Third-party acknowledgements
+
+- The Fairy eye was adapted from `icon.svg` in [dsh-fairy-zzz-for-jediliu](https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu), with its MIT notice retained. Its underlying original mascot geometry is from [Fairy-DSH](https://github.com/Chengzhibense/Fairy-DSH/tree/d639887a386b0de6fef2e61c97dc268631854591) at `d639887a386b0de6fef2e61c97dc268631854591`, Copyright 2026 Chengzhibense, Apache-2.0. Video Margin removes the backdrop, adapts the eye to an SVG switch, and implements its own grayscale/blue and gaze states. See the included upstream licence, NOTICE and trademark statement.
+- The glass rendering design draws on [rdev/liquid-glass-react](https://github.com/rdev/liquid-glass-react) and [shuding/liquid-glass](https://github.com/shuding/liquid-glass), MIT. The plugin uses its own vanilla DOM, SVG and canvas integration. Both licence texts are included.

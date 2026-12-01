@@ -2,13 +2,8 @@
 /*
  * Liquid Glass 渲染器（纯逻辑 + DOM，不依赖 Obsidian）
  *
- * 与「毛玻璃」的区别：
- *  毛玻璃     = backdrop-filter: blur()
- *  Liquid Glass = 边缘折射位移 + 镜面高光 + 指针响应 + 按压形变 + 色散
- *
- * 折射实现：为每块玻璃生成一张「圆角矩形位移图」（R 通道存 X 位移，G 通道存 Y 位移），
- * 用 SVG feDisplacementMap 通过 backdrop-filter: url(#id) 作用在背景上。
- * Chromium 150 实测支持 backdrop-filter: url(#svg)，故 Obsidian 内可用。
+ * 在插件自有的背景像素上执行边缘位移，内容和镜面高光独立绘制。
+ * 播放器视图内的第三方网页和视频像素不进入材质。
  *
  * 高度函数的依据（不是随手编的曲线）：
  *  Apple 的玻璃边缘是 squircle，不是圆弧也不是线性渐变。线性 smoothstep 会在
@@ -19,7 +14,6 @@
 
 const GLASS = (() => {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const lerp = (a, b, t) => a + (b - a) * t;
 
   /*
    * 边缘高度剖面：x ∈ [0,1]，0 = 外缘，1 = 平板起点；返回 0..1 的厚度。
@@ -63,65 +57,65 @@ const GLASS = (() => {
     return PROFILE[i];
   }
 
-  /**
-   * 生成圆角矩形的折射位移图（DataURL）。
-   * @param {number} w 宽（px）
-   * @param {number} h 高（px）
-   * @param {number} radius 圆角
-   * @param {number} strength 位移强度（px），越大边缘弯折越明显
-   * @param {number} band 边缘影响带宽（px）
-   */
-  function displacementMap(w, h, radius, strength, band) {
-    const W = Math.max(8, Math.round(w));
-    const H = Math.max(8, Math.round(h));
-    const cv = document.createElement('canvas');
-    cv.width = W;
-    cv.height = H;
-    const ctx = cv.getContext('2d');
-    const img = ctx.createImageData(W, H);
-    const d = img.data;
-    const R = Math.max(0, Math.min(radius, Math.min(W, H) / 2));
-    const B = Math.max(2, band);
-
-    for (let y = 0; y < H; y += 1) {
-      for (let x = 0; x < W; x += 1) {
-        // 圆角矩形内到边界的距离与法线方向
-        const dx = Math.max(R - x, 0, x - (W - R));
-        const dy = Math.max(R - y, 0, y - (H - R));
-        let dist;
-        let nx = 0;
-        let ny = 0;
-        if (dx > 0 && dy > 0) {
-          const len = Math.hypot(dx, dy);
-          dist = R - len; // 圆角区域（内正外负）
-          if (len > 0) {
-            nx = dx / len;
-            ny = dy / len;
-          }
-        } else if (dx > 0) {
-          dist = R - dx;
-          nx = 1;
-        } else if (dy > 0) {
-          dist = R - dy;
-          ny = 1;
-        } else {
-          dist = Math.min(x + 1, y + 1, W - x, H - y);
-        }
-
-        // t=0 在外缘，t=1 在带宽内缘
-        const t = clamp(1 - dist / B, 0, 1);
-        const mag = profileAt(t) * strength;
-
-        const i = (y * W + x) * 4;
-        // 0.5 为中性；feDisplacementMap 用 (channel - 0.5) * scale
-        d[i] = Math.round(clamp(0.5 + (nx * mag) / 255, 0, 1) * 255);
-        d[i + 1] = Math.round(clamp(0.5 + (ny * mag) / 255, 0, 1) * 255);
-        d[i + 2] = 128;
-        d[i + 3] = 255;
+  // The top margin and its refraction use the exact same source pixels.
+  function paintSurfaceGlass(surface, warp, radius, band, light, panel = false) {
+    const w = surface.clientWidth, h = surface.clientHeight;
+    const width = warp.clientWidth, height = warp.clientHeight;
+    if (!w || !h || !width || !height) return false;
+    const doc = surface.ownerDocument;
+    const backdropClass = panel ? 'vm-panel-backdrop' : 'vm-toolbar-backdrop';
+    let backdrop = surface.querySelector(`:scope > .${backdropClass}`);
+    if (!backdrop) {
+      backdrop = doc.createElement('canvas');
+      backdrop.className = backdropClass;
+      backdrop.setAttribute('aria-hidden', 'true');
+      surface.prepend(backdrop);
+    }
+    let lens = warp.querySelector('canvas');
+    if (!lens) { lens = doc.createElement('canvas'); warp.append(lens); }
+    backdrop.width = w;
+    backdrop.height = h;
+    lens.width = width;
+    lens.height = height;
+    const source = backdrop.getContext('2d', { willReadFrequently: true });
+    const target = lens.getContext('2d');
+    if (!source || !target) return false;
+    const gradient = source.createLinearGradient(0, 0, w, h);
+    const color = (alpha) => light ? `rgba(78,96,122,${alpha})` : `rgba(134,159,185,${alpha})`;
+    gradient.addColorStop(0, color(0.02));
+    gradient.addColorStop(0.32, color(0.15));
+    gradient.addColorStop(0.53, color(0.04));
+    gradient.addColorStop(0.71, color(0.17));
+    gradient.addColorStop(1, color(0.02));
+    source.fillStyle = gradient;
+    source.fillRect(0, 0, w, h);
+    source.strokeStyle = color(0.30);
+    source.lineWidth = 1;
+    source.beginPath();
+    source.moveTo(w * 0.20, 0);
+    source.bezierCurveTo(w * 0.38, h * 0.9, w * 0.62, h * 0.1, w * 0.80, h);
+    source.stroke();
+    const pixels = source.getImageData(0, 0, w, h).data;
+    const image = target.createImageData(width, height);
+    const originX = Math.round((w - width) / 2);
+    const originY = Math.round((h - height) / 2);
+    const r = Math.min(radius, width / 2, height / 2);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dx = x + 0.5 - clamp(x + 0.5, r, width - r);
+        const dy = y + 0.5 - clamp(y + 0.5, r, height - r);
+        const length = Math.hypot(dx, dy);
+        const depth = r - length;
+        const shift = length && depth >= 0 && depth <= band ? 12 * profileAt(depth / band) / length : 0;
+        const sx = clamp(Math.round(originX + x - dx * shift), 0, w - 1);
+        const sy = clamp(Math.round(originY + y - dy * shift), 0, h - 1);
+        const from = (sy * w + sx) * 4;
+        const to = (y * width + x) * 4;
+        image.data.set(pixels.subarray(from, from + 4), to);
       }
     }
-    ctx.putImageData(img, 0, 0);
-    return cv.toDataURL('image/png');
+    target.putImageData(image, 0, 0);
+    return true;
   }
 
   /**
@@ -185,148 +179,10 @@ const GLASS = (() => {
     return cv.toDataURL('image/png');
   }
 
-  /** 是否支持 backdrop-filter 引用 SVG filter（决定要不要开折射） */
-  let supportCache = null;
-  function supportsFilter() {
-    if (supportCache != null) return supportCache;
-    try {
-      supportCache =
-        typeof CSS !== 'undefined' &&
-        CSS.supports &&
-        (CSS.supports('backdrop-filter', 'url(#x)') || CSS.supports('-webkit-backdrop-filter', 'url(#x)'));
-    } catch (_) {
-      supportCache = false;
-    }
-    return supportCache;
-  }
-
-  function defs() {
-    let svg = document.getElementById('vm-glass-defs');
-    if (!svg) {
-      svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.id = 'vm-glass-defs';
-      svg.setAttribute('aria-hidden', 'true');
-      svg.setAttribute('width', '0');
-      svg.setAttribute('height', '0');
-      svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
-      document.body.appendChild(svg);
-    }
-    return svg;
-  }
-
-  /**
-   * 建/更新一个 SVG filter。
-   * 色散用三路 feDisplacementMap 做真分离：R/G/B 各用一个略不同的 scale，
-   * 再 screen 叠回。之前拿 feFuncB 调斜率是假的——那只是改亮度，不是偏折。
-   *
-   * @param {string} id filter id（必须字母开头）
-   * @param {string} mapUrl 位移图 DataURL
-   * @param {number} scale 基础折射强度（px）
-   * @param {number} aberration 色散强度（px），0 表示关闭
-   */
-  function ensureFilter(id, mapUrl, scale, aberration) {
-    const svg = defs();
-    let f = document.getElementById(id);
-    const fresh = !f;
-    if (fresh) {
-      f = document.createElementNS('http://www.w3.org/2000/svg', 'filter');
-      f.id = id;
-      f.setAttribute('x', '0');
-      f.setAttribute('y', '0');
-      f.setAttribute('width', '100%');
-      f.setAttribute('height', '100%');
-      f.setAttribute('color-interpolation-filters', 'sRGB');
-      svg.appendChild(f);
-    }
-    // 强度没变就不重建 DOM（每帧重建会让滤镜重新栅格化，掉帧）
-    const sig = `${mapUrl.length}|${scale}|${aberration}`;
-    if (!fresh && f.dataset.sig === sig) return f;
-    f.dataset.sig = sig;
-
-    const ab = Math.max(0, Number(aberration) || 0);
-    const mk = (suffix, delta, colorMatrix) => `
-      <feDisplacementMap in="SourceGraphic" in2="map" scale="${scale + delta}"
-        xChannelSelector="R" yChannelSelector="G" result="d${suffix}"/>
-      ${colorMatrix}
-    `;
-
-    if (ab > 0.001) {
-      // 三通道分离：蓝通道偏折最大、红通道最小，形成边缘彩边
-      f.innerHTML = `
-        <feImage href="${mapUrl}" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
-        ${mk('R', -ab, '<feColorMatrix in="dR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="cR"/>')}
-        ${mk('G', 0, '<feColorMatrix in="dG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="cG"/>')}
-        ${mk('B', ab, '<feColorMatrix in="dB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="cB"/>')}
-        <feBlend in="cR" in2="cG" mode="screen" result="rg"/>
-        <feBlend in="rg" in2="cB" mode="screen" result="rgb"/>
-      `;
-    } else {
-      f.innerHTML = `
-        <feImage href="${mapUrl}" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
-        <feDisplacementMap in="SourceGraphic" in2="map" scale="${scale}"
-          xChannelSelector="R" yChannelSelector="G" result="disp"/>
-      `;
-    }
-    return f;
-  }
-
-  /**
-   * 运行时改变折射强度（交互用：进入变厚 / 按下更厚 / 松开弹回）。
-   * 只改 feDisplacementMap 的 scale 属性，不重建滤镜链。
-   */
-  function setScale(id, scale, aberration) {
-    const f = document.getElementById(id);
-    if (!f) return false;
-    const maps = f.querySelectorAll('feDisplacementMap');
-    if (!maps.length) return false;
-    const ab = Math.max(0, Number(aberration) || 0);
-    const n = maps.length;
-    maps.forEach((m, i) => {
-      // 单路时直接用 scale；三路时按 -ab / 0 / +ab 分布
-      const delta = n === 1 ? 0 : (i - (n - 1) / 2) * (ab / Math.max(1, (n - 1) / 2));
-      m.setAttribute('scale', String(Math.max(0, Number(scale) + delta)));
-    });
-    return true;
-  }
-
-  /** 取某个元素背后的平均亮度，判断 overLight（0..1） */
-  function luminanceOf(el) {
-    let node = el ? el.parentElement : null;
-    let guard = 0;
-    while (node && guard < 8) {
-      try {
-        const bg = getComputedStyle(node).backgroundColor;
-        const m = /rgba?\(([^)]+)\)/.exec(bg);
-        if (m) {
-          const p = m[1].split(',').map((x) => parseFloat(x));
-          const a = p.length > 3 ? p[3] : 1;
-          if (a > 0.5) {
-            // sRGB 相对亮度
-            const lin = (c) => {
-              const v = c / 255;
-              return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-            };
-            return 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2]);
-          }
-        }
-      } catch (_) {}
-      node = node.parentElement;
-      guard += 1;
-    }
-    return 0.5;
-  }
-
   return {
-    displacementMap,
+    paintSurfaceGlass,
     specularMap,
-    ensureFilter,
-    setScale,
-    supportsFilter,
-    luminanceOf,
-    squircleHeight,
-    refine: profileAt,
     clamp,
-    lerp,
   };
 })();
 

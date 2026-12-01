@@ -1,0 +1,10 @@
+{
+  "name": "video-margin",
+  "version": "0.4.8",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
+}
