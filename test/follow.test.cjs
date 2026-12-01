@@ -182,3 +182,24 @@ test('智能间隔在画面缺失时重新确认，短闪不会跨采样缺口�
   await new Promise(setImmediate);
   assert.deepEqual(jobs, [[0, 7]]);
 });
+
+test('真实课件约 01:03 换页，连续板书不提前结算', async () => {
+  const fixture = require('./fixtures/classroom-luma.json');
+  for (const [name, samples] of Object.entries(fixture)) {
+    let current;
+    const boundaries = [];
+    const session = new FollowSession({
+      identify: () => ({ key: name }), snapshot: async () => current,
+      bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
+      generate: async job => { boundaries.push(job.to); },
+      report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 45,
+    });
+    for (const [ms, payload] of samples) {
+      current = { ...frame(ms / 1000, 0), feature: Buffer.from(payload, 'hex') };
+      await session.sample();
+    }
+    await new Promise(setImmediate);
+    assert.deepEqual(boundaries.map(Math.round), name === 'board' ? [] : [63], name);
+    session.dispose();
+  }
+});

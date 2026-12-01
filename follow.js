@@ -3,9 +3,11 @@ const L = require('./logic');
 const { changedArea } = require('./scene');
 
 const MIN_ADAPTIVE_SECONDS = 5;
-// Require a distinct scene and two successive samples of the new page.
-const NEW_SCENE_AREA = 0.25;
-const STABLE_SCENE_AREA = 0.10;
+// The sampled slide change covers 9 of 144 cells. Require a sharp onset to reject gradual board changes.
+const NEW_SCENE_AREA = 0.055;
+const STABLE_SCENE_AREA = 0.025;
+// Allow the observed intermediate transition frame to settle.
+const SCENE_TRANSITION_SECONDS = 1.5;
 
 const DEFAULT_INTERVAL_SECONDS = 45;
 function recordInterval(value) {
@@ -43,7 +45,11 @@ class FollowSession {
       if (!this.binding || this.stopped || this.abort.signal.aborted) return;
       const frame = await this.snapshot(force);
       if (!frame || this.stopped || this.identify().key !== source.key) {
-        if (this.window) this.window.candidate = null;
+        if (this.window) {
+          this.window.candidate = null;
+          this.window.transitionAt = undefined;
+          this.window.lastSceneFeature = undefined;
+        }
         return;
       }
       this.report({ position: frame.t, duration: frame.duration, playing: frame.playing });
@@ -56,7 +62,11 @@ class FollowSession {
         if (frame.seeking || this.stopped) return;
       }
       if (!frame.playing && !frame.ended && !force) {
-        if (this.window) this.window.candidate = null;
+        if (this.window) {
+          this.window.candidate = null;
+          this.window.transitionAt = undefined;
+          this.window.lastSceneFeature = undefined;
+        }
         return;
       }
       if (!this.window) {
@@ -75,7 +85,12 @@ class FollowSession {
             this.window = { first: boundary, last: frame, firstImage: boundary, lastImage: frame, reference: frame.feature };
             return;
           }
-          window.candidate = frame;
+          if (window.lastSceneFeature && changedArea(window.lastSceneFeature, frame.feature) >= NEW_SCENE_AREA) {
+            window.transitionAt = frame.t;
+          }
+          const inTransition = frame.t - (window.transitionAt ?? -Infinity) <= SCENE_TRANSITION_SECONDS;
+          window.candidate = inTransition ? frame : null;
+          window.lastSceneFeature = frame.feature;
           // Avoid giving the previous page an unconfirmed image. The fixed limit still applies.
           if (frame.t - window.first.t < recordInterval(this.intervalSeconds())) return;
           this.enqueue(window, 'interval', true, null, frame.t);
@@ -84,6 +99,8 @@ class FollowSession {
         }
       }
       window.candidate = null;
+      window.transitionAt = undefined;
+      window.lastSceneFeature = frame.feature;
       if (!window.middle && frame.dataUrl && frame.t - window.first.t >= recordInterval(this.intervalSeconds()) / 2) {
         window.middle = frame;
       }
