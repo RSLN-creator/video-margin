@@ -487,5 +487,21 @@ t('模型输入区分前文与当前证据，保留对同一知识点的新例�
   assert.doesNotMatch(evidence, /画面：/);
 });
 
+t('预览隐藏账本所属条目的时间头，保留手写时间段与公式', () => {
+  const generated = '- **00:12** [跳转](https://example.org/?t=12)\n\n  $$x=1$$';
+  const manual = '- **00:34** [跳转](https://example.org/?t=34)\n\n  手写正文';
+  const source = `## 随堂笔记\n\n${generated}\n\n${manual}\n`;
+  assert.equal(L.withoutPreviewTimeline(source, undefined, text => text === generated),
+    `## 随堂笔记\n\n$$x=1$$\n\n${manual}\n`);
+});
+
+t('含围栏的课程条目可在预览去掉时间锚，写入扫描保守处理', () => {
+  const generated = '- **00:12** [跳转](https://example.org/?t=12)\n\n  ```js\n  const x = 1;\n  ```';
+  const raw = `## 随堂笔记\n\n${generated}\n\n手写段落\n`;
+  assert.ok(!L.scanBlocks(raw).blocks[0].text.includes('const x'));
+  const preview = L.withoutPreviewTimeline(raw, undefined, text => text === generated);
+  assert.equal(preview, '## 随堂笔记\n\n```js\nconst x = 1;\n```\n\n手写段落\n');
+});
+
 console.log(`\n${pass} passed, ${fails.length} failed, ${pass + fails.length} total`);
 process.exit(fails.length ? 1 : 0);

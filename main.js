@@ -16,8 +16,8 @@
 
 const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, MarkdownRenderer, Modal, Component, FuzzySuggestModal } = require('obsidian');
 
-const GLASS = require('./glass');
 const L = require('./logic');
+const { paintGuestEdges } = require('./glass');
 const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
 const { FollowSession, collectEvidence, recordInterval, noteInput } = require('./follow');
@@ -135,6 +135,8 @@ const DEFAULTS = {
   noteBindings: {},
   noteFolder: 'Video Notes',
   timestampTemplate: L.DEFAULT_TIMESTAMP_TEMPLATE,
+  showTimeline: true,
+  adaptiveInterval: false,
   collapseMode: 'status',
   apiKey: '',
   prompt: DEFAULT_PROMPT,
@@ -900,7 +902,20 @@ class VideoMarginPlugin extends Plugin {
       return null;
     }
     if (preview) {
-      const markdown = await this.readNote(file);
+      const raw = await this.readNote(file);
+      let markdown = raw;
+      if (!this.settings.showTimeline) {
+        const known = await this.noteLedger.run((data) => new Set(data.notes[file.path]?.blocks)).catch(() => new Set());
+        const counts = new Map();
+        for (const { text } of L.scanBlocks(raw, { includeFencedBody: true }).blocks) {
+          const hash = digest(text);
+          counts.set(hash, (counts.get(hash) ?? 0) + 1);
+        }
+        markdown = L.withoutPreviewTimeline(raw, this.settings.noteHeading, (text) => {
+          const hash = digest(text);
+          return known.has(hash) && counts.get(hash) === 1;
+        });
+      }
       this.notePreview?.close();
       this.notePreview = new NotePreview(this.app, file, markdown, (params) => this.openLocalTimestamp(params));
       this.notePreview.open();
@@ -1030,7 +1045,10 @@ class VideoMarginPlugin extends Plugin {
     s.pending = false;
     s.stopFairy?.();
     try { s.ro?.disconnect() } catch (_) {}
+    cancelAnimationFrame(s.lightRaf);
+    this.invalidateGuestGlass(s);
     s.bar?.remove();
+    s.ownedSlot?.parentElement?.classList.remove('vm-overlay-host');
     s.ownedSlot?.remove();
     if (s.settingsModal) s.settingsModal.close();
     else s.panel?.remove();
@@ -1069,7 +1087,11 @@ class VideoMarginPlugin extends Plugin {
       active.add(guest);
       if (this.viewerListeners.has(guest)) continue;
       const events = ['dom-ready', 'did-navigate', 'did-navigate-in-page'];
-      const update = () => this.sync();
+      const update = () => {
+        const session = this.sessions.get(view.leaf?.id);
+        if (session) this.invalidateGuestGlass(session);
+        this.sync();
+      };
       for (const event of events) guest.addEventListener(event, update);
       this.viewerListeners.set(guest, () => {
         for (const event of events) guest.removeEventListener(event, update);
@@ -1087,7 +1109,17 @@ class VideoMarginPlugin extends Plugin {
     for (const view of views) {
       const s = this.sessionFor(view);
       seen.add(s.id);
-      if (!s.bar || !s.bar.isConnected) this.mount(s);
+      if (!s.bar?.isConnected) {
+        if (s.settingsModal) s.settingsModal.close();
+        s.panel?.remove();
+        s.panel = null;
+        s.ro?.disconnect();
+        cancelAnimationFrame(s.fitRaf);
+        cancelAnimationFrame(s.lightRaf);
+        s.fitRaf = s.lightRaf = null;
+        s.stopFairy?.();
+        this.mount(s);
+      }
       this.paint(s);
     }
     for (const [id, s] of [...this.sessions]) {
@@ -1275,9 +1307,12 @@ class VideoMarginPlugin extends Plugin {
       if (event.pointerType === 'touch') return;
       s.hoverBar = true;
       touched();
+      this.refreshGuestGlass(s);
     });
     bar.addEventListener('pointerleave', () => {
       s.hoverBar = false;
+      if (!s.panel) this.invalidateGuestGlass(s);
+      else s.barWarp.querySelector('canvas')?.remove();
       s.lastInteractAt = Date.now();
     });
     bar.addEventListener('pointerdown', (event) => { if (event.pointerType !== 'touch' || !s.collapsed) touched(); });
@@ -1314,21 +1349,25 @@ class VideoMarginPlugin extends Plugin {
     /* 折射过滤器就绪后套上 */
     this.applyGlass(s);
 
-    /* 鼠标跟随高光 + 轻微视差倾斜：玻璃跟着指针动，不是一块贴纸 */
-    bar.addEventListener('pointermove', (e) => {
-      const r = bar.getBoundingClientRect();
-      const px = (e.clientX - r.left) / Math.max(1, r.width);
-      const py = (e.clientY - r.top) / Math.max(1, r.height);
-      bar.style.setProperty('--vm-mx', `${px * 100}%`);
-      bar.style.setProperty('--vm-my', `${py * 100}%`);
-
+    // Coalesce the moving edge highlight to one update per frame.
+    let pointer;
+    bar.addEventListener('pointermove', (event) => {
+      pointer = event.clientX;
+      if (s.lightRaf) return;
+      s.lightRaf = requestAnimationFrame(() => {
+        s.lightRaf = null;
+        const rect = bar.getBoundingClientRect();
+        const percent = 100 * (pointer - rect.left) / Math.max(1, rect.width);
+        bar.style.setProperty('--vm-mx', `${Math.max(0, Math.min(100, percent))}%`);
+      });
     });
     bar.addEventListener('pointerleave', () => {
-      bar.style.setProperty('--vm-mx', '50%');
-      bar.style.setProperty('--vm-my', '0%');
+      cancelAnimationFrame(s.lightRaf);
+      s.lightRaf = null;
+      bar.style.removeProperty('--vm-mx');
     });
 
-    // 布局变化时重算折射位移图（宽高变化要重画），并重新判断要收多少内容
+    // Recompute the toolbar fit when the viewport changes.
     if (s.ro) s.ro.disconnect();
     try {
       s.ro = new ResizeObserver(() => {
@@ -1443,10 +1482,11 @@ class VideoMarginPlugin extends Plugin {
     if (!slot) {
       slot = document.createElement('div');
       slot.className = 'vm-toolbar-slot';
+      content.classList.add('vm-overlay-host');
       content.prepend(slot);
       s.ownedSlot = slot;
     }
-    slot.append(s.bar);
+    if (s.bar.parentElement !== slot) slot.append(s.bar);
     s.overLight = !host.ownerDocument.body.classList.contains('theme-dark');
     s.bar.dataset.overLight = s.overLight ? '1' : '0';
     this.fitBar(s);
@@ -1495,39 +1535,46 @@ class VideoMarginPlugin extends Plugin {
     s.fit = chosen;
   }
 
-  /** 生成/更新该工具栏与展开面板的折射位移图并套用 */
-  applyGlass(s) {
-    this.applyGlassSurface(s, 'bar');
-    this.applyGlassSurface(s, 'panel');
+  invalidateGuestGlass(s, clearPanel = true) {
+    s.glassEpoch = (s.glassEpoch || 0) + 1;
+    s.glassNext = null;
+    s.barWarp?.querySelector('canvas')?.remove();
+    if (clearPanel) s.panel?.querySelector('.vm-glass-warp canvas')?.remove();
   }
 
-  /** 用同一渲染器绘制两种表面，内容保留在独立层。 */
-  applyGlassSurface(s, which) {
-    const panel = which === 'panel';
-    const el = panel ? s.panel : s.bar;
-    const warp = el?.querySelector('.vm-glass-warp');
+  refreshGuestGlass(s) {
+    if (this.settings.style !== 'liquid' || this.unloading) return;
+    const guest = s.view.containerEl.querySelector('webview');
+    if (!guest || !this.playerCapture.trustedGuest(guest)) return;
+    if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
+    const warp = s.panel ? s.panel.querySelector('.vm-glass-warp') : s.hoverBar ? s.barWarp : null;
     if (!warp) return;
-    const surface = panel ? el : el.parentElement;
-    s.glassKeys ||= {};
-    if (this.settings.style !== 'liquid') {
-      surface.dataset.vmGlass = '0';
-      el.style.removeProperty('--vm-specular');
-      s.glassKeys[which] = null;
+    let source;
+    try { source = guest.getURL(); } catch (_) { return; }
+    const epoch = s.glassEpoch;
+    const currentWarp = () => s.panel ? s.panel.querySelector('.vm-glass-warp') : s.hoverBar ? s.barWarp : null;
+    const isCurrent = () => !this.unloading && this.settings.style === 'liquid'
+      && s.glassEpoch === epoch && currentWarp() === warp
+      && s.view.containerEl.querySelector('webview') === guest && guest.isConnected && guest.getURL() === source;
+    if (s.glassCapture) {
+      if (s.glassTarget !== warp) s.glassNext = warp;
       return;
     }
-    const w = el.offsetWidth, h = el.offsetHeight;
-    if (!w || !h || !surface.clientWidth) return;
-    const light = s.overLight !== false;
-    const key = `${w}x${h}:${surface.clientWidth}:${light}`;
-    if (s.glassKeys[which] === key && surface.dataset.vmGlass === '1') return;
-    const radius = panel ? 26 : Math.min(h / 2, 22);
-    // Match the edge band to the outer radius instead of bending the flat center.
-    const band = panel ? 18 : Math.min(Math.max(h * 0.28, 8), 16);
-    const painted = GLASS.paintSurfaceGlass(surface, warp, radius, band, light, panel);
-    s.glassKeys[which] = painted ? key : null;
-    surface.dataset.vmGlass = painted ? '1' : '0';
-    el.dataset.overLight = light ? '1' : '0';
-    el.style.setProperty('--vm-specular', `url(${GLASS.specularMap(w, h, radius, light)})`);
+    s.glassTarget = warp;
+    s.glassCapture = paintGuestEdges(warp, guest, this.capture.webContentsFor(s.view), isCurrent)
+      .catch(() => false)
+      .finally(() => {
+        s.glassCapture = s.glassTarget = null;
+        const next = s.glassNext;
+        s.glassNext = null;
+        if (next && next === currentWarp()) this.refreshGuestGlass(s);
+      });
+  }
+
+  applyGlass(s) {
+    const light = s.overLight !== false ? '1' : '0';
+    if (s.bar) s.bar.dataset.overLight = light;
+    if (s.panel) s.panel.dataset.overLight = light;
   }
 
   /** 只刷状态文字（1Hz 倒计时用，避免整块重排） */
@@ -1630,7 +1677,7 @@ class VideoMarginPlugin extends Plugin {
         identify,
         bind: (next) => this.bindSource(view, next, true),
         snapshot: (force) => this.playerCapture.snapshot(view, {
-          frame: true, force, audio: this.settings.asrFallback,
+          frame: true, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
           maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
@@ -1642,6 +1689,7 @@ class VideoMarginPlugin extends Plugin {
         },
         speechEnabled: () => this.settings.asrFallback,
         intervalSeconds: () => this.settings.recordIntervalSec,
+        adaptive: () => this.settings.adaptiveInterval,
       });
       follow.binding = binding;
       this.followers.add(follow);
@@ -2188,13 +2236,14 @@ ${payload}`,
   togglePanel(s) {
     if (s.settingsModal) { s.settingsModal.close(); return; }
     if (s.panel) {
+      this.invalidateGuestGlass(s);
       s.panel.remove();
       s.panel = null;
       return;
     }
     const slot = s.bar.parentElement;
     // The native modal keeps settings usable when the pane cannot fit a label and control.
-    const modal = slot.clientWidth < 240 ? new Modal(this.app) : null;
+    const modal = slot.clientWidth < 240 || slot.clientHeight < 300 ? new Modal(this.app) : null;
     if (modal) {
       modal.setTitle('播放器设置');
       modal.onClose = () => {
@@ -2238,7 +2287,8 @@ ${payload}`,
       s.panel = null;
       s.recEl?.focus();
     });
-    requestAnimationFrame(() => this.applyGlassSurface(s, 'panel'));
+    this.applyGlass(s);
+    this.refreshGuestGlass(s);
   }
   renderPlayerSettings(s, container) {
     const content = container.createDiv({ cls: 'vm-panel-settings' });
@@ -2247,19 +2297,23 @@ ${payload}`,
       this.paint(s);
       await this.saveData(this.settings);
     };
-    add('记录间隔').setDesc('按视频播放时间计，单位为秒。').addSlider((slider) => slider
+    add('记录间隔').setDesc('按播放时间计（秒）').addSlider((slider) => slider
       .setLimits(5, 300, 5).setValue(recordInterval(this.settings.recordIntervalSec)).setDynamicTooltip()
       .onChange(async (value) => { this.settings.recordIntervalSec = value; await refresh(); }));
+    add('智能截图间隔').setDesc('画面稳定换页时提前记录').addToggle((toggle) => toggle
+      .setValue(this.settings.adaptiveInterval).onChange(async (value) => { this.settings.adaptiveInterval = value; await refresh(); }));
     add('播放').addButton((button) => button.setButtonText('立即记一条').onClick(() => this.step(s)));
     add('随堂笔记').addButton((button) => button.setButtonText('选择笔记').onClick(() => this.chooseMediaNote(s)))
       .addButton((button) => button.setButtonText('预览').onClick(() => this.openNoteFor(s.view, { focus: true, preview: true })));
-    add('每日笔记').addButton((button) => button.setButtonText('添加到今天的每日笔记').onClick(async () => {
+    add('每日笔记').addButton((button) => button.setButtonText('链接到今天').onClick(async () => {
       button.setDisabled(true);
       try { await this.linkCurrentMediaNote(s.view); }
       finally { button.setDisabled(false); }
     }));
+    add('预览显示时间轴').addToggle((toggle) => toggle.setValue(this.settings.showTimeline)
+      .onChange(async (value) => { this.settings.showTimeline = value; await refresh(); }));
     content.createEl('h4', { text: '悬浮窗' });
-    add('空闲收起').setDesc('单位为秒，0 表示保持展开。').addSlider((slider) => slider
+    add('空闲收起').setDesc('0 秒时保持展开').addSlider((slider) => slider
       .setLimits(0, 60, 5).setValue(this.settings.collapseAfterSec).setDynamicTooltip()
       .onChange(async (value) => { this.settings.collapseAfterSec = value; await refresh(); }));
     add('收起样式').addDropdown((dropdown) => dropdown

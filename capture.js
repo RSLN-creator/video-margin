@@ -32,15 +32,26 @@ function playerSnapshot(root, options) {
   const context = canvas.getContext('2d');
   try {
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    Object.assign(result, options.describe(canvas, options.quality));
+    Object.assign(result, options.describe(canvas, options.quality, options.scene));
   } catch (_) {
     // A cross-origin video can taint canvas. The host may capture its visible region.
   }
   return result;
 }
 
-function describeFrame(canvas, quality) {
-  return { dataUrl: canvas.toDataURL('image/jpeg', quality / 100) };
+function describeFrame(canvas, quality, scene) {
+  const result = { dataUrl: canvas.toDataURL('image/jpeg', quality / 100) };
+  if (scene) {
+    const sample = canvas.ownerDocument.createElement('canvas');
+    sample.width = 16;
+    sample.height = 9;
+    const ctx = sample.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, canvas.width * .10, canvas.height * .10, canvas.width * .80, canvas.height * .68, 0, 0, 16, 9);
+    const pixels = ctx.getImageData(0, 0, 16, 9).data;
+    result.feature = Array.from({ length: 144 }, (_, i) =>
+      (pixels[i * 4] * 77 + pixels[i * 4 + 1] * 150 + pixels[i * 4 + 2] * 29) >> 8);
+  }
+  return result;
 }
 
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
@@ -136,7 +147,7 @@ class PlayerCapture {
     canvas.width = decoded.naturalWidth;
     canvas.height = decoded.naturalHeight;
     canvas.getContext('2d').drawImage(decoded, 0, 0);
-    return Object.assign(data, describeFrame(canvas, options.quality));
+    return Object.assign(data, describeFrame(canvas, options.quality, options.scene));
   }
 
   audio(view, from, end, reset = false) {

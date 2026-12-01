@@ -85,7 +85,7 @@ function fenceMask(lines) {
  *
  * @returns {{blocks: Array, lines: string[]}} block 带 start/end/bodyEnd/managed 区间
  */
-function scanBlocks(body) {
+function scanBlocks(body, { includeFencedBody = false } = {}) {
   const text = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const fenced = fenceMask(lines);
@@ -125,7 +125,12 @@ function scanBlocks(body) {
     // 条目内部允许夹一个空行（`老师讲` / `学生记` 两段之间要留白），但空行
     // 后面必须紧跟缩进续行；否则空行属于块外，不能把下一段手写内容吞进来。
     let bodyEnd = h.start + 1;
-    while (bodyEnd < limit && !fenced[bodyEnd]) {
+    while (bodyEnd < limit) {
+      if (fenced[bodyEnd] && (!includeFencedBody || !/^ {2,}(?:`{3,}|~{3,})/.test(lines[bodyEnd]))) break;
+      if (fenced[bodyEnd]) {
+        do { bodyEnd++; } while (bodyEnd < limit && fenced[bodyEnd]);
+        continue;
+      }
       if (/^\s{2,}\S/.test(lines[bodyEnd])) {
         bodyEnd += 1;
         continue;
@@ -267,6 +272,30 @@ function upsertEntry(body, atSec, markdown, opts = {}) {
   const last = blocks[blocks.length - 1];
   const out = spliceEntry(lines, last.bodyEnd, last.bodyEnd, newLines);
   return { text: out.join('\n'), created: true, replaced: false };
+}
+
+function withoutPreviewTimeline(markdown, heading = NOTE_HEADING, isOwned = () => false) {
+  const { lines, blocks, fenced } = scanBlocks(markdown, { includeFencedBody: true });
+  const start = lines.findIndex((line, i) => !fenced[i] && line.trim() === heading);
+  if (start === -1) return markdown;
+  const depth = /^#+/.exec(heading)?.[0].length || 2;
+  let end = lines.length;
+  for (let i = start + 1; i < end; i++) {
+    const match = /^(#{1,6})\s/.exec(lines[i]);
+    if (!fenced[i] && match && match[1].length <= depth) end = i;
+  }
+  for (const block of blocks.slice().reverse()) {
+    if (!block.managed || block.start <= start || block.bodyEnd > end) continue;
+    if (!isOwned(block.text)) {
+      // Notes with additions are deliberately left intact if ownership is ambiguous.
+      continue;
+    }
+    if (block.bodyEnd <= block.start + 1) continue;
+    const content = lines.slice(block.start + 1, block.bodyEnd).map(line => line.replace(/^ {2}/, ''));
+    if (content[0] === '') content.shift();
+    lines.splice(block.start, block.bodyEnd - block.start, ...content);
+  }
+  return lines.join('\n');
 }
 
 function upsertManagedEntry(raw, heading, at, markdown, options) {
@@ -426,7 +455,7 @@ function buildNoteEvidenceText({ title, from, at, context, subtitle, transcript 
     `视频：${title}\n当前区间：${formatTime(from)} – ${formatTime(at)}`,
     context && `【前文笔记，仅用于理解指代】\n${context}`,
     `【当前区间的证据】\n${current.join('\n\n')}`,
-    '只根据当前证据，顺着讲述写下定义、理由、具体例子和推导。即使前文已有定义，也保留本段补充的例子或解释。前文不能作为新事实的来源。句子跨过窗口时，只写已讲清的事实，省略断句，不写片段截断之类的说明。',
+    '依据当前证据写成供复习的课堂笔记。围绕要学的概念组织正文，交代结论之间的关系及其成立条件。把老师给出的例子写成可复做的步骤，原因或中间推导有证据才写。画面中的图、变量和公式用来补足字幕没有交代的关系。省略连续复述、口语填充及重复结论。即使前文已有定义，也保留本段补充的例子或解释。前文不能作为新事实的来源。句子跨过窗口时，只写已讲清的事实，省略断句，不写片段截断之类的说明。',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -716,6 +745,7 @@ module.exports = {
   spliceEntry,
   upsertEntry,
   upsertManagedEntry,
+  withoutPreviewTimeline,
   ensureManagedSection,
   removeBlocks,
   splitBlockText,

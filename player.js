@@ -65,7 +65,6 @@ class PlayerView extends ItemView {
   renderPlayer() {
     this.contentEl.empty();
     this.contentEl.addClass('vm-player');
-    this.contentEl.createDiv({ cls: 'vm-toolbar-slot' });
     const body = this.contentEl.createDiv({ cls: 'vm-player-body' });
     this.mediaFile = null;
     if (this.source?.kind === 'file') {

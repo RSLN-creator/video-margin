@@ -116,3 +116,26 @@ test('自然结束的无图样本保留最后一张可用截图', async () => {
   await new Promise(setImmediate);
   assert.deepEqual(results, [{ from: 0, to: 3, frames: [1, 2] }]);
 });
+
+test('智能间隔过滤一帧闪动，稳定换页才提前结算，且新图不混入旧段', async () => {
+  const input = [frame(0, 20), frame(2, 200), frame(3, 20), frame(5, 20), frame(6, 120), frame(7, 120), frame(8, 120)];
+  const results = [];
+  const follow = new FollowSession({
+    identify: () => ({ key: 'course' }), snapshot: async () => input.shift(),
+    bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
+    generate: async (job, signal) => {
+      const evidence = await collectEvidence(job, {}, signal);
+      results.push([job.from, job.to, evidence.frames.map(item => item.t)]);
+    },
+    report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 15,
+  });
+  // Give the jump detector a playback rate consistent with the synthetic sample times.
+  for (const item of input) item.rate = 1000;
+  while (input.length) {
+    if (follow.previous) follow.previous.wall -= 5;
+    await follow.sample();
+  }
+  follow.stop();
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [[0, 6, [0, 5]], [6, 8, [6, 8]]]);
+});

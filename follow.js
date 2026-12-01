@@ -1,5 +1,11 @@
 'use strict';
 const L = require('./logic');
+const { changedArea } = require('./scene');
+
+const MIN_ADAPTIVE_SECONDS = 5;
+// Require a distinct scene and two successive samples of the new page.
+const NEW_SCENE_AREA = 0.25;
+const STABLE_SCENE_AREA = 0.10;
 
 const DEFAULT_INTERVAL_SECONDS = 45;
 function recordInterval(value) {
@@ -7,8 +13,8 @@ function recordInterval(value) {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS }) {
-    Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds });
+  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false }) {
+    Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
     this.window = null;
     this.jobs = [];
     this.abort = new AbortController();
@@ -52,6 +58,25 @@ class FollowSession {
         this.window = { first: frame, last: frame, firstImage: frame.dataUrl ? frame : undefined };
       }
       const window = this.window;
+      if (!force && frame.playing && this.adaptive() && frame.feature?.length) {
+        window.reference ??= frame.feature;
+        if (changedArea(window.reference, frame.feature) >= NEW_SCENE_AREA) {
+          if (window.candidate && changedArea(window.candidate.feature, frame.feature) < STABLE_SCENE_AREA
+            && window.candidate.t - window.first.t >= MIN_ADAPTIVE_SECONDS) {
+            const boundary = window.candidate;
+            this.enqueue(window, 'scene', true, null, boundary.t);
+            this.window = { first: boundary, last: frame, firstImage: boundary, lastImage: frame, reference: frame.feature };
+            return;
+          }
+          window.candidate = frame;
+          // Avoid giving the previous page an unconfirmed image. The fixed limit still applies.
+          if (frame.t - window.first.t < recordInterval(this.intervalSeconds())) return;
+          this.enqueue(window, 'interval', true, null, frame.t);
+          this.window = { first: frame, last: frame, firstImage: frame, lastImage: frame, reference: frame.feature };
+          return;
+        }
+        window.candidate = null;
+      }
       if (!window.middle && frame.dataUrl && frame.t - window.first.t >= recordInterval(this.intervalSeconds()) / 2) {
         window.middle = frame;
       }
@@ -103,7 +128,7 @@ class FollowSession {
       return;
     }
     const audio = recorded || (includeAudio && this.speechEnabled() && !L.sliceSubtitle(binding.cues, from, to)
-      ? this.segmentAudio(from, page.last.t) : null);
+      ? this.segmentAudio(from, to) : null);
     this.jobs.push({ binding, from, to, page, audio });
     void this.drain();
   }
