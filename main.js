@@ -449,7 +449,8 @@ class MediaAdapter {
     const wc = this.plugin.capture.webContentsFor(view);
     const webview = view.containerEl.querySelector('webview');
     const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
-    const cid = Number(info?.data?.pages?.find((page) => page.page === part)?.cid || (part === 1 && info?.data?.cid) || 0);
+    if (info?.code !== 0 || info.data?.bvid !== bvid) return null;
+    const cid = Number(info.data.pages?.find((page) => page.page === part)?.cid || (part === 1 && info?.data?.cid) || 0);
     return cid ? { bvid, cid, wc, webview } : null;
   }
 
@@ -484,14 +485,16 @@ class MediaAdapter {
   }
 
 
-  /** 字幕 cue：B 站接口 -> MX 渲染的 DOM -> <track> -> webview 内 textTracks */
+  /** B 站按分集取字幕。其他播放器可读取自身 DOM 或媒体轨。 */
   async cues(view, meta = this.meta(view)) {
     const root = view.containerEl;
     const out = [];
 
-    // B 站优先走官方字幕接口（B 站自己的图层不进 textTracks）
+    // Generic tracks cannot prove which Bilibili episode supplied the cues.
+    const key = this.identity(meta);
     const bili = await this.biliSubtitle(view, meta);
-    if (bili.length || this.identity(meta) !== this.identity(this.meta(view))) return bili;
+    if (key !== this.identity(this.meta(view))) return Object.assign([], { status: 'empty' });
+    if (key.startsWith('bilibili:') || bili.length) return bili;
 
     if (root) {
       root.querySelectorAll('[data-part="cue"][data-start]').forEach((el) => {
@@ -516,7 +519,7 @@ class MediaAdapter {
       }
     }
 
-    // B 站：在 webview 内读 textTracks
+    // Read native text tracks for other webview-backed players.
     const remote = this.plugin.capture.remote;
     if (remote) {
       const wc = this.plugin.capture.webContentsFor(view);
