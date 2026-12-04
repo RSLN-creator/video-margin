@@ -1,39 +1,39 @@
 'use strict';
-const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
 const { join } = require('node:path');
-
-// Load the production adapter with host-only modules replaced by inert stand-ins.
 const root = join(__dirname, '..');
-const sandbox = { module: { exports: {} }, require(id) {
-  if (id === 'obsidian') return Object.fromEntries(['Plugin', 'PluginSettingTab', 'Modal'].map(key => [key, class {}]));
-  if (id === './player') return { VIEW_TYPE: 'video-margin-player' };
-  return require(id.startsWith('./') ? join(root, id) : id);
-} };
-runInNewContext(readFileSync(join(root, 'main.js'), 'utf8') + '\nmodule.exports = MediaAdapter;', sandbox);
-const MediaAdapter = sandbox.module.exports;
-const video = 'https://www.bilibili.com/video/BV1mL4y1H7oc/?p=2';
-
-test('B站字幕接口缺轨时，不把通用轨的其他视频内容当作课堂证据', async () => {
-  let genericReads = 0;
-  const adapter = new MediaAdapter({ capture: { remote: true, webContentsFor: () => ({
-    executeJavaScript: async () => { genericReads++; return [{ start: 1, text: '其他视频' }]; },
-  }) } });
-  adapter.meta = () => ({ video });
-  adapter.biliSubtitle = async () => Object.assign([], { status: 'empty' });
-  const view = { containerEl: { querySelectorAll: () => [] } };
-  const cues = await adapter.cues(view);
-  assert.equal(genericReads, 0);
-  assert.equal(cues.length, 0);
-  assert.equal(cues.status, 'empty');
+const sandbox={URL,URLSearchParams,module:{exports:{}},require(id){if(id==='obsidian')return Object.fromEntries(['Plugin','PluginSettingTab','Modal'].map(k=>[k,class{}]));if(id==='./player')return{VIEW_TYPE:'video-margin-player'};return require(id.startsWith('./')?join(root,id):id)}};
+runInNewContext(readFileSync(join(root,'main.js'),'utf8')+'\nmodule.exports=MediaAdapter;',sandbox);
+const MediaAdapter=sandbox.module.exports;
+test('B站缺少选定分P的cid时拒绝查询字幕接口', async () => {
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  const requested = [];
+  adapter.fetchJson = async (_wc, url) => {
+    requested.push(url);
+    return { code: 0, data: { bvid: 'BV1mL4y1H7oc', cid: 100, pages: [{ page: 1, cid: 100 }, { page: 2, cid: 200 }] } };
+  };
+  const result = await adapter.biliParams({ containerEl: { querySelector: () => ({}) } },
+    { video: 'https://www.bilibili.com/video/BV1mL4y1H7oc/?p=3' });
+  assert.equal(requested.length, 1);
+  assert.equal(result, null);
 });
 
-test('分P切换后丢弃在途字幕，而不是返回旧身份的结果', async () => {
-  const adapter = new MediaAdapter({});
-  adapter.meta = () => ({ video: video.replace('p=2', 'p=3') });
-  adapter.biliSubtitle = async () => [{ start: 0, end: 2, text: '第2集字幕' }];
-  const cues = await adapter.cues({ containerEl: {} }, { video });
+
+test('拒绝字幕 URL 内与所选 cid 不一致的轨，不请求其正文', async () => {
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  const requests = [];
+  adapter.fetchJson = async (_wc, url) => {
+    requests.push(url);
+    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1mL4y1H7oc', pages: [{ page: 1, cid: 100 }, { page: 2, cid: 200 }] } };
+    if (url.includes('/x/player/v2')) return { code: 0, data: { subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/200.json?cid=100' }] } } };
+    throw new Error('Mismatched subtitle body must not be fetched');
+  };
+  const view = { containerEl: { querySelector: () => ({}) } };
+  const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1mL4y1H7oc/?p=2' });
+  assert.equal(requests.length, 2);
   assert.equal(cues.length, 0);
+  assert.equal(cues.status, 'error');
 });

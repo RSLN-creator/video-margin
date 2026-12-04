@@ -6,5 +6,7 @@
     "build": "node build.cjs",
     "test": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs test/subtitles.test.cjs"
   },
-  "devDependencies": { "esbuild": "0.28.2" }
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
 }

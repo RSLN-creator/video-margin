@@ -557,6 +557,32 @@ function noteFolderPath(value) {
   return parts.join('/');
 }
 
+function upsertFullTranscript(raw, cues) {
+  const source = String(raw ?? '');
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const rows = cues.slice().sort((a, b) => a.start - b.start)
+    .map((cue) => `- **${formatTime(cue.start)}** ${String(cue.text || '').trim()}`);
+  const lines = source.split(/\r?\n/);
+  const fenced = fenceMask(lines);
+  const headings = [];
+  for (let index = 0; index < lines.length; index++) {
+    if (fenced[index]) continue;
+    const match = /^(#{1,6})\s+(.+?)\s*$/.exec(lines[index]);
+    if (match) headings.push({ index, depth: match[1].length, title: match[2] });
+  }
+  const section = headings.find(({ title }) => title === '全文');
+  let output;
+  if (section) {
+    const end = headings.find(({ index, depth }) => index > section.index && depth <= section.depth)?.index ?? lines.length;
+    output = [...lines.slice(0, section.index + 1), '', ...rows, '', ...lines.slice(end)].join(newline);
+    if (end === lines.length && output && !output.endsWith(newline)) output += newline;
+  } else {
+    const body = source.replace(/\s+$/, '');
+    output = `${body}${body ? newline + newline : ''}## 全文${newline}${newline}${rows.join(newline)}${newline}`;
+  }
+  return output;
+}
+
 function addDailyNoteLink(raw, link) {
   const title = '## 视频随堂笔记';
   const newline = raw.includes('\r\n') ? '\r\n' : '\n';
@@ -762,6 +788,7 @@ module.exports = {
   timestampHead,
   noteFolderPath,
   addDailyNoteLink,
+  upsertFullTranscript,
   DEFAULT_TIMESTAMP_TEMPLATE,
   VM_MARK,
   legacyNoteMarkers,

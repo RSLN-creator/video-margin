@@ -18,6 +18,7 @@ class FollowSession {
   constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
     this.window = null;
+    this.sceneOrdinal = 0;
     this.jobs = [];
     this.abort = new AbortController();
   }
@@ -81,6 +82,7 @@ class FollowSession {
           if (window.candidate && changedArea(window.candidate.feature, frame.feature) < STABLE_SCENE_AREA
             && window.candidate.t - window.first.t >= MIN_ADAPTIVE_SECONDS) {
             const boundary = window.candidate;
+            window.sceneOrdinal = ++this.sceneOrdinal;
             this.enqueue(window, 'scene', true, null, boundary.t);
             this.window = { first: boundary, last: frame, firstImage: boundary, lastImage: frame, reference: frame.feature };
             return;
@@ -94,7 +96,7 @@ class FollowSession {
           // Avoid giving the previous page an unconfirmed image. The fixed limit still applies.
           if (frame.t - window.first.t < recordInterval(this.intervalSeconds())) return;
           this.enqueue(window, 'interval', true, null, frame.t);
-          this.window = { first: frame, last: frame, firstImage: frame, lastImage: frame, reference: frame.feature };
+          this.window = { first: frame, last: frame, firstImage: frame, lastImage: frame, reference: frame.feature, sceneOrdinal: ++this.sceneOrdinal };
           return;
         }
       }
@@ -236,4 +238,4 @@ function noteInput(evidence, settings) {
   return frames;
 }
 
-module.exports = { FollowSession, collectEvidence, recordInterval, noteInput };
+module.exports = { FollowSession, collectEvidence, recordInterval, noteInput, MIN_ADAPTIVE_SECONDS };

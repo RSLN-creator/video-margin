@@ -15,6 +15,7 @@
  */
 
 const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, MarkdownRenderer, Modal, Component, FuzzySuggestModal } = require('obsidian');
+const { toggleTimelineMarkers, buildNotePrompt } = require('./note-presentation');
 
 const L = require('./logic');
 const { paintGuestEdges } = require('./glass');
@@ -450,8 +451,9 @@ class MediaAdapter {
     const webview = view.containerEl.querySelector('webview');
     const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
     if (info?.code !== 0 || info.data?.bvid !== bvid) return null;
-    const cid = Number(info.data.pages?.find((page) => page.page === part)?.cid || (part === 1 && info?.data?.cid) || 0);
-    return cid ? { bvid, cid, wc, webview } : null;
+    const page = info.data.pages?.find((item) => Number(item.page) === part);
+    const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
+    return cid ? { bvid, part, cid, wc, webview } : null;
   }
 
   async biliSubtitle(view, meta = this.meta(view)) {
@@ -472,7 +474,8 @@ class MediaAdapter {
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
       if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
-      if (!url.pathname.includes(cid)) return status('error');
+      const trackCid = Number(url.searchParams.get('cid'));
+      if ((trackCid && trackCid !== cid) || !url.pathname.includes(String(cid))) return status('error');
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
       const body = await this.fetchJson(wc, url.href, webview);
       if (!Array.isArray(body?.body)) return status('error');
@@ -689,7 +692,7 @@ class ModelAdapter {
       model: s.model,
       messages: [
         // 系统提示词恒定 → 命中磁盘上下文缓存
-        { role: 'system', content: s.prompt },
+        { role: 'system', content: buildNotePrompt(s.prompt === DEFAULT_PROMPT ? '' : s.prompt) },
         { role: 'user', content },
       ],
       max_tokens: 1200,
@@ -1005,6 +1008,7 @@ class VideoMarginPlugin extends Plugin {
     this.addCommand({ id: 'capture-once', name: '立即记一条', checkCallback: when((s) => this.step(s, { force: true })) });
     this.addCommand({ id: 'dump-subtitles', name: '写入整段字幕', checkCallback: when((s, v) => this.dumpSubtitles(v)) });
     this.addCommand({ id: 'tidy-note', name: '整理本篇笔记（去重、统一结构）', checkCallback: when((s) => this.tidy(s)) });
+    this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     this.addCommand({ id: 'clean-legacy-note', name: '备份当前笔记并清理旧版标记', checkCallback: (checking) => {
       const file = this.app.workspace.getActiveFile();
       if (file?.extension !== 'md') return false;
@@ -1150,6 +1154,8 @@ class VideoMarginPlugin extends Plugin {
     bar.className = 'vm-bar';
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', 'Video Margin 播放器控件');
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-orientation', 'horizontal');
     bar.dataset.style = this.settings.style;
 
     /* 玻璃折射层单独一层：容器本身保持透明，只有 warp 层扭曲背景。
@@ -1898,6 +1904,16 @@ class VideoMarginPlugin extends Plugin {
     finally { s.choosingNote = false; }
   }
 
+  toggleTimelineInActiveEditor() {
+    const view = this.app.workspace.activeLeaf?.view;
+    if (!(view instanceof MarkdownView) || !view.file) return;
+    this.settings.showTimeline = !this.settings.showTimeline;
+    const editor = view.editor;
+    editor.setValue(toggleTimelineMarkers(editor.getValue(), this.settings.noteHeading, this.settings.showTimeline));
+    void this.saveData(this.settings);
+    new Notice(this.settings.showTimeline ? '已显示课程笔记时间轴' : '已隐藏课程笔记时间轴；时间与回放信息仍保留在文件中');
+  }
+
   async linkCurrentMediaNote(view) {
     try {
       const file = await this.media.noteFileFor(view);
@@ -1961,13 +1977,14 @@ class VideoMarginPlugin extends Plugin {
       }
       const file = await this.media.noteFileFor(view);
       if (!file) return;
-      const lines = cues.sort((a, b) => a.start - b.start).map((c) => `- **${L.formatTime(c.start)}** ${c.text}`);
-      const block = `\n## 全文\n\n${lines.join('\n')}\n`;
-      const raw = await this.app.vault.read(file);
-      const next = /^##\s*全文\s*$/m.test(raw)
-        ? raw.replace(/##\s*全文[\s\S]*$/, block.trimStart())
-        : `${raw.replace(/\s+$/, '')}\n${block}`;
-      await this.app.vault.modify(file, next);
+      const next = (raw) => L.upsertFullTranscript(raw, cues);
+      await this.noteLedger.commit(() => file.path, () => this.readNote(file), async (raw, next, signal) => {
+        await this.updateNote(file, raw, next, signal);
+      }, (raw) => {
+        const latest = this.editorFor(file)?.getValue() ?? raw;
+        const text = next(latest);
+        return text === latest ? null : { text, segments: [], blocks: [] };
+      });
       new Notice(`已写入 ${cues.length} 条字幕`);
     } catch (e) {
       new Notice(`写字幕失败：${this.short(e)}`);

@@ -2,6 +2,7 @@
 /* Video Margin 纯逻辑单测 */
 const assert = require('node:assert');
 const L = require('../logic.js');
+const { toggleTimelineMarkers, buildNotePrompt } = require('../note-presentation');
 
 let pass = 0;
 const fails = [];
@@ -501,6 +502,37 @@ t('含围栏的课程条目可在预览去掉时间锚，写入扫描保守处�
   assert.ok(!L.scanBlocks(raw).blocks[0].text.includes('const x'));
   const preview = L.withoutPreviewTimeline(raw, undefined, text => text === generated);
   assert.equal(preview, '## 随堂笔记\n\n```js\nconst x = 1;\n```\n\n手写段落\n');
+});
+
+t('整段字幕更新原全文章节但不覆盖 frontmatter、编辑及后续章节', () => {
+  const cues = [{ start: 2, text: '后句' }, { start: 1, text: '前句' }];
+  const source = '---\ntags: [daily]\n---\n\n# 课程\n保留正文\n\n## 全文\n\n旧字幕\n\n## 随堂笔记\n\n手写课堂笔记\n';
+  const result = L.upsertFullTranscript(source, cues);
+  assert.match(result, /^---\ntags: \[daily\]\n---/);
+  assert.match(result, /保留正文[\s\S]*- \*\*00:01\*\* 前句[\s\S]*- \*\*00:02\*\* 后句/);
+  assert.match(result, /## 随堂笔记\n\n手写课堂笔记/);
+  assert.doesNotMatch(result, /旧字幕/);
+  assert.equal(L.upsertFullTranscript(result, cues), result);
+});
+
+t('时间轴显示开关只标记插件所有的时间头，不删除链接、正文或手写锚', () => {
+  const generated = '- **00:12** [跳转](https://example.org/?t=12)\n\n  课程概念';
+  const manual = '- **00:34** [跳转](https://example.org/?t=34)\n\n  手写正文';
+  const source = `## 随堂笔记\n\n${generated}\n\n${manual}\n`;
+  const hidden = toggleTimelineMarkers(source, undefined, false);
+  assert.ok(hidden.includes('[跳转](https://example.org/?t=12)'));
+  assert.ok(hidden.includes('[跳转](https://example.org/?t=34)'));
+  assert.ok(hidden.includes('<!-- vm-preview-hidden -->'));
+  assert.equal(toggleTimelineMarkers(hidden), source);
+  assert.equal(toggleTimelineMarkers(`## 手写\n\n${manual}\n`, undefined, false), `## 手写\n\n${manual}\n`);
+});
+
+t('笔记提示词明确要求课程知识增量，不逐字转写，不复述完整旧知识', () => {
+  const prompt = buildNotePrompt('prefer examples');
+  assert.match(prompt, /不是字幕整理器/);
+  assert.match(prompt, /每个区间都应对学习有增量/);
+  assert.match(prompt, /不要仅把字幕逐字换写/);
+  assert.match(prompt, /prefer examples/);
 });
 
 console.log(`\n${pass} passed, ${fails.length} failed, ${pass + fails.length} total`);
