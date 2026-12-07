@@ -76,11 +76,34 @@
 | ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ |
 | infrastructure | `infrastructure/job-store.js` | 任务持久化、状态机、迁移、配额 | ✅ |
 | infrastructure | `infrastructure/asset-store.js` | 截图/音频落盘、哈希去重、配额 | ✅ |
+| application | `application/pipeline-coordinator.js` | 采集→落盘→入队→生成→组装→提交 | ✅ |
+| application | `application/study-session-state.js` | UI 唯一状态出口 | ✅ |
 | note | `note/markdown-assembler.js` | 章节连续性、只追加、组装校验 | ✅ |
-| note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ |
-| note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ |
+| note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ 未来功能 |
+| note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ 未来功能 |
 
-待建：`application/`（协调器）、`ui/`（工具栏与玻璃渲染器）、`adapters/`（Obsidian 适配）。
+待建：`ui/`（工具栏与玻璃渲染器）、`adapters/`（Obsidian / 播放器 / DeepSeek 适配）。
+
+### 1.3 存储归属（不可混淆）
+
+三份持久化数据各自独立，**不为统一版本号塞进同一个文件**：
+
+| 文件 | 版本字段 | 只负责 |
+| --- | --- | --- |
+| `note-ledger.json` | `version: 1` | 笔记提交状态、片段幂等、写入恢复 |
+| `job-store.json` | `schemaVersion: 1`（独立于 `contracts.SCHEMA_VERSION`） | 任务队列与任务恢复 |
+| `course-state.json` | `schemaVersion: 1` | 课程索引与观看进度 |
+
+`JobStore` **不搬运** `notes` 字段。早期把两者混存的设计会让旧 `NoteLedger` 读到 v2 结构后拒绝工作；现在 `JobStore` 遇到含 `notes` 的旧文件只做备份并留下 `containsLegacyNotes` 标记，不复制内容。
+
+### 1.4 资产 ID 与证据事件 ID 必须分离
+
+| 身份 | 由什么决定 | 复用规则 |
+| --- | --- | --- |
+| `assetId` | 图片内容 SHA256 | 同一画面复用同一个文件 |
+| `evidenceId` | 时间点（如 `evidence-frame-120000`） | 02:00 与 02:30 是两次不同证据 |
+
+合并两者会导致：复习跳到错误时间点、模型看到的时间与图片不对应、无法追溯"这个知识点当时画的是什么"。
 
 ## 2. 数据模型
 

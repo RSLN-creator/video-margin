@@ -56,6 +56,7 @@ class AssetStore {
     this.baseDir = String(baseDir || 'Video Notes/_assets').replace(/\/+$/, '');
     this.quotaBytes = quotaBytes;
     this.written = new Map();
+    this.savedAssets = new Set();
   }
 
   async ensureDir(dir) {
@@ -68,8 +69,12 @@ class AssetStore {
   }
 
   /**
-   * 写入一帧。返回库内相对路径与哈希。
-   * 配额不足时抛错——宁可让该片段进入待重试，也不静默丢证据。
+   * 写入一帧。返回库内相对路径、资产 ID 与证据事件 ID。
+   *
+   * 两种身份必须分开（不可合并）：
+   *   - assetId 由内容哈希决定，同一画面复用同一个文件；
+   *   - evidenceId 由时间点决定，同一画面在 02:00 和 02:30 是两次不同的课堂证据。
+   * 合并两者会导致复习时跳到错误时间点、模型看到的时间与图片不对应。
    */
   async saveFrame({ courseKey, atMs, dataUrl }) {
     const { mime, buffer } = decodeDataUrl(dataUrl);
@@ -77,8 +82,12 @@ class AssetStore {
     if (!ext) throw new Error(`不支持的图片格式：${mime}`);
 
     const digest = sha256(buffer);
-    const key = `${courseKey}:${digest}`;
-    if (this.written.has(key)) return this.written.get(key);
+    const assetId = `sha256-${digest.slice(0, 16)}`;
+    const evidenceId = `evidence-frame-${atMs}`;
+    const assetKey = `${courseKey}:${digest}`;
+    // 同一课程 + 同一内容 + 同一时间点，重复保存直接复用
+    const memoKey = `${assetKey}:${atMs}`;
+    if (this.written.has(memoKey)) return this.written.get(memoKey);
 
     const used = await this.usedBytes();
     if (used + buffer.length > this.quotaBytes) {
@@ -89,11 +98,15 @@ class AssetStore {
 
     const dir = `${this.baseDir}/${courseKey}`;
     await this.ensureDir(dir);
-    const path = `${dir}/${digest.slice(0, 16)}-${atMs}.${ext}`;
-    await this.writeBinary(path, buffer);
+    // 文件名按内容哈希命名：同画面不同时间点复用同一文件，不产生副本
+    const path = `${dir}/${assetId}.${ext}`;
+    if (!this.savedAssets.has(path)) {
+      await this.writeBinary(path, buffer);
+      this.savedAssets.add(path);
+    }
 
-    const result = { id: `frame-${digest.slice(0, 12)}`, atMs, path, sha256: digest, bytes: buffer.length };
-    this.written.set(key, result);
+    const result = { evidenceId, assetId, atMs, path, sha256: digest, bytes: buffer.length };
+    this.written.set(memoKey, result);
     return result;
   }
 

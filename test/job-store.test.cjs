@@ -75,15 +75,28 @@ test('损坏的账本抛错，绝不用空账本覆盖', async () => {
   assert.equal(fs.state.writes, 0);
 });
 
-test('v1 账本迁移到 v2，先备份且保留 notes', async () => {
+test('v1 账本迁移到独立 schema 版本，先备份且不搬运 notes', async () => {
   const v1 = JSON.stringify({ version: 1, notes: { 'a.md': { segments: { s1: true } } } });
   const fs = memoryFs(v1);
   const store = new JobStore(fs);
   const data = await store.load();
-  assert.equal(data.schemaVersion, SCHEMA_VERSION);
-  assert.deepEqual(data.notes, { 'a.md': { segments: { s1: true } } });
+  // 任务账本有自己的 schema 版本，与 contracts 的运行时版本解耦
+  assert.equal(data.schemaVersion, 1);
+  assert.equal(data.migratedFromVersion, 1);
   assert.equal(fs.state.backups, 1, '迁移前必须备份');
-  assert.equal(fs.backupCount, undefined);
+  // 笔记提交状态归 note-ledger.json，这里不复制内容，只留警示
+  assert.equal(Object.hasOwn(data, 'notes'), false, '不得把 notes 搬进任务账本');
+  assert.equal(data.containsLegacyNotes, true);
+});
+
+test('迁移不产生 notes 字段——旧 NoteLedger 读自己的文件不会被 v2 结构破坏', async () => {
+  const v1 = JSON.stringify({ version: 1, notes: { 'a.md': { blocks: ['x'] } } });
+  const fs = memoryFs(v1);
+  const store = new JobStore(fs);
+  await store.load();
+  const written = JSON.parse(fs.state.text);
+  assert.equal(Object.hasOwn(written, 'notes'), false);
+  assert.equal(written.containsLegacyNotes, true);
 });
 
 test('不支持的版本拒绝载入', async () => {

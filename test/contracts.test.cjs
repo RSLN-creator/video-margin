@@ -49,25 +49,39 @@ test('证据包按时间排序，字幕与截图共享同一时间轴但不要�
       { id: 'sub-001', startMs: 0, endMs: 8000, text: '第一句' },
     ],
     frames: [
-      { id: 'frame-002', atMs: 30000, path: 'a/b.png', sha256: 'bbb' },
-      { id: 'frame-001', atMs: 0, path: 'a/a.png', sha256: 'aaa' },
+      { evidenceId: 'evidence-frame-30000', assetId: 'sha256-bb', atMs: 30000, path: 'a/b.png', sha256: 'bbb' },
+      { evidenceId: 'evidence-frame-0', assetId: 'sha256-aa', atMs: 0, path: 'a/a.png', sha256: 'aaa' },
     ],
   });
   assert.deepEqual(bundle.subtitles.map((c) => c.id), ['sub-001', 'sub-002']);
-  assert.deepEqual(bundle.frames.map((f) => f.id), ['frame-001', 'frame-002']);
+  assert.deepEqual(bundle.frames.map((f) => f.evidenceId), ['evidence-frame-0', 'evidence-frame-30000']);
   assert.equal(bundle.subtitles.length, 2);
   assert.equal(bundle.frames.length, 2);
 });
 
-test('证据 ID 集合包含字幕与截图', () => {
+test('同一画面的两个时间点是两个证据事件，但共用一个资产', () => {
+  const bundle = C.createEvidenceBundle({
+    segmentId: 'seg:a:0-45000',
+    range: { startMs: 0, endMs: 45000 },
+    sourceFingerprint: 'x',
+    frames: [
+      { evidenceId: 'evidence-frame-120000', assetId: 'sha256-abcdef', atMs: 120000, path: 'p.png', sha256: 'abcdef' },
+      { evidenceId: 'evidence-frame-180000', assetId: 'sha256-abcdef', atMs: 180000, path: 'p.png', sha256: 'abcdef' },
+    ],
+  });
+  assert.equal(bundle.frames[0].path, bundle.frames[1].path, '文件复用');
+  assert.notEqual(bundle.frames[0].evidenceId, bundle.frames[1].evidenceId, '证据事件独立');
+});
+
+test('证据 ID 集合包含字幕与截图的证据 ID', () => {
   const bundle = C.createEvidenceBundle({
     segmentId: 'seg:a:0-1000',
     range: { startMs: 0, endMs: 1000 },
     sourceFingerprint: 'vault:x.mp4',
     subtitles: [{ id: 'sub-001', startMs: 0, endMs: 1000, text: 'x' }],
-    frames: [{ id: 'frame-001', atMs: 500, path: 'p.png', sha256: 'h' }],
+    frames: [{ evidenceId: 'evidence-frame-500', assetId: 'sha256-h', atMs: 500, path: 'p.png', sha256: 'h' }],
   });
-  assert.deepEqual([...C.evidenceIds(bundle)].sort(), ['frame-001', 'sub-001']);
+  assert.deepEqual([...C.evidenceIds(bundle)].sort(), ['evidence-frame-500', 'sub-001']);
 });
 
 test('草稿缺少证据引用即拒绝——无证据的正文不允许落笔', () => {

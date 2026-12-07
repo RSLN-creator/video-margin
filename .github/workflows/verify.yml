@@ -35,10 +35,10 @@ jobs:
             fi
           }
           hit_obsidian_domain() { grep -nE "require\('obsidian'\)|window\.|document\." domain/*.js; }
-          hit_obsidian_pure()   { grep -nE "require\('obsidian'\)" ai/*.js ai/prompts/*.js note/*.js; }
-          hit_empty_catch()     { grep -nE "catch\s*\([^)]*\)\s*\{\s*\}" contracts.js domain/*.js ai/*.js note/*.js infrastructure/*.js; }
+          hit_obsidian_pure()   { grep -nE "require\('obsidian'\)" ai/*.js ai/prompts/*.js note/*.js application/*.js; }
+          hit_empty_catch()     { grep -nE "catch\s*\([^)]*\)\s*\{\s*\}" contracts.js domain/*.js ai/*.js note/*.js infrastructure/*.js application/*.js; }
           check "domain 不依赖 Obsidian/DOM" hit_obsidian_domain
-          check "ai/note 不依赖 Obsidian" hit_obsidian_pure
+          check "ai/note/application 不依赖 Obsidian" hit_obsidian_pure
           check "无空 catch" hit_empty_catch
           exit $fail
 

@@ -14,7 +14,16 @@
  *   - 不静默删除任务；只有 committed 状态的清理需要显式调用 prune。
  */
 
-const { JOB_STATUS, validateJob, canTransition, SCHEMA_VERSION } = require('../contracts');
+const { JOB_STATUS, validateJob, canTransition } = require('../contracts');
+
+/**
+ * 任务账本的独立 schema 版本。
+ *
+ * 与 contracts.SCHEMA_VERSION 分开：契约描述的是运行时对象形状，
+ * 这里描述的是 job-store.json 的磁盘格式。两者可以不同步演进，
+ * 但都必须各自有明确版本号与迁移路径。
+ */
+const JOB_SCHEMA_VERSION = 1;
 
 /** 拒绝不可序列化的值。循环引用、函数、Promise、DOM 节点都会被拦下。 */
 function assertSerializable(value, path = 'job') {
@@ -68,7 +77,7 @@ class JobStore {
   async load() {
     const raw = await this.read();
     if (raw == null || !String(raw).trim()) {
-      this.data = { schemaVersion: SCHEMA_VERSION, jobs: {}, order: [] };
+      this.data = { schemaVersion: JOB_SCHEMA_VERSION, jobs: {}, order: [] };
       return this.data;
     }
     let parsed;
@@ -83,29 +92,38 @@ class JobStore {
 
   /**
    * 版本迁移。任何异常向上抛，绝不吞掉后返回空账本。
-   * v1 是旧的 note-ledger 结构（没有 jobs 字段），视为空任务集但保留原数据。
+   *
+   * 存储归属（不可混淆）：本文件只管任务队列与任务恢复。
+   * 笔记提交状态归 note-ledger.json（由旧 NoteLedger 独占，version 1），
+   * 课程索引与观看进度归 course-state.json。
+   * 因此这里**不再**搬运或改写 notes 字段——那会让旧 NoteLedger 读到 v2 结构后拒绝工作。
    */
   async migrate(parsed, rawText) {
     if (!parsed || typeof parsed !== 'object') throw new Error('任务账本顶层不是对象');
-    const version = parsed.schemaVersion ?? parsed.version ?? 1;
 
-    if (version === SCHEMA_VERSION) {
-      if (!parsed.jobs || typeof parsed.jobs !== 'object') throw new Error('任务账本缺少 jobs');
+    // 先按结构判断，再看版本号。旧 note-ledger 的 `version: 1` 与本账本的
+    // `schemaVersion: 1` 数值相同但形状不同，只看版本号会把旧笔记账本误当成本账本。
+    const looksLikeLedger = !Object.hasOwn(parsed, 'jobs');
+    const version = parsed.schemaVersion ?? parsed.version ?? JOB_SCHEMA_VERSION;
+
+    if (!looksLikeLedger && version === JOB_SCHEMA_VERSION) {
+      if (typeof parsed.jobs !== 'object') throw new Error('任务账本 jobs 不是对象');
       if (!Array.isArray(parsed.order)) parsed.order = Object.keys(parsed.jobs);
       return parsed;
     }
 
-    if (version === 1) {
+    // 旧笔记账本或早期混存形态：迁移只保留任务侧数据。
+    // notes 不复制、不改写——它归 note-ledger.json，由旧 NoteLedger 独占。
+    if (looksLikeLedger && (version === 1 || parsed.notes !== undefined)) {
       if (typeof this.backup === 'function') await this.backup(rawText);
       const migrated = {
-        schemaVersion: SCHEMA_VERSION,
-        jobs: {},
-        order: [],
-        // v1 的笔记提交状态原样保留，不丢用户数据
-        notes: parsed.notes ?? {},
-        migratedFrom: 1,
+        schemaVersion: JOB_SCHEMA_VERSION,
+        jobs: parsed.jobs && typeof parsed.jobs === 'object' ? parsed.jobs : {},
+        order: Array.isArray(parsed.order) ? parsed.order : [],
+        migratedFromVersion: 1,
         migratedAt: new Date().toISOString(),
       };
+      if (parsed.notes) migrated.containsLegacyNotes = true;
       await this.write(JSON.stringify(migrated, null, 2));
       return migrated;
     }

@@ -231,7 +231,10 @@ function validateSegment(segment) {
  * 证据包：字幕（连续区间）与截图（离散时刻）共享同一条媒体时间轴。
  * 它们不要求一一对应——45 秒里可能有十几条字幕但只留三张图。
  *
- * 截图只存路径与哈希，不存 Base64。图片必须先落盘成功，Markdown 才允许引用。
+ * 截图的两种身份必须分开：
+ *   evidenceId 由时间点决定（同一画面在 02:00 与 02:30 是两次不同证据）
+ *   assetId    由内容哈希决定（同一画面复用同一个文件）
+ * 只存路径与哈希，不存 Base64。图片必须先落盘成功，Markdown 才允许引用。
  */
 function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], audioPath = null, sourceFingerprint }) {
   requireNonEmptyString(segmentId, 'segmentId');
@@ -246,11 +249,15 @@ function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], a
     return { id: cue.id, startMs: cue.startMs, endMs: cue.endMs, text: cue.text };
   }).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
   const pics = frames.map((f, i) => {
-    requireNonEmptyString(f.id, `frames[${i}].id`);
     requireMediaMs(f.atMs, `frames[${i}].atMs`);
     requireNonEmptyString(f.path, `frames[${i}].path`);
     requireNonEmptyString(f.sha256, `frames[${i}].sha256`);
-    return { id: f.id, atMs: f.atMs, path: f.path, sha256: f.sha256 };
+    // 缺省时按时间推导证据 ID，兼容只传时间的调用方
+    const evidenceId = f.evidenceId ?? `evidence-frame-${f.atMs}`;
+    const assetId = f.assetId ?? `sha256-${f.sha256.slice(0, 16)}`;
+    requireNonEmptyString(evidenceId, `frames[${i}].evidenceId`);
+    requireNonEmptyString(assetId, `frames[${i}].assetId`);
+    return { evidenceId, assetId, atMs: f.atMs, path: f.path, sha256: f.sha256 };
   }).sort((a, b) => a.atMs - b.atMs);
   return Object.freeze({ segmentId, range, subtitles: subs, frames: pics, audioPath, sourceFingerprint });
 }
@@ -259,7 +266,7 @@ function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], a
 function evidenceIds(bundle) {
   const ids = new Set();
   for (const cue of bundle.subtitles) ids.add(cue.id);
-  for (const frame of bundle.frames) ids.add(frame.id);
+  for (const frame of bundle.frames) ids.add(frame.evidenceId);
   return ids;
 }
 
@@ -277,10 +284,11 @@ function validateEvidenceBundle(bundle) {
     requireNonEmptyString(cue.text, `subtitles[${i}].text`);
   }
   for (const [i, frame] of bundle.frames.entries()) {
-    requireNonEmptyString(frame.id, `frames[${i}].id`);
+    requireNonEmptyString(frame.evidenceId ?? frame.id, `frames[${i}].evidenceId`);
     requireMediaMs(frame.atMs, `frames[${i}].atMs`);
     requireNonEmptyString(frame.path, `frames[${i}].path`);
     requireNonEmptyString(frame.sha256, `frames[${i}].sha256`);
+    if (frame.assetId !== undefined) requireNonEmptyString(frame.assetId, `frames[${i}].assetId`);
   }
   return bundle;
 }

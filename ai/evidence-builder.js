@@ -87,7 +87,13 @@ function stamp(ms) {
 function buildSequence({ subtitles = [], frames = [], range }) {
   const items = [
     ...subtitles.map((cue) => ({ kind: 'SUBTITLE', atMs: cue.startMs, endMs: cue.endMs, text: cue.text, id: cue.id })),
-    ...frames.map((frame) => ({ kind: 'FRAME', atMs: frame.atMs, id: frame.id, label: `截图 ${frame.id}` })),
+    ...frames.map((frame) => ({
+      kind: 'FRAME',
+      atMs: frame.atMs,
+      // 证据 ID 按时间点，不是资产哈希——同一画面在不同时刻是两次证据
+      id: frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}`,
+      label: `截图 ${frame.evidenceId ?? frame.id ?? frame.atMs}`,
+    })),
   ].sort((a, b) => a.atMs - b.atMs || (a.kind === 'FRAME' ? 1 : -1));
 
   const lines = [];
@@ -106,7 +112,7 @@ function buildSequence({ subtitles = [], frames = [], range }) {
 function frameOrderInSequence({ subtitles = [], frames = [] }) {
   const items = [
     ...subtitles.map((cue) => ({ kind: 'SUBTITLE', atMs: cue.startMs })),
-    ...frames.map((frame) => ({ kind: 'FRAME', atMs: frame.atMs, id: frame.id })),
+    ...frames.map((frame) => ({ kind: 'FRAME', atMs: frame.atMs, id: frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}` })),
   ].sort((a, b) => a.atMs - b.atMs || (a.kind === 'FRAME' ? 1 : -1));
   return items.filter((i) => i.kind === 'FRAME').map((i) => i.id);
 }
