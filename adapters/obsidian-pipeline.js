@@ -31,6 +31,7 @@ const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
+const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
 const JOB_STORE_FILE = 'job-store.json';
@@ -127,21 +128,76 @@ function obsidianNotes(app) {
 }
 
 /**
- * 模型适配：把 settings 里的模型/密钥包装成 coordinator 需要的 generate()。
+ * 模型适配：把 coordinator 的 { system, message, images } 变成一次真实的
+ * DeepSeek chat/completions 调用。
  *
- * 只做一件事：把 system/message/images 发给旧链路已有的 ModelAdapter。
- * 不在这里做截断判断、重试或落盘——那些属于 ai/ 与 coordinator。
+ * 为什么不复用旧链路的 ModelAdapter.generate：它的入参是旧链路的整包
+ * （frames/subtitle/from/at/context/title），并自己拼提示词；
+ * 2.0 的提示词由 ai/prompts/follow-note 统一生成，两者入参形状不同。
+ * 硬套会把"没配密钥"这类错误推到错误分类上去。这里只借用它的传输能力。
+ *
+ * @param {() => object} getModel 返回旧链路 ModelAdapter（提供 post/key/name）
  */
-function modelAdapter(getModel) {
+function modelAdapter(getModel, readImageAsDataUrl = null) {
   return {
-    name: 'deepseek-flash',
-    generate: async ({ system, message, images, signal }) => {
+    get name() {
+      return getModel()?.name || 'deepseek';
+    },
+    generate: async ({ system, message, images = [], signal }) => {
       const model = getModel();
-      if (!model) throw new Error('模型未就绪');
-      const raw = await model.generate({ system, message, images, signal });
-      return { raw: typeof raw === 'string' ? raw : raw?.text ?? '', finishReason: raw?.finishReason ?? 'stop' };
+      if (!model) throw errorWithKind('模型未就绪', ERROR_KIND.BAD_REQUEST);
+      // 没密钥是最常见的第一道坎，必须报成 auth 而不是 bad-request，
+      // 否则用户看到的是"请求参数被拒绝"，完全指不到"去填密钥"。
+      if (typeof model.key === 'function' && !model.key()) {
+        throw errorWithKind('未配置 API Key：设置 → Video Margin → 密钥', ERROR_KIND.AUTH);
+      }
+
+      const settings = model.plugin?.settings ?? {};
+      const content = [{ type: 'text', text: message }];
+      for (const image of images) {
+        // coordinator 给的是证据里的 path；模型要的是 data URL。
+        // 这里才做一次真实读取——读不到就跳过该帧，不让整段失败：
+        // 少了图仍可凭字幕生成，而整段失败会丢掉课堂内容。
+        const url = typeof image === 'string' && image.startsWith('data:')
+          ? image
+          : (readImageAsDataUrl ? await readImageAsDataUrl(image).catch(() => null) : null);
+        if (url) content.push({ type: 'image_url', image_url: { url, detail: settings.detail || 'high' } });
+      }
+
+      const body = {
+        model: settings.model || 'deepseek-flash',
+        messages: [
+          { role: 'system', content: system || '' },
+          { role: 'user', content },
+        ],
+        max_tokens: 1200,
+        stream: false,
+      };
+      if (settings.effort === 'none') {
+        body.thinking = { type: 'disabled' };
+        body.temperature = 0.3;
+      } else if (settings.effort) {
+        body.thinking = { type: 'enabled' };
+        body.reasoning_effort = settings.effort;
+      }
+
+      const data = await model.post('/chat/completions', body, 90000, signal);
+      const choice = data?.choices?.[0];
+      return {
+        raw: choice?.message?.content ?? '',
+        finishReason: choice?.finish_reason ?? 'stop',
+      };
     },
   };
+}
+
+/** 给错误带上契约里的错误种类，让 retry/classify 能正确分流。 */
+function errorWithKind(message, kind) {
+  const error = new Error(message);
+  // 必须用契约里的枚举值（小写），不是字面量 'AUTH'：
+  // outcomeFor 用全等比较 ERROR_KIND.AUTH，大小写不一致就会掉进"不可重试失败"。
+  error.kind = kind;
+  return error;
 }
 
 /**
@@ -170,10 +226,20 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
   const notes = obsidianNotes(app);
   const state = new StudySessionState({ throttleMs: 0, onListenerError: null });
 
+  /** 证据只存路径；发给模型前才按路径读成 data URL。 */
+  const readImageAsDataUrl = async (vaultPath) => {
+    const file = app.vault.getAbstractFileByPath(vaultPath);
+    if (!file) throw new Error(`截图不存在：${vaultPath}`);
+    const buffer = await app.vault.readBinary(file);
+    const ext = String(file.extension || 'png').toLowerCase();
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`;
+    return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
+  };
+
   const coordinator = new PipelineCoordinator({
     jobStore,
     assetStore,
-    model: modelAdapter(getModel),
+    model: modelAdapter(getModel, readImageAsDataUrl),
     assembler,
     context: contextLib,
     notes,

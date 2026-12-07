@@ -615,6 +615,51 @@ test('⑬ 旧账本里无路径的 queued 任务：调度器不取，也不会�
 });
 
 /* ------------------------------------------------------------------ */
+/* 错误归因：用户看到的原因必须指向正确的修法                           */
+/* ------------------------------------------------------------------ */
+
+test('⑭ 错误分类：没密钥/401 进 auth，5xx 与断网进 retry-exhausted，400 才是真失败', async () => {
+  const cases = [
+    // [标签, 模型行为, 期望状态, 期望 blockReason]
+    ['无密钥', 'no-key', JOB_STATUS.BLOCKED, BLOCK_REASON.AUTH],
+    ['HTTP 401', new Error('HTTP 401 unauthorized'), JOB_STATUS.BLOCKED, BLOCK_REASON.AUTH],
+    ['HTTP 500', new Error('HTTP 500 server error'), JOB_STATUS.BLOCKED, BLOCK_REASON.RETRY_EXHAUSTED],
+    ['断网', new Error('Failed to fetch'), JOB_STATUS.BLOCKED, BLOCK_REASON.RETRY_EXHAUSTED],
+    // 400 是请求本身有问题，重试无用、也不该让用户傻等
+    ['HTTP 400', new Error('HTTP 400 bad request'), JOB_STATUS.FAILED, null],
+  ];
+
+  for (const [label, behavior, wantStatus, wantReason] of cases) {
+    const h = makeHarness({
+      model: {
+        name: 'probe',
+        generate: async () => {
+          if (behavior === 'no-key') {
+            // 复刻适配层：没密钥时必须带契约枚举（小写 auth）
+            const error = new Error('未配置 API Key');
+            error.kind = 'auth';
+            throw error;
+          }
+          throw behavior;
+        },
+      },
+    });
+    const { bundle } = await h.coordinator.ingest(ingestInput());
+    const result = await h.coordinator.process('job-1', { bundle });
+    const job = await h.jobStore.get('job-1');
+
+    assert.equal(result.ok, false, `${label}：不得报告成功`);
+    assert.equal(job.status, wantStatus, `${label}：状态应为 ${wantStatus}，实际 ${job.status}`);
+    if (wantReason) {
+      assert.equal(job.blockReason, wantReason, `${label}：blockReason 应为 ${wantReason}`);
+    } else {
+      assert.equal(job.blockReason ?? null, null, `${label}：失败态不该带 blockReason`);
+    }
+    assert.equal(h.writes, 0, `${label}：任何失败都不得写正文`);
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* 调度与状态出口                                                      */
 /* ------------------------------------------------------------------ */
 

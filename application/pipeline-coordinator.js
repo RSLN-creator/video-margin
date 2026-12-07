@@ -676,7 +676,29 @@ class PipelineCoordinator {
   }
 
   /**
-   * 生成，按错误类型决定重试 / 阻塞 / 放弃。
+   * 把异常翻译成 retry.classifyError 认识的输入。
+   *
+   * 旧链路的 ModelAdapter 抛的是 `HTTP 401 {...}` 这种字符串，
+   * 不解析状态码就会把 401（该去改配置）和 500（该等一等）统统判成 bad-request，
+   * 结果用户看到"请求参数被拒绝"却找不到真正原因。
+   */
+  errorFacts(error, signal) {
+    const message = String(error?.message ?? '');
+    const facts = { message, cancelled: signal?.aborted };
+    if (error?.kind) facts.kind = error.kind;
+    const status = error?.httpStatus ?? /HTTP\s+(\d{3})\b/.exec(message)?.[1];
+    if (status !== undefined && status !== null && status !== '') {
+      const num = Number(status);
+      if (Number.isInteger(num)) facts.httpStatus = num;
+    }
+    if (error?.code) facts.code = error.code;
+    if (error?.timeout) facts.timeout = true;
+    // fetch 在断网/被中断时抛的就是 TypeError: Failed to fetch
+    if (/failed to fetch|networkerror|network error|load failed/i.test(message)) facts.code = 'ECONNRESET';
+    return facts;
+  }
+
+  /**
    *
    * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
    * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
@@ -698,7 +720,13 @@ class PipelineCoordinator {
           signal,
         });
       } catch (error) {
-        const kind = this.retry.classifyError({ message: error.message, cancelled: signal?.aborted });
+        // 适配器可以在错误上标 kind（例如"没配密钥"属于 AUTH 而不是网络问题），
+        // 有 kind 就尊重它，否则按 HTTP 状态码/网络码/消息分类。
+        // 状态码优先从 error.httpStatus 取；没有就从 "HTTP 401 ..." 这种消息里解析——
+        // 旧链路的 ModelAdapter 正是这样抛的，不解析会把 401/500 全判成 bad-request。
+        const kind = error.kind
+          ? { kind: error.kind }
+          : this.retry.classifyError(this.errorFacts(error, signal));
         const action = this.retry.nextAction(kind.kind, attempt);
         const outcome = this.outcomeFor(kind.kind, action, attempt);
         if (outcome.retry) { await this.sleep(outcome.delayMs); continue; }
@@ -772,7 +800,6 @@ class PipelineCoordinator {
       reason: detail ? `${action.reason}（${detail}）` : action.reason,
     };
   }
-
   /* ------------------------------------------------------------------ */
   /* 状态收敛                                                            */
   /* ------------------------------------------------------------------ */

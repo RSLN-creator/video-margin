@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { createPipeline2, vaultAllowed } = require('../adapters/obsidian-pipeline');
+const { ERROR_KIND } = require('../contracts');
 
 /** 最小 App stub：只提供装配层真正会碰到的接口。 */
 function makeApp({ vaultName = 'isolated-vault', files = new Map() } = {}) {
@@ -139,5 +140,86 @@ test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 
   // StudySessionState 里也拿到了同一份
   const snapshot = result.state.snapshot();
   assert.equal(typeof snapshot.pipeline.pending, 'number');
+  result.dispose();
+});
+
+/* ------------------------------------------------------------------ */
+/* 模型适配：错误必须可归因，否则用户不知道该去改什么                   */
+/* ------------------------------------------------------------------ */
+
+/** 构造一个只暴露 ModelAdapter 关键面的假模型。 */
+function fakeModel({ key = 'sk-test', post = null } = {}) {
+  return {
+    name: 'deepseek',
+    key: () => key,
+    plugin: { settings: { model: 'deepseek-flash', effort: 'none', detail: 'high' } },
+    post: post || (async () => ({ choices: [{ message: { content: '正文' }, finish_reason: 'stop' }] })),
+  };
+}
+
+test('没配密钥报成 AUTH，不是"请求参数被拒绝"', async () => {
+  const app = makeApp();
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true },
+    getModel: () => fakeModel({ key: '' }),
+  });
+  await assert.rejects(
+    () => result.coordinator.model.generate({ system: 's', message: 'm', images: [], signal: null }),
+    (error) => {
+      // bad-request 会被判成"不可重试的失败"，auth 才是"去填密钥"。
+      // 必须是契约枚举的小写值：写成 'AUTH' 会与 ERROR_KIND.AUTH 全等比较不成立。
+      assert.equal(error.kind, ERROR_KIND.AUTH);
+      assert.match(error.message, /未配置 API Key/);
+      return true;
+    },
+  );
+  result.dispose();
+});
+
+test('模型请求按 system/message 组包，截断标记原样传出', async () => {
+  const app = makeApp();
+  let captured = null;
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true },
+    getModel: () => fakeModel({
+      post: async (path, body) => {
+        captured = { path, body };
+        return { choices: [{ message: { content: '半段' }, finish_reason: 'length' }] };
+      },
+    }),
+  });
+  const out = await result.coordinator.model.generate({
+    system: '你是助教', message: '字幕内容', images: [], signal: null,
+  });
+  assert.equal(captured.path, '/chat/completions');
+  assert.equal(captured.body.messages[0].role, 'system');
+  assert.equal(captured.body.messages[0].content, '你是助教');
+  assert.equal(captured.body.messages[1].content[0].text, '字幕内容');
+  // finish_reason 必须原样传出，coordinator 靠它判截断
+  assert.equal(out.finishReason, 'length');
+  result.dispose();
+});
+
+test('图片路径读不到时跳过该帧，不让整段失败', async () => {
+  const app = makeApp();
+  let images = null;
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true },
+    getModel: () => fakeModel({
+      post: async (path, body) => {
+        images = body.messages[1].content.filter((c) => c.type === 'image_url');
+        return { choices: [{ message: { content: '有字幕就能写' }, finish_reason: 'stop' }] };
+      },
+    }),
+  });
+  // app 里没有这个文件 → 读不到
+  const out = await result.coordinator.model.generate({
+    system: 's', message: 'm', images: ['Video Notes/_assets/x/missing.png'], signal: null,
+  });
+  assert.deepEqual(images, [], '读不到的图不得塞进请求');
+  assert.equal(out.raw, '有字幕就能写', '少一张图不该让整段失败');
   result.dispose();
 });
