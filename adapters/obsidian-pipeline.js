@@ -179,6 +179,11 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       } else if (settings.effort) {
         body.thinking = { type: 'enabled' };
         body.reasoning_effort = settings.effort;
+        // 思考模式下 reasoning 的 token 也计入 max_tokens。
+        // 用 1200 时思考一长就把正文挤到截断（真机 4 段全部 BLOCKED/truncated，
+        // 而同样证据在 thinking:disabled 下只需 500 余 token 就正常写完）。
+        // 这里按是否开思考给不同上限：思考模式留足预算，纯生成保持原值。
+        body.max_tokens = 4000;
       }
 
       const data = await model.post('/chat/completions', body, 90000, signal);

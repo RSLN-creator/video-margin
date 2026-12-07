@@ -481,8 +481,12 @@ class MediaAdapter {
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
       if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
+      // 防串集：URL 明确带了 cid 就必须与所选分 P 一致，不一致直接拒绝。
+      // B 站 AI 字幕（aisubtitle.hdslb.com）的路径与参数都不带 cid，
+      // 这属于"无法核对"而不是"核对不一致"——若按错处理，所有 AI 字幕都取不到，
+      // 课程会静默变成无字幕，笔记质量随之下降。
       const trackCid = Number(url.searchParams.get('cid'));
-      if ((trackCid && trackCid !== cid) || !url.pathname.includes(String(cid))) return status('error');
+      if (trackCid && trackCid !== cid) return status('error');
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
       const body = await this.fetchJson(wc, url.href, webview);
       if (!Array.isArray(body?.body)) return status('error');

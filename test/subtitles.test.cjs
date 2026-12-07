@@ -37,3 +37,31 @@ test('拒绝字幕 URL 内与所选 cid 不一致的轨，不请求其正文', a
   assert.equal(cues.length, 0);
   assert.equal(cues.status, 'error');
 });
+
+test('AI 字幕 URL 不带 cid 时照常取正文，不误判为串集', async () => {
+  // 真实缺陷：B 站 AI 字幕地址形如
+  //   //aisubtitle.hdslb.com/bfs/ai_subtitle/prod/xxx?auth_key=...
+  // 路径与参数都不含 cid。旧规则要求 pathname 必须包含所选 cid，于是判为 error，
+  // 导致所有 AI 字幕静默取不到。无法核对不等于核对不一致。
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  const requests = [];
+  adapter.fetchJson = async (_wc, url) => {
+    requests.push(url);
+    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967 }] } };
+    if (url.includes('/x/player/v2')) {
+      return { code: 0, data: { subtitle: { subtitles: [{
+        lan: 'ai-zh',
+        subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=123-456-0-789',
+      }] } } };
+    }
+    if (url.includes('aisubtitle.hdslb.com')) {
+      return { body: [{ from: 1.2, to: 2.54, content: '各位同学大家好' }, { from: 2.54, to: 4, content: '这一节讲静电场' }] };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+  const view = { containerEl: { querySelector: () => ({}) } };
+  const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
+  assert.equal(cues.length, 2, 'AI 字幕必须能取到正文');
+  assert.equal(cues[0].text, '各位同学大家好');
+  assert.equal(cues[0].start, 1.2);
+});
