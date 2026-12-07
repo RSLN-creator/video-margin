@@ -65,14 +65,14 @@ test('截图时间：逐项换算，不允许停留在秒', () => {
   }
 });
 
-test('截图与字幕共用一条毫秒时间轴', () => {
+test('截图与字幕共用一条毫秒时间轴', async () => {
   const job = makeJob({ from: 0, to: 30, binding: { cues: [{ start: 0, end: 30, text: '全段' }] } });
   job.page = {
     firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },
     middle: { t: 12, dataUrl: 'data:image/png;base64,B' },
     lastImage: { t: 24, dataUrl: 'data:image/png;base64,C' },
   };
-  const seg = toSegment(job, { durationMs: 30000 });
+  const seg = await toSegment(job, { durationMs: 30000 });
   assert.deepEqual(seg.samples.map((s) => s.t), [0, 12000, 24000], '截图必须是毫秒');
   assert.deepEqual(seg.range, { startMs: 0, endMs: 30000 });
   for (const s of seg.samples) {
@@ -81,14 +81,14 @@ test('截图与字幕共用一条毫秒时间轴', () => {
   }
 });
 
-test('窗口外的截图被丢弃，不让错时间的证据进包', () => {
+test('窗口外的截图被丢弃，不让错时间的证据进包', async () => {
   const job = makeJob({ from: 40, to: 45 });
   job.page = {
     firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },   // 窗口外
     middle: { t: 42, dataUrl: 'data:image/png;base64,B' },
     lastImage: { t: 45, dataUrl: 'data:image/png;base64,C' },
   };
-  const seg = toSegment(job, { durationMs: 30000 });
+  const seg = await toSegment(job, { durationMs: 30000 });
   assert.deepEqual(seg.samples.map((s) => s.t), [42000, 45000]);
 });
 
@@ -184,11 +184,11 @@ test('字幕 ID 稳定：同一段重试得到同样的 ID', () => {
   assert.deepEqual(a.map((c) => c.id), b.map((c) => c.id), 'ID 必须可重现，否则提交幂等失效');
 });
 
-test('完整转换：字段齐全且 range 为整数毫秒', () => {
+test('完整转换：字段齐全且 range 为整数毫秒', async () => {
   const job = makeJob({
     binding: { cues: [{ start: 0, end: 20, text: '与运算' }] },
   });
-  const seg = toSegment(job, { durationMs: 1800000, nowMs: 123 });
+  const seg = await toSegment(job, { durationMs: 1800000, nowMs: 123 });
   assert.equal(seg.range.startMs, 0);
   assert.equal(seg.range.endMs, 45000);
   assert.ok(Number.isInteger(seg.range.startMs));
@@ -202,32 +202,32 @@ test('完整转换：字段齐全且 range 为整数毫秒', () => {
   assert.ok(seg.jobId.startsWith('job:'));
 });
 
-test('拿不到目标笔记时返回 null，绝不猜默认目录', () => {
+test('拿不到目标笔记时返回 null，绝不猜默认目录', async () => {
   const job = makeJob({ binding: { file: null } });
-  const seg = toSegment(job, { durationMs: 1000 });
+  const seg = await toSegment(job, { durationMs: 1000 });
   assert.equal(seg.targetPath, null, '没有绑定就老实留空，交给 bindTarget');
 });
 
-test('非法区间直接拒绝，不生成半个任务', () => {
-  assert.throws(() => toSegment(makeJob({ from: 45, to: 45 })), /区间非法/);
-  assert.throws(() => toSegment(makeJob({ from: 50, to: 10 })), /区间非法/);
+test('非法区间直接拒绝，不生成半个任务', async () => {
+  await assert.rejects(() => toSegment(makeJob({ from: 45, to: 45 })), /区间非法/);
+  await assert.rejects(() => toSegment(makeJob({ from: 50, to: 10 })), /区间非法/);
 });
 
-test('缺 binding 或缺 key 时明确报错', () => {
-  assert.throws(() => toSegment({ from: 0, to: 10 }), /缺少 binding/);
-  assert.throws(() => toSegment({ binding: { key: '' }, from: 0, to: 10 }), /binding\.key/);
+test('缺 binding 或缺 key 时明确报错', async () => {
+  await assert.rejects(() => toSegment({ from: 0, to: 10 }), /缺少 binding/);
+  await assert.rejects(() => toSegment({ binding: { key: '' }, from: 0, to: 10 }), /binding[.]key/);
 });
 
-test('同一段重复转换得到相同 jobId（提交幂等的前提）', () => {
-  const a = toSegment(makeJob());
-  const b = toSegment(makeJob());
+test('同一段重复转换得到相同 jobId（提交幂等的前提）', async () => {
+  const a = await toSegment(makeJob());
+  const b = await toSegment(makeJob());
   assert.equal(a.jobId, b.jobId);
   assert.equal(a.segmentId, b.segmentId);
 });
 
-test('不同时间范围得到不同 jobId', () => {
-  const a = toSegment(makeJob({ from: 0, to: 45 }));
-  const b = toSegment(makeJob({ from: 45, to: 90 }));
+test('不同时间范围得到不同 jobId', async () => {
+  const a = await toSegment(makeJob({ from: 0, to: 45 }));
+  const b = await toSegment(makeJob({ from: 45, to: 90 }));
   assert.notEqual(a.jobId, b.jobId);
 });
 
@@ -235,7 +235,7 @@ test('jobId 由 sourceKey 与范围稳定推导', () => {
   assert.equal(jobIdFor('vault:a.mp4', 0, 45000), 'job:seg:vault:a.mp4:0-45000');
 });
 
-test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00', () => {
+test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00', async () => {
   // 端到端最容易骗过人的一处：正文由字幕撑起来，截图时间错了也看不出来。
   // 所以直接检查证据文本的时间戳，那才是模型真正收到的东西。
   // 场景刻意设为"只有一张 12 秒的截图"：漏乘 1000 时它会被标成 00:00，
@@ -246,7 +246,7 @@ test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00',
     binding: { cues: [{ start: 0, end: 30, text: '与运算要求两个输入同时为 1' }] },
   });
   job.page = { lastImage: { t: 12, dataUrl: 'data:image/png;base64,B' } };
-  const seg = toSegment(job, { durationMs: 30000 });
+  const seg = await toSegment(job, { durationMs: 30000 });
 
   const frames = seg.samples.map((s, i) => ({ atMs: s.t, evidenceId: `f${i}` }));
   const text = buildSequence({ subtitles: seg.subtitles, frames, range: seg.range });
@@ -254,7 +254,7 @@ test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00',
   assert.ok(!text.includes('[00:00.0] 画面'), '唯一的截图不得被标成 00:00');
 });
 
-test('截图与字幕在证据序列里交错，顺序按毫秒排列', () => {
+test('截图与字幕在证据序列里交错，顺序按毫秒排列', async () => {
   const job = makeJob({
     from: 0,
     to: 24,
@@ -267,15 +267,61 @@ test('截图与字幕在证据序列里交错，顺序按毫秒排列', () => {
     firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },
     lastImage: { t: 12, dataUrl: 'data:image/png;base64,B' },
   };
-  const seg = toSegment(job, { durationMs: 24000 });
+  const seg = await toSegment(job, { durationMs: 24000 });
   const frames = seg.samples.map((s, i) => ({ atMs: s.t, evidenceId: `f${i}` }));
   const order = frameOrderInSequence({ subtitles: seg.subtitles, frames });
   assert.deepEqual(order, ['f0', 'f1']);
 });
 
-test('音频补充被丢下时明确标记，不静默降级', () => {
-  const withAudio = makeJob({ audio: Promise.resolve({ chunks: [], sampleRate: 16000 }) });
-  assert.equal(toSegment(withAudio).asrDropped, true, '有音频时必须显式标记');
-  const without = makeJob({ audio: null });
-  assert.equal(toSegment(without).asrDropped, false);
+/*
+ * 音频证据曾经被显式丢弃：2.0 早期没有音频字段，于是桥接层挂一个
+ * asrDropped: true，调用方弹一句"本段只依据截图生成"。
+ *
+ * 那个设计已经撤销——ASR 现在是 P2 的正式证据能力。这组测试随之改变：
+ * 不再断言"音频被标记为丢弃"，而是断言"音频真的进了证据包，且区间来自样本"。
+ * 断言方向反了是因为**产品行为反了**，不是因为原来测错了。
+ */
+
+/** 造一段有声音的 PCM，供音频转换测试用。 */
+function pcmBase64(samples, amplitude = 0.5) {
+  const pcm = new Float32Array(samples);
+  for (let i = 0; i < samples; i += 1) pcm[i] = i % 2 ? amplitude : -amplitude;
+  return Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+}
+
+test('采集到的音频必须进证据包，不能被丢弃', async () => {
+  const audio = {
+    sampleRate: 16000,
+    startMs: 60000,
+    endMs: 75000,
+    seconds: 15,
+    pcmBase64: pcmBase64(16000 * 15),
+  };
+  const seg = await toSegment(makeJob({ audio }));
+  assert.ok(seg.audio, '有音频时必须带上，不能再返回 asrDropped');
+  assert.equal(seg.audio.pcmBase64, audio.pcmBase64, 'PCM 必须原样透传');
+  assert.equal(seg.audio.sampleRate, 16000);
+  assert.equal(seg.audio.startMs, 60000);
+  assert.equal(seg.audio.endMs, 75000);
+  assert.equal(seg.asrDropped, undefined, 'asrDropped 已撤销');
+});
+
+test('没有音频时 audio 为 null，不伪造空音频', async () => {
+  assert.equal((await toSegment(makeJob({ audio: null }))).audio, null);
+});
+
+test('旧形状的 chunks 也能转成可落盘的 PCM（区间取 chunk 自带的播放位置）', async () => {
+  const audio = {
+    sampleRate: 16000,
+    chunks: [
+      { start: 12, end: 12.5, values: [0.1, -0.1, 0.2] },
+      { start: 12.5, end: 13, values: [0.3, -0.3, 0.4] },
+    ],
+  };
+  const out = (await toSegment(makeJob({ audio }))).audio;
+  assert.ok(out.pcmBase64, '必须产出一份可落盘的 PCM');
+  assert.equal(out.startMs, 12000, '区间来自 chunk 的播放位置，不是片段区间');
+  assert.equal(out.endMs, 13000);
+  // 6 个 float32 = 24 字节
+  assert.equal(Buffer.from(out.pcmBase64, 'base64').length, 24);
 });

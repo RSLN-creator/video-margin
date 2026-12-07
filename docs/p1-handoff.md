@@ -138,7 +138,9 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 
 1. **截图时间单位**（审查指出）：`frame.t` 是秒，原样当毫秒用，第 24 秒被记成 24ms。
    现在全链只有 `toMs()` 一个换算点。
-2. **ASR 边界**：`pipeline2` 开启时不采集音频（采了也丢），界面明确提示只依据截图生成。
+2. **ASR 边界**：当时 `pipeline2` 开启时不采集音频（采了也丢），界面提示只依据截图生成。
+   **此决定已撤销**（P2.1）：ASR 现在是 P2 的正式证据能力，见 [`p2-audio-evidence.md`](p2-audio-evidence.md)。
+   撤销理由：把"采集侧字段缺失"固化成了产品行为，无字幕课程会永久丢失讲解内容。
 3. **提示词诱导编造证据 ID**：schema 示例写 `frame-002`，实际是 `evidence-frame-281`；
    模型照抄被校验拒绝，真机首轮 4 段全失败。改为逐字复制占位符，`PROMPT_VERSION` → `2.0.2`。
 
@@ -150,7 +152,7 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 | **真实课程笔记质量未验证** | 产品质量 | P2 Alpha Pilot 主体 |
 | 60 分钟长课程 | 稳定性 | 稳定性迭代 |
 | B 站 Web Viewer / Media Extended | 兼容性 | 兼容性迭代 |
-| ASR 音频接入 | 功能增强 | 功能增强 |
+| ASR 音频接入 | 功能增强 | **已在 P2.1 完成**，见 [`p2-audio-evidence.md`](p2-audio-evidence.md) |
 | 明暗主题、285px 窄栏 | UI 回归 | UI 回归 |
 | Electron 内 kill 进程后的恢复 | 健壮性 | 稳定性迭代 |
 

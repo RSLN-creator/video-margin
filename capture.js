@@ -83,7 +83,21 @@ function describeFrame(canvas, quality, scene) {
 }
 
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
+//
+// 缓冲区长度决定"一次能补回多少语音"。旧实现只留 18 秒，于是无字幕片段
+// 实际只能转写末尾约 15 秒——一节课的大部分讲解直接消失，用户看到的却是
+// 一篇格式正常的笔记。这里留 90 秒，足以覆盖一次 45 秒记录间隔再加前一段的尾巴；
+// 内存代价是 90s × 16kHz × 4B ≈ 5.8 MB，对桌面 Electron 可忽略。
+const AUDIO_BUFFER_SECONDS = 90;
+
+/**
+ * B 站走 webview 时，本函数会被 toString() 送进 guest 执行——
+ * 因此它**不能引用任何外层绑定**（常量、工具函数都在 guest 里不存在，
+ * 引用即 ReferenceError，而报错只会表现为"没有声音"）。
+ * 常量与 base64 编码都必须内联在函数体里。
+ */
 function startAudio(video, root) {
+  const BUFFER_SECONDS = 90;
   const win = video.ownerDocument.defaultView;
   const sources = win.__videoMarginAudioSources ||= new WeakMap();
   const source = sources.get(root);
@@ -91,8 +105,12 @@ function startAudio(video, root) {
     return source.context.state === 'running' ? 'ready' : 'waiting';
   }
   source?.close();
+  // captureStream 不存在 = 这个宿主根本不能取音（跨源、老 Chromium），
+  // 与"视频本身没有音轨"是两回事：前者要换播放器，后者换什么都没用。
+  // 混成同一个返回值会让界面给出错误的建议。
+  if (typeof video.captureStream !== 'function') return 'unavailable';
   let stream;
-  try { stream = video.captureStream?.(); } catch (_) { return 'unavailable'; }
+  try { stream = video.captureStream(); } catch (_) { return 'unavailable'; }
   const tracks = stream?.getAudioTracks() || [];
   for (const track of stream?.getVideoTracks() || []) track.stop();
   if (!tracks.length) return 'no-track';
@@ -108,8 +126,10 @@ function startAudio(video, root) {
       if (video.paused || video.seeking || video.ended) return;
       const values = new Float32Array(event.inputBuffer.getChannelData(0));
       const duration = values.length / context.sampleRate;
-      chunks.push({ end: video.currentTime, values });
-      while (chunks.length > Math.ceil(18 / duration)) chunks.shift();
+      // end 是该块结束时的播放位置，start 由样本数反推——
+      // 不猜、不复用上一次的 currentTime，否则样本与时间轴会缓慢错位。
+      chunks.push({ end: video.currentTime, start: video.currentTime - duration, values });
+      while (chunks.length && chunks[0].start < video.currentTime - BUFFER_SECONDS) chunks.shift();
     };
     input.connect(processor).connect(gain).connect(context.destination);
     const close = () => {
@@ -128,6 +148,15 @@ function startAudio(video, root) {
   }
 }
 
+/**
+ * 取 [from, end] 窗口内的 PCM。
+ *
+ * 返回的 startMs/endMs 是**这段音频实际覆盖的播放区间**，不是调用方请求的窗口。
+ * 环形缓冲可能不足 90 秒，或片段开头本就没采到——调用方必须按这里的区间
+ * 去标注证据，否则会把"只转了末尾 15 秒"写成"整段都转写过"。
+ *
+ * 与 startAudio 同理：本函数会被 toString() 送进 guest，不得引用外层绑定。
+ */
 function readAudio(root, from, end, reset) {
   const audio = (root.defaultView || root.ownerDocument.defaultView).__videoMarginAudioSources?.get(root);
   if (!audio) return null;
@@ -135,9 +164,51 @@ function readAudio(root, from, end, reset) {
     audio.close();
     return null;
   }
-  const chunks = audio.chunks.filter((chunk) => chunk.end > from && chunk.end <= end + 0.04);
-  if (!chunks.length || !chunks.some(({ values }) => values.some((value) => Math.abs(value) > 0.012))) return null;
-  return { sampleRate: audio.context.sampleRate, chunks: chunks.map(({ values }) => Array.from(values)) };
+  // 区间重叠即取：用 start < end 而不是 end <= end，否则跨窗口边界的那一块会被丢掉，
+  // 表现为每段音频都短一截、句子开头缺字。
+  const chunks = audio.chunks.filter((chunk) => chunk.end > from && chunk.start < end + 0.04);
+  if (!chunks.length) return null;
+  const sampleRate = audio.context.sampleRate;
+  const total = chunks.reduce((sum, chunk) => sum + chunk.values.length, 0);
+  const pcm = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    pcm.set(chunk.values, offset);
+    offset += chunk.values.length;
+  }
+  let audible = false;
+  for (let i = 0; i < pcm.length; i += 1) {
+    if (Math.abs(pcm[i]) > 0.012) { audible = true; break; }
+  }
+  if (!audible) return null;
+  // base64 内联编码：guest 侧拿不到外层函数；数字数组会让消息体积膨胀 4 倍以上。
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let binary = '';
+  const STEP = 0x8000;
+  for (let i = 0; i < bytes.length; i += STEP) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+  }
+  const startMs = Math.max(0, Math.round(chunks[0].start * 1000));
+  const endMs = Math.round(chunks[chunks.length - 1].end * 1000);
+  return {
+    sampleRate,
+    sampleCount: pcm.length,
+    startMs,
+    endMs,
+    seconds: pcm.length / sampleRate,
+    pcmBase64: btoa(binary),
+  };
+}
+
+/** 音频能力探测：给界面和诊断用，不触发采集。 */
+function audioCapability() {
+  const types = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus'];
+  return {
+    oggOpus: types.some((type) => {
+      try { return MediaRecorder.isTypeSupported(type); } catch (_) { return false; }
+    }),
+    bufferSeconds: AUDIO_BUFFER_SECONDS,
+  };
 }
 
 class PlayerCapture {
@@ -187,4 +258,4 @@ class PlayerCapture {
   }
 }
 
-module.exports = { PlayerCapture, playerSnapshot, describeFrame };
+module.exports = { PlayerCapture, playerSnapshot, describeFrame, audioCapability, AUDIO_BUFFER_SECONDS };

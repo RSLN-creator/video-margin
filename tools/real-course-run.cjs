@@ -181,12 +181,26 @@ function snapshotNote(p) {
   const cov = readCoverage();
   console.log('\n=== 结果 ===');
   console.log(`新增任务 ${fresh.length} 段：`);
+  // 三列证据必须分开统计：字幕/转写/截图。之前只有"字幕=N"，
+  // 于是"有转写"和"什么都没有"在汇总里长得一样，看不出语音证据是否真的走通。
+  let withAudio = 0;
+  let withTranscript = 0;
+  let transcriptChars = 0;
   for (const j of fresh) {
-    const fr = (j.evidence?.bundle?.frames || []).map((f) => f.atMs);
-    const subs = (j.evidence?.bundle?.subtitles || []).length;
-    console.log(`  ${j.status.padEnd(10)} ${j.range.startMs}-${j.range.endMs}  帧=${JSON.stringify(fr)} 字幕=${subs} 会话=${j.sessionId} 笔记=${j.targetPath}`);
+    const b = j.evidence?.bundle || {};
+    const fr = (b.frames || []).map((f) => f.atMs);
+    const subs = (b.subtitles || []).length;
+    const tr = b.transcripts || [];
+    const chars = tr.reduce((n, t) => n + Array.from(String(t.text || '')).length, 0);
+    if (b.audioPath) withAudio += 1;
+    if (tr.length) withTranscript += 1;
+    transcriptChars += chars;
+    const audioRange = j.evidence?.audioRange;
+    console.log(`  ${j.status.padEnd(10)} ${j.range.startMs}-${j.range.endMs}  帧=${JSON.stringify(fr)} 字幕=${subs} 转写=${tr.length}(${chars}字) 音频=${b.audioPath ? '已存' : '无'}${audioRange ? `[${audioRange.startMs}-${audioRange.endMs}]` : ''} 会话=${j.sessionId} 笔记=${j.targetPath}`);
+    if (tr.length) console.log(`     转写区间 ${tr[0].startMs}-${tr[0].endMs}：${String(tr[0].text).slice(0, 100)}`);
     if (j.lastError?.reason) console.log(`     错误：${j.lastError.reason.slice(0, 140)}`);
   }
+  console.log(`\n语音证据：${withAudio}/${fresh.length} 段有音频落盘，${withTranscript}/${fresh.length} 段转写成功，共 ${transcriptChars} 字`);
   console.log(`覆盖记录：${cov.length} 条（起跑前 ${before.coverage}）`);
   const notes = [...new Set(fresh.map((j) => j.targetPath).filter(Boolean))];
   for (const p of notes) console.log('笔记：', JSON.stringify(snapshotNote(p)));

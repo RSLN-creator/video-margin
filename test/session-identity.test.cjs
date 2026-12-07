@@ -78,22 +78,22 @@ test('重开跟随得到新 sessionId，旧片段身份不被改写', () => {
   assert.notEqual(two.binding.sessionId, oldSid, '重看必须产生新的 Session');
 });
 
-test('capture-bridge 使用片段自带的 sessionId，不再回退成课程 key', () => {
+test('capture-bridge 使用片段自带的 sessionId，不再回退成课程 key', async () => {
   const binding = {
     key: 'vault:课程/a.mp4',
     file: { path: 'a.md' },
     cues: [],
     sessionId: 'sess:real-001',
   };
-  const seg = toSegment({ binding, from: 0, to: 30, page: { lastImage: { t: 0, dataUrl: 'data:image/png;base64,A' } } });
+  const seg = await toSegment({ binding, from: 0, to: 30, page: { lastImage: { t: 0, dataUrl: 'data:image/png;base64,A' } } });
   assert.equal(seg.sessionId, 'sess:real-001');
   assert.ok(!seg.sessionId.includes('vault:'), '不得回退成 session:<sourceKey>');
 });
 
-test('缺少 sessionId 时仍可用，但取值必须可辨识为回退', () => {
+test('缺少 sessionId 时仍可用，但取值必须可辨识为回退', async () => {
   // 兼容旧数据：老账本里的片段可能没有 sessionId。
   // 回退值必须与真实 session 明显不同，避免被误认为一次独立观看。
-  const seg = toSegment({
+  const seg = await toSegment({
     binding: { key: 'vault:课程/a.mp4', file: { path: 'a.md' }, cues: [] },
     from: 0,
     to: 30,

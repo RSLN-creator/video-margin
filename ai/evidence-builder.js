@@ -83,10 +83,16 @@ function stamp(ms) {
 /**
  * 按时间交错渲染。截图以占位标记出现，实际图片由调用方按顺序追加，
  * 这样模型能看到"这条字幕之后跟着这张图"的对应关系。
+ *
+ * 转写（ASR）与字幕在同一时间轴上交错，但**标注方式必须不同**：
+ * 字幕是逐句的（有精确起止），转写是整段的（只有覆盖区间）。
+ * 若两者都用 `[mm:ss] 字幕：` 的样子，模型会以为自己拿到的是逐句字幕，
+ * 于是编出"某一句在第几秒"。因此转写单独用「语音转写（覆盖 A–B）」表述。
  */
-function buildSequence({ subtitles = [], frames = [], range }) {
+function buildSequence({ subtitles = [], frames = [], transcripts = [], range }) {
   const items = [
     ...subtitles.map((cue) => ({ kind: 'SUBTITLE', atMs: cue.startMs, endMs: cue.endMs, text: cue.text, id: cue.id })),
+    ...transcripts.map((t) => ({ kind: 'TRANSCRIPT', atMs: t.startMs, endMs: t.endMs, text: t.text, id: t.id })),
     ...frames.map((frame) => ({
       kind: 'FRAME',
       atMs: frame.atMs,
@@ -101,6 +107,8 @@ function buildSequence({ subtitles = [], frames = [], range }) {
   for (const item of items) {
     if (item.kind === 'SUBTITLE') {
       lines.push(`[${stamp(item.atMs)}] 字幕（${item.id}）：${item.text}`);
+    } else if (item.kind === 'TRANSCRIPT') {
+      lines.push(`语音转写（${item.id}，覆盖 ${stamp(item.atMs)} – ${stamp(item.endMs)}）：${item.text}`);
     } else {
       lines.push(`[${stamp(item.atMs)}] 画面（${item.id}）：见紧随其后的图片`);
     }
@@ -109,9 +117,10 @@ function buildSequence({ subtitles = [], frames = [], range }) {
 }
 
 /** 证据 ID 顺序，与 buildSequence 中 FRAME 出现顺序一致，用于排列图片。 */
-function frameOrderInSequence({ subtitles = [], frames = [] }) {
+function frameOrderInSequence({ subtitles = [], frames = [], transcripts = [] }) {
   const items = [
     ...subtitles.map((cue) => ({ kind: 'SUBTITLE', atMs: cue.startMs })),
+    ...transcripts.map((t) => ({ kind: 'TRANSCRIPT', atMs: t.startMs })),
     ...frames.map((frame) => ({ kind: 'FRAME', atMs: frame.atMs, id: frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}` })),
   ].sort((a, b) => a.atMs - b.atMs || (a.kind === 'FRAME' ? 1 : -1));
   return items.filter((i) => i.kind === 'FRAME').map((i) => i.id);
@@ -120,38 +129,61 @@ function frameOrderInSequence({ subtitles = [], frames = [] }) {
 /**
  * 按证据边界切分（截断恢复用，不按时间等分）。
  *
- * 返回结构必须恒定：无论有没有字幕，都给出 left / right / leftRange / rightRange。
+ * 返回结构必须恒定：无论有没有字幕/转写，都给出
+ * left / right / leftRange / rightRange，且 left/right 里
+ * subtitles / transcripts / frames 三个键都存在。
  * 早期版本在无字幕时只返回两个 range，调用方读 split.left.subtitles 直接 TypeError，
  * 无字幕课堂（黑板推导）会因此卡死在 generating。
  */
-function splitAtEvidenceBoundary({ subtitles = [], frames = [], range }) {
+function splitAtEvidenceBoundary({ subtitles = [], frames = [], transcripts = [], range }) {
   if (!range) return null;
-  if (!subtitles.length) {
+
+  // 完全没有文本证据（纯板书/纯截图段）：退化为中点切，但**结构必须完整**。
+  // 这里若返回 null，调用方读 split.left.subtitles 会直接 TypeError，
+  // 无字幕课堂会卡死在 generating——这个坑修过一次，不能重新挖回来。
+  if (!subtitles.length && !transcripts.length) {
     const mid = Math.floor((range.startMs + range.endMs) / 2);
     return {
       leftRange: { startMs: range.startMs, endMs: mid },
       rightRange: { startMs: mid, endMs: range.endMs },
-      left: { subtitles: [], frames: frames.filter((f) => f.atMs < mid) },
-      right: { subtitles: [], frames: frames.filter((f) => f.atMs >= mid) },
+      left: { subtitles: [], transcripts: [], frames: frames.filter((f) => f.atMs < mid) },
+      right: { subtitles: [], transcripts: [], frames: frames.filter((f) => f.atMs >= mid) },
     };
   }
+
+  // 有文本证据时，切点优先按字幕间隙，其次按转写间隙，都没有就按中点。
   let best = null;
   for (let i = 0; i < subtitles.length - 1; i += 1) {
     const gap = subtitles[i + 1].startMs - subtitles[i].endMs;
     if (!best || gap > best.gap) best = { gap, atMs: subtitles[i].endMs };
   }
+  if (!best) {
+    for (let i = 0; i < transcripts.length - 1; i += 1) {
+      const gap = transcripts[i + 1].startMs - transcripts[i].endMs;
+      if (!best || gap > best.gap) best = { gap, atMs: transcripts[i].endMs };
+    }
+  }
   const cut = best?.atMs ?? Math.floor((range.startMs + range.endMs) / 2);
+
   const leftSubtitles = subtitles.filter((c) => c.endMs <= cut);
   const rightSubtitles = subtitles.filter((c) => c.startMs >= cut);
+  const leftTranscripts = transcripts.filter((t) => t.endMs <= cut);
+  const rightTranscripts = transcripts.filter((t) => t.startMs >= cut);
   const leftFrames = frames.filter((f) => f.atMs < cut);
   const rightFrames = frames.filter((f) => f.atMs >= cut);
-  // 切点两侧必须都有证据才叫"按证据边界切"，否则返回 null 由调用方转人工处理
-  if (!leftSubtitles.length || !rightSubtitles.length) return null;
+
+  // 切点两侧都要有文本证据才算"按证据边界切"。
+  // 只有一侧有文本时切开，等于把那侧的内容劈成两半、另一侧退化成纯截图，
+  // 于是本来能写的一段讲解被降级。此时返回 null，由调用方转人工处理。
+  const leftHasText = leftSubtitles.length > 0 || leftTranscripts.length > 0;
+  const rightHasText = rightSubtitles.length > 0 || rightTranscripts.length > 0;
+  if (!leftHasText || !rightHasText) return null;
+
   return {
     leftRange: { startMs: range.startMs, endMs: cut },
     rightRange: { startMs: cut, endMs: range.endMs },
-    left: { subtitles: leftSubtitles, frames: leftFrames },
-    right: { subtitles: rightSubtitles, frames: rightFrames },
+    left: { subtitles: leftSubtitles, transcripts: leftTranscripts, frames: leftFrames },
+    right: { subtitles: rightSubtitles, transcripts: rightTranscripts, frames: rightFrames },
   };
 }
 

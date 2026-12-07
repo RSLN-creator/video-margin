@@ -152,8 +152,18 @@ class FollowSession {
     else void this.sample(true);
   }
 
+  /**
+   * 取本段的音频。
+   *
+   * 旧实现只取 `[to-15, to]`——因为环形缓冲只有 18 秒，取多了也拿不到。
+   * 缓冲扩到 90 秒之后，这个窗口成了真正的浪费：一次 45 秒的记录间隔里，
+   * 前 30 秒的讲解被主动丢掉了，用户看到的是"这段只有末尾说了话"。
+   *
+   * 现在按整段要。真实能拿到多少由环形缓冲决定，采集侧会如实返回
+   * startMs/endMs，下游按那个区间标注证据，不按这里请求的窗口。
+   */
   segmentAudio(from, to) {
-    return this.audio(Math.max(from, to - 15), to).catch(() => null);
+    return this.audio(from, to).catch(() => null);
   }
 
   settle(reason, includeAudio = true) {
@@ -178,6 +188,11 @@ class FollowSession {
     // 上一轮的 sessionId（真机复现：重播的片段仍挂在第一次的 session 上）。
     // 一次 FollowSession 产出的所有片段都应是同一个 sessionId，这就是 Session 的语义。
     binding.sessionId = this.sessionId;
+    // 采集条件：开启语音补充 且 本段没有字幕。
+    //
+    // 这里**不看当前走的是哪条链路**。音频是课堂原件，采集与否属于"证据获取"，
+    // 不该由"由谁来写笔记"决定——之前按链路关掉采集，等于把证据先丢掉，
+    // 之后无论换什么模型都补不回来。
     const audio = recorded || (includeAudio && this.speechEnabled() && !L.sliceSubtitle(binding.cues, from, to)
       ? this.segmentAudio(from, to) : null);
     this.jobs.push({ binding, from, to, page, audio });

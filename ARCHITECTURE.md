@@ -11,7 +11,7 @@
 | 落地版本 | 0.4.12 |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
-| 测试 | `npm run test:core`：333 项（逻辑 53 + Node 280）；`test:future`：28 项（不计入发布门槛） |
+| 测试 | `npm run test:core`：343 项（逻辑 53 + Node 290）；`test:future`：28 项（不计入发布门槛） |
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
@@ -78,6 +78,7 @@
 | domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建 | ✅ | ❌ | ❌ |
 | domain | `domain/coverage-index.js` | 课程覆盖判定：重叠率、相邻排除、记录合并 | ✅ | ✅ | ✅ |
 | domain | `domain/subtitle-verify.js` | 字幕是否属于本视频：时长吻合 + 标题共现 | ✅ | ✅ | ✅ |
+| domain | `domain/audio-evidence.js` | PCM/WAV 编解码、音频覆盖区间、静音判定 | ✅ | ✅ | ✅ |
 | ai | `ai/formula-guard.js` | 公式补全的确定性核对与降级 | ✅ | ✅ | ✅ |
 | ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ | ❌ | ❌ |
 | ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ | ❌ | ❌ |
@@ -85,7 +86,7 @@
 | ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ | ❌ | ❌ |
 | infrastructure | `infrastructure/job-store.js` | 任务持久化、状态机、迁移、配额 | ✅ | ❌ | ❌ |
 | infrastructure | `infrastructure/asset-store.js` | 截图/音频落盘、哈希去重、配额 | ✅ | ❌ | ❌ |
-| application | `application/pipeline-coordinator.js` | 采集→落盘→入队→生成→组装→提交、调度、恢复 | ✅ | ❌ | ❌ |
+| application | `application/pipeline-coordinator.js` | 采集→落盘→**转写**→入队→生成→组装→提交、调度、恢复 | ✅ | ❌ | ❌ |
 | application | `application/study-session-state.js` | UI 唯一状态出口 | ✅ | ❌ | ❌ |
 | note | `note/markdown-assembler.js` | 章节连续性、只追加、组装校验 | ✅ | ❌ | ❌ |
 | note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ 未来功能 | ❌ | ❌ |
@@ -94,29 +95,25 @@
 已建：`adapters/`（`capture-bridge.js` 采集桥、`obsidian-pipeline.js` 装配、`fs-store.js` 真实文件系统）。
 待建：`ui/`（工具栏与玻璃渲染器仍由 `main.js` 承担）。
 
-> **运行链路的真实状态（2026-12-07 更新）**
+> **运行链路的真实状态（P2.1 更新）**
 >
-> 2.0 已接入真实插件并在真实课程里跑通，但**默认关闭**（`settings.pipeline2` 只认严格 `true`），
+> 2.0 已是唯一的产品链路。`settings.pipeline2` 仍是总开关，但它的语义已经从
+> "新旧二选一"变成"是否启用完整证据链"：
+>
+> - **开** → 采集 → 音频/字幕/截图 → 证据包落盘 → 生成 → 提交
+> - **关** → 只剩最老的那条路径，**不支持音频证据、不支持课程覆盖去重**
+>
 > 正式库另需 `pipeline2AllowRealVault` 二次授权。
 >
-> `main.js` 只有一个分岔点：
+> 历史说明（供追溯）：P1 阶段曾把 2.0 与旧链路做成互斥的两条路，
+> 主因是担心"新链路出问题会毁掉用户笔记"。P2.1 起**不再要求兼容旧实现**：
+> 旧路径的价值功能（字幕、截图、公式）已全部在新链路里实现，
+> 音频证据是新增能力而不是旧行为。判断标准是最终是否好用，
+> 不是新旧是否并存（见 `IMPLEMENTATION_RULES.md` §1）。
 >
-> ```js
-> generate: (job, signal) => this.pipeline2
->   ? this.ingestIntoSegment(job, signal)   // 2.0：只调 coordinator，不写 Markdown
->   : this.generateSegment(job, signal)     // 旧链路，行为与 0.4.12 一致
-> ```
->
-> 两条链路互斥，同一段不会两次请求、两次写入。`pipeline2=false` 时 `main.js` 仍只读写
-> `note-ledger.json` 与 `data.json`，**不接触 `job-store.json`**；开启后才由
-> `adapters/obsidian-pipeline.js` 接管持久化。
->
-> 上表「已接线 / 已实机」两列的现状：`adapters/` 与 `application/` 已接线，
-> 并在隔离库与正式库（独立测试笔记）各跑通过真实 B 站课程；`note/cards.js`、
-> `note/organize.js` 仍是未来功能，未接线。
->
-> 回退风险：未开启 2.0 时 `job-store.json` 根本不会被创建，回退到旧版插件是安全的；
-> 一旦开启过，第 1.3 节的高版本拒绝策略就是回退时的唯一保护。
+> 回退风险：一旦开启过 2.0，`job-store.json` 与 `coverage.json` 里会有任务与覆盖记录。
+> 第 1.3 节的高版本拒绝策略保证旧版插件不会把它们重写坏，
+> 但**不要**为了"回到旧版"去删这两个文件——那是用户已采集的证据索引。
 
 ### 1.3 存储归属（不可混淆）
 

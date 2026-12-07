@@ -1,0 +1,246 @@
+'use strict';
+
+/**
+ * 音频证据链的契约测试。
+ *
+ * 背景：P2 早期把 ASR 当作"2.0 暂不支持"的能力直接关掉——
+ * `speechEnabled` 返回 `asrFallback && !pipeline2`，音频根本不采集；
+ * 采集桥再挂一个 asrDropped: true 表示"采了也会丢"。
+ * 结果是：用户开了语音补充、界面不报错，但无字幕的课悄悄退化成纯截图，
+ * 而课堂讲解是拿不回来的。这一组测试守的是"这条链再也不许断"。
+ *
+ * 测试重心是三个易错点，不是"跑通一次转写"：
+ *   1. 音频必须真的进证据包（而不是被标记为丢弃）
+ *   2. 转写的覆盖区间必须来自音频样本，不能拿片段区间顶替
+ *   3. 转写失败/未配置必须如实区分，不能都报成"失败"也不能都报成"成功"
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const audioEvidence = require('../domain/audio-evidence');
+const { toSegment, audioFromJob } = require('../adapters/capture-bridge');
+const { createEvidenceBundle, validateEvidenceBundle, normalizeTranscripts, evidenceIds } = require('../contracts');
+const { buildSequence, frameOrderInSequence } = require('../ai/evidence-builder');
+const { buildUserMessage } = require('../ai/prompts/follow-note');
+
+/* ------------------------------------------------------------------ */
+/* 编解码：全局只有一份实现                                             */
+/* ------------------------------------------------------------------ */
+
+test('WAV 编码在新旧两个入口产出完全相同的字节', () => {
+  const L = require('../logic');
+  const pcm = new Float32Array([0, 0.25, -0.25, 1, -1]);
+  const a = Buffer.from(L.encodeWavPcm16([pcm], 16000));
+  const b = Buffer.from(audioEvidence.encodeWavPcm16([pcm], 16000));
+  assert.deepEqual(a, b, '两套实现漂移会让同一段音频出现两个时长');
+});
+
+test('WAV 头声明的是真实样本长度，不是估算值', () => {
+  const samples = 16000; // 1 秒 16kHz
+  const pcm = new Float32Array(samples);
+  const wav = Buffer.from(audioEvidence.encodeWavPcm16([pcm], 16000));
+  assert.equal(wav.length, 44 + samples * 2);
+  assert.equal(wav.readUInt32LE(24), 16000, 'sampleRate');
+  assert.equal(wav.readUInt32LE(40), samples * 2, 'data 字节数');
+  // 时长 = data / (sampleRate * 2)
+  assert.equal(wav.readUInt32LE(40) / (wav.readUInt32LE(24) * 2), 1);
+});
+
+test('base64 往返不丢样本，且容忍非 4 倍数长度的脏数据', () => {
+  const pcm = new Float32Array([0.1, -0.2, 0.3, -0.4]);
+  const base64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+  const back = audioEvidence.decodePcmBase64(base64);
+  assert.deepEqual(Array.from(back), Array.from(pcm));
+
+  // 截断到 5 字节：只能还原 1 个完整样本，不能抛错
+  const ragged = Buffer.from([1, 2, 3, 4, 5]).toString('base64');
+  assert.equal(audioEvidence.decodePcmBase64(ragged).length, 1);
+  assert.equal(audioEvidence.decodePcmBase64('').length, 0);
+});
+
+test('静音判定：全零不算可转写音频', () => {
+  assert.equal(audioEvidence.hasAudibleSignal(new Float32Array(1000)), false);
+  const loud = new Float32Array(1000);
+  loud[500] = 0.5;
+  assert.equal(audioEvidence.hasAudibleSignal(loud), true);
+});
+
+test('音频区间按样本数收缩，不相信上游报的时长', () => {
+  // 上游说覆盖 8 秒，实际只有 1 秒样本 → 以样本为准
+  const range = audioEvidence.audioRange({ startMs: 1000, endMs: 9000, sampleRate: 16000, sampleCount: 16000 });
+  assert.equal(range.startMs, 1000);
+  assert.equal(range.endMs, 2000, '实际样本只有 1 秒，覆盖区间不得撑到 9000');
+  assert.equal(range.durationMs, 1000);
+});
+
+/* ------------------------------------------------------------------ */
+/* 采集桥：音频不能在路上被丢掉                                         */
+/* ------------------------------------------------------------------ */
+
+function makeJob(overrides = {}) {
+  return {
+    binding: {
+      key: 'bilibili:BV1xx#p1',
+      meta: { title: '静电场' },
+      file: { path: '课程/静电场.md' },
+      cues: [],
+    },
+    from: 0,
+    to: 45,
+    page: {
+      first: { t: 0, duration: 1800 },
+      last: { t: 45, duration: 1800 },
+    },
+    audio: null,
+    ...overrides,
+  };
+}
+
+const base64Pcm = (samples, amplitude = 0.4) => {
+  const pcm = new Float32Array(samples);
+  for (let i = 0; i < samples; i += 1) pcm[i] = i % 2 ? amplitude : -amplitude;
+  return Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+};
+
+test('新采集路径的 base64 音频必须原样进 segment', async () => {
+  const pcmBase64 = base64Pcm(16000 * 30);
+  const audio = { pcmBase64, sampleRate: 16000, startMs: 15000, endMs: 45000, seconds: 30 };
+  const seg = await toSegment(makeJob({ audio }));
+  assert.ok(seg.audio, '音频不得被丢弃');
+  assert.equal(seg.audio.pcmBase64, pcmBase64);
+  assert.equal(seg.audio.startMs, 15000);
+  assert.equal(seg.audio.endMs, 45000);
+});
+
+test('只有 base64、没有 chunks 时不得判成"没有音频"', async () => {
+  // 这正是真实回归：先要求 chunks 非空，导致新采集路径的每一段音频都被丢掉
+  const out = await audioFromJob({ pcmBase64: base64Pcm(1600), sampleRate: 16000, startMs: 1000, endMs: 1100 });
+  assert.ok(out, 'pcmBase64 分支必须先于 chunks 检查');
+  assert.equal(out.startMs, 1000);
+});
+
+test('音频区间缺失时退回 0，不编造结束时间', async () => {
+  const out = await audioFromJob({ pcmBase64: base64Pcm(1600), sampleRate: 16000 });
+  assert.equal(out.startMs, 0);
+  assert.equal(out.endMs, 0, '没有区间信息时不得凭空给出结束时间');
+});
+
+/* ------------------------------------------------------------------ */
+/* 证据包：转写是合法证据，且必须有区间                                  */
+/* ------------------------------------------------------------------ */
+
+test('转写进证据包后，evidenceIds 必须包含它', () => {
+  const bundle = createEvidenceBundle({
+    segmentId: 'seg:x:0-1000',
+    range: { startMs: 0, endMs: 1000 },
+    subtitles: [],
+    frames: [],
+    transcripts: [{ startMs: 0, endMs: 900, text: '对 phi 积分', source: 'asr' }],
+    audioPath: 'Video Notes/_assets/x/audio-0-900.wav',
+    sourceFingerprint: 'bilibili:BV1xx',
+  });
+  const ids = evidenceIds(bundle);
+  assert.equal(bundle.transcripts.length, 1);
+  assert.ok(ids.has('asr-0-900'), `转写 ID 必须可被引用，实得 ${[...ids].join(',')}`);
+  assert.equal(bundle.audioPath, 'Video Notes/_assets/x/audio-0-900.wav');
+});
+
+test('转写缺区间或区间接反了必须拒绝，不能悄悄放过', () => {
+  assert.throws(() => normalizeTranscripts([{ startMs: 0, endMs: 100, text: '' }]), /text/);
+  assert.throws(() => normalizeTranscripts([{ startMs: 500, endMs: 100, text: 'x' }]), /不得早于/);
+  assert.throws(() => normalizeTranscripts([{ startMs: 0.5, endMs: 100, text: 'x' }]), /整数毫秒/);
+  // 缺 id 可以按区间自动生成，但区间必须合法
+  assert.equal(normalizeTranscripts([{ startMs: 0, endMs: 100, text: 'x' }])[0].id, 'asr-0-100');
+});
+
+test('来源必须区分机器转写与手工粘贴', () => {
+  const [asr, manual] = normalizeTranscripts([
+    { startMs: 0, endMs: 10, text: 'a' },
+    { startMs: 20, endMs: 30, text: 'b', source: 'manual' },
+  ]);
+  assert.equal(asr.source, 'asr');
+  assert.equal(manual.source, 'manual', '手工粘贴不能被冒充成机器转写');
+});
+
+test('旧账本没有 transcripts 字段时仍然合法（不把已采集内容判成损坏）', () => {
+  const legacy = {
+    segmentId: 'seg:x:0-1000',
+    range: { startMs: 0, endMs: 1000 },
+    subtitles: [],
+    frames: [],
+    audioPath: null,
+    sourceFingerprint: 'k',
+  };
+  assert.doesNotThrow(() => validateEvidenceBundle(legacy));
+});
+
+/* ------------------------------------------------------------------ */
+/* 证据渲染：转写不能被写成"逐句字幕"                                   */
+/* ------------------------------------------------------------------ */
+
+test('转写渲染成"覆盖区间"，字幕渲染成逐句时间', () => {
+  const text = buildSequence({
+    range: { startMs: 0, endMs: 45000 },
+    subtitles: [{ id: 'sub-001', startMs: 0, endMs: 2000, text: '字幕内容' }],
+    transcripts: [{ id: 'asr-30000-45000', startMs: 30000, endMs: 45000, text: '转写内容' }],
+    frames: [],
+  });
+  assert.match(text, /\[00:00\.0\] 字幕（sub-001）：字幕内容/);
+  assert.match(text, /语音转写（asr-30000-45000，覆盖 00:30\.0 – 00:45\.0）：转写内容/);
+  // 关键：转写不得伪装成"某一秒说的那句话"
+  assert.ok(!/\[00:30\.0\] 字幕/.test(text), '转写不能套用逐句字幕的标注形式');
+});
+
+test('转写参与时间排序，图片顺序不受影响', () => {
+  const order = frameOrderInSequence({
+    subtitles: [],
+    transcripts: [{ id: 'asr-0-1000', startMs: 0, endMs: 1000 }],
+    frames: [
+      { atMs: 2000, evidenceId: 'f2' },
+      { atMs: 500, evidenceId: 'f1' },
+    ],
+  });
+  assert.deepEqual(order, ['f1', 'f2']);
+});
+
+test('语音缺失原因必须进提示词，否则模型会拿截图编结论', () => {
+  const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
+  assert.match(withGap, /本段语音证据缺失/);
+  assert.match(withGap, /网络错误/);
+  assert.match(withGap, /待核对/, '缺语音时必须明确要求标待核对');
+
+  const noGap = buildUserMessage({ sequence: '证据' });
+  assert.ok(!noGap.includes('本段语音证据缺失'));
+});
+
+test('音频以 Promise 形式交来时必须被解析（真机曾整段丢失语音）', async () => {
+  // 真实故障：FollowSession.segmentAudio() 返回 Promise，直接塞进 job.audio。
+  // 桥接层若不 await，typeof 仍是 'object'，但没有 chunks/pcmBase64 →
+  // 判成"没有音频"→ 每一段都静默丢失语音证据。
+  // 真机表现：无字幕本地视频 2 段 committed、0 段有音频、0 字转写。
+  const pcmBase64 = base64Pcm(1600);
+  const audioPromise = Promise.resolve({
+    pcmBase64, sampleRate: 16000, startMs: 1000, endMs: 1100, seconds: 0.1,
+  });
+  const seg = await toSegment(makeJob({ audio: audioPromise }));
+  assert.ok(seg.audio, 'Promise 形式的音频必须被解析出来');
+  assert.equal(seg.audio.pcmBase64, pcmBase64);
+  assert.equal(seg.audio.startMs, 1000);
+});
+
+test('Promise 拒绝时按无音频处理，不抛错打断采集', async () => {
+  const rejected = Promise.reject(new Error('采集失败'));
+  const seg = await toSegment(makeJob({ audio: rejected }));
+  assert.equal(seg.audio, null);
+});
+
+test('job.audio 是 Promise<chunks> 的旧形状同样能解析', async () => {
+  const legacy = Promise.resolve({
+    sampleRate: 16000,
+    chunks: [{ start: 5, end: 5.5, values: [0.2, -0.2] }],
+  });
+  const seg = await toSegment(makeJob({ audio: legacy }));
+  assert.ok(seg.audio, '旧形状的 Promise 也要能解析');
+  assert.equal(seg.audio.startMs, 5000);
+});

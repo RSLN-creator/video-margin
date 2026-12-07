@@ -51,22 +51,93 @@ function titleKey(title) {
 }
 
 /**
- * 章节标题去重。若模型给的标题与已有章节同一概念，强制改为 continue。
+ * 章节标题去重：若有既有章节与模型想建的是"同一节"，强制改为 continue。
  * 这是"重复章节标题"缺陷的确定性拦截，不指望模型自觉。
+ *
+ * 只做三类**可解释、可复现**的判断，不做模糊相似度：
+ *
+ *   1. 归一化后完全相同 —— 原本就有的规则。
+ *   2. 续写后缀：`电场的高斯定律（续）`/`…续`/`…接上`。这类标题字面上不同，
+ *      但语义明确是接着写，没有任何理由另起一节。
+ *   3. 包含关系：短标题（≥4 字）被长标题完整包含，如
+ *      `高斯定律` ⊂ `高斯定律的积分形式`。此时长标题是短标题的一个子话题。
+ *
+ * **刻意不做**的事：不比较"共同词多不多"。`电场的高斯定律` 与
+ * `恒定磁场的高斯定律` 共享 `高斯定律`，却是两节；用词面相似度必然把它们并掉，
+ * 那是丢内容。判断"是不是同一节"在语义层，确定性代码只拦得住明显重复的那些。
+ * 剩下的交给提示词里的章节清单（见 domain/course-context 的 sections 视图）。
  */
+
+/** 表示"接着上一节"的后缀。命中即必须并入既有章节。 */
+const CONTINUATION_SUFFIXES = ['续', '续写', '接上', '接续', '续一', '续二', '续上', 'continued'];
+
+/**
+ * 去掉续写后缀后的标题主体。返回 null 表示没有可识别的续写后缀。
+ *
+ * 只削一次最外层后缀：`xxx（续）` → `xxx`，`xxx 续` → `xxx`。
+ * 不做反复剥离，否则 `继续` 之类的正常词会被吃掉。
+ */
+function stripContinuationSuffix(title) {
+  const text = String(title || '').trim();
+  if (!text) return null;
+  // 括号包裹的形态：（续）（续写）(续)［续］
+  const bracketed = /^(.*?)\s*[（(［[]\s*(?:续|续写|接上|接续|continued)\s*[)）］\]]\s*$/i.exec(text);
+  if (bracketed && bracketed[1].trim()) return bracketed[1].trim();
+  // 直接跟在后面的形态：xxx 续 / xxx续写
+  for (const suffix of CONTINUATION_SUFFIXES) {
+    if (!suffix) continue;
+    if (text.length > suffix.length && text.toLowerCase().endsWith(suffix.toLowerCase())) {
+      const head = text.slice(0, text.length - suffix.length).trim();
+      if (head) return head;
+    }
+  }
+  return null;
+}
+
 function normalizeSection(draft, { sections = [], currentSectionId = null } = {}) {
   const section = draft.section || {};
   if (section.action !== SECTION_ACTION.START) return draft;
 
   const key = titleKey(section.title);
-  const duplicate = sections.find((s) => titleKey(s.title) === key);
-  if (duplicate) {
-    return {
-      ...draft,
-      section: { action: SECTION_ACTION.CONTINUE, sectionId: currentSectionId || section.sectionId },
-      mergedInto: duplicate.title,
-    };
+  if (!key) return draft;
+
+  const merge = (into, reason) => ({
+    ...draft,
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: currentSectionId || section.sectionId },
+    mergedInto: into,
+    mergeReason: reason,
+  });
+
+  // 1. 完全相同
+  const exact = sections.find((s) => titleKey(s.title) === key);
+  if (exact) return merge(exact.title, 'same-title');
+
+  // 2. 续写后缀：把后缀剥掉再找。
+  //    剥离后的主体同样要参与第 3 步的包含判断，否则
+  //    `电场的高斯定律（续）` 在既有章节是 `电荷密度与电场的高斯定律` 时会漏掉——
+  //    而那正是最需要拦住的形态。
+  const base = stripContinuationSuffix(section.title);
+  const baseKey = base ? titleKey(base) : '';
+  if (baseKey) {
+    const found = sections.find((s) => titleKey(s.title) === baseKey);
+    if (found) return merge(found.title, 'continuation-suffix');
   }
+
+  // 3. 包含关系。短标题必须够长（≥4 字），否则 `总` 会并掉一切。
+  const MIN_CONTAIN = 4;
+  const contained = sections.find((s) => {
+    const other = titleKey(s.title);
+    if (!other) return false;
+    // 候选：完整标题 与 剥掉续写后缀的主体，两者任一被包含都算
+    for (const candidate of [key, baseKey]) {
+      if (!candidate || other === candidate) continue;
+      if (candidate.length >= MIN_CONTAIN && other.includes(candidate)) return true;
+      if (other.length >= MIN_CONTAIN && candidate.includes(other)) return true;
+    }
+    return false;
+  });
+  if (contained) return merge(contained.title, 'contained-title');
+
   // sectionId 复用也视为继续，避免同一 ID 建两次标题
   if (currentSectionId && section.sectionId === currentSectionId) {
     return { ...draft, section: { action: SECTION_ACTION.CONTINUE, sectionId: currentSectionId } };
@@ -166,6 +237,8 @@ module.exports = {
   NOTE_HEADING,
   existingSections,
   titleKey,
+  stripContinuationSuffix,
+  CONTINUATION_SUFFIXES,
   normalizeSection,
   assembleBlock,
   mergeIntoNote,

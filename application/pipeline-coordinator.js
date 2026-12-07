@@ -32,6 +32,7 @@ const {
   ERROR_KIND,
   validateEvidenceBundle,
   validateNoteDraft,
+  normalizeTranscripts,
 } = require('../contracts');
 
 /** 笔记内容摘要：用于确认"生成前的正文"与"提交时的正文"是同一份。 */
@@ -69,6 +70,7 @@ function evidenceIdsOf(bundle) {
   const ids = new Set();
   for (const cue of bundle?.subtitles ?? []) ids.add(cue.id);
   for (const frame of bundle?.frames ?? []) ids.add(frame.evidenceId);
+  for (const t of bundle?.transcripts ?? []) ids.add(t.id);
   return ids;
 }
 
@@ -200,6 +202,9 @@ class PipelineCoordinator {
    * @param {{startMs:number,endMs:number}} input.range
    * @param {Array} input.samples 窗口内采样（含 dataUrl 与 feature）
    * @param {Array} input.subtitles 字幕区间
+   * @param {{pcmBase64:string,sampleRate:number,startMs:number,endMs:number,seconds:number}|null} [input.audio]
+   *   播放器采集到的音频。给了就**立即落盘**——音频是最贵的证据（拿不回来），
+   *   必须比"转写成功"更早持久化；转写失败也能重来。
    * @param {number} [input.nowMs]
    */
   async ingest(input) {
@@ -248,20 +253,61 @@ class PipelineCoordinator {
 
     const picked = this.evidence.selectFrames(samples);
     const frames = [];
+    // 附件目录名：保留中文，只替换文件系统不安全的字符。
+    //
+    // 原先用 `replace(/[^\w.-]+/g, '_')`，它把中文整段清成下划线——
+    // 中文课程目录会变成 `vault_.mp4`，所有中文名的课都挤进同一个目录，
+    // 用户无法从附件路径认出自哪个视频，删除时也容易误伤别的课。
+    const courseKey = String(media.sourceKey)
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .replace(/_{2,}/g, '_')
+      .replace(/^_+|_+$/g, '')
+      || 'course';
     for (const frame of picked) {
       if (!frame.dataUrl) continue;
       // 先落盘，再进任务。资产哈希与证据 ID 由 AssetStore 分开返回。
       const saved = await this.assetStore.saveFrame({
-        courseKey: media.sourceKey.replace(/[^\w.-]+/g, '_'),
+        courseKey,
         atMs: frame.t,
         dataUrl: frame.dataUrl,
       });
       frames.push(saved);
     }
 
+    // 音频落盘：与截图同样"先写成功再入账"。
+    // 落盘失败按证据缺失处理——静默丢弃音频会让这一段的语音证据永久消失，
+    // 而用户只会看到一篇"只有截图"的笔记，看不出少了什么。
+    let audioPath = null;
+    let audioRange = null;
+    // 音频编解码由装配层注入（domain/audio-evidence）。缺了就不落音频，
+    // 但要留痕——静默跳过会让"用户开了语音补充却没转写"变成无解之谜。
+    if (input.audio && typeof input.audio.pcmBase64 === 'string' && input.audio.pcmBase64) {
+      if (!this.audio || typeof this.audio.wavFromPcmBase64 !== 'function') {
+        const error = new Error('未注入音频编解码模块，本段音频无法落盘');
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      } else {
+        const wav = this.audio.wavFromPcmBase64(input.audio.pcmBase64, input.audio.sampleRate);
+        if (wav.length) {
+          const savedAudio = await this.assetStore.saveAudio({
+            courseKey,
+            startMs: Math.round(Number(input.audio.startMs) || 0),
+            endMs: Math.round(Number(input.audio.endMs) || 0),
+            buffer: Buffer.from(wav),
+          });
+          audioPath = savedAudio.path;
+          audioRange = {
+            startMs: Math.round(Number(input.audio.startMs) || 0),
+            endMs: Math.round(Number(input.audio.endMs) || 0),
+          };
+        }
+      }
+    }
+
     // 完整证据包入账：字幕正文与起止时间、帧路径与哈希、源指纹都要在，
     // 否则重启后没有依据重建 bundle，只能报"缺少证据包"。
-    // 仍然不存 Base64 —— 图片只保留路径引用。
+    // 仍然不存 Base64 —— 图片与音频只保留路径引用。
+    const normalized = normalizeTranscripts(input.transcripts);
     const bundle = {
       segmentId,
       range: { startMs: range.startMs, endMs: range.endMs },
@@ -278,7 +324,8 @@ class PipelineCoordinator {
         path: f.path,
         sha256: f.sha256,
       })).sort((a, b) => a.atMs - b.atMs),
-      audioPath: null,
+      transcripts: normalized,
+      audioPath,
       sourceFingerprint: media.sourceKey,
     };
     validateEvidenceBundle(bundle);
@@ -297,6 +344,9 @@ class PipelineCoordinator {
         subtitleIds: bundle.subtitles.map((c) => c.id),
         frameEvidenceIds: bundle.frames.map((f) => f.evidenceId),
         framePaths: bundle.frames.map((f) => f.path),
+        // 音频区间必须单独入账：转写要用它标注覆盖范围，
+        // 而 bundle.range 是片段区间，两者不是一回事。
+        audioRange,
       },
       status: JOB_STATUS.CAPTURED,
       attempts: 0,
@@ -631,7 +681,66 @@ class PipelineCoordinator {
   }
 
   /**
-   * 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。
+   * 语音转写阶段：把已落盘的音频变成带区间的文本证据。
+   *
+   * 为什么独立成一步而不是在 ingest 里做：
+   *   ingest 是"采集"，必须快且必然成功（否则丢课堂内容）；转写是"增强"，
+   *   会网络失败、会超时、会没配密钥。两者失败后果完全不同，混在一起会让
+   *   音频已经落盘却因为转写失败而整段被判失败——那等于把可靠部分一起扔掉。
+   *
+   * 返回三种结果，调用方必须区分：
+   *   { ok: true,  transcript }   成功，带上覆盖区间
+   *   { ok: false, reason, skipped: true }  不该转（有字幕 / 无音频 / 关闭）
+   *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
+   */
+  async transcribe(bundle, job, { signal = null } = {}) {
+    const configured = this.transcriber && typeof this.transcriber.transcribe === 'function';
+    if (!configured) return { ok: false, skipped: true, reason: '未接入语音转写' };
+    if (!bundle?.audioPath) return { ok: false, skipped: true, reason: '本段没有音频证据' };
+    // 已有字幕就不要转写：字幕是人工校对过的精确文本，
+    // 用它再加一份机器转写只会让模型在两份不一致的文本之间挑选。
+    if ((bundle.subtitles?.length ?? 0) > 0) {
+      return { ok: false, skipped: true, reason: '本段已有字幕，不需要语音转写' };
+    }
+    const already = bundle.transcripts ?? [];
+    if (already.length) return { ok: true, transcript: already[0], cached: true };
+
+    const range = job?.evidence?.audioRange ?? null;
+    if (!range) return { ok: false, reason: '音频缺少覆盖区间，无法标注转写时间范围' };
+
+    // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
+    const buffer = await this.assetStore.readBytes?.(bundle.audioPath);
+    if (!buffer) return { ok: false, reason: `音频文件读不到：${bundle.audioPath}` };
+
+    try {
+      const result = await this.transcriber.transcribe({
+        buffer, path: bundle.audioPath, range, signal,
+      });
+      const text = String(result?.text ?? '').trim();
+      if (!text) return { ok: false, reason: '语音转写返回空文本' };
+      // 只采用区间级时间戳：这里用音频实际覆盖区间，不按"转写文本长度"去猜。
+      const startMs = Math.max(0, Math.round(Number(result?.startMs ?? range.startMs)));
+      const endMs = Math.max(startMs, Math.round(Number(result?.endMs ?? range.endMs)));
+      return {
+        ok: true,
+        transcript: {
+          id: `asr-${startMs}-${endMs}`,
+          startMs,
+          endMs,
+          text,
+          source: 'asr',
+        },
+      };
+    } catch (error) {
+      // 用户取消必须原样抛给上层，否则会被当成"转写失败但可继续"，
+      // 用户点了取消却还在烧额度。
+      if (signal?.aborted) throw error;
+      return { ok: false, reason: `语音转写失败：${error?.message ?? error}` };
+    }
+  }
+
+  /**
+   * 生成阶段：快照正文 → 转写（若需要）→ 请求模型 → 校验 → 持久化草稿 → 提交。
    */
   async generateAndCommit(job, bundle, { title = '', courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
@@ -646,6 +755,38 @@ class PipelineCoordinator {
       return this.block(jobId, BLOCK_REASON.TARGET_MISSING, `目标笔记不存在：${targetPath}`);
     }
     const noteBaseDigest = digest(rawSnapshot);
+
+    // 语音转写必须在请求模型前完成，并把结果写进证据包——
+    // 转写发生在生成之后的话，模型已经写完正文，转写文本就只是"额外信息"，
+    // 永远进不了这一段笔记，等于白花钱。
+    let effectiveBundle = bundle;
+    let transcriptNote = '';
+    if (!(bundle.transcripts?.length)) {
+      const speech = await this.transcribe(bundle, job, { signal });
+      if (speech.ok) {
+        effectiveBundle = {
+          ...bundle,
+          transcripts: normalizeTranscripts([...(bundle.transcripts ?? []), speech.transcript]),
+        };
+        // 转写结果必须立刻落进任务账本：否则进程崩溃后重来一遍要再付一次 ASR 费用，
+        // 而且用户会看到同一段音频被转了两次（内容相同、ID 相同，但费用是真的）。
+        await this.jobStore.patch(jobId, {
+          evidence: {
+            ...job.evidence,
+            bundle: { ...job.evidence.bundle, transcripts: effectiveBundle.transcripts },
+          },
+          updatedAtMs: Date.now(),
+        }).catch((error) => {
+          // 只写不进去不算致命：本次仍用内存里的转写继续，
+          // 但必须留痕，否则用户会遇到"重试后又付一次钱"却查不到原因。
+          this.stateErrors.push(error);
+          if (this.stateErrors.length > 20) this.stateErrors.shift();
+        });
+      } else if (!speech.skipped) {
+        // 该转却转不了：如实记录，让提示词与界面都能说明"这段缺语音文本"。
+        transcriptNote = speech.reason;
+      }
+    }
 
     // 课程标题：优先用调用方给的，其次用任务上已入账的，最后从媒体指纹兜底。
     //
@@ -665,7 +806,7 @@ class PipelineCoordinator {
     this.generating += 1;
     this.emit();
 
-    const allowed = evidenceIdsOf(bundle);
+    const allowed = evidenceIdsOf(effectiveBundle);
     // 章节清单必须来自**磁盘上的正文**，不是内存里的索引。
     // 索引是缓存，重载/换设备后可能为空；正文才是权威数据。
     const sections = this.assembler.existingSections(rawSnapshot);
@@ -677,18 +818,21 @@ class PipelineCoordinator {
     // 观察到的"第二段仍新建近似标题"，根因就在这里。
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
     const message = this.prompt.buildUserMessage({
-      sequence: this.evidence.buildSequence(bundle),
+      sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: this.context.buildContextView(view, {
         recentBody: previousBody(rawSnapshot),
         sections,
       }),
       title: courseTitle,
-      rangeText: `${Math.round(bundle.range.startMs / 1000)}s – ${Math.round(bundle.range.endMs / 1000)}s`,
+      rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
+      // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
+      // 会把画面里看到的半个公式编成本段结论。
+      speechGap: transcriptNote,
     });
 
     let generated;
     try {
-      generated = await this.generateWithRetry({ job: generating, bundle, message, allowed, signal });
+      generated = await this.generateWithRetry({ job: generating, bundle: effectiveBundle, message, allowed, signal });
     } finally {
       this.generating -= 1;
       this.emit();

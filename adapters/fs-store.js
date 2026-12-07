@@ -121,6 +121,7 @@ function createFsStores({ root, baseDir = 'Video Notes/_assets', quotaBytes } = 
     exists: async (p) => fs.existsSync(resolveInside(absRoot, p)),
     mkdir: async (p) => { await fsp.mkdir(resolveInside(absRoot, p), { recursive: true }); },
     writeBinary: async (p, buffer) => { await atomicWriteFile(resolveInside(absRoot, p), buffer); },
+    readBinary: async (p) => fsp.readFile(resolveInside(absRoot, p)),
     usedBytes: async () => dirSize(resolveInside(absRoot, baseDir)),
     baseDir,
     ...(quotaBytes ? { quotaBytes } : {}),

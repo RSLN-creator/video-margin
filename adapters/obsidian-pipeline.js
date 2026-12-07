@@ -28,6 +28,7 @@ const { AssetStore } = require('../infrastructure/asset-store');
 const { createCoverageStore } = require('../infrastructure/coverage-store');
 const assembler = require('../note/markdown-assembler');
 const contextLib = require('../domain/course-context');
+const audioEvidence = require('../domain/audio-evidence');
 const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const formulaGuard = require('../ai/formula-guard');
@@ -106,6 +107,8 @@ function obsidianAssetStore(app, baseDir) {
       await ensureDir(adapter, dir);
       await adapter.writeBinary(p, buffer);
     },
+    // 转写要读回音频；走 adapter 而不是 vault，因为附件目录里可能有非 Markdown 文件
+    readBinary: async (p) => Buffer.from(await adapter.readBinary(p)),
     usedBytes: async () => {
       let total = 0;
       const walk = (folder) => {
@@ -224,6 +227,64 @@ function errorWithKind(message, kind) {
 }
 
 /**
+ * 语音转写适配：把已落盘的音频交给 DeepSeek ASR。
+ *
+ * 为什么不复用旧链路 follow.collectEvidence：
+ *   那段代码把"取音频 → 拼 WAV → 请求 → 拼提示词"全缠在生成流程里，
+ *   它的产物是提示词字符串，不是证据。2.0 要的是"带区间的文本证据进 bundle"，
+ *   形状完全不同。这里只借用 ModelAdapter 的请求能力（post/asr）。
+ *
+ * 关键约定：
+ *   - 转写结果的时间区间由**音频实际覆盖范围**决定，不猜词级时间。
+ *   - 没配密钥返回 skipped，不返回失败：未配置不是错误，不该让每段都报错。
+ *   - 失败不抛给任务状态机，由 coordinator 决定如何降级并如实告知。
+ */
+function speechAdapter(getModel, readBytes) {
+  return {
+    /**
+     * @param {object} input
+     * @param {Buffer} input.buffer 已落盘的音频字节
+     * @param {{startMs:number,endMs:number}} input.range 音频覆盖的播放区间
+     * @returns {Promise<{text:string,startMs:number,endMs:number}>}
+     */
+    transcribe: async ({ buffer, range, signal }) => {
+      const model = getModel();
+      if (!model || typeof model.asr !== 'function') {
+        const error = new Error('语音转写不可用：模型适配器没有 asr 能力');
+        error.skipped = true;
+        throw error;
+      }
+      // 没密钥不是"转写失败"，是"还没配"。两者在界面上的提示完全不同：
+      // 前者要用户去设置里填密钥，后者要用户等网络。
+      if (typeof model.key === 'function' && !model.key()) {
+        const error = new Error('未配置 API Key，无法做语音转写');
+        error.skipped = true;
+        error.kind = ERROR_KIND.AUTH;
+        throw error;
+      }
+      const blob = new Blob([buffer], { type: 'audio/wav' });
+      const text = await model.asr(blob, signal);
+      return {
+        text: String(text ?? '').trim(),
+        startMs: Math.max(0, Math.round(Number(range?.startMs) || 0)),
+        endMs: Math.max(0, Math.round(Number(range?.endMs) || 0)),
+      };
+    },
+    readBytes,
+  };
+}
+
+/** Obsidian 侧按库内路径读二进制，供转写使用。 */
+function obsidianReadBytes(app) {
+  return async (vaultPath) => {
+    const file = app.vault.getAbstractFileByPath(vaultPath);
+    if (!file) return null;
+    const buffer = await app.vault.readBinary(file);
+    return Buffer.from(buffer);
+  };
+}
+
+/**
  * 创建 2.0 链路。返回 null 表示未启用或当前库不允许。
  *
  * @param {object} options
@@ -266,6 +327,10 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     jobStore,
     assetStore,
     coverage,
+    // 语音转写：字幕缺失时的正式证据来源，不再是"暂不支持"。
+    transcriber: speechAdapter(getModel, obsidianReadBytes(app)),
+    // 音频落盘用同一份编解码实现，避免与新契约漂移
+    audio: audioEvidence,
     // 公式补全的确定性兜底：提示词挡不住时按证据核对微分元
     guardFormula: (draft, bundle) => {
       const check = formulaGuard.checkDifferentialEvidence(draft, bundle);
@@ -305,4 +370,14 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
   };
 }
 
-module.exports = { createPipeline2, vaultAllowed, obsidianNotes, obsidianJobStore, obsidianAssetStore, JOB_STORE_FILE, ASSET_DIR };
+module.exports = {
+  createPipeline2,
+  vaultAllowed,
+  obsidianNotes,
+  obsidianJobStore,
+  obsidianAssetStore,
+  speechAdapter,
+  obsidianReadBytes,
+  JOB_STORE_FILE,
+  ASSET_DIR,
+};

@@ -278,15 +278,20 @@ function validateSegment(segment) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 证据包：字幕（连续区间）与截图（离散时刻）共享同一条媒体时间轴。
- * 它们不要求一一对应——45 秒里可能有十几条字幕但只留三张图。
+ * 证据包：字幕（连续区间）、语音转写（连续区间）与截图（离散时刻）
+ * 共享同一条媒体时间轴。它们不要求一一对应——45 秒里可能有十几条字幕但只留三张图。
  *
  * 截图的两种身份必须分开：
  *   evidenceId 由时间点决定（同一画面在 02:00 与 02:30 是两次不同证据）
  *   assetId    由内容哈希决定（同一画面复用同一个文件）
  * 只存路径与哈希，不存 Base64。图片必须先落盘成功，Markdown 才允许引用。
+ *
+ * 转写为什么是"区间"而不是"逐词"：
+ *   DeepSeek ASR 返回的是整段文本，没有词级时间戳。任何 `words: [{t, w}]`
+ *   都只能是编造的。因此这里只记录「这段文本覆盖哪一段播放位置」，
+ *   并强制要求 startMs/endMs 与音频实际覆盖区间一致。
  */
-function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], audioPath = null, sourceFingerprint }) {
+function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], transcripts = [], audioPath = null, sourceFingerprint }) {
   requireNonEmptyString(segmentId, 'segmentId');
   requireRange(range);
   requireNonEmptyString(sourceFingerprint, 'sourceFingerprint');
@@ -309,7 +314,34 @@ function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], a
     requireNonEmptyString(assetId, `frames[${i}].assetId`);
     return { evidenceId, assetId, atMs: f.atMs, path: f.path, sha256: f.sha256 };
   }).sort((a, b) => a.atMs - b.atMs);
-  return Object.freeze({ segmentId, range, subtitles: subs, frames: pics, audioPath, sourceFingerprint });
+  const speech = normalizeTranscripts(transcripts);
+  return Object.freeze({
+    segmentId, range, subtitles: subs, frames: pics, transcripts: speech, audioPath, sourceFingerprint,
+  });
+}
+
+/**
+ * 语音转写证据。字段不可省：
+ *   id        稳定 ID，必须含区间（同一段重试得同一个 ID，提交幂等才成立）
+ *   startMs   / endMs   这段文本覆盖的播放区间——由音频实际样本推算，不是片段区间
+ *   text      转写正文
+ *   source    'asr' | 'manual'。手工粘贴的转写也要能进来，但必须自报来源
+ */
+function normalizeTranscripts(transcripts) {
+  if (!Array.isArray(transcripts)) {
+    if (transcripts === undefined || transcripts === null) return [];
+    fail('transcripts', 'transcripts 必须是数组');
+  }
+  return transcripts.map((t, i) => {
+    requireNonEmptyString(t?.text, `transcripts[${i}].text`);
+    requireMediaMs(t.startMs, `transcripts[${i}].startMs`);
+    requireMediaMs(t.endMs, `transcripts[${i}].endMs`);
+    if (t.endMs < t.startMs) fail(`transcripts[${i}].endMs`, '转写结束时间不得早于开始时间');
+    const source = t.source === 'manual' ? 'manual' : 'asr';
+    const id = t.id ?? `asr-${t.startMs}-${t.endMs}`;
+    requireNonEmptyString(id, `transcripts[${i}].id`);
+    return { id, startMs: t.startMs, endMs: t.endMs, text: String(t.text), source };
+  }).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 }
 
 /** 所有证据 ID 的集合，用于校验模型返回的 evidenceRefs 是否合法。 */
@@ -317,6 +349,7 @@ function evidenceIds(bundle) {
   const ids = new Set();
   for (const cue of bundle.subtitles) ids.add(cue.id);
   for (const frame of bundle.frames) ids.add(frame.evidenceId);
+  for (const t of bundle.transcripts ?? []) ids.add(t.id);
   return ids;
 }
 
@@ -339,6 +372,22 @@ function validateEvidenceBundle(bundle) {
     requireNonEmptyString(frame.path, `frames[${i}].path`);
     requireNonEmptyString(frame.sha256, `frames[${i}].sha256`);
     if (frame.assetId !== undefined) requireNonEmptyString(frame.assetId, `frames[${i}].assetId`);
+  }
+  // transcripts 是 2.0 后加的字段：旧账本没有它，读入时按"无转写"处理，
+  // 不因为缺少字段就判证据损坏——那会把已采集的课堂内容判成不可用。
+  if (bundle.transcripts !== undefined && bundle.transcripts !== null) {
+    if (!Array.isArray(bundle.transcripts)) fail('transcripts', 'transcripts 必须是数组');
+    for (const [i, t] of bundle.transcripts.entries()) {
+      requireNonEmptyString(t.id, `transcripts[${i}].id`);
+      requireMediaMs(t.startMs, `transcripts[${i}].startMs`);
+      requireMediaMs(t.endMs, `transcripts[${i}].endMs`);
+      requireNonEmptyString(t.text, `transcripts[${i}].text`);
+    }
+  }
+  // 有 audioPath 就必须有对应转写或至少说明它还没转：音频本身是证据，
+  // 但"有音频没文本"必须在界面与提示词里如实呈现，不能当作有正文来源。
+  if (bundle.audioPath !== undefined && bundle.audioPath !== null) {
+    requireNonEmptyString(bundle.audioPath, 'audioPath');
   }
   return bundle;
 }
@@ -506,6 +555,7 @@ module.exports = {
   createSegment,
   validateSegment,
   createEvidenceBundle,
+  normalizeTranscripts,
   evidenceIds,
   validateEvidenceBundle,
   createJob,

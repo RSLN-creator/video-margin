@@ -5,6 +5,8 @@
  * 构建时由 build.cjs 内联进 main.js（Obsidian 插件不支持相对 require）。
  */
 
+const audioEvidence = require('./domain/audio-evidence');
+
 /** 秒 -> mm:ss（>=1h 用 h:mm:ss） */
 function formatTime(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -479,40 +481,15 @@ function normalizeNoteMath(markdown) {
   }).join('\n');
 }
 
-/** Float32 -> 16bit PCM WAV（DeepSeek ASR 只收 WAV/Ogg） */
+/**
+ * Float32 → 16bit PCM WAV（DeepSeek ASR 只收 WAV/Ogg）。
+ *
+ * 实现已迁到 `domain/audio-evidence.encodeWavPcm16`：新链路与这里必须写出
+ * 完全相同的字节，否则同一段音频会有两个时长、两份转写依据。这里只做转出，
+ * 保持旧调用点的签名不变。
+ */
 function encodeWavPcm16(channels, sampleRate) {
-  const chs = (channels || []).filter((c) => c && c.length);
-  if (!chs.length) return new Uint8Array(0);
-  const numCh = chs.length;
-  const frames = Math.min.apply(null, chs.map((c) => c.length));
-  const dataBytes = frames * numCh * 2;
-  const buf = new ArrayBuffer(44 + dataBytes);
-  const dv = new DataView(buf);
-  const w = (o, s) => {
-    for (let i = 0; i < s.length; i += 1) dv.setUint8(o + i, s.charCodeAt(i));
-  };
-  w(0, 'RIFF');
-  dv.setUint32(4, 36 + dataBytes, true);
-  w(8, 'WAVE');
-  w(12, 'fmt ');
-  dv.setUint32(16, 16, true);
-  dv.setUint16(20, 1, true);
-  dv.setUint16(22, numCh, true);
-  dv.setUint32(24, sampleRate, true);
-  dv.setUint32(28, sampleRate * numCh * 2, true);
-  dv.setUint16(32, numCh * 2, true);
-  dv.setUint16(34, 16, true);
-  w(36, 'data');
-  dv.setUint32(40, dataBytes, true);
-  let off = 44;
-  for (let f = 0; f < frames; f += 1) {
-    for (let c = 0; c < numCh; c += 1) {
-      const s = Math.max(-1, Math.min(1, chs[c][f]));
-      dv.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      off += 2;
-    }
-  }
-  return new Uint8Array(buf);
+  return audioEvidence.encodeWavPcm16(channels, sampleRate);
 }
 
 /** 从 webview URL 提取可跳转的 B 站链接（去掉追踪参数） */

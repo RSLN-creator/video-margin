@@ -291,6 +291,45 @@ class MediaAdapter {
     return Boolean(root?.querySelector?.('video'));
   }
 
+  /**
+   * 扫描工作区里所有媒体视图（不只活动 leaf）。
+   *
+   * 这个方法的归属很重要：它必须挂在 MediaAdapter 上。
+   *
+   * 曾经只在 Plugin 上实现，而真正需要它的调用方是
+   * `viewOfBinding()`（字幕补取要按 binding 找到承载它的视图），
+   * 那里写的是 `this.media.allMediaViews()`。结果 `this.media` 上没有这个方法，
+   * 可选链让调用静默退化成空数组——补取永远找不到视图，
+   * 字幕就一直取不到，而界面上只表现为"今天没字幕"。
+   *
+   * 唯一的权威实现在这里；Plugin 侧只做转发，避免两套逻辑漂移。
+   */
+  allMediaViews() {
+    const out = [];
+    const workspace = this.plugin?.app?.workspace;
+    if (!workspace) return out;
+    for (const type of [VIEW_TYPE, 'mx-url', 'mx-file', 'webviewer']) {
+      let leaves = [];
+      try {
+        leaves = workspace.getLeavesOfType(type) || [];
+      } catch (_) { /* 未知视图类型：跳过，不影响其他类型 */ }
+      for (const leaf of leaves) {
+        const v = leaf && leaf.view;
+        if (v && this.isMediaView(v) && !out.includes(v)) out.push(v);
+      }
+    }
+    // 兜底：直接扫描 DOM，覆盖上面没枚举到的自定义视图。
+    // 这里只在有 video 元素时才认，避免把普通笔记面板算成媒体视图。
+    const doc = this.plugin?.app?.workspace?.containerEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    doc?.querySelectorAll?.('.workspace-leaf-content')?.forEach?.((el) => {
+      if (!el.querySelector('video')) return;
+      const leaf = workspace.getLeafById?.(el.dataset.id) || null;
+      const v = el.__vmView || (leaf && leaf.view);
+      if (v && !out.includes(v)) out.push(v);
+    });
+    return out;
+  }
+
   meta(view) {
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
     const isWebviewer = type === 'webviewer' || type === VIEW_TYPE;
@@ -1222,27 +1261,15 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /* ---------------- UI 同步 ---------------- */
-  /** 扫描工作区里所有媒体视图（不只活动 leaf） */
+  /**
+   * 扫描工作区里所有媒体视图（不只活动 leaf）。
+   *
+   * 唯一实现在 MediaAdapter 上（`viewOfBinding` 直接调它）。
+   * 这里只做转发，不复制一份逻辑——两套实现迟早会漂移，
+   * 而漂移的后果是"某个调用方永远找不到视图"这种静默失败。
+   */
   allMediaViews() {
-    const out = [];
-    for (const type of [VIEW_TYPE, 'mx-url', 'mx-file', 'webviewer']) {
-      let leaves = [];
-      try {
-        leaves = this.app.workspace.getLeavesOfType(type) || [];
-      } catch (_) {}
-      for (const leaf of leaves) {
-        const v = leaf && leaf.view;
-        if (v && this.media.isMediaView(v)) out.push(v);
-      }
-    }
-    // 兜底：直接扫描 DOM，覆盖上面没枚举到的自定义视图
-    document.querySelectorAll('.workspace-leaf-content').forEach((el) => {
-      if (!el.querySelector('video')) return;
-      const leaf = this.app.workspace.getLeafById?.(el.dataset.id) || null;
-      const v = el.__vmView || (leaf && leaf.view);
-      if (v && !out.includes(v)) out.push(v);
-    });
-    return out;
+    return this.media.allMediaViews();
   }
 
   watchWebViewers() {
@@ -1888,10 +1915,14 @@ class VideoMarginPlugin extends Plugin {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
         },
-        // 2.0 接管时显式关掉语音补充：新 Pipeline 没有音频证据字段，
-        // 若继续采集音频只会被丢弃，等于静默降级。这里直接不采集，
-        // 并在设置页与首个片段处提示该能力暂不支持。
-        speechEnabled: () => this.settings.asrFallback && !this.pipeline2,
+        // 语音补充的启用条件与"由哪条链路写笔记"无关。
+        //
+        // 这里曾经写成 `settings.asrFallback && !this.pipeline2`：一旦启用 2.0，
+        // 音频就完全不采集。理由当时是"2.0 没有音频字段，采了也会丢"——
+        // 但那等于把一个采集缺陷固化成产品行为：用户开了语音补充，界面不报错，
+        // 只是无字幕的课悄悄退化成纯截图，而课堂讲解是拿不回来的。
+        // 现在音频进 EvidenceBundle（落盘 + 转写），采集侧无条件按设置执行。
+        speechEnabled: () => this.settings.asrFallback === true,
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
         sessionId: followSessionId,
@@ -2074,16 +2105,12 @@ class VideoMarginPlugin extends Plugin {
    * @returns {Promise<string>} 证据来源标签，供界面显示
    */
   async ingestIntoSegment(job, signal) {
-    const segment = captureBridge.toSegment(job, {
+    // toSegment 是 async：它要解析 job.audio 这个 Promise。
+    // 漏掉 await 会让 segment 变成 Promise，后续每一步都在拿 Promise 当对象用。
+    const segment = await captureBridge.toSegment(job, {
       durationMs: this.durationMsOf(job),
       nowMs: Date.now(),
     });
-
-    // 旧链路支持"无字幕时用播放器音频做 ASR 补充"，2.0 目前没有音频证据字段。
-    // 不静默降级：明确告诉用户这一段会缺正文来源，而不是给出一篇看起来正常的空笔记。
-    if (segment.asrDropped) {
-      new Notice('2.0 暂不支持语音识别补充：本段没有字幕，笔记将只依据截图生成');
-    }
 
     if (signal?.aborted) throw new Error('用户取消');
     const ingested = await this.pipeline2.coordinator.ingest(segment);
@@ -2128,11 +2155,23 @@ class VideoMarginPlugin extends Plugin {
     return Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : 0;
   }
 
-  /** 与旧链路一致的来源标签，让界面文案不因链路切换而突变。 */
+  /**
+   * 与链路无关的来源标签。
+   *
+   * 转写必须在这里体现：它和截图一样是"有证据"，但可靠度低于字幕。
+   * 若只说"截图"，用户会以为这段没有任何声音依据，从而怀疑漏记；
+   * 若混进"字幕"，又会把机器转写误当成老师原话。
+   */
   evidenceLabel(segment, bundle) {
-    if (bundle?.subtitles?.length && bundle?.frames?.length) return '字幕＋截图';
-    if (bundle?.subtitles?.length) return '字幕';
-    if (bundle?.frames?.length) return '截图';
+    const hasText = Boolean(bundle?.subtitles?.length);
+    const hasSpeech = Boolean(bundle?.transcripts?.length);
+    const hasFrames = Boolean(bundle?.frames?.length);
+    if (hasText && hasFrames) return '字幕＋截图';
+    if (hasText) return '字幕';
+    if (hasSpeech && hasFrames) return '转写＋截图';
+    if (hasSpeech) return '语音转写';
+    if (hasFrames && segment?.audio) return '截图 · 语音转写未完成';
+    if (hasFrames) return '截图';
     return '无证据';
   }
 

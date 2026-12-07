@@ -36,13 +36,23 @@
 - 同一毫秒同一来源去重，输出按时间排序。
 - 非数字/负值跳过，不生成 NaN 证据。
 
-### 2. 音频证据与 ASR 边界
+### 2. 音频证据与 ASR边界（已被 2.1 撤销）
 
-旧链路在「无字幕 + 开启语音补充」时产出 `job.audio`；2.0 没有音频字段。
-按批准的过渡方案处理：**`pipeline2` 开启时明确禁用 ASR fallback，并在界面提示**。
+> **本节记录的是 P1-F 当时的过渡决定，现已撤销。** 保留它是为了留下决策轨迹：
+> 当时选择"2.0 不采音频"，代价是无字幕课程永久失去讲解内容。
 
-- `speechEnabled: () => this.settings.asrFallback && !this.pipeline2`（不采集，避免采了被丢）
-- `toSegment` 返回 `asrDropped: true`，`ingestIntoSegment` 弹 Notice 告知「本段没有字幕，笔记将只依据截图生成」
+旧链路在「无字幕 + 开启语音补充」时产出 `job.audio`；2.0 当时没有音频字段。
+当时的过渡方案是：`pipeline2` 开启时明确禁用 ASR fallback，并在界面提示。
+
+- ~~`speechEnabled: () => this.settings.asrFallback && !this.pipeline2`（不采集，避免采了被丢）~~
+- ~~`toSegment` 返回 `asrDropped: true`，`ingestIntoSegment` 弹 Notice 告知「本段没有字幕，笔记将只依据截图生成」~~
+
+**为什么撤销**：把"采集侧的字段缺失"固化成了产品行为。用户开了语音补充、界面不报错，
+但无字幕课程悄悄退化成纯截图——而课堂讲解是拿不回来的。
+ASR 属于证据获取能力，不该由"由谁写笔记"决定。
+
+当前实现见 [`p2-audio-evidence.md`](p2-audio-evidence.md)：音频进 `EvidenceBundle`，
+落盘后可重放、可重试转写，转写是带区间的正式证据。
 
 ## 二、README 同步
 

@@ -48,15 +48,35 @@ class AssetStore {
    * @param {string} deps.baseDir 附件根目录（库内相对路径）
    * @param {number} [deps.quotaBytes]
    */
-  constructor({ exists, mkdir, writeBinary, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES }) {
+  constructor({ exists, mkdir, writeBinary, readBinary = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES }) {
     this.exists = exists;
     this.mkdir = mkdir;
     this.writeBinary = writeBinary;
+    // 读二进制是转写用的：音频落盘之后要能被读回来送去 ASR。
+    // 不给也行——那时转写会明确报"读不到音频"，而不是假装转过。
+    this.readBinary = readBinary;
     this.usedBytes = usedBytes;
     this.baseDir = String(baseDir || 'Video Notes/_assets').replace(/\/+$/, '');
     this.quotaBytes = quotaBytes;
     this.written = new Map();
     this.savedAssets = new Set();
+  }
+
+  /**
+   * 按库内路径读回二进制。
+   *
+   * 只用于"已落盘的证据"（音频转写、重试时回读帧），不做存在性兜底：
+   * 文件不在就返回 null，让调用方去判断是"证据缺失"还是"还没生成"。
+   */
+  async readBytes(path) {
+    if (typeof this.readBinary !== 'function') return null;
+    if (!(await this.exists(path))) return null;
+    return this.readBinary(path);
+  }
+
+  /** 证据文件是否仍在磁盘上。恢复流程用它确认 bundle 未失效。 */
+  async has(path) {
+    return Boolean(await this.exists(path));
   }
 
   async ensureDir(dir) {
@@ -110,19 +130,31 @@ class AssetStore {
     return result;
   }
 
+  /**
+   * 写入一段音频。
+   *
+   * 命名带时间区间而不是内容哈希：同一段重播会得到几乎相同但毫秒不同的音频，
+   * 按哈希命名会堆积几乎一样的文件；按区间命名则天然对齐"这段是哪个播放位置"，
+   * 也让用户能一眼看出附件对应视频的哪一分钟。
+   *
+   * 同一路径重复写入直接跳过：崩溃后重试不该产生第二份同区间音频。
+   */
   async saveAudio({ courseKey, startMs, endMs, buffer, mime = 'audio/wav' }) {
     const ext = EXT_BY_MIME[mime] || 'wav';
     const digest = sha256(buffer);
+    const dir = `${this.baseDir}/${courseKey}`;
+    const path = `${dir}/audio-${startMs}-${endMs}.${ext}`;
+    if (this.savedAssets.has(path)) return { path, sha256: digest, bytes: buffer.length, reused: true };
+
     const used = await this.usedBytes();
     if (used + buffer.length > this.quotaBytes) {
-      const err = new Error('附件存储已达上限，本段音频未保存');
+      const err = new Error(`附件存储已达上限（${Math.round(this.quotaBytes / 1048576)} MB），本段音频未保存`);
       err.code = 'QUOTA_EXCEEDED';
       throw err;
     }
-    const dir = `${this.baseDir}/${courseKey}`;
     await this.ensureDir(dir);
-    const path = `${dir}/audio-${startMs}-${endMs}.${ext}`;
     await this.writeBinary(path, buffer);
+    this.savedAssets.add(path);
     return { path, sha256: digest, bytes: buffer.length };
   }
 
