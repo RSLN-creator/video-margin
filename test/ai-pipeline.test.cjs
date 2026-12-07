@@ -191,3 +191,28 @@ test('退避时间随重试次数增长且有上限', () => {
   assert.ok(b > a);
   assert.ok(b <= 30000 * 1.3);
 });
+
+test('提示词给出的证据 ID 示例必须是真实格式，不能诱导模型改写', () => {
+  // 真实缺陷：schema 示例写 frame-002，而实际证据 ID 是 evidence-frame-281。
+  // 模型照抄示例，被 validateNoteDraft 判为"引用了不存在的证据"，整段生成失败。
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+  // 不允许出现任何与真实格式不符的示例 ID
+  assert.ok(!/["']frame-\d+["']/.test(prompt), '不得给出 frame-NNN 这类与真实格式不符的示例');
+  assert.ok(!/["']sub-\d{3}["']/.test(prompt), '不得给出 sub-NNN 这类缺少时间后缀的示例');
+  // 必须明确告知真实格式，并强调逐字复制
+  assert.ok(/evidence-frame-/.test(prompt), '必须给出真实的截图证据 ID 格式');
+  assert.ok(/逐字复制/.test(prompt), '必须要求逐字复制，而不是自行编号');
+});
+
+test('真实证据 ID 与提示词描述的格式一致', () => {
+  const { buildSequence } = require('../ai/evidence-builder');
+  const seq = buildSequence({
+    subtitles: [{ id: 'sub-001-0', startMs: 0, endMs: 8000, text: '一句话' }],
+    frames: [{ atMs: 281, evidenceId: 'evidence-frame-281' }],
+    range: { startMs: 0, endMs: 8283 },
+  });
+  // 提示词承诺的两种格式都要真的出现在证据序列里
+  assert.ok(seq.includes('sub-001-0'), `字幕 ID 必须出现在序列中：${seq}`);
+  assert.ok(seq.includes('evidence-frame-281'), `截图 ID 必须出现在序列中：${seq}`);
+});

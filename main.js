@@ -1791,7 +1791,10 @@ class VideoMarginPlugin extends Plugin {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
         },
-        speechEnabled: () => this.settings.asrFallback,
+        // 2.0 接管时显式关掉语音补充：新 Pipeline 没有音频证据字段，
+        // 若继续采集音频只会被丢弃，等于静默降级。这里直接不采集，
+        // 并在设置页与首个片段处提示该能力暂不支持。
+        speechEnabled: () => this.settings.asrFallback && !this.pipeline2,
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
       });
@@ -1890,6 +1893,12 @@ class VideoMarginPlugin extends Plugin {
       durationMs: this.durationMsOf(job),
       nowMs: Date.now(),
     });
+
+    // 旧链路支持"无字幕时用播放器音频做 ASR 补充"，2.0 目前没有音频证据字段。
+    // 不静默降级：明确告诉用户这一段会缺正文来源，而不是给出一篇看起来正常的空笔记。
+    if (segment.asrDropped) {
+      new Notice('2.0 暂不支持语音识别补充：本段没有字幕，笔记将只依据截图生成');
+    }
 
     if (signal?.aborted) throw new Error('用户取消');
     const { bundle, job: queued, deduplicated } = await this.pipeline2.coordinator.ingest(segment);

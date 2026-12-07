@@ -15,7 +15,7 @@
  */
 
 /** 提示词版本号。每次改动必须递增，写进 Job 记录，便于回溯质量变化。 */
-const PROMPT_VERSION = '2.0.1';
+const PROMPT_VERSION = '2.0.2';
 
 const SYSTEM = `你是课堂记录助手，不是教材作者。你的任务是把一段课堂视频的证据整理成可以直接复习的中文 Markdown 笔记。
 
@@ -42,15 +42,16 @@ const OUTPUT_SCHEMA = `只输出一个 JSON 对象，不要任何解释文字或
 {
   "section": { "action": "continue" | "start", "sectionId": "sec-xxx", "title": "仅 action 为 start 时必填" },
   "markdown": "本段课堂笔记正文（Markdown，自然段落）",
-  "evidenceRefs": ["sub-001", "frame-002"],
+  "evidenceRefs": ["<证据 ID，逐字复制>"],
   "uncertainClaims": ["看不清或不确定的内容，可为空数组"],
   "contextDelta": {
-    "concepts": [{ "name": "概念名", "definitionSummary": "一句话定义", "conditions": "成立条件", "evidenceRefs": ["sub-001"] }],
-    "formulas": [{ "expression": "公式", "conditions": "适用条件", "symbols": "符号含义", "evidenceRefs": ["sub-002"] }],
-    "examples": [{ "exampleId": "可选，续写同一例题时必填", "questionSummary": "题目", "currentStep": "进行到哪一步", "status": "open" | "completed", "evidenceRefs": ["sub-003"] }]
+    "concepts": [{ "name": "概念名", "definitionSummary": "一句话定义", "conditions": "成立条件", "evidenceRefs": ["<证据 ID>"] }],
+    "formulas": [{ "expression": "公式", "conditions": "适用条件", "symbols": "符号含义", "evidenceRefs": ["<证据 ID>"] }],
+    "examples": [{ "exampleId": "可选，续写同一例题时必填", "questionSummary": "题目", "currentStep": "进行到哪一步", "status": "open" | "completed", "evidenceRefs": ["<证据 ID>"] }]
   }
 }
-evidenceRefs 必须来自本条消息列出的证据 ID，不要编造。`;
+evidenceRefs 只能逐字复制本条消息里出现过的证据 ID，不要改写、不要补序号、不要编造。
+消息里的 ID 形如 \`sub-001-0\`（字幕）或 \`evidence-frame-8283\`（截图，数字是毫秒时刻），照抄原样。`;
 
 /**
  * @param {object} options

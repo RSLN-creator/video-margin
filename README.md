@@ -25,6 +25,19 @@ Video Margin 2.0 采用六层架构，规范文档三份：
 - [验收标准](ACCEPTANCE.md)——四层测试体系与可量化指标
 - [历史验收记录](docs/acceptance-log.md)——0.4.0–0.4.12 各版本证据
 
+### 2.0 链路当前状态
+
+默认关闭，正式库默认拒写。设置页的「启用 2.0 链路」是唯一入口，关闭时行为与 0.4.12 完全一致。
+
+开启后采集事件进入新 Pipeline，与旧链路**互斥**：由新链路落盘证据、入队、生成与写入正文，旧链路不再对同一段执行。旧链路的曲线、卡包等既有能力保持原样。
+
+开启后受限的两项：
+
+- **语音识别补充**：2.0 暂不支持。旧的「缺字幕时用语音补充」在 2.0 开启时自动停用，无字幕片段只依据截图生成，界面会明确提示，不静默降级。
+- **正式库写入**：除「启用 2.0 链路」外还需填库名并单独允许，否则默认拒绝写入。
+
+已知缺口：真实播放驱动的自动结算闭环尚未验收，2.0 目前只在手动触发与直接投递片段两种路径下验证过。
+
 当前已落地的模块：
 
 | 层 | 模块 | 职责 |
@@ -42,8 +55,12 @@ Video Margin 2.0 采用六层架构，规范文档三份：
 | note | `note/markdown-assembler.js` | 章节连续性、只追加 |
 | note | `note/organize.js` | 安全整理（唯一性校验、差异预览） |
 | note | `note/cards.js` | 记忆卡与输出卡 |
+| adapters | `adapters/capture-bridge.js` | 采集片段 → Pipeline 入参（秒转毫秒、证据不丢、不猜目标） |
+| adapters | `adapters/obsidian-pipeline.js` | 2.0 依赖装配与隔离/正式库判定 |
+| adapters | `adapters/fs-store.js` | 真实文件系统持久化 |
 
-运行路径（`main.js`、`follow.js`、`capture.js`）尚未接入新管道，正式库行为与 0.4.12 一致。接口冻结前不改动运行代码。
+运行路径分工：`main.js` 负责组装与生命周期，`follow.js` 产出采集片段，`capture.js` 提供播放器采样。2.0 开启时 `main.js` 只把片段交给 `adapters/capture-bridge.js` 转换后进 Pipeline，不在此文件内实现证据、模型或写入逻辑。整条链上只有 `toMs()` 一处秒→毫秒换算，`range`、`samples`、`subtitles` 共用同一条毫秒时间轴。
+
 
 ### 历史分段试验与验证范围
 
@@ -55,7 +72,7 @@ Obsidian 1.15.1 使用指定 B 站课程 `BV1mL4y1H7oc` 的 58.58–67.24 秒实
 
 ```powershell
 npm ci
-npm test          # 180 项：逻辑 53 + Node 127
+npm test          # 250 项：逻辑 53 + Node 197
 npm run build
 ./package-release.ps1
 ```

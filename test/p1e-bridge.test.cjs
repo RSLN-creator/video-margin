@@ -14,6 +14,7 @@ const { test } = require('node:test');
 const {
   toSegment, toMs, mediaFromBinding, samplesFromPage, subtitlesInRange, jobIdFor,
 } = require('../adapters/capture-bridge');
+const { buildSequence, frameOrderInSequence } = require('../ai/evidence-builder');
 
 /** 与 FollowSession 产出一致的片段。binding 用浅合并，便于只覆盖某个字段。 */
 function makeJob(overrides = {}) {
@@ -50,6 +51,67 @@ test('时间单位：秒转整数毫秒，非法值不污染契约', () => {
   assert.equal(toMs('abc'), 0);
 });
 
+test('截图时间：逐项换算，不允许停留在秒', () => {
+  // 这张表是缺陷的原始清单：漏乘 1000 时 24 秒会被记成 24ms，
+  // 与同一段的字幕窗口（0–24000ms）错开约一千倍。
+  const table = [
+    [0, 0],
+    [8, 8000],
+    [12.345, 12345],
+    [24, 24000],
+  ];
+  for (const [seconds, expected] of table) {
+    assert.equal(toMs(seconds), expected, `${seconds}s 必须换算为 ${expected}ms`);
+  }
+});
+
+test('截图与字幕共用一条毫秒时间轴', () => {
+  const job = makeJob({ from: 0, to: 30, binding: { cues: [{ start: 0, end: 30, text: '全段' }] } });
+  job.page = {
+    firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },
+    middle: { t: 12, dataUrl: 'data:image/png;base64,B' },
+    lastImage: { t: 24, dataUrl: 'data:image/png;base64,C' },
+  };
+  const seg = toSegment(job, { durationMs: 30000 });
+  assert.deepEqual(seg.samples.map((s) => s.t), [0, 12000, 24000], '截图必须是毫秒');
+  assert.deepEqual(seg.range, { startMs: 0, endMs: 30000 });
+  for (const s of seg.samples) {
+    assert.ok(Number.isInteger(s.t), 'samples[].t 必须是整数毫秒');
+    assert.ok(s.t >= seg.range.startMs && s.t <= seg.range.endMs, '截图时间必须在任务区间内');
+  }
+});
+
+test('窗口外的截图被丢弃，不让错时间的证据进包', () => {
+  const job = makeJob({ from: 40, to: 45 });
+  job.page = {
+    firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },   // 窗口外
+    middle: { t: 42, dataUrl: 'data:image/png;base64,B' },
+    lastImage: { t: 45, dataUrl: 'data:image/png;base64,C' },
+  };
+  const seg = toSegment(job, { durationMs: 30000 });
+  assert.deepEqual(seg.samples.map((s) => s.t), [42000, 45000]);
+});
+
+test('截图按时间排序，重复时刻只留一条', () => {
+  const same = { t: 8, src: 'a.mp4', dataUrl: 'data:image/png;base64,S' };
+  const samples = samplesFromPage({
+    lastImage: { t: 20, src: 'a.mp4', dataUrl: 'data:image/png;base64,L' },
+    middle: same,
+    firstImage: same,
+  });
+  assert.deepEqual(samples.map((s) => s.t), [8000, 20000]);
+});
+
+test('非数字截图时间被跳过，不生成 NaN 证据', () => {
+  const samples = samplesFromPage({
+    firstImage: { t: 'abc', dataUrl: 'data:image/png;base64,A' },
+    middle: { t: NaN, dataUrl: 'data:image/png;base64,B' },
+    lastImage: { t: 5, dataUrl: 'data:image/png;base64,C' },
+  });
+  assert.deepEqual(samples.map((s) => s.t), [5000]);
+  assert.ok(samples.every((s) => Number.isFinite(s.t)));
+});
+
 test('视频身份：vault 与 bilibili 都能正确拆出 videoId / pageId', () => {
   const v = mediaFromBinding({ key: 'vault:课程/a.mp4' }, { durationMs: 5000 });
   assert.equal(v.provider, 'vault');
@@ -68,7 +130,7 @@ test('视频身份：vault 与 bilibili 都能正确拆出 videoId / pageId', ()
 test('证据不丢：首帧、中帧、尾帧都进 samples，且按时间顺序', () => {
   const samples = samplesFromPage(makeJob().page);
   assert.equal(samples.length, 3, '三张画面都要保留');
-  assert.deepEqual(samples.map((s) => s.t), [0, 20, 45]);
+  assert.deepEqual(samples.map((s) => s.t), [0, 20000, 45000], '时间必须是毫秒');
   assert.ok(samples.every((s) => s.dataUrl), '每张都要带 dataUrl');
 });
 
@@ -79,7 +141,7 @@ test('没有画面的帧被跳过，不产生空样本', () => {
     lastImage: null,
   });
   assert.equal(samples.length, 1);
-  assert.equal(samples[0].t, 10);
+  assert.equal(samples[0].t, 10000);
 });
 
 test('重复画面被去重（同一时刻同一 src 只留一次）', () => {
@@ -171,4 +233,49 @@ test('不同时间范围得到不同 jobId', () => {
 
 test('jobId 由 sourceKey 与范围稳定推导', () => {
   assert.equal(jobIdFor('vault:a.mp4', 0, 45000), 'job:seg:vault:a.mp4:0-45000');
+});
+
+test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00', () => {
+  // 端到端最容易骗过人的一处：正文由字幕撑起来，截图时间错了也看不出来。
+  // 所以直接检查证据文本的时间戳，那才是模型真正收到的东西。
+  // 场景刻意设为"只有一张 12 秒的截图"：漏乘 1000 时它会被标成 00:00，
+  // 与真实首帧无法区分，因此只在有真实首帧时才允许出现 00:00。
+  const job = makeJob({
+    from: 0,
+    to: 30,
+    binding: { cues: [{ start: 0, end: 30, text: '与运算要求两个输入同时为 1' }] },
+  });
+  job.page = { lastImage: { t: 12, dataUrl: 'data:image/png;base64,B' } };
+  const seg = toSegment(job, { durationMs: 30000 });
+
+  const frames = seg.samples.map((s, i) => ({ atMs: s.t, evidenceId: `f${i}` }));
+  const text = buildSequence({ subtitles: seg.subtitles, frames, range: seg.range });
+  assert.ok(text.includes('[00:12.0] 画面（f0）'), `第 12 秒的截图必须标为 00:12，实得：${text}`);
+  assert.ok(!text.includes('[00:00.0] 画面'), '唯一的截图不得被标成 00:00');
+});
+
+test('截图与字幕在证据序列里交错，顺序按毫秒排列', () => {
+  const job = makeJob({
+    from: 0,
+    to: 24,
+    binding: { cues: [
+      { start: 0, end: 8, text: '第一句' },
+      { start: 8, end: 16, text: '第二句' },
+    ] },
+  });
+  job.page = {
+    firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },
+    lastImage: { t: 12, dataUrl: 'data:image/png;base64,B' },
+  };
+  const seg = toSegment(job, { durationMs: 24000 });
+  const frames = seg.samples.map((s, i) => ({ atMs: s.t, evidenceId: `f${i}` }));
+  const order = frameOrderInSequence({ subtitles: seg.subtitles, frames });
+  assert.deepEqual(order, ['f0', 'f1']);
+});
+
+test('音频补充被丢下时明确标记，不静默降级', () => {
+  const withAudio = makeJob({ audio: Promise.resolve({ chunks: [], sampleRate: 16000 }) });
+  assert.equal(toSegment(withAudio).asrDropped, true, '有音频时必须显式标记');
+  const without = makeJob({ audio: null });
+  assert.equal(toSegment(without).asrDropped, false);
 });
