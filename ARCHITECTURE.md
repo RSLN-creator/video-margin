@@ -11,7 +11,7 @@
 | 落地版本 | 0.4.12 |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
-| 测试 | `npm run test:core`：175 项（逻辑 53 + Node 122）；`test:future`：28 项（不计入发布门槛） |
+| 测试 | `npm run test:core`：256 项（逻辑 53 + Node 203）；`test:future`：28 项（不计入发布门槛） |
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
@@ -88,14 +88,32 @@
 | note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ 未来功能 | ❌ | ❌ |
 | note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ 未来功能 | ❌ | ❌ |
 
-待建：`ui/`（工具栏与玻璃渲染器）、`adapters/`（Obsidian / 播放器 / DeepSeek 适配）。
+已建：`adapters/`（`capture-bridge.js` 采集桥、`obsidian-pipeline.js` 装配、`fs-store.js` 真实文件系统）。
+待建：`ui/`（工具栏与玻璃渲染器仍由 `main.js` 承担）。
 
-> 当前真实运行链路仍是 `main.js → follow.js → capture/evidence → AI → NoteLedger`（0.4.12）。
-> 上表所有 ✅ 模块均**未接入**这条链路；P1 接入前的可靠性由 P0.6 修复保证，而不是由测试数量保证。
+> **运行链路的真实状态（2026-12-07 更新）**
 >
-> 具体到存储：`main.js` 只读写 `note-ledger.json` 与 `data.json`，**从不接触 `job-store.json`**。
-> 因此当前升级或回退都不会改变线上行为，`job-store.json` 的回退风险在接线前为零——
-> 但接线之后这条界限消失，届时第 1.3 节的高版本拒绝策略就是唯一的回退保护。
+> 2.0 已接入真实插件并在真实课程里跑通，但**默认关闭**（`settings.pipeline2` 只认严格 `true`），
+> 正式库另需 `pipeline2AllowRealVault` 二次授权。
+>
+> `main.js` 只有一个分岔点：
+>
+> ```js
+> generate: (job, signal) => this.pipeline2
+>   ? this.ingestIntoSegment(job, signal)   // 2.0：只调 coordinator，不写 Markdown
+>   : this.generateSegment(job, signal)     // 旧链路，行为与 0.4.12 一致
+> ```
+>
+> 两条链路互斥，同一段不会两次请求、两次写入。`pipeline2=false` 时 `main.js` 仍只读写
+> `note-ledger.json` 与 `data.json`，**不接触 `job-store.json`**；开启后才由
+> `adapters/obsidian-pipeline.js` 接管持久化。
+>
+> 上表「已接线 / 已实机」两列的现状：`adapters/` 与 `application/` 已接线，
+> 并在隔离库与正式库（独立测试笔记）各跑通过真实 B 站课程；`note/cards.js`、
+> `note/organize.js` 仍是未来功能，未接线。
+>
+> 回退风险：未开启 2.0 时 `job-store.json` 根本不会被创建，回退到旧版插件是安全的；
+> 一旦开启过，第 1.3 节的高版本拒绝策略就是回退时的唯一保护。
 
 ### 1.3 存储归属（不可混淆）
 

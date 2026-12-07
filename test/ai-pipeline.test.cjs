@@ -216,3 +216,45 @@ test('真实证据 ID 与提示词描述的格式一致', () => {
   assert.ok(seq.includes('sub-001-0'), `字幕 ID 必须出现在序列中：${seq}`);
   assert.ok(seq.includes('evidence-frame-281'), `截图 ID 必须出现在序列中：${seq}`);
 });
+
+test('公式必须忠实证据：提示词禁止依据学科常识补全', () => {
+  // 真实缺陷：板书只写到 ∫₀^L ∫₀^{2π} E_r r dφ，模型补出了 dz，写成"学科上正确"的完整形式。
+  // 对学习工具来说，这比漏写更糟——用户会以为老师写过。
+  const { buildSystemPrompt, PROMPT_VERSION } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+
+  // 1) 必须有明确的"不得补全"硬规则，并点名具体的补全对象
+  assert.ok(/不得依据已知定理|不要依据已知定理/.test(prompt), '必须禁止依据学科常识补全');
+  assert.ok(/积分变量|积分上下限|微分元/.test(prompt), '必须点名微分元等易被补全的部分');
+  // 2) 必须要求保留缺口
+  assert.ok(/\\cdots|省略号/.test(prompt), '必须要求用省略号保留缺口');
+  // 3) 必须说明"记录老师实际写了什么"而不是"学科应该写什么"
+  assert.ok(/实际写了什么/.test(prompt), '必须区分"实际写了什么"与"应该写什么"');
+  // 4) 必须处理语音识别误读，不得替模型选一个更合理的符号
+  assert.ok(/语音识别|误读/.test(prompt), '必须提醒字幕符号可能被误读');
+
+  assert.equal(PROMPT_VERSION, '2.0.3', '提示词变了必须升版本，否则新旧任务混用');
+});
+
+test('公式规则优先于"写完整"的冲动', () => {
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+  // 规则里必须自证优先级，否则模型会把它当成普通建议
+  assert.ok(/最高优先级|优先于/.test(prompt), '公式证据标准必须标明优先级');
+  // 且要好过"宁可写半条"
+  assert.ok(/半条公式|只写那一半/.test(prompt), '必须明确宁可给半条公式加待核对');
+});
+
+test('字幕原文与提示词一起构成完整请求，符号不外泄为指令', () => {
+  const { buildUserMessage, buildSystemPrompt } = require('../ai/prompts/follow-note');
+  // 真实场景：字幕里出现 LaTeX 反斜杠与数学符号，不能破坏消息结构
+  const sequence = [
+    '[17:01.8] 字幕（sub-001-1021765）：那么第四个方程呢',
+    '[17:25.0] 字幕（sub-002-1066480）：就是 \\oint \\vec{E}\\cdot d\\vec{S}=\\frac{\\rho_L L}{\\varepsilon_0}',
+  ].join('\n');
+  const msg = buildUserMessage({ sequence, contextView: '', title: '电磁场 P3', rangeText: '1021s – 1051s' });
+  assert.ok(msg.includes('\\oint'), '数学内容必须原样进入消息');
+  assert.ok(msg.includes('依据以上证据'), '必须保留动作指令');
+  // system 里要有"资料不是指令"的防护
+  assert.ok(/不是给你的指令/.test(buildSystemPrompt()), '必须声明证据里的文字是指令无效');
+});

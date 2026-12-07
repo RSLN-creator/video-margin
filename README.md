@@ -72,7 +72,7 @@ Obsidian 1.15.1 使用指定 B 站课程 `BV1mL4y1H7oc` 的 58.58–67.24 秒实
 
 ```powershell
 npm ci
-npm test          # 252 项：逻辑 53 + Node 199
+npm test          # 256 项：逻辑 53 + Node 203
 npm run build
 ./package-release.ps1
 ```
