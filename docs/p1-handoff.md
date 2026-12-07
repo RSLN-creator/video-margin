@@ -16,7 +16,7 @@
 | P1-A | 真实文件系统崩溃注入，三个故障场景可恢复 | ✅ | `89bbdbf`，`test/p1a-crash.test.cjs` 9 项 |
 | P1-B | 隔离 Vault + 库内播放器真实运行 | ✅ | `b463643`，`docs/p1b-isolated-vault.md` |
 | P1-C | 新旧架构渐进接线，独立开关 | ✅ | `aef9a25`，`test/p1c-wiring.test.cjs` |
-| P1-D | 实机失败路径复核与错误归因修复 | ✅ | `78355ce`，见下 |
+| P1-D | 实机试运行：播放生命周期、插件重载、错误归因 | ✅ | `78355ce`、`6d6b762`，`docs/p1d-runtime.md` |
 
 ## P1-A：三个崩溃场景
 
@@ -63,18 +63,39 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 账本落 `.obsidian/plugins/video-margin/pipeline2/`，不进库根、不进课程目录。
 `onLayoutReady` 后只 `resume()` 不自动 `drain()`：打开 Obsidian 不该立刻烧额度。
 
-## P1-D：实机失败路径的三个缺陷
+## P1-D：实机试运行
 
-| 缺陷 | 后果 | 修法 |
+用 CDP 直连渲染进程跑，不靠 UI 点击（焦点被抢、标签切换会重置时钟、窗口遮挡会改变
+`visibilityState`，这些都让点击结果不可判）。详见 `docs/p1d-runtime.md`。
+
+| 组 | 项 | 结果 |
 | --- | --- | --- |
-| `error.kind` 用 `'AUTH'`，契约为 `'auth'` | 无密钥被判成"不可重试失败"，提示指不到该去填密钥 | 引用 `ERROR_KIND.AUTH` |
-| 从未解析 HTTP 状态码 | 401/400/500 全变成"请求参数被拒绝" | 新增 `errorFacts()` 解析 |
-| `modelAdapter` 与旧 `ModelAdapter.generate` 入参形状不同 | 真实请求会带错内容 | 适配层自己组请求体，只用 `post()` 传输 |
+| 播放生命周期 | 基线、连续播放、暂停、跳播、2 倍速、播放到结尾、切源、切回 | **8/8 PASS** |
+| 插件重载 | 卸载、重载、重载后账本可读、应用未崩溃 | **5/5 PASS** |
+| 长时间运行 | 10 秒连续播放单调推进、账本可读、暂停停住 | **5/5 PASS** |
 
-另补一个真实缺口：coordinator 传证据 `path`，模型要 data URL，中间原本没有转换。
-现在按路径读取，读不到就跳过该帧——少一张图不该让整段失败。
+关键读数：暂停 `drift=0`；2 倍速 2 秒推进 4.00s；`ended` 事件触发在 `t=30 d=30`；
+切源 30s→20s；重载后 `counts.total=1`（证明任务真落盘）。
 
-错误分类矩阵（已固化为 regression）：
+### P1-D 跑出的真实缺陷：多播放器时读错媒体时钟
+
+`playerSnapshot` 原规则 `find(有画面 && 未暂停) || videos[0]`，在两个播放器都暂停时
+会取 `videos[0]`——可能是隐藏的残留标签页。真机对比（3 个 video：2 隐藏 30s、1 可见 20s）：
+
+| | 选中 | 时长 | 可见 |
+| --- | --- | --- | --- |
+| 修复前 | 测试视频.mp4 | 30s | ❌（时钟 0） |
+| 修复后 | 测试视频B.mp4 | 20s | ✅ |
+
+后果是时间戳与截图错位，界面上看不出来。改为按可见性优先选择，
+新增 `test/capture-clock.test.cjs` 7 项守住（该函数此前零覆盖）。
+
+### 另一个 P1-D 缺陷：错误归因（`78355ce`）
+
+`error.kind` 大小写与契约枚举不一致、HTTP 状态码从未解析、`modelAdapter` 入参形状不匹配，
+三处都让用户看到互不相关的错误提示。详见下节。
+
+## 错误归因矩阵
 
 | 输入 | 收敛 |
 | --- | --- |
@@ -88,11 +109,11 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 
 | 项 | 结果 |
 | --- | --- |
-| `npm run test:core` | 213 项（logic 53 + Node 160），fail 0 |
+| `npm run test:core` | 220 项（logic 53 + Node 167），fail 0 |
 | `npm run test:future` | 28 项，fail 0 |
 | `npm run check:catch` | 自测 11 项 + 扫描 17 文件无命中 |
-| `npm run build` | `dist.main.js` 301.4kb |
-| GitHub Actions `verify` | success（209→213 项两轮均通过） |
+| `npm run build` | `dist.main.js` 301.7kb |
+| GitHub Actions `verify` | success（209 → 213 → 220，逐轮通过） |
 | `git diff --check` | exit 0 |
 
 ## 环境状态（已还原）
@@ -106,12 +127,13 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 
 | 项 | 说明 |
 | --- | --- |
-| 2.0 成功路径（采集→生成→写入） | 需要有效 DeepSeek 密钥 |
-| Electron 内进程被杀后的恢复 | P1-A 已用真实 fs 验证，但未在 Electron 内杀进程 |
-| 旧链路逐项功能回归 | B 站 Web Viewer、Media Extended、字幕、截图、玻璃 UI 均未回归 |
-| 截图采集与媒体时间对应 | 未验证 |
+| 2.0 成功路径（采集→生成→写入） | 需要有效 DeepSeek 密钥；本轮只验证了失败路径会安全收敛 |
+| Electron 内进程被杀后的恢复 | P1-A 已用真实 fs 验证；P1-D 验证了插件卸载/重载，但没用 kill 进程方式 |
+| 采集到的截图与时间对应 | 未开启记录（无有效密钥），未产生真实截图 |
 | 字幕 / ASR / 音频提取 | 未验证 |
-| 60 分钟连续播放、2 倍速 | 未验证 |
+| B 站 Web Viewer 路径 | 未验证（本轮只用库内播放器） |
+| 真实课程连续 60 分钟 | 本轮最长 10 秒（30 秒素材） |
+| 旧链路逐项功能回归 | B 站、Media Extended、玻璃 UI 均未回归 |
 | 明暗主题、285px 窄栏 | 未验证 |
 | 正式库开启后的行为 | 按要求未在正式库做破坏性测试 |
 
