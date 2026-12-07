@@ -67,6 +67,13 @@ class FollowSession {
         }
         return;
       }
+      // 身份不可信时**不采样**：B 站跳集存在约 1.5 秒窗口，视频已换但页面
+      // 状态未跟。此时记下这一拍，证据会落进错的分P。宁可少一拍，
+      // 也不要一份归属错误的证据——截图缺一张可以补，写错笔记要人工分辨。
+      if (source.meta?.partUnstable) {
+        this.report({ unstablePart: true });
+        return;
+      }
       if (source.key !== this.binding?.key) {
         this.settle('navigation', false);
         this.previous = null;

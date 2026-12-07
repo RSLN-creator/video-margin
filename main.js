@@ -157,6 +157,31 @@ const DEFAULTS = {
 const API_BASE = 'https://api.deepseek.com';
 
 /**
+ * checking 状态的最长存活时间。
+ *
+ * 选择器若没真正弹出或没 settle，`start()` 会挂在 await 上，
+ * 状态永远停在 checking。超过这个时间就允许用户再次点击重试，
+ * 而不是让"检查中…"变成不可恢复的死状态。
+ *
+ * 取值依据：正常启动链路（preflight + probe + 绑笔记）最慢也在数秒内，
+ * probe 自身超时 5s；留到 20s 足以覆盖慢网，又不会让用户等太久。
+ */
+const START_CHECKING_TIMEOUT_MS = 20000;
+
+/**
+ * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。
+ *
+ * 实测跳集窗口约 1.5 秒（视频先换、页面状态后跟）。采样间隔 500ms，
+ * 若这一拍正好落在窗口里，等一小会儿通常就能拿到一致的身份。
+ * 等不到也不算失败——由调用方按"身份不可信"处理，宁可少记一拍，
+ * 也不要把证据写进错的分P。
+ *
+ * 取值 1200ms：小于采样间隔的 2.5 倍，不会把采样拖到下一拍；
+ * 同时足以跨过大部分窗口。
+ */
+const PART_STABLE_WAIT_MS = 1200;
+
+/**
  * Fairy H.D.D 眼睛图标（绝区零）。
  *
  * 素材：dsh-fairy-zzz-for-jediliu（MIT, Copyright 2026 Chengzhibense），
@@ -342,8 +367,19 @@ class MediaAdapter {
   async refreshPlayedPart(view) {
     const webview = view?.containerEl?.querySelector?.('webview');
     if (!webview) return null;
-    const info = await this.biliPlayedCid(view);
     this.biliPlayedCidCache ||= new WeakMap();
+
+    let info = await this.biliPlayedCid(view);
+    // 身份不稳定（页面状态与实际播放内容对不上）时，先短暂等待再重读。
+    // 跳集窗口实测约 1.5 秒，而采样间隔 500ms——等一会儿通常就稳定了，
+    // 这比"用滞后身份记下这一拍"安全得多。
+    const deadline = Date.now() + PART_STABLE_WAIT_MS;
+    while (info && info.stale && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const next = await this.biliPlayedCid(view);
+      if (next) info = next;
+    }
+
     if (info) this.biliPlayedCidCache.set(webview, info);
     else this.biliPlayedCidCache.delete(webview);
     return info;
@@ -373,10 +409,30 @@ class MediaAdapter {
     if (!webview) return null;
     try {
       const raw = await webview.executeJavaScript(`(function(){
-        var out = { cid: 0, part: null, hrefP: null };
+        var out = { cid: 0, part: null, hrefP: null, stale: false, why: '' };
         try { out.hrefP = Number(new URL(location.href).searchParams.get('p')) || null; } catch (e) {}
-        // 1) 播放器自己的状态：跳集后最先更新，且直接对应正在解码的那一路
         var st = window.__INITIAL_STATE__ || {};
+        var v = document.querySelector('video');
+
+        // 自洽判定：state.p 声称在放第几集，但 video.duration 与那一集的时长对不上
+        // → 说明页面状态还没跟上实际播放内容（跳集窗口）。此时身份不可信。
+        //
+        // 这条判据只用页面自己给出的数据（pages[].duration 与 video.duration），
+        // 不依赖外部接口、也不靠"猜"，因此跳集与正常播放都能用。
+        if (st.p !== undefined && st.videoData && st.videoData.pages && v && v.duration > 0) {
+          var cur = null;
+          for (var i = 0; i < st.videoData.pages.length; i++) {
+            if (st.videoData.pages[i].page === st.p) { cur = st.videoData.pages[i]; break; }
+          }
+          if (cur && cur.duration > 0) {
+            var gap = Math.abs(Math.round(v.duration) - cur.duration);
+            // 容差 2 秒：同一分P的 duration 在不同清晰度下可能有毫秒级差异，
+            // 但不同分P的时长差距远大于它（实测 P7=2832 / P8=1486 / P10=1700）。
+            if (gap > 2) { out.stale = true; out.why = 'duration-mismatch:' + Math.round(v.duration) + 'vs' + cur.duration; }
+          }
+        }
+
+        // 1) 播放器自己的状态
         if (st.cid) { out.cid = Number(st.cid); if (st.p !== undefined) out.part = Number(st.p); return JSON.stringify(out); }
         // 2) 播放器全局对象（部分版本暴露）
         try {
@@ -394,7 +450,13 @@ class MediaAdapter {
       const cid = Number(data?.cid) || 0;
       const part = Number.isFinite(Number(data?.part)) && Number(data.part) > 0 ? Number(data.part) : null;
       if (!cid) return null;
-      return { cid, part, hrefP: Number(data?.hrefP) || null };
+      return {
+        cid,
+        part,
+        hrefP: Number(data?.hrefP) || null,
+        stale: Boolean(data?.stale),
+        staleWhy: String(data?.why || ''),
+      };
     } catch (_) {
       // 取不到就返回 null：调用方必须按"无法核对"处理，不能猜。
       return null;
@@ -432,6 +494,7 @@ class MediaAdapter {
     // 只在 URL 的 p 与真实 cid 明显不一致时才改写；两者一致（绝大多数情况）
     // 不做任何事，因此对正常播放零影响。
     let playedCid = null;
+    let partUnstable = false;
     if (wv && /bilibili\.com/.test(src)) {
       playedCid = this.biliPlayedCidCache?.get(wv) ?? null;
       // 同步路径不能 await；读取交给 refreshPlayedPart()，
@@ -444,6 +507,9 @@ class MediaAdapter {
           src = u.href;
         } catch (_) { /* URL 不合法就保持原样 */ }
       }
+      // 身份不稳定（页面状态与实际播放内容对不上）时标记出来，
+      // 由调用方决定是否用这份证据——而不是让一份可疑身份悄悄写进笔记。
+      partUnstable = Boolean(playedCid?.stale);
     }
 
     // 标题：webview 自己的 document.title 最准；view.title 在分栏时会被旁边的笔记带偏
@@ -468,6 +534,8 @@ class MediaAdapter {
       video: L.cleanSourceUrl(src),
       uid: fm['mx-uid'] || '',
       duration: Number(fm.duration) || 0,
+      // 供上层判断"此刻的分P身份是否可信"。undefined 表示不适用（非 B 站/无缓存）。
+      partUnstable: partUnstable || undefined,
     };
   }
 
@@ -1942,9 +2010,23 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async start(s) {
-    if (s.phase === 'checking' || s.enabled || s.follow?.draining || s.choosingNote) return;
+    // 守卫：checking 期间不允许并发启动，避免两次 start 各自建一套 FollowSession。
+    //
+    // 但 checking 必须能自愈：选择器若因为任何原因没真正弹出/没 settle，
+    // 状态会永远停在 checking，而这条守卫让之后每次点击都被直接 return，
+    // 用户看到的就是"点了没反应、插件坏了"（真机复现过）。
+    // 所以超过一个上限就视为上次检查已失效，允许重新开始。
+    if (s.phase === 'checking') {
+      const age = Date.now() - (s.phaseAt || 0);
+      if (age < START_CHECKING_TIMEOUT_MS) return;
+      s.phase = 'idle';
+      s.label = '';
+      this.paint(s);
+    }
+    if (s.enabled || s.follow?.draining || s.choosingNote) return;
     const token = s.runToken = (s.runToken || 0) + 1;
     s.phase = 'checking';
+    s.phaseAt = Date.now();
     s.label = '检查中…';
     this.paint(s);
     const view = s.view;
@@ -2041,25 +2123,31 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 这次启动跟随是否会弹出「选择随堂笔记」。
+   * 这次启动跟随是否会弹出「选择笔记」。
    *
    * 只用于把工具栏文案说清楚（"检查中…" vs "请选择笔记…"），
    * 不改变选择逻辑本身——那由 noteFileFor 唯一决定。
-   * 两处的判断条件必须一致，因此这里复刻它的短路顺序，而不是另写一套规则。
+   *
+   * 这里是 **宿主插件** 的方法，所以要用 `this.app`，不是 `this.plugin.app`：
+   * 后者是适配器层（MediaAdapter）的写法。
+   *
+   * 真机后果（本条曾被 catch 静默吞掉）：写成 `this.plugin.app` 会抛
+   * TypeError，被下面那个 `catch` 当成"预判失败"返回 false，
+   * 于是明明要弹选择器，工具栏却一直显示"检查中…"——看起来就是插件卡死。
    */
   needsNoteChoice(view, meta) {
     try {
       const key = this.media.identity(meta);
       if (!key) return false;
-      const app = this.plugin.app;
+      const app = this.app;
       // settings.noteBindings 在旧配置里可能缺失；Object.hasOwn(undefined) 会抛错，
       // 而这里只是个"要不要改文案"的预判，绝不能因此把启动流程打断。
-      const bindings = this.plugin.settings?.noteBindings || {};
+      const bindings = this.settings?.noteBindings || {};
       const hasExplicit = Object.hasOwn(bindings, key);
       if (hasExplicit && app.vault.getFileByPath(bindings[key] || '')?.extension === 'md') return false;
       const cached = this.media.noteBindings?.get?.(key);
       if (cached && app.vault.getFileByPath(cached.path) === cached) return false;
-      if (this.plugin.settings?.autoCreateNotes) {
+      if (this.settings?.autoCreateNotes) {
         const files = app.vault.getMarkdownFiles();
         const exact = files.filter((file) => {
           const fm = app.metadataCache.getFileCache(file)?.frontmatter;
@@ -2070,6 +2158,11 @@ class VideoMarginPlugin extends Plugin {
       return true;
     } catch (_) {
       // 预判失败就当作"不需要改文案"：宁可不提示，也不能让启动因为一句提示而失败。
+      // 但这条 catch 曾经掩盖了一个真 bug（this.plugin → TypeError），
+      // 所以把异常记下来，便于排查，不再完全静默。
+      if (!this.needsNoteChoiceErrors) this.needsNoteChoiceErrors = [];
+      this.needsNoteChoiceErrors.push(_);
+      if (this.needsNoteChoiceErrors.length > 10) this.needsNoteChoiceErrors.shift();
       return false;
     }
   }
