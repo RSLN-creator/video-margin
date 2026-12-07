@@ -13,7 +13,20 @@ function playerSnapshot(root, options) {
       if (index) videos.push(...roots[index].querySelectorAll('video'));
     }
   }
-  const video = videos.find((element) => element.videoWidth && !element.paused) || videos[0];
+  // 选择优先级（后续条件一律不得越过前面的）：
+  //   1. 正在播放且可见；
+  //   2. 可见且有画面；
+  //   3. 正在播放；
+  //   4. 任意有画面的。
+  // 不能只写"未暂停优先，否则取第一个"：同时开两个播放器标签时，隐藏的那个
+  // 可能是 all[0]，于是时钟读到 0 而不是用户正在看的位置——这会让时间戳与截图错位。
+  const drawable = videos.filter((element) => element.videoWidth);
+  const shown = (element) => element.offsetParent !== null || element.getClientRects().length > 0;
+  const video = drawable.find((el) => !el.paused && shown(el))
+    || drawable.find((el) => shown(el))
+    || drawable.find((el) => !el.paused)
+    || drawable[0]
+    || videos[0];
   if (!video || !video.videoWidth) return null;
   const rect = video.getBoundingClientRect();
   const result = {
@@ -159,4 +172,4 @@ class PlayerCapture {
   }
 }
 
-module.exports = { PlayerCapture };
+module.exports = { PlayerCapture, playerSnapshot, describeFrame };
