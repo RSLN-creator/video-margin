@@ -25,16 +25,19 @@ const { PipelineCoordinator } = require('../application/pipeline-coordinator');
 const { StudySessionState } = require('../application/study-session-state');
 const { JobStore } = require('../infrastructure/job-store');
 const { AssetStore } = require('../infrastructure/asset-store');
+const { createCoverageStore } = require('../infrastructure/coverage-store');
 const assembler = require('../note/markdown-assembler');
 const contextLib = require('../domain/course-context');
 const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
+const formulaGuard = require('../ai/formula-guard');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
 const JOB_STORE_FILE = 'job-store.json';
+const COVERAGE_FILE = 'coverage.json';
 const ASSET_DIR = 'Video Notes/_assets';
 
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
@@ -76,6 +79,21 @@ async function ensureDir(adapter, dir) {
     current = current ? `${current}/${part}` : part;
     if (!(await adapter.exists(current))) await adapter.mkdir(current);
   }
+}
+
+/**
+ * 课程覆盖索引的持久化接线。
+ *
+ * 独立文件而非塞进 job-store：覆盖记录只增、与任务生命周期无关，
+ * 而且要在任务被清理后仍然有效（否则重播会把整门课再写一遍）。
+ */
+function obsidianCoverageStore(app, dir) {
+  const adapter = app.vault.adapter;
+  const file = path.posix.join(dir, COVERAGE_FILE);
+  return createCoverageStore({
+    read: async () => (await adapter.exists(file) ? adapter.read(file) : null),
+    write: async (text) => { await ensureDir(adapter, dir); await adapter.write(file, text); },
+  });
 }
 
 function obsidianAssetStore(app, baseDir) {
@@ -170,7 +188,12 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           { role: 'system', content: system || '' },
           { role: 'user', content },
         ],
-        max_tokens: 1200,
+        // 输出预算是硬上限，不是"期望值"。1200 曾让两类情况都触顶：
+        //   1. effort=high 时 reasoning 的 token 也计入，思考一长正文就没空间；
+        //   2. 即使关闭思考，一段 12–13 条字幕的课程内容 + JSON 外壳也会超过 1200。
+        // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
+        // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
+        max_tokens: 4000,
         stream: false,
       };
       if (settings.effort === 'none') {
@@ -179,11 +202,6 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       } else if (settings.effort) {
         body.thinking = { type: 'enabled' };
         body.reasoning_effort = settings.effort;
-        // 思考模式下 reasoning 的 token 也计入 max_tokens。
-        // 用 1200 时思考一长就把正文挤到截断（真机 4 段全部 BLOCKED/truncated，
-        // 而同样证据在 thinking:disabled 下只需 500 余 token 就正常写完）。
-        // 这里按是否开思考给不同上限：思考模式留足预算，纯生成保持原值。
-        body.max_tokens = 4000;
       }
 
       const data = await model.post('/chat/completions', body, 90000, signal);
@@ -241,9 +259,19 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
   };
 
+  // 课程覆盖索引：判"这段课程是否已经写过"，与任务幂等是两件事
+  const coverage = obsidianCoverageStore(app, stateDir);
+
   const coordinator = new PipelineCoordinator({
     jobStore,
     assetStore,
+    coverage,
+    // 公式补全的确定性兜底：提示词挡不住时按证据核对微分元
+    guardFormula: (draft, bundle) => {
+      const check = formulaGuard.checkDifferentialEvidence(draft, bundle);
+      if (check.ok) return { draft, softened: false };
+      return formulaGuard.softenUnsupportedDifferentials(draft, { missing: check.missing });
+    },
     model: modelAdapter(getModel, readImageAsDataUrl),
     assembler,
     context: contextLib,
@@ -268,7 +296,7 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     jobStore,
     assetStore,
     notes,
-    paths: { stateDir, jobStore: path.posix.join(stateDir, JOB_STORE_FILE), assets: ASSET_DIR },
+    paths: { stateDir, jobStore: path.posix.join(stateDir, JOB_STORE_FILE), coverage: path.posix.join(stateDir, COVERAGE_FILE), assets: ASSET_DIR },
     /** 插件加载时整理中断状态；不隐式发请求。 */
     resume: () => coordinator.resume(),
     /** 由调用方决定何时排空，避免插件启动即烧 API。 */

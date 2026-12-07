@@ -14,13 +14,32 @@ function recordInterval(value) {
   return Number.isFinite(value) && value > 0 ? Math.max(5, Math.min(300, Math.round(value))) : DEFAULT_INTERVAL_SECONDS;
 }
 
+/**
+ * 生成一次观看会话的身份。
+ *
+ * 为什么不能复用 sourceKey：同一视频的每次观看都应该是一个独立 Session。
+ * 若用 `session:<sourceKey>` 兜底，重看与同一次观看的续段在数据上无法区分，
+ * 课程覆盖去重就失去了判断依据。
+ *
+ * 用时间戳 + 随机串，保证同一进程内多次跟随不会撞号，也不需要持久化计数器。
+ */
+function makeSessionId() {
+  const stamp = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `sess:${stamp}-${rand}`;
+}
+
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false }) {
+  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
     this.window = null;
     this.sceneOrdinal = 0;
     this.jobs = [];
     this.abort = new AbortController();
+    // 一次实际观看 = 一个 Session。必须是"这次跟随"自己的身份，不能拿课程 key 顶替：
+    // 用 `session:<sourceKey>` 兜底会让同一视频的每次观看共用同一个 sessionId，
+    // 于是"重看"与"同一次观看的续段"在数据上无法区分，覆盖去重也就无从判断。
+    this.sessionId = sessionId || makeSessionId();
   }
 
   async sample(force = false) {
@@ -152,6 +171,12 @@ class FollowSession {
       this.report({ error: new Error('生成积压，当前片段未入队') });
       return;
     }
+    // 本次片段属于"这次观看"。
+    //
+    // 必须强制改写而不是"没有才写"：binding 是复用对象，重开跟随时可能带着
+    // 上一轮的 sessionId（真机复现：重播的片段仍挂在第一次的 session 上）。
+    // 一次 FollowSession 产出的所有片段都应是同一个 sessionId，这就是 Session 的语义。
+    binding.sessionId = this.sessionId;
     const audio = recorded || (includeAudio && this.speechEnabled() && !L.sliceSubtitle(binding.cues, from, to)
       ? this.segmentAudio(from, to) : null);
     this.jobs.push({ binding, from, to, page, audio });

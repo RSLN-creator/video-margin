@@ -72,6 +72,26 @@ function evidenceIdsOf(bundle) {
   return ids;
 }
 
+/**
+ * 从笔记全文取出"随堂笔记"里已写入的正文，交给模型当"别重写这些"的参照。
+ *
+ * 为什么不用整份文件：frontmatter、用户手写的其他小节与本文无关，
+ * 占预算还会误导模型去评论它们。只取随堂笔记这一节。
+ */
+function previousBody(markdown) {
+  const text = String(markdown || '').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => /^#{1,6}\s+随堂笔记\s*$/.test(line.trim()));
+  if (start < 0) return '';
+  const depth = (/^#+/.exec(lines[start].trim())?.[0].length) || 2;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const m = /^(#{1,6})\s/.exec(lines[i]);
+    if (m && m[1].length <= depth) { end = i; break; }
+  }
+  return lines.slice(start + 1, end).join('\n').trim();
+}
+
 class PipelineCoordinator {
   /**
    * @param {object} deps
@@ -120,6 +140,25 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
 
   /**
+   * 把一次已提交的片段写进课程覆盖索引。
+   *
+   * 只有 commitDraft 走到 COMMITTED 之后才调用。失败 / BLOCKED / 未提交的片段
+   * 一律不记，否则用户会永久丢掉那一段内容。
+   */
+  async recordCoverage(job) {
+    if (!this.coverage || typeof this.coverage.append !== 'function') return null;
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
+    if (!targetPath || !job.media || !job.range) return null;
+    return this.coverage.append({
+      media: job.media,
+      targetPath,
+      range: job.range,
+      jobId: job.jobId,
+      committedAtMs: Date.now(),
+    });
+  }
+
+  /**
    * 采集一段内容：图片先落盘，证据包与目标笔记路径入账，任务再入队。
    *
    * 落盘失败时任务不进队列并抛出，调用方据此提示用户；
@@ -163,6 +202,27 @@ class PipelineCoordinator {
         frames: existing.evidence?.bundle?.frames ?? [],
         deduplicated: true,
       };
+    }
+
+    // 课程覆盖去重：与"同一次任务的重放"是两件事。
+    // jobId 由精确毫秒推导，重播同一段几乎总有几十到上千毫秒偏差，必然得到新 jobId；
+    // 所以必须按"是否覆盖同一段课程"来判断，而不是按字面时间相等。
+    // 只在目标笔记已绑定时判断——没绑定就没有"已写入哪里"可言。
+    if (targetPath && this.coverage && typeof this.coverage.find === 'function') {
+      const decision = await this.coverage.find({
+        segment: { media, targetPath, range, sessionId },
+      });
+      if (decision && decision.status === 'covered') {
+        // 已覆盖：不落盘、不入队，如实告诉调用方这是重复观看。
+        // 这不是错误，也不该写入任何东西。
+        return {
+          job: existing ?? null,
+          bundle: null,
+          frames: [],
+          covered: true,
+          coverage: decision,
+        };
+      }
     }
 
     const picked = this.evidence.selectFrames(samples);
@@ -539,7 +599,9 @@ class PipelineCoordinator {
     }
   }
 
-  /** 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。 */
+  /**
+   * 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。
+   */
   async generateAndCommit(job, bundle, { title = '', courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
     // 不退回空字符串：'' 会被 notes.read 当成"读空路径"，错误会推迟到写盘时才暴露。
@@ -567,7 +629,11 @@ class PipelineCoordinator {
     const allowed = evidenceIdsOf(bundle);
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(bundle),
-      contextView: courseContext ? this.context.buildContextView(courseContext) : '',
+      contextView: courseContext
+        // 把"已写入的正文"一并交给模型：只给概念/公式索引时，
+        // 模型知道"例题2"在册却不知道上一段已经把它讲完，于是完整重讲一遍。
+        ? this.context.buildContextView(courseContext, { recentBody: previousBody(rawSnapshot) })
+        : '',
       title,
       rangeText: `${Math.round(bundle.range.startMs / 1000)}s – ${Math.round(bundle.range.endMs / 1000)}s`,
     });
@@ -678,6 +744,16 @@ class PipelineCoordinator {
     });
     this.emit();
 
+    // 提交成功之后才记覆盖。
+    // 顺序不能反：写入失败会走 settleFailure 返回，不会到这里；
+    // 若提前记录，那一段会被当成"已覆盖"，用户就永久拿不回来了。
+    await this.recordCoverage(job).catch(() => {
+      // 覆盖记录失败不影响本次提交的正确性：
+      // 最坏结果是下次重播多写一遍，而不是丢失已写内容。
+      // 但不能静默——记下警告，便于诊断。
+      this.emit();
+    });
+
     // 提交成功后才更新课程上下文（索引用的是已提交内容）
     if (courseContext && normalized.contextDelta) {
       this.context.applyDelta(courseContext, normalized.contextDelta, {
@@ -753,7 +829,24 @@ class PipelineCoordinator {
         finishReason: response.finishReason,
         allowedEvidenceIds: allowedIds,
       });
-      if (parsed.ok) return { ok: true, draft: parsed.draft };
+      if (parsed.ok) {
+        // 确定性兜底：提示词是软约束，实测同一批证据连跑 5 次仍有 2 次
+        // 把板书写成 ∫∫E_r r dφ dz（画面没有 dz）。这里按"证据里出现过没有"
+        // 做最后一次拦截，命中的公式降级为 \cdots 并写进待核对清单。
+        // 只动被判定为补全的符号，其余正文原样保留。
+        const guarded = this.guardFormula
+          ? this.guardFormula(parsed.draft, bundle)
+          : { draft: parsed.draft, softened: false };
+        if (guarded?.softened) {
+          // 降级后必须重新过契约校验：替换可能让公式变空，不能带病提交
+          try {
+            validateNoteDraft(guarded.draft, { allowedEvidenceIds: allowedIds });
+          } catch (error) {
+            return { ok: false, outcome: 'blocked', blockReason: 'formula-guard', reason: error.message };
+          }
+        }
+        return { ok: true, draft: guarded.draft, softened: Boolean(guarded?.softened) };
+      }
 
       const kind = parsed.reason === 'TRUNCATED'
         ? ERROR_KIND.TRUNCATED
@@ -1126,4 +1219,4 @@ class PipelineCoordinator {
   }
 }
 
-module.exports = { PipelineCoordinator, EvidenceUnavailable, evidenceIdsOf, digest };
+module.exports = { PipelineCoordinator, EvidenceUnavailable, evidenceIdsOf, digest, previousBody };

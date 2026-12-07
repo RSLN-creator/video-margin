@@ -26,6 +26,7 @@ const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const captureBridge = require('./adapters/capture-bridge');
 const { JOB_STATUS } = require('./contracts');
+const subtitleVerify = require('./domain/subtitle-verify');
 const { createHash } = require('node:crypto');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
 
@@ -463,6 +464,34 @@ class MediaAdapter {
     return cid ? { bvid, part, cid, wc, webview } : null;
   }
 
+  /**
+   * 当前视频的总时长（秒）。用于核对字幕跨度是否属于这个视频。
+   *
+   * 两个来源：库内播放器的 <video> 在视图 DOM 里；B 站在 webview 内部，外层查不到，
+   * 此时问接口要该分 P 的 duration。都取不到时返回 0，
+   * 调用方必须把 0 当作"无法核对"而不是"不匹配"。
+   */
+  async videoDurationSeconds(view, meta) {
+    try {
+      const el = view?.containerEl?.querySelector?.('video');
+      const local = Number(el?.duration);
+      if (Number.isFinite(local) && local > 0) return local;
+    } catch (_) { /* 没有本地 video 就走接口 */ }
+    try {
+      const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
+      const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
+      if (!bvid) return 0;
+      const wc = this.plugin?.capture?.webContentsFor?.(view);
+      const webview = view?.containerEl?.querySelector?.('webview');
+      const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
+      const page = info?.data?.pages?.find((x) => Number(x.page) === part);
+      const d = Number(page?.duration);
+      return Number.isFinite(d) && d > 0 ? d : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   async biliSubtitle(view, meta = this.meta(view)) {
     const key = this.identity(meta);
     const status = (value) => Object.assign([], { status: value });
@@ -490,9 +519,50 @@ class MediaAdapter {
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
       const body = await this.fetchJson(wc, url.href, webview);
       if (!Array.isArray(body?.body)) return status('error');
-      entry.until = Date.now() + 10 * 60 * 1000;
-      return body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
+      const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
         .filter((cue) => Number.isFinite(cue.start) && cue.text);
+      if (!cues.length) return status('empty');
+      // 内容核验：B 站字幕 CDN 真机实测会返回**别的视频**的字幕。
+      // 10 次采样里只有 2–3 次是正确内容，其余是"离谱投稿第七集""最近一周的行情"
+      // "作为科学界小有分量的奖项"等完全无关的东西。
+      // 这类错误 URL 里的 cid 查不出来（同一 auth_key 会命中错误内容），
+      // 但可以按时长 + 标题共现两个维度拦住。宁可判为无字幕，
+      // 也不能把别人的话写进用户的课程笔记。
+      // 取不到标题/时长时属于"无法核对"，放行而不是误杀。
+      const durationSeconds = await this.videoDurationSeconds(view, meta);
+      const verifyCues = (list) => subtitleVerify.subtitleBelongsToVideo(list, {
+        title: meta?.title || '',
+        durationSeconds,
+      });
+      let verdict = verifyCues(cues);
+      if (!verdict.ok) {
+        // 错取或无 URL 都要重取：真机 8 次采样里只有 1 次拿到正确字幕
+        // （2 次是别人视频的内容、5 次根本没给 URL），只试一次等于永远拿不到。
+        // 每次重取都要重新要 player/v2，才能拿到新的 auth_key。
+        // 直接放弃会把"偶发串台"变成"永久无字幕"，用户会觉得插件坏了。
+        // 但也不能无限重试——最多 4 次，之后老实报 error 让上层降级为无字幕。
+        for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
+          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+          const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
+            || (again?.data?.subtitle?.subtitles || [])[0];
+          if (!trackAgain?.subtitle_url) continue;
+          const retryBody = await this.fetchJson(wc, new URL(trackAgain.subtitle_url, 'https://www.bilibili.com').href, webview);
+          const retryCues = (retryBody?.body || [])
+            .map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
+            .filter((cue) => Number.isFinite(cue.start) && cue.text);
+          if (!retryCues.length) continue;
+          const retryVerdict = verifyCues(retryCues);
+          if (retryVerdict.ok) {
+            entry.until = Date.now() + 10 * 60 * 1000;
+            return retryCues;
+          }
+          verdict = retryVerdict;
+        }
+        // 多次都不像本课程：明确报错，让上层降级为无字幕而不是写入错内容
+        return status('error');
+      }
+      entry.until = Date.now() + 10 * 60 * 1000;
+      return cues;
     })().catch(() => status('error'));
     this.subtitleRequests.set(key, entry);
     if (this.subtitleRequests.size > 32) this.subtitleRequests.delete(this.subtitleRequests.keys().next().value);
@@ -1777,6 +1847,14 @@ class VideoMarginPlugin extends Plugin {
       const binding = source.key && await this.bindSource(view, source, true);
       if (token !== s.runToken) return;
       if (!binding || identify().key !== source.key) return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
+      // 每次点开始跟随 = 一次新的观看会话。
+      //
+      // binding 是跨片段共享的对象，且可能上一轮跟随已经给它写入了 sessionId。
+      // 若不在创建前清掉，新的 FollowSession 会因为 "binding.sessionId 已存在"
+      // 而把旧身份继续用在所有新片段上（真机复现：重播 4 段仍用第一次的 sessionId）。
+      // 所以：先清旧值，再建会话，再显式写入新身份。
+      if (binding) delete binding.sessionId;
+      const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const follow = new FollowSession({
         identify,
         bind: (next) => this.bindSource(view, next, true),
@@ -1801,6 +1879,7 @@ class VideoMarginPlugin extends Plugin {
         speechEnabled: () => this.settings.asrFallback && !this.pipeline2,
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
+        sessionId: followSessionId,
       });
       follow.binding = binding;
       this.followers.add(follow);

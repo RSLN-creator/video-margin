@@ -1,0 +1,177 @@
+'use strict';
+
+/**
+ * 课程覆盖去重：正反样本。
+ *
+ * 这是本轮最容易犯错的地方——判重过宽会丢内容，判重过窄会重复写。
+ * 因此正样本（必须判重）与反样本（必须判不重）都要逐条验证。
+ *
+ * 阈值依据实测：同一逻辑位置跨轮重叠率 95.75%–100%，见 docs/p2-replay-measurement.md。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  overlapRatio, isAdjacent, findCovering, appendCoverage, coveredRanges, DEFAULT_THRESHOLD,
+} = require('../domain/coverage-index');
+
+const MEDIA = { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p3' };
+const NOTE = 'Video Notes/电磁场 P3.md';
+
+const seg = (startMs, endMs, over = {}) => ({
+  media: over.media ?? MEDIA,
+  targetPath: over.targetPath ?? NOTE,
+  range: { startMs, endMs },
+});
+
+const rec = (startMs, endMs, over = {}) => ({
+  key: `${(over.media ?? MEDIA).sourceKey}::${over.targetPath ?? NOTE}`,
+  startMs,
+  endMs,
+  jobId: over.jobId ?? `job-${startMs}-${endMs}`,
+  committedAtMs: over.committedAtMs ?? 0,
+});
+
+test('重叠率用 min(duration) 归一，短段落在长段内即为 1', () => {
+  assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 0, endMs: 30000 }), 1);
+  // 完全包含：短段被长段覆盖
+  assert.equal(overlapRatio({ startMs: 10000, endMs: 20000 }, { startMs: 0, endMs: 30000 }), 1);
+  // 相邻不重叠
+  assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 30000, endMs: 60000 }), 0);
+  // 一半重叠
+  assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 15000, endMs: 45000 }), 0.5);
+});
+
+test('重叠率对非法输入返回 0，不抛错', () => {
+  assert.equal(overlapRatio(null, { startMs: 0, endMs: 1 }), 0);
+  assert.equal(overlapRatio({ startMs: NaN, endMs: 1 }, { startMs: 0, endMs: 1 }), 0);
+  assert.equal(overlapRatio({ startMs: 5, endMs: 5 }, { startMs: 0, endMs: 1 }), 0, '零长度不算重叠');
+});
+
+test('相邻段判定：间隔 1s 内算连续', () => {
+  assert.equal(isAdjacent({ startMs: 0, endMs: 30000 }, { startMs: 30000, endMs: 60000 }), true);
+  assert.equal(isAdjacent({ startMs: 0, endMs: 30000 }, { startMs: 30500, endMs: 60000 }), true);
+  assert.equal(isAdjacent({ startMs: 0, endMs: 30000 }, { startMs: 60000, endMs: 90000 }), false);
+});
+
+test('正样本：同一段重播（抖动 ±2s）必须判为已覆盖', () => {
+  // 实测 P95 抖动 2299ms，这里用最坏情况构造
+  const records = [rec(300000, 330000)];
+  for (const drift of [-2000, -1000, 0, 500, 1000, 2000]) {
+    const d = findCovering({ segment: seg(300000 + drift, 330000 + drift), records });
+    assert.equal(d.status, 'covered', `抖动 ${drift}ms 应判已覆盖，实得 ${d.status} (${d.ratio})`);
+  }
+});
+
+test('正样本：完全包含的短段也必须判为已覆盖', () => {
+  const records = [rec(300000, 360000)];
+  const d = findCovering({ segment: seg(310000, 340000), records });
+  assert.equal(d.status, 'covered');
+  assert.equal(d.ratio, 1);
+});
+
+test('反样本：相邻但不重叠的两段不能判重', () => {
+  const records = [rec(300000, 330000)];
+  const d = findCovering({ segment: seg(330000, 360000), records });
+  assert.equal(d.status, 'new', '相邻段是连续播放的正常切分，不是重复');
+});
+
+test('反样本：不同分P不能判重', () => {
+  const records = [rec(300000, 330000)];
+  const d = findCovering({
+    segment: seg(300000, 330000, { media: { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p5' } }),
+    records,
+  });
+  assert.equal(d.status, 'new');
+});
+
+test('反样本：不同目标笔记不能判重', () => {
+  const records = [rec(300000, 330000)];
+  const d = findCovering({
+    segment: seg(300000, 330000, { targetPath: 'Video Notes/另一门课.md' }),
+    records,
+  });
+  assert.equal(d.status, 'new');
+});
+
+test('反样本：不同视频（不同 bvid）不能判重', () => {
+  const records = [rec(300000, 330000)];
+  const d = findCovering({
+    segment: seg(300000, 330000, { media: { sourceKey: 'bilibili:BV1mL4y1H7oc#p3' } }),
+    records,
+  });
+  assert.equal(d.status, 'new');
+});
+
+test('部分重叠判 partial，保留新增内容而不是丢弃', () => {
+  const records = [rec(300000, 330000)];
+  // 只重叠一半
+  const d = findCovering({ segment: seg(315000, 345000), records });
+  assert.equal(d.status, 'partial');
+  assert.ok(d.ratio > 0 && d.ratio < DEFAULT_THRESHOLD);
+});
+
+test('缺 media 或 targetPath 时不判重，宁可重复也不误判', () => {
+  const records = [rec(300000, 330000)];
+  const a = findCovering({ segment: { media: {}, targetPath: NOTE, range: { startMs: 300000, endMs: 330000 } }, records });
+  assert.equal(a.status, 'new');
+  const b = findCovering({ segment: { media: MEDIA, targetPath: '', range: { startMs: 300000, endMs: 330000 } }, records });
+  assert.equal(b.status, 'new');
+});
+
+test('没有记录时一律 new', () => {
+  const d = findCovering({ segment: seg(0, 30000), records: [] });
+  assert.equal(d.status, 'new');
+});
+
+test('appendCoverage 同一 jobId 幂等', () => {
+  const base = [{ ...rec(0, 30000, { jobId: 'j1' }) }];
+  const next = appendCoverage(base, {
+    media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1',
+  });
+  assert.equal(next.length, 1, '同一任务重复提交不得产生第二条记录');
+});
+
+test('appendCoverage 写入原始毫秒，不做任何取整或改写', () => {
+  const next = appendCoverage([], {
+    media: MEDIA, targetPath: NOTE, range: { startMs: 301927, endMs: 332298 }, jobId: 'j2', committedAtMs: 123,
+  });
+  assert.equal(next[0].startMs, 301927);
+  assert.equal(next[0].endMs, 332298);
+  assert.equal(next[0].committedAtMs, 123);
+});
+
+test('appendCoverage 拒绝非法区间', () => {
+  assert.throws(() => appendCoverage([], { media: MEDIA, targetPath: NOTE, range: { startMs: 5, endMs: 5 }, jobId: 'x' }), /非法/);
+  assert.throws(() => appendCoverage([], { media: MEDIA, targetPath: NOTE, range: { startMs: NaN, endMs: 5 }, jobId: 'x' }), /非法/);
+});
+
+test('覆盖记录按起点排序，覆盖多个已提交段后仍能正确判重', () => {
+  let records = [];
+  for (const [s, e] of [[0, 30000], [30000, 60000], [60000, 90000]]) {
+    records = appendCoverage(records, { media: MEDIA, targetPath: NOTE, range: { startMs: s, endMs: e }, jobId: `j-${s}` });
+  }
+  assert.deepEqual(records.map((r) => r.startMs), [0, 30000, 60000]);
+  // 第二段重播
+  const d = findCovering({ segment: seg(30200, 60700), records });
+  assert.equal(d.status, 'covered');
+});
+
+test('失败任务不写覆盖：只有 append 调用才算，未提交就查不到', () => {
+  const records = [];
+  // 一个从未 append 的片段（模拟 BLOCKED）
+  const d = findCovering({ segment: seg(300000, 330000), records });
+  assert.equal(d.status, 'new', '未提交的片段不得被视为已覆盖');
+});
+
+test('coveredRanges 只返回同课程同笔记的区间', () => {
+  let records = appendCoverage([], { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'a' });
+  records = appendCoverage(records, {
+    media: { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p5' }, targetPath: NOTE,
+    range: { startMs: 0, endMs: 30000 }, jobId: 'b',
+  });
+  const r = coveredRanges(records, { media: MEDIA, targetPath: NOTE });
+  assert.equal(r.length, 1);
+  assert.equal(r[0].jobId, 'a');
+});

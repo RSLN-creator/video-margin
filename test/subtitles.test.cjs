@@ -65,3 +65,62 @@ test('AI 字幕 URL 不带 cid 时照常取正文，不误判为串集', async (
   assert.equal(cues[0].text, '各位同学大家好');
   assert.equal(cues[0].start, 1.2);
 });
+
+test('字幕跨度与视频时长明显不符时判定为错取（防串台）', async () => {
+  // 真机实测：B 站字幕 CDN 5 次里 3 次返回别的视频的字幕
+  // （拿到过"离谱投稿第七集""敲重点 投降 包村 拥 威信 扫"），
+  // 这类错误 URL 里的 cid 查不出来，但时长跨度会明显不符。
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  adapter.fetchJson = async (_wc, url) => {
+    if (url.includes('/x/web-interface/view?')) {
+      // 视频真实时长 1143 秒
+      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967, duration: 1143 }] } };
+    }
+    if (url.includes('/x/player/v2')) {
+      return { code: 0, data: { subtitle: { subtitles: [{
+        lan: 'ai-zh',
+        subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3',
+      }] } } };
+    }
+    // 返回一段只有 361 秒的他人字幕
+    return { body: [{ from: 0.1, to: 4, content: 'OK啊离谱投稿第七集' }, { from: 359.8, to: 361.3, content: '赶紧抢购吧' }] };
+  };
+  const view = { containerEl: { querySelector: () => null } };
+  const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
+  assert.equal(cues.length, 0, '错取的字幕不能被接受');
+  assert.equal(cues.status, 'error', '判为 error，让上层重试或降级为无字幕');
+});
+
+test('字幕跨度与视频时长吻合时正常接受', async () => {
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  adapter.fetchJson = async (_wc, url) => {
+    if (url.includes('/x/web-interface/view?')) {
+      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967, duration: 1143 }] } };
+    }
+    if (url.includes('/x/player/v2')) {
+      return { code: 0, data: { subtitle: { subtitles: [{
+        lan: 'ai-zh',
+        subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3',
+      }] } } };
+    }
+    return { body: [{ from: 1.2, to: 6.24, content: '各位同学大家好' }, { from: 1140.8, to: 1142.3, content: '我们下节课再见' }] };
+  };
+  const view = { containerEl: { querySelector: () => null } };
+  const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
+  assert.equal(cues.length, 2, '时长吻合的字幕必须接受');
+  assert.equal(cues[0].text, '各位同学大家好');
+});
+
+test('取不到视频时长时跳过核对，不误杀', async () => {
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
+  adapter.fetchJson = async (_wc, url) => {
+    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967 }] } };
+    if (url.includes('/x/player/v2')) {
+      return { code: 0, data: { subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3' }] } } };
+    }
+    return { body: [{ from: 1.2, to: 4, content: '大家好' }] };
+  };
+  const view = { containerEl: { querySelector: () => null } };
+  const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
+  assert.equal(cues.length, 1, '无法核对时不能当成不匹配');
+});

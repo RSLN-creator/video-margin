@@ -1,0 +1,99 @@
+'use strict';
+
+/**
+ * 覆盖索引的持久化：版本、回退保护、幂等、读盘失败不降级。
+ *
+ * 这里最容易造成的伤害是"把已覆盖的记录读丢"，那会让整门课被重写一遍。
+ * 所以读盘失败必须报错，不能当成空索引。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { createCoverageStore, COVERAGE_SCHEMA_VERSION } = require('../infrastructure/coverage-store');
+
+const MEDIA = { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p3' };
+const NOTE = 'Video Notes/电磁场 P3.md';
+
+function memStore(initial = null) {
+  let disk = initial;
+  const writes = [];
+  const store = createCoverageStore({
+    read: async () => disk,
+    write: async (text) => { disk = text; writes.push(text); },
+  });
+  return { store, writes, disk: () => disk };
+}
+
+test('空存储时 find 返回 new', async () => {
+  const { store } = memStore();
+  const d = await store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } });
+  assert.equal(d.status, 'new');
+});
+
+test('append 后 find 能判重，且记录落盘', async () => {
+  const { store, writes, disk } = memStore();
+  await store.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1' });
+  assert.equal(writes.length, 1, '必须写盘');
+  const parsed = JSON.parse(disk());
+  assert.equal(parsed.schemaVersion, COVERAGE_SCHEMA_VERSION);
+  assert.equal(parsed.records.length, 1);
+
+  const d = await store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 100, endMs: 30100 } } });
+  assert.equal(d.status, 'covered');
+});
+
+test('同一 jobId 重复 append 是幂等的，不重复写盘', async () => {
+  const { store, writes } = memStore();
+  await store.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1' });
+  await store.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1' });
+  assert.equal(writes.length, 1, '第二次不应再写文件');
+  const all = await store.all();
+  assert.equal(all.length, 1);
+});
+
+test('高版本拒绝载入，不降级', async () => {
+  const { store } = memStore(JSON.stringify({ schemaVersion: 99, records: [] }));
+  await assert.rejects(
+    () => store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } }),
+    /schemaVersion=99/,
+  );
+});
+
+test('读盘损坏时报错，不能当成空索引', async () => {
+  const { store } = memStore('{ 不是合法 JSON');
+  await assert.rejects(
+    () => store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } }),
+    /无法解析/,
+  );
+});
+
+test('未知字段不影响读取（前向兼容）', async () => {
+  const { store } = memStore(JSON.stringify({
+    schemaVersion: 1,
+    records: [{ key: `${MEDIA.sourceKey}::${NOTE}`, startMs: 0, endMs: 30000, jobId: 'old', futureField: 'x' }],
+    unknownTop: 1,
+  }));
+  const d = await store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } });
+  assert.equal(d.status, 'covered', '旧账本必须能读');
+});
+
+test('clear 清空后不再判重', async () => {
+  const { store } = memStore();
+  await store.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1' });
+  await store.clear();
+  const d = await store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } });
+  assert.equal(d.status, 'new');
+});
+
+test('rangesFor 只列同课程同笔记的区间', async () => {
+  const { store } = memStore();
+  await store.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'a' });
+  await store.append({
+    media: { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p5' }, targetPath: NOTE,
+    range: { startMs: 0, endMs: 30000 }, jobId: 'b',
+  });
+  const r = await store.rangesFor({ media: MEDIA, targetPath: NOTE });
+  assert.equal(r.length, 1);
+  assert.equal(r[0].jobId, 'a');
+});

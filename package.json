@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node build.cjs",
     "test": "npm run test:core && npm run test:future",
-    "test:core": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs test/subtitles.test.cjs test/contracts.test.cjs test/domain.test.cjs test/job-store.test.cjs test/asset-store.test.cjs test/ai-pipeline.test.cjs test/markdown-assembler.test.cjs test/integration.test.cjs test/p1a-crash.test.cjs test/p1c-wiring.test.cjs test/p1e-bridge.test.cjs test/capture-clock.test.cjs",
+    "test:core": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs test/subtitles.test.cjs test/contracts.test.cjs test/domain.test.cjs test/job-store.test.cjs test/asset-store.test.cjs test/ai-pipeline.test.cjs test/markdown-assembler.test.cjs test/integration.test.cjs test/p1a-crash.test.cjs test/p1c-wiring.test.cjs test/p1e-bridge.test.cjs test/capture-clock.test.cjs test/session-identity.test.cjs test/coverage-dedupe.test.cjs test/coverage-store.test.cjs test/adjacent-dedupe.test.cjs test/previous-body.test.cjs test/formula-guard.test.cjs test/output-budget.test.cjs test/subtitle-verify.test.cjs test/e3-recovery.test.cjs",
     "test:future": "node --test test/organize.test.cjs test/cards.test.cjs",
     "check:catch": "node tools/check-empty-catch.cjs"
   },

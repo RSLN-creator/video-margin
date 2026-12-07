@@ -26,6 +26,9 @@ const DEFAULT_LIMITS = Object.freeze({
   conclusions: 40,
   recentSegments: 5,
   maxChars: 2400,
+  // 前文正文的字符预算。给太多会挤掉证据，给太少模型看不出"这段讲过了"。
+  // 约 1200 字足够覆盖 2–3 个完整段落，同时不压过证据本身。
+  recentBodyChars: 1200,
 });
 
 function emptyContext() {
@@ -237,6 +240,17 @@ function buildContextView(context, options = {}) {
   }
 
   let text = lines.join('\n');
+
+  // 前文正文摘录：只给"最近写了什么"，让模型知道哪些例题已经完整讲过。
+  // 只给结构化索引（概念/公式名单）不够——模型看得见"例题2"在册，
+  // 却不知道上一段已经把"选高斯面→算通量"写完了，于是又讲一遍。
+  const recent = String(options.recentBody || '').trim();
+  if (recent) {
+    const budget = Number.isInteger(options.recentBudget) ? options.recentBudget : DEFAULT_LIMITS.recentBodyChars;
+    const clipped = recent.length > budget ? `…（前文已截断）\n${recent.slice(-budget)}` : recent;
+    text = text ? `${text}\n\n## 已写入的最近正文（不要重写这些内容）\n${clipped}` : `## 已写入的最近正文（不要重写这些内容）\n${clipped}`;
+  }
+
   if (text.length > maxChars) {
     // 超预算时从最旧的概念/公式开始丢，优先保住当前章节与未完成例题。
     text = text.slice(text.length - maxChars);

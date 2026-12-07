@@ -85,3 +85,17 @@ $$\oint \vec{E}\cdot d\vec{S}=\int_0^{L}\int_0^{2\pi} E\, r\, d\varphi\, dz$$
 写进不确定清单。对比修改前的补出 `dz`，行为已改变。
 
 新增 3 项测试守住这条规则（禁止依据学科常识补全、规则需标明优先级、数学内容原样进入消息）。
+
+## 本轮（P2-A 收尾）的账本处理
+
+按要求，本轮所有真实测试**从一开始就保留完整账本**：
+
+- 隔离库 `vm-isolated-vault/.obsidian/plugins/video-margin/pipeline2/` 下的
+  `job-store.json` 与 `coverage.json` 每轮都在，未删除；
+- 测量类实验（300/600/900 秒偏差）用纯记录器，**不产生任务**，因此没有账本可留，
+  但原始边界数据完整记录在 `docs/p2-replay-measurement.md`；
+- 真实课程回归（E1）的账本与覆盖记录见 `docs/p2-course-regression.md`。
+
+**仍未恢复历史证据**：上一轮那 4 个任务的原始 `job-store.json` 确实已不存在，
+本轮没有、也不会伪造它。本文件里的"4 个任务的最终状态"来自当轮工具输出，
+不是从账本里读出来的。

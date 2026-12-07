@@ -1,0 +1,116 @@
+'use strict';
+
+/**
+ * Session 身份生命周期测试。
+ *
+ * 缺陷背景：capture-bridge 原本用 `session:<sourceKey>` 兜底，
+ * 而 FollowSession 从不设置 binding.sessionId，于是同一视频的每次观看
+ * 共用一个 sessionId（实测 11 轮全部相同）。这使"重看"与"同一次观看的续段"
+ * 在数据上无法区分，课程覆盖去重失去判断依据。
+ *
+ * 修复后：每次 new FollowSession 生成独立 sessionId，并注入它产出的所有片段。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { FollowSession } = require('../follow');
+const { toSegment } = require('../adapters/capture-bridge');
+
+function makeFollow(overrides = {}) {
+  const pages = [];
+  const follow = new FollowSession({
+    snapshot: async () => null,
+    identify: () => ({ key: 'vault:课程/a.mp4' }),
+    bind: async (src) => ({ key: src.key, file: { path: 'a.md' }, cues: [] }),
+    audio: async () => null,
+    resetAudio: async () => {},
+    generate: async () => 'ok',
+    report: () => {},
+    speechEnabled: () => false,
+    intervalSeconds: () => 30,
+    ...overrides,
+  });
+  follow.binding = { key: 'vault:课程/a.mp4', file: { path: 'a.md' }, cues: [] };
+  return { follow, pages };
+}
+
+test('每次新建 FollowSession 得到不同的 sessionId', () => {
+  const a = makeFollow().follow;
+  const b = makeFollow().follow;
+  const c = makeFollow().follow;
+  assert.ok(a.sessionId, 'sessionId 不能为空');
+  assert.notEqual(a.sessionId, b.sessionId, '两次观看必须是不同的 Session');
+  assert.notEqual(b.sessionId, c.sessionId);
+  // 同时生成也不能撞号（同一毫秒内多次创建）
+  const ids = new Set(Array.from({ length: 20 }, () => makeFollow().follow.sessionId));
+  assert.equal(ids.size, 20, '20 次创建必须得到 20 个不同 ID');
+});
+
+test('sessionId 格式可辨识且不含课程 key', () => {
+  const { follow } = makeFollow();
+  assert.match(follow.sessionId, /^sess:/, '应以 sess: 开头，便于日志区分');
+  assert.ok(!follow.sessionId.includes('课程'), '不能把 sourceKey 当作 sessionId');
+});
+
+test('同一次跟随产出的所有片段共用同一个 sessionId', () => {
+  const { follow } = makeFollow();
+  follow.enqueue({ first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } }, 'interval');
+  const first = follow.binding.sessionId;
+  follow.enqueue({ first: { t: 30 }, last: { t: 60 }, lastImage: { t: 60, dataUrl: 'data:image/png;base64,B' } }, 'interval');
+  assert.equal(follow.binding.sessionId, first, '同一次观看内 sessionId 必须稳定');
+  assert.equal(first, follow.sessionId);
+});
+
+test('显式传入 sessionId 时优先使用它', () => {
+  const { follow } = makeFollow({ sessionId: 'sess:fixed-001' });
+  assert.equal(follow.sessionId, 'sess:fixed-001');
+});
+
+test('重开跟随得到新 sessionId，旧片段身份不被改写', () => {
+  const one = makeFollow().follow;
+  one.enqueue({ first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } }, 'interval');
+  const oldSid = one.binding.sessionId;
+
+  // 模拟"停止后重新开始跟随"：新 session、新 binding
+  const two = makeFollow().follow;
+  two.enqueue({ first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } }, 'interval');
+  assert.notEqual(two.binding.sessionId, oldSid, '重看必须产生新的 Session');
+});
+
+test('capture-bridge 使用片段自带的 sessionId，不再回退成课程 key', () => {
+  const binding = {
+    key: 'vault:课程/a.mp4',
+    file: { path: 'a.md' },
+    cues: [],
+    sessionId: 'sess:real-001',
+  };
+  const seg = toSegment({ binding, from: 0, to: 30, page: { lastImage: { t: 0, dataUrl: 'data:image/png;base64,A' } } });
+  assert.equal(seg.sessionId, 'sess:real-001');
+  assert.ok(!seg.sessionId.includes('vault:'), '不得回退成 session:<sourceKey>');
+});
+
+test('缺少 sessionId 时仍可用，但取值必须可辨识为回退', () => {
+  // 兼容旧数据：老账本里的片段可能没有 sessionId。
+  // 回退值必须与真实 session 明显不同，避免被误认为一次独立观看。
+  const seg = toSegment({
+    binding: { key: 'vault:课程/a.mp4', file: { path: 'a.md' }, cues: [] },
+    from: 0,
+    to: 30,
+    page: { lastImage: { t: 0, dataUrl: 'data:image/png;base64,A' } },
+  });
+  assert.match(seg.sessionId, /^session:/, '回退值应带 session: 前缀以示区别');
+  assert.ok(seg.sessionId.includes('vault:课程/a.mp4'), '回退值保留课程信息便于诊断');
+});
+
+test('重开跟随时强制改写旧 sessionId，不沿用上一轮', () => {
+  // 真机复现：重播的片段仍挂在第一次跟随的 sessionId 上，
+  // 因为 binding 是复用对象且 "没有才写" 的兜底会保留旧值。
+  const { follow } = makeFollow();
+  // 模拟旧绑定残留
+  follow.binding.sessionId = 'sess:stale-old';
+  const page = { first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } };
+  follow.enqueue(page, 'interval');
+  assert.equal(follow.binding.sessionId, follow.sessionId, '必须改写成本次跟随的身份');
+  assert.notEqual(follow.binding.sessionId, 'sess:stale-old', '不得沿用旧 sessionId');
+});

@@ -11,7 +11,7 @@
 | 落地版本 | 0.4.12 |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
-| 测试 | `npm run test:core`：256 项（逻辑 53 + Node 203）；`test:future`：28 项（不计入发布门槛） |
+| 测试 | `npm run test:core`：333 项（逻辑 53 + Node 280）；`test:future`：28 项（不计入发布门槛） |
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
@@ -76,6 +76,9 @@
 | domain | `domain/media-timeline.js` | 跳播检测、观看区间并集、覆盖率 | ✅ | ❌ | ❌ |
 | domain | `domain/completion-policy.js` | 三维状态判定（观看/笔记/学习） | ✅ | ❌ | ❌ |
 | domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建 | ✅ | ❌ | ❌ |
+| domain | `domain/coverage-index.js` | 课程覆盖判定：重叠率、相邻排除、记录合并 | ✅ | ✅ | ✅ |
+| domain | `domain/subtitle-verify.js` | 字幕是否属于本视频：时长吻合 + 标题共现 | ✅ | ✅ | ✅ |
+| ai | `ai/formula-guard.js` | 公式补全的确定性核对与降级 | ✅ | ✅ | ✅ |
 | ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ | ❌ | ❌ |
 | ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ | ❌ | ❌ |
 | ai | `ai/retry-policy.js` | 错误分类、退避、Retry-After | ✅ | ❌ | ❌ |
@@ -123,7 +126,24 @@
 | --- | --- | --- |
 | `note-ledger.json` | `version: 1` | 笔记提交状态、片段幂等、写入恢复 |
 | `job-store.json` | `schemaVersion: 1`（独立于 `contracts.SCHEMA_VERSION`） | 任务队列与任务恢复 |
+| `coverage.json` | `schemaVersion: 1` | 课程覆盖索引：哪些时间段已写进哪篇笔记 |
 | `course-state.json` | `schemaVersion: 1` | 课程索引与观看进度 |
+
+**任务幂等 ≠ 课程覆盖去重**，两者别混：
+
+| | 判据 | 存储 | 解决的问题 |
+| --- | --- | --- | --- |
+| 任务幂等 | 同一个 `jobId` | `job-store.json` 的 jobId 命中 | 网络重试、重复投递、崩溃恢复 |
+| 覆盖去重 | 同课程 + 同笔记 + 区间重叠率 ≥ 0.90 | `coverage.json` | 换一次观看重新采集同一段课程 |
+
+`jobId` 由精确毫秒推导，重播同一段几乎总有 0.2–1.2 秒偏差，必然得到新 jobId；
+所以只靠任务幂等挡不住重播，必须另有覆盖索引。
+
+覆盖记录**只在提交成功后写入**：失败、BLOCKED、未提交的片段一律不记，
+否则那一段会被当成"已写过"，用户永久拿不回来。
+
+`coverage.json` 读到高版本或损坏时**直接报错**，不当成空索引——
+后者会让整门课被重写一遍。
 
 `JobStore` **不搬运** `notes` 字段。早期把两者混存的设计会让旧 `NoteLedger` 读到 v2 结构后拒绝工作；现在 `JobStore` 遇到含 `notes` 的旧文件只做备份并留下 `containsLegacyNotes` 标记，不复制内容。
 

@@ -1,0 +1,77 @@
+'use strict';
+
+/**
+ * 字幕错取防护。
+ *
+ * 真实故障：B 站字幕 CDN 真机 10 次采样里只有 2–3 次返回正确内容，
+ * 其余是"离谱投稿第七集""最近一周的行情""作为科学界小有分量的奖项"
+ * "嗨互联网""这位尊敬的委员"等完全无关的字幕。
+ * 若不加防护，这些内容会被写进用户的课程笔记。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { titleTokens, subtitleBelongsToVideo } = require('../domain/subtitle-verify');
+
+const TITLE = '03 第二章 静电场';
+const DURATION = 1143;
+
+const mk = (texts, end = 1142) => texts.map((t) => ({ start: 0, end, text: t }));
+
+test('正确字幕：与标题共现足够词，通过', () => {
+  const cues = mk([
+    '各位同学大家好', '我是蚂蚁期末团队的张老师',
+    '今天很高兴和大家分享', '有关电磁场与电磁波课程的相关内容',
+    '这一节我们讲静电场', '电场的法向分量与切向分量',
+  ]);
+  const r = subtitleBelongsToVideo(cues, { title: TITLE, durationSeconds: DURATION });
+  assert.equal(r.ok, true, r.reason);
+  assert.ok(r.matches >= 2);
+});
+
+test('串台字幕：与标题毫无共现，必须拒绝', () => {
+  const samples = [
+    ['嗨互联网', '这一期我们聊聊'],
+    ['OK啊离谱投稿第七集', '赶紧抢购吧'],
+    ['最近一周的行情', '今天大盘走高'],
+    ['作为科学界小有分量的奖项', '然后他就获奖了'],
+  ];
+  for (const s of samples) {
+    const r = subtitleBelongsToVideo(mk(s), { title: TITLE, durationSeconds: DURATION });
+    assert.equal(r.ok, false, `串台样本应被拒绝：${s[0]}`);
+  }
+});
+
+test('时长明显不符也必须拒绝（即使主题词碰巧命中）', () => {
+  const cues = mk(['静电场', '高斯定律'], 300); // 只有 300 秒
+  const r = subtitleBelongsToVideo(cues, { title: TITLE, durationSeconds: 1143 });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /不符/);
+});
+
+test('没有标题时只按时长判定，并在 reason 里说明无法核对主题', () => {
+  const cues = mk(['任意内容'], 1142);
+  const r = subtitleBelongsToVideo(cues, { title: '', durationSeconds: DURATION });
+  assert.equal(r.ok, true, '不能因为没标题就一律拒绝');
+  assert.match(r.reason, /仅按时长|无标题/);
+});
+
+test('没有时长时跳过时长检查，仍做主题检查', () => {
+  const good = subtitleBelongsToVideo(mk(['静电场', '高斯定律']), { title: TITLE, durationSeconds: 0 });
+  assert.equal(good.ok, true);
+  const bad = subtitleBelongsToVideo(mk(['最近一周的行情']), { title: TITLE, durationSeconds: 0 });
+  assert.equal(bad.ok, false, '没有时长也必须挡住串台');
+});
+
+test('标题分词能提取中文片段与英文术语', () => {
+  const t = titleTokens('2.2 电场的高斯定律 Maxwell');
+  assert.ok(t.includes('电场'), '应抽出 2 字片段');
+  assert.ok(t.includes('高斯'), '应抽出 2 字片段');
+  assert.ok(t.some((x) => x.toLowerCase() === 'maxwell'), '应抽出英文术语');
+});
+
+test('空字幕直接判失败', () => {
+  assert.equal(subtitleBelongsToVideo([], { title: TITLE, durationSeconds: DURATION }).ok, false);
+  assert.equal(subtitleBelongsToVideo(null, { title: TITLE, durationSeconds: DURATION }).ok, false);
+});
