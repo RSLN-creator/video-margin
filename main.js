@@ -24,6 +24,8 @@ const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require(
 const { FollowSession, collectEvidence, recordInterval, noteInput, MIN_ADAPTIVE_SECONDS } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
+const captureBridge = require('./adapters/capture-bridge');
+const { JOB_STATUS } = require('./contracts');
 const { createHash } = require('node:crypto');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
 
@@ -1780,7 +1782,11 @@ class VideoMarginPlugin extends Plugin {
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
-        generate: (job, signal) => this.generateSegment(job, signal),
+        // 采集事件在这里分岔，两条链路**互斥**，同一段绝不重复生成或写入。
+        // pipeline2 关闭 → 旧链路原样工作；开启 → 只走新 Pipeline。
+        generate: (job, signal) => (this.pipeline2
+          ? this.ingestIntoSegment(job, signal)
+          : this.generateSegment(job, signal)),
         report: (state) => {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
@@ -1866,6 +1872,64 @@ class VideoMarginPlugin extends Plugin {
       s.label = `已记 ${L.formatTime(state.written)} · ${state.source}`;
     }
     this.paint(s);
+  }
+
+  /**
+   * 把一段采集结果送进 2.0 Pipeline（pipeline2 开启时唯一入口）。
+   *
+   * 这里只做三件事：转换形状、落盘入队、立刻排空这一段。
+   * 证据校验、草稿持久化、并发编辑拦截、提交幂等全部由 coordinator 负责，
+   * 不在本文件重复实现——否则两套规则会各自漂移。
+   *
+   * 与旧链路严格互斥：本方法**不**调用 generateSegment，也不直接写 Markdown。
+   *
+   * @returns {Promise<string>} 证据来源标签，供界面显示
+   */
+  async ingestIntoSegment(job, signal) {
+    const segment = captureBridge.toSegment(job, {
+      durationMs: this.durationMsOf(job),
+      nowMs: Date.now(),
+    });
+
+    if (signal?.aborted) throw new Error('用户取消');
+    const { bundle, job: queued, deduplicated } = await this.pipeline2.coordinator.ingest(segment);
+
+    // 同一段重复投递：已完成就什么都不做。这不算失败，也不该触发第二次写盘。
+    if (deduplicated && queued.status === JOB_STATUS.COMMITTED) {
+      return this.evidenceLabel(segment, bundle);
+    }
+
+    // 目标笔记缺失时不猜路径：留在 persisted，由用户绑定
+    if (queued.status !== 'queued') {
+      new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');
+      return this.evidenceLabel(segment, bundle);
+    }
+
+    if (signal?.aborted) return this.evidenceLabel(segment, bundle);
+
+    // 只处理这一段：drain 会按 createdAtMs 取最早的待处理任务。
+    // 已经排空过的历史任务不会重复处理（状态已不在 queued）。
+    const result = await this.pipeline2.coordinator.process(queued.jobId, { signal });
+    if (result.ok) return this.evidenceLabel(segment, bundle);
+    if (result.status === JOB_STATUS.BLOCKED) {
+      new Notice(`本段已保留待处理：${this.short({ message: result.reason || '' })}`);
+      return this.evidenceLabel(segment, bundle);
+    }
+    throw new Error(result.reason || '新链路处理失败');
+  }
+
+  /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */
+  durationMsOf(job) {
+    const d = Number(job?.page?.last?.duration ?? job?.page?.first?.duration);
+    return Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : 0;
+  }
+
+  /** 与旧链路一致的来源标签，让界面文案不因链路切换而突变。 */
+  evidenceLabel(segment, bundle) {
+    if (bundle?.subtitles?.length && bundle?.frames?.length) return '字幕＋截图';
+    if (bundle?.subtitles?.length) return '字幕';
+    if (bundle?.frames?.length) return '截图';
+    return '无证据';
   }
 
   async generateSegment(job, signal) {

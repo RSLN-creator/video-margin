@@ -151,6 +151,20 @@ class PipelineCoordinator {
       throw new Error('ingest 的 targetPath 必须是非空字符串或省略：空字符串无法区分"未绑定"与"绑定错"');
     }
 
+    // 幂等短路：同一段（jobId 由 sourceKey + 时间范围稳定推导）重复投递时，
+    // 直接返回既有任务，不再落盘截图、不再推进状态机。
+    // 不做这一步的话，已提交的段会撞上 "committed → persisted" 被状态机拒绝，
+    // 用户看到的是报错，虽然数据没坏，但把"正常重复"说成了"异常"。
+    const existing = await this.jobStore.get(jobId);
+    if (existing) {
+      return {
+        job: existing,
+        bundle: existing.evidence?.bundle ?? null,
+        frames: existing.evidence?.bundle?.frames ?? [],
+        deduplicated: true,
+      };
+    }
+
     const picked = this.evidence.selectFrames(samples);
     const frames = [];
     for (const frame of picked) {

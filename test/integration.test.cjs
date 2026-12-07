@@ -660,6 +660,39 @@ test('⑭ 错误分类：没密钥/401 进 auth，5xx 与断网进 retry-exhaust
 });
 
 /* ------------------------------------------------------------------ */
+/* 幂等投递：同一段重复进入不得报错，也不得重复写盘                     */
+/* ------------------------------------------------------------------ */
+
+test('⑮ 同一段重复投递：返回既有任务，不报错、不重复落盘、不再调模型', async () => {
+  const h = makeHarness();
+  const first = await h.coordinator.ingest(ingestInput());
+  const committed = await h.coordinator.process(first.job.jobId, { bundle: first.bundle });
+  assert.equal(committed.ok, true, committed.reason);
+  const noteAfterFirst = h.note;
+  const assetCountAfterFirst = h.storage.assets.size;
+
+  // 同一 jobId（同源 + 同时间范围）再投一次：必须命中幂等短路
+  const second = await h.coordinator.ingest(ingestInput());
+  assert.equal(second.deduplicated, true, '重复投递必须走幂等短路，而不是撞状态机报错');
+  assert.equal(second.job.status, JOB_STATUS.COMMITTED, '返回的是既有已提交任务');
+  assert.equal(h.storage.assets.size, assetCountAfterFirst, '不得重复落盘截图');
+  assert.equal(h.note, noteAfterFirst, '不得重复写正文');
+  assert.equal((await h.jobStore.all()).length, 1, '任务数不得增长');
+});
+
+test('⑯ 已完成段重复投递后，排空不得再处理它', async () => {
+  const h = makeHarness();
+  const first = await h.coordinator.ingest(ingestInput());
+  await h.coordinator.process(first.job.jobId, { bundle: first.bundle });
+  const noteBefore = h.note;
+
+  await h.coordinator.ingest(ingestInput()); // 幂等
+  const drained = await h.coordinator.drain();
+  assert.equal(drained.processed, 0, 'committed 任务不得被调度器取出');
+  assert.equal(h.note, noteBefore);
+});
+
+/* ------------------------------------------------------------------ */
 /* 调度与状态出口                                                      */
 /* ------------------------------------------------------------------ */
 

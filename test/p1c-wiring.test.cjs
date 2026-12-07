@@ -223,3 +223,43 @@ test('图片路径读不到时跳过该帧，不让整段失败', async () => {
   assert.equal(out.raw, '有字幕就能写', '少一张图不该让整段失败');
   result.dispose();
 });
+
+/* ------------------------------------------------------------------ */
+/* 新旧链路互斥：同一段绝不能两次生成或两次写入                         */
+/* ------------------------------------------------------------------ */
+
+test('互斥：pipeline2 关闭时不装配，采集只能落到旧链路', () => {
+  const app = makeApp();
+  const off = createPipeline2({ app, settings: { pipeline2: false }, getModel: () => fakeModel() });
+  assert.equal(off.enabled, false);
+  // main.js 的分岔条件是 this.pipeline2 是否存在：
+  // 未装配 → undefined → 走 generateSegment（旧链路）
+  assert.equal(off.coordinator, undefined, '未启用时不得给出 coordinator，否则会双写');
+});
+
+test('互斥：同一段在 2.0 里重复投递只产生一个任务（旧链路不会被触发）', async () => {
+  const app = makeApp();
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true },
+    getModel: () => fakeModel(),
+  });
+  const input = {
+    jobId: 'job:seg:vault:a.mp4:0-1000',
+    courseId: 'vault:a.mp4',
+    sessionId: 's',
+    segmentId: 'seg:vault:a.mp4:0-1000',
+    media: { provider: 'vault', sourceKey: 'vault:a.mp4', videoId: null, pageId: null, durationMs: 30000 },
+    targetPath: '课程/x.md',
+    range: { startMs: 0, endMs: 1000 },
+    samples: [],
+    subtitles: [{ id: 'sub-001-0', startMs: 0, endMs: 1000, text: '证据' }],
+    nowMs: 0,
+  };
+  const a = await result.coordinator.ingest(input);
+  const b = await result.coordinator.ingest(input);
+  assert.equal(b.deduplicated, true);
+  assert.equal(b.job.jobId, a.job.jobId);
+  assert.equal((await result.jobStore.all()).length, 1, '只能有一个任务');
+  result.dispose();
+});

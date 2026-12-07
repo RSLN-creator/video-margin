@@ -1,0 +1,174 @@
+'use strict';
+
+/**
+ * 采集 → 管道 桥接的契约测试。
+ *
+ * 这一层最容易犯的错不是"转换失败"，而是**悄悄丢证据**或**猜目标路径**：
+ * 少一张截图、字幕区间截错、或把没绑定的任务写进默认目录。
+ * 因此测试重心在"证据是否完整"和"不确定时是否老实返回 null"。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  toSegment, toMs, mediaFromBinding, samplesFromPage, subtitlesInRange, jobIdFor,
+} = require('../adapters/capture-bridge');
+
+/** 与 FollowSession 产出一致的片段。binding 用浅合并，便于只覆盖某个字段。 */
+function makeJob(overrides = {}) {
+  const baseBinding = {
+    key: 'vault:课程/数字逻辑.mp4',
+    meta: { title: '数字逻辑' },
+    file: { path: '课程/数字逻辑.md' },
+    cues: [],
+    subtitleStatus: 'available',
+  };
+  return {
+    binding: { ...baseBinding, ...(overrides.binding || {}) },
+    from: 0,
+    to: 45,
+    page: {
+      first: { t: 0, duration: 1800 },
+      middle: { t: 20, dataUrl: 'data:image/png;base64,AAA', feature: new Array(144).fill(1) },
+      last: { t: 45, duration: 1800 },
+      firstImage: { t: 0, dataUrl: 'data:image/png;base64,BBB', feature: new Array(144).fill(2) },
+      lastImage: { t: 45, dataUrl: 'data:image/png;base64,CCC', feature: new Array(144).fill(3) },
+    },
+    audio: null,
+    ...overrides,
+    binding: { ...baseBinding, ...(overrides.binding || {}) },
+  };
+}
+
+test('时间单位：秒转整数毫秒，非法值不污染契约', () => {
+  assert.equal(toMs(45), 45000);
+  assert.equal(toMs(0.5), 500);
+  assert.equal(toMs(12.3456), 12346, '浮点秒必须取整');
+  assert.equal(toMs(-1), 0);
+  assert.equal(toMs(NaN), 0);
+  assert.equal(toMs('abc'), 0);
+});
+
+test('视频身份：vault 与 bilibili 都能正确拆出 videoId / pageId', () => {
+  const v = mediaFromBinding({ key: 'vault:课程/a.mp4' }, { durationMs: 5000 });
+  assert.equal(v.provider, 'vault');
+  assert.equal(v.sourceKey, 'vault:课程/a.mp4');
+  assert.equal(v.videoId, null);
+  assert.equal(v.durationMs, 5000);
+
+  const b = mediaFromBinding({ key: 'bilibili:BV1xx411c7mD#p3' }, { durationMs: 9000 });
+  assert.equal(b.provider, 'bilibili');
+  assert.equal(b.videoId, 'BV1xx411c7mD');
+  assert.equal(b.pageId, 'p3');
+
+  assert.throws(() => mediaFromBinding({}), /binding\.key 缺失/);
+});
+
+test('证据不丢：首帧、中帧、尾帧都进 samples，且按时间顺序', () => {
+  const samples = samplesFromPage(makeJob().page);
+  assert.equal(samples.length, 3, '三张画面都要保留');
+  assert.deepEqual(samples.map((s) => s.t), [0, 20, 45]);
+  assert.ok(samples.every((s) => s.dataUrl), '每张都要带 dataUrl');
+});
+
+test('没有画面的帧被跳过，不产生空样本', () => {
+  const samples = samplesFromPage({
+    first: { t: 0 },                    // 无 dataUrl
+    middle: { t: 10, dataUrl: 'data:image/png;base64,X' },
+    lastImage: null,
+  });
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].t, 10);
+});
+
+test('重复画面被去重（同一时刻同一 src 只留一次）', () => {
+  const same = { t: 5, src: 'a.mp4', dataUrl: 'data:image/png;base64,S' };
+  const samples = samplesFromPage({ firstImage: same, middle: same, lastImage: same });
+  assert.equal(samples.length, 1);
+});
+
+test('字幕只取与窗口重叠的部分，且边界被夹到窗口内', () => {
+  const cues = [
+    { start: 0, end: 10, text: '第一句' },
+    { start: 5, end: 20, text: '跨窗口开头' },   // 起点在窗口内
+    { start: 40, end: 60, text: '跨窗口结尾' },  // 终点超出窗口
+    { start: 100, end: 120, text: '完全在外面' },
+    { start: 30, end: 35, text: '完全在里面' },
+  ];
+  const out = subtitlesInRange(cues, 0, 45000);
+  const texts = out.map((c) => c.text);
+  assert.ok(!texts.includes('完全在外面'), '窗口外字幕不得进入证据');
+  assert.ok(texts.includes('跨窗口开头'));
+  assert.ok(texts.includes('跨窗口结尾'));
+  // 边界夹取：不允许字幕时间超出任务区间
+  for (const cue of out) {
+    assert.ok(cue.startMs >= 0, `${cue.text}: startMs 不得为负`);
+    assert.ok(cue.endMs <= 45000, `${cue.text}: endMs 不得超出窗口`);
+  }
+  const crossing = out.find((c) => c.text === '跨窗口结尾');
+  assert.equal(crossing.endMs, 45000, '超出部分必须夹到窗口边界');
+});
+
+test('空文本字幕被剔除，不生成空证据', () => {
+  const out = subtitlesInRange([{ start: 0, end: 5, text: '   ' }], 0, 10000);
+  assert.equal(out.length, 0);
+});
+
+test('字幕 ID 稳定：同一段重试得到同样的 ID', () => {
+  const cues = [{ start: 0, end: 5, text: 'A' }, { start: 10, end: 15, text: 'B' }];
+  const a = subtitlesInRange(cues, 0, 20000);
+  const b = subtitlesInRange(cues, 0, 20000);
+  assert.deepEqual(a.map((c) => c.id), b.map((c) => c.id), 'ID 必须可重现，否则提交幂等失效');
+});
+
+test('完整转换：字段齐全且 range 为整数毫秒', () => {
+  const job = makeJob({
+    binding: { cues: [{ start: 0, end: 20, text: '与运算' }] },
+  });
+  const seg = toSegment(job, { durationMs: 1800000, nowMs: 123 });
+  assert.equal(seg.range.startMs, 0);
+  assert.equal(seg.range.endMs, 45000);
+  assert.ok(Number.isInteger(seg.range.startMs));
+  assert.ok(Number.isInteger(seg.range.endMs));
+  assert.equal(seg.targetPath, '课程/数字逻辑.md', '目标路径要原样带过去');
+  assert.equal(seg.media.provider, 'vault');
+  assert.equal(seg.media.durationMs, 1800000);
+  assert.equal(seg.samples.length, 3);
+  assert.equal(seg.subtitles.length, 1);
+  assert.equal(seg.nowMs, 123);
+  assert.ok(seg.jobId.startsWith('job:'));
+});
+
+test('拿不到目标笔记时返回 null，绝不猜默认目录', () => {
+  const job = makeJob({ binding: { file: null } });
+  const seg = toSegment(job, { durationMs: 1000 });
+  assert.equal(seg.targetPath, null, '没有绑定就老实留空，交给 bindTarget');
+});
+
+test('非法区间直接拒绝，不生成半个任务', () => {
+  assert.throws(() => toSegment(makeJob({ from: 45, to: 45 })), /区间非法/);
+  assert.throws(() => toSegment(makeJob({ from: 50, to: 10 })), /区间非法/);
+});
+
+test('缺 binding 或缺 key 时明确报错', () => {
+  assert.throws(() => toSegment({ from: 0, to: 10 }), /缺少 binding/);
+  assert.throws(() => toSegment({ binding: { key: '' }, from: 0, to: 10 }), /binding\.key/);
+});
+
+test('同一段重复转换得到相同 jobId（提交幂等的前提）', () => {
+  const a = toSegment(makeJob());
+  const b = toSegment(makeJob());
+  assert.equal(a.jobId, b.jobId);
+  assert.equal(a.segmentId, b.segmentId);
+});
+
+test('不同时间范围得到不同 jobId', () => {
+  const a = toSegment(makeJob({ from: 0, to: 45 }));
+  const b = toSegment(makeJob({ from: 45, to: 90 }));
+  assert.notEqual(a.jobId, b.jobId);
+});
+
+test('jobId 由 sourceKey 与范围稳定推导', () => {
+  assert.equal(jobIdFor('vault:a.mp4', 0, 45000), 'job:seg:vault:a.mp4:0-45000');
+});

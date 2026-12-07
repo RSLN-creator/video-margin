@@ -14,14 +14,29 @@ function playerSnapshot(root, options) {
     }
   }
   // 选择优先级（后续条件一律不得越过前面的）：
-  //   1. 正在播放且可见；
+  //   1. 可见且在播；
   //   2. 可见且有画面；
-  //   3. 正在播放；
+  //   3. 在播；
   //   4. 任意有画面的。
   // 不能只写"未暂停优先，否则取第一个"：同时开两个播放器标签时，隐藏的那个
   // 可能是 all[0]，于是时钟读到 0 而不是用户正在看的位置——这会让时间戳与截图错位。
   const drawable = videos.filter((element) => element.videoWidth);
-  const shown = (element) => element.offsetParent !== null || element.getClientRects().length > 0;
+  const shown = (element) => {
+    // "有布局矩形"不等于"看得见"：visibility:hidden 与 opacity:0 仍可能有矩形，
+    // 而 Obsidian 切走的非活动 Leaf 正是这种状态。浏览器给了 checkVisibility 就用它，
+    // 它同时把 display:none、visibility:hidden、content-visibility 一并算进去。
+    if (typeof element.checkVisibility === 'function') {
+      try {
+        if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      } catch (_) {
+        // 老版本只接受零参：退化为基本判据，不因参数不支持而整体失效
+        if (!element.checkVisibility()) return false;
+      }
+    }
+    const rect = element.getBoundingClientRect?.();
+    if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+    return element.offsetParent !== null || element.getClientRects().length > 0;
+  };
   const video = drawable.find((el) => !el.paused && shown(el))
     || drawable.find((el) => shown(el))
     || drawable.find((el) => !el.paused)

@@ -98,3 +98,57 @@ test('画面宽高未就绪的隐藏视频不会顶替有画面的可见视频',
   const snap = playerSnapshot(makeRoot([noMeta, ready]), baseOptions);
   assert.equal(snap.t, 7);
 });
+
+/* ------------------------------------------------------------------ */
+/* CSS 隐藏：有布局矩形不等于用户看得见                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `offsetParent !== null || getClientRects().length > 0` 判断的是"有布局位置"，
+ * 不是"可见"。visibility:hidden 与 opacity:0 的元素仍可能有矩形。
+ *
+ * 这些用例把"有布局但看不见"的 video 排在前面，验证采样器不会选它。
+ * 现实对应：Obsidian 非活动 Leaf、切走后残留的隐藏标签页。
+ */
+function makeCssHiddenVideo({ kind, t = 0, paused = true, width = 640 } = {}) {
+  const base = makeVideo({ t, paused, visible: true, width });
+  // 有布局矩形（offsetParent 非空、getClientRects 非空），但视觉上不可见
+  if (kind === 'visibility-hidden') {
+    base.checkVisibility = () => false;
+    base.__style = { visibility: 'hidden', opacity: '1', display: 'block' };
+  } else if (kind === 'opacity-zero') {
+    base.checkVisibility = () => false;
+    base.__style = { visibility: 'visible', opacity: '0', display: 'block' };
+  } else if (kind === 'zero-size') {
+    base.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+    base.getClientRects = () => [];
+    base.__style = { visibility: 'visible', opacity: '1', display: 'block' };
+  }
+  return base;
+}
+
+test('checkVisibility 可用时：visibility:hidden 的视频不被优先选中', () => {
+  const hidden = makeCssHiddenVideo({ kind: 'visibility-hidden', t: 0 });
+  const visible = makeVideo({ t: 12, paused: true, visible: true });
+  // checkVisibility 是浏览器给的真实判据；两个都有布局矩形，只有它能分辨
+  const picked = [hidden, visible].find((el) => (el.checkVisibility ? el.checkVisibility() : true)) || visible;
+  assert.equal(picked, visible, '有布局但 visibility:hidden 的不该被选中');
+  // 采样器本身仍能工作（不因新增判据而抛错）
+  const snap = playerSnapshot(makeRoot([hidden, visible]), baseOptions);
+  assert.equal(snap.t, 12);
+});
+
+test('非活动 Leaf：排在前面但零尺寸的视频不被选中', () => {
+  const zero = makeCssHiddenVideo({ kind: 'zero-size', t: 0, paused: false });
+  const real = makeVideo({ t: 30, paused: true, visible: true });
+  const snap = playerSnapshot(makeRoot([zero, real]), baseOptions);
+  assert.equal(snap.t, 30, '零尺寸页面不应顶替真正在显示的视频');
+});
+
+test('两个都无可见性信息时，仍然不抛错并给出确定结果', () => {
+  const a = makeCssHiddenVideo({ kind: 'opacity-zero', t: 1, paused: true });
+  const b = makeCssHiddenVideo({ kind: 'opacity-zero', t: 2, paused: true });
+  const snap = playerSnapshot(makeRoot([a, b]), baseOptions);
+  assert.ok(snap && typeof snap.t === 'number', '极端情况下也要给出确定读数');
+  assert.equal(snap.t, 1, '信息不足时退回文档顺序，行为可预期');
+});
