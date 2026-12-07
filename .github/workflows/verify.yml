@@ -46,6 +46,11 @@ jobs:
       - name: No empty catch
         run: node tools/check-empty-catch.cjs
 
+      - name: Replay stats self-consistency
+        # 测量文档的数字必须自洽：跨度是极差、n=3 组的 SD 能由 min/max/mean 复现、
+        # 合并口径能由各组重建。文档数字被改错时会在这里失败。
+        run: npm run check:stats
+
       - name: Core tests
         # 核心发布门槛：整理与闪卡（future）不阻塞跟随功能。
         run: npm run test:core

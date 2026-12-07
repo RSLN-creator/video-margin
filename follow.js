@@ -30,8 +30,9 @@ function makeSessionId() {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null }) {
+  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
+    this.onBeforeSettle = typeof onBeforeSettle === 'function' ? onBeforeSettle : null;
     this.window = null;
     this.sceneOrdinal = 0;
     this.jobs = [];
@@ -191,6 +192,11 @@ class FollowSession {
         const job = this.jobs.shift();
         this.report({ generating: true, pending: this.jobs.length });
         try {
+          // 处理前补一次字幕：must be await 的，否则字幕还是在"已判定无字幕"
+          // 之后才回来，本段照样只剩截图。失败不阻塞——没有字幕也照常记录。
+          if (this.onBeforeSettle) {
+            await Promise.resolve().then(() => this.onBeforeSettle(job.binding)).catch(() => {});
+          }
           const source = await this.generate(job, this.abort.signal);
           if (!this.abort.signal.aborted) this.report({ written: job.from, source });
         } catch (error) {

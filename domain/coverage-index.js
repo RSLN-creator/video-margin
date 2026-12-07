@@ -39,6 +39,25 @@ const DEFAULT_THRESHOLD = 0.9;
 const ADJACENT_GAP_MS = 1000;
 
 /**
+ * 单段允许被"忽略"的未覆盖毫秒上限。
+ *
+ * 为什么单独加这一条，而不是只靠 0.90 的重叠率：
+ * 重叠率是**归一化**的（intersection / min(duration)），它会把"绝对新增量"藏起来。
+ * 对一个 30 秒窗口来说，重叠率 0.90 意味着整整 3 秒的内容可以被判成"已覆盖"而丢掉。
+ * 实测重播抖动最大 2382ms（见 docs/p2-replay-measurement.md），
+ * 所以 3 秒的新增内容与抖动处在同一量级，只看比例无法区分"抖了一下"和"多了三秒"。
+ *
+ * 取值 2500ms 的依据：
+ *   - 覆盖实测最大抖动 2382ms（P95 = 2299ms），留 ~120ms 余量即可覆盖真实重播；
+ *   - 低于 3000ms，使"回拖 3 秒而多讲 3 秒"这种情况落入 partial，
+ *     走增量写作而不是被判定为已覆盖。
+ *
+ * 这条不能替代重叠率：两者是"比例像不像同一段"和"到底少写多少内容"两个不同维度，
+ * 任何一条不满足都退回 partial，宁可多生成一次也不丢内容。
+ */
+const MAX_UNCOVERED_MS = 2500;
+
+/**
  * 两段的重叠率。
  *
  * 用 `intersection / min(durationA, durationB)` 而不是并集：
@@ -76,31 +95,66 @@ function coverageKey({ media, targetPath }) {
 }
 
 /**
+ * 新片段里**没有被任何已提交记录覆盖**的毫秒数。
+ *
+ * 按并集计算：两段已提交记录若首尾相接，它们之间不该算成缺口。
+ * 这是与 overlapRatio 并列的第二个判据——比例告诉你"像不像同一段"，
+ * 这个告诉你"到底有多少内容是新的"。
+ */
+function uncoveredMs(range, records = []) {
+  const start = Number(range?.startMs);
+  const end = Number(range?.endMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+
+  const spans = records
+    .map((r) => [Number(r?.startMs), Number(r?.endMs)])
+    .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s)
+    .map(([s, e]) => [Math.max(s, start), Math.min(e, end)])
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+
+  let covered = 0;
+  let cursor = start;
+  for (const [s, e] of spans) {
+    const from = Math.max(s, cursor);
+    if (e > from) {
+      covered += e - from;
+      cursor = e;
+    }
+  }
+  return Math.max(0, (end - start) - covered);
+}
+
+/**
  * 查询新片段是否已被覆盖。
  *
  * @param {object} args
  * @param {object} args.segment    { media, targetPath, range }
  * @param {Array}  args.records    已提交的覆盖记录 [{ key, startMs, endMs, jobId, committedAtMs }]
  * @param {number} [args.threshold]
- * @returns {{status:'new'|'covered'|'partial', best:object|null, ratio:number, reason:string}}
+ * @param {number} [args.maxUncoveredMs]
+ * @returns {{status:'new'|'covered'|'partial', best:object|null, ratio:number, reason:string, uncoveredMs:number}}
  */
-function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD }) {
+function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, maxUncoveredMs = MAX_UNCOVERED_MS }) {
   const range = segment?.range;
   if (!range || !Number.isFinite(range.startMs) || !Number.isFinite(range.endMs)) {
-    return { status: 'new', best: null, ratio: 0, reason: '片段缺少有效时间范围' };
+    return { status: 'new', best: null, ratio: 0, reason: '片段缺少有效时间范围', uncoveredMs: 0 };
   }
   let key;
   try {
     key = coverageKey(segment);
   } catch (e) {
     // 缺身份就不判重：宁可重复一次，也不能把不同课程错判成同一段
-    return { status: 'new', best: null, ratio: 0, reason: e.message };
+    return { status: 'new', best: null, ratio: 0, reason: e.message, uncoveredMs: 0 };
   }
+
+  // 同一键下的全部记录，参与"未覆盖量"的并集计算
+  const sameKey = records.filter((rec) => rec && rec.key === key);
+  const gap = uncoveredMs(range, sameKey);
 
   let best = null;
   let bestRatio = 0;
-  for (const rec of records) {
-    if (!rec || rec.key !== key) continue;
+  for (const rec of sameKey) {
     const recRange = { startMs: Number(rec.startMs), endMs: Number(rec.endMs) };
     if (!Number.isFinite(recRange.startMs) || !Number.isFinite(recRange.endMs)) continue;
     // 相邻段是连续播放的正常切分，不是重复
@@ -113,15 +167,28 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD }) 
   }
 
   if (!best) {
-    return { status: 'new', best: null, ratio: 0, reason: '没有同课程同笔记的已提交记录' };
+    return { status: 'new', best: null, ratio: 0, reason: '没有同课程同笔记的已提交记录', uncoveredMs: gap };
   }
-  if (bestRatio >= threshold) {
-    return { status: 'covered', best, ratio: bestRatio, reason: `与已提交片段重叠 ${(bestRatio * 100).toFixed(1)}%` };
+  // 两个条件同时满足才算"这一遍不用写"：
+  //   1. 比例上像同一段（ratio >= threshold）
+  //   2. 实际没有可写的新内容（gap <= maxUncoveredMs）
+  // 只有 1 成立时仍然有内容会丢，必须退回 partial 走增量写作。
+  if (bestRatio >= threshold && gap <= maxUncoveredMs) {
+    return {
+      status: 'covered',
+      best,
+      ratio: bestRatio,
+      reason: `与已提交片段重叠 ${(bestRatio * 100).toFixed(1)}%，未覆盖 ${gap}ms`,
+      uncoveredMs: gap,
+    };
   }
-  if (bestRatio > 0) {
-    return { status: 'partial', best, ratio: bestRatio, reason: `部分重叠 ${(bestRatio * 100).toFixed(1)}%，保留新增内容` };
+  if (bestRatio > 0 || gap > 0) {
+    const why = bestRatio >= threshold
+      ? `重叠 ${(bestRatio * 100).toFixed(1)}% 但仍有 ${gap}ms 未覆盖内容`
+      : `部分重叠 ${(bestRatio * 100).toFixed(1)}%`;
+    return { status: 'partial', best, ratio: bestRatio, reason: `${why}，保留新增内容`, uncoveredMs: gap };
   }
-  return { status: 'new', best: null, ratio: 0, reason: '无重叠' };
+  return { status: 'new', best: null, ratio: 0, reason: '无重叠', uncoveredMs: 0 };
 }
 
 /**
@@ -152,7 +219,9 @@ function coveredRanges(records = [], { media, targetPath }) {
 module.exports = {
   DEFAULT_THRESHOLD,
   ADJACENT_GAP_MS,
+  MAX_UNCOVERED_MS,
   overlapRatio,
+  uncoveredMs,
   isAdjacent,
   coverageKey,
   findCovering,

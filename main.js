@@ -1844,9 +1844,24 @@ class VideoMarginPlugin extends Plugin {
       if (token !== s.runToken) return;
       if (!probe.ok) return this.rejectStart(s, probe);
       const source = identify();
+      // 绑定笔记可能要弹选择器让人挑。选择器是独立浮层，工具栏此时不该继续显示
+      // "检查中…"——那看起来就像插件卡死了（真机反馈正是如此）。
+      // 先判断"这次是否真的会问用户"，需要问就把状态说清楚。
+      const willAsk = this.needsNoteChoice(view, source.meta);
+      if (willAsk) {
+        s.phase = 'choosing';
+        s.label = '请在上方选择笔记…';
+        this.paint(s);
+      }
       const binding = source.key && await this.bindSource(view, source, true);
       if (token !== s.runToken) return;
-      if (!binding || identify().key !== source.key) return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
+      // 用户关掉选择器（没选）时，状态必须回到可重试的 idle，而不是停在 choosing
+      if (!binding || identify().key !== source.key) {
+        s.phase = 'idle';
+        s.label = '已取消';
+        this.paint(s);
+        return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
+      }
       // 每次点开始跟随 = 一次新的观看会话。
       //
       // binding 是跨片段共享的对象，且可能上一轮跟随已经给它写入了 sessionId。
@@ -1880,6 +1895,8 @@ class VideoMarginPlugin extends Plugin {
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
         sessionId: followSessionId,
+        // B 站字幕偶发取不到时，在片段结算前补一次，避免整节课永久无字幕。
+        onBeforeSettle: (binding) => this.ensureSubtitles(binding),
       });
       follow.binding = binding;
       this.followers.add(follow);
@@ -1898,16 +1915,101 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
+  /**
+   * 这次启动跟随是否会弹出「选择随堂笔记」。
+   *
+   * 只用于把工具栏文案说清楚（"检查中…" vs "请选择笔记…"），
+   * 不改变选择逻辑本身——那由 noteFileFor 唯一决定。
+   * 两处的判断条件必须一致，因此这里复刻它的短路顺序，而不是另写一套规则。
+   */
+  needsNoteChoice(view, meta) {
+    try {
+      const key = this.media.identity(meta);
+      if (!key) return false;
+      const app = this.plugin.app;
+      // settings.noteBindings 在旧配置里可能缺失；Object.hasOwn(undefined) 会抛错，
+      // 而这里只是个"要不要改文案"的预判，绝不能因此把启动流程打断。
+      const bindings = this.plugin.settings?.noteBindings || {};
+      const hasExplicit = Object.hasOwn(bindings, key);
+      if (hasExplicit && app.vault.getFileByPath(bindings[key] || '')?.extension === 'md') return false;
+      const cached = this.media.noteBindings?.get?.(key);
+      if (cached && app.vault.getFileByPath(cached.path) === cached) return false;
+      if (this.plugin.settings?.autoCreateNotes) {
+        const files = app.vault.getMarkdownFiles();
+        const exact = files.filter((file) => {
+          const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+          return this.media.identity({ video: fm?.video || fm?.media || fm?.src }) === key;
+        });
+        if (!exact.length) return false;
+      }
+      return true;
+    } catch (_) {
+      // 预判失败就当作"不需要改文案"：宁可不提示，也不能让启动因为一句提示而失败。
+      return false;
+    }
+  }
+
   async bindSource(view, { key, meta }, choose) {
     const file = await this.media.noteFileFor(view, { choose, meta });
-    if (!file || this.media.identity(this.media.meta(view)) !== key) return null;
-    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
+    if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
     binding.subtitles = (this.settings.useSubtitles ? this.media.cues(view, meta) : Promise.resolve([]))
       .then((cues) => {
         binding.cues = L.dedupeCues(cues);
         binding.subtitleStatus = cues.status || (binding.cues.length ? 'available' : 'empty');
-      }).catch(() => { binding.subtitleStatus = 'error'; });
+        binding.subtitleAttemptedAt = Date.now();
+      }).catch(() => {
+        binding.subtitleStatus = 'error';
+        binding.subtitleAttemptedAt = Date.now();
+      });
     return binding;
+  }
+
+  /**
+   * 绑定之后才补取字幕。
+   *
+   * 为什么必须补：字幕只在 bindSource 时取一次。而 B 站字幕接口偶发返回
+   * "没有轨 / 串台 / 超时"，实测同一门课 5 次里就有 2 次失败（见本轮采样）。
+   * 一次失败就把 binding.cues 永久钉成空，整节课的后续片段全部退化成纯截图，
+   * 用户看到的是"插件今天不取字幕了"——而真因只是刚开始那一秒抖了一下。
+   *
+   * 补取时机只在"当前还没有字幕"时发生，且同一 binding 至少间隔一段时间，
+   * 避免每个采样 tick 都去打一次接口。
+   */
+  async ensureSubtitles(binding) {
+    if (!this.settings.useSubtitles) return;
+    if (!binding || binding.cues?.length) return;
+    const now = Date.now();
+    const last = binding.subtitleAttemptedAt || 0;
+    // 至少 20 秒才重试一次；B 站字幕接口本身有 15 秒缓存
+    if (now - last < 20000) return;
+    binding.subtitleAttemptedAt = now;
+    try {
+      // 清掉取字幕缓存，强制真的重新请求（否则会命中上次失败的 15s 缓存）
+      this.media.subtitleRequests?.delete?.(binding.key);
+      const cues = await this.media.cues(this.viewOfBinding(binding) || undefined, binding.meta);
+      const list = L.dedupeCues(cues);
+      if (list.length) {
+        binding.cues = list;
+        binding.subtitleStatus = cues.status || 'available';
+      } else {
+        binding.subtitleStatus = cues.status || 'empty';
+      }
+    } catch (_) {
+      binding.subtitleStatus = 'error';
+    }
+  }
+
+  /** 按 binding 找到当前承载它的媒体视图（补取字幕需要 view 才能拿到 webview）。 */
+  viewOfBinding(binding) {
+    // allMediaViews() 返回的是**视图对象数组**，不是 { view } 包装。
+    // 解构错会静默拿到 undefined，补取永远找不到视图，字幕就一直是空的——
+    // 这类错不会抛异常，只会表现为"功能没生效"，所以尽量贴着 API 用。
+    for (const view of this.media.allMediaViews?.() ?? []) {
+      try {
+        if (this.media.identity(this.media.meta(view)) === binding.key) return view;
+      } catch (_) { /* 视图可能正在销毁 */ }
+    }
+    return null;
   }
 
   stop(s) {
@@ -1984,15 +2086,25 @@ class VideoMarginPlugin extends Plugin {
     }
 
     if (signal?.aborted) throw new Error('用户取消');
-    const { bundle, job: queued, deduplicated } = await this.pipeline2.coordinator.ingest(segment);
+    const ingested = await this.pipeline2.coordinator.ingest(segment);
+    const { bundle, job: queued, deduplicated } = ingested;
+
+    // 课程覆盖去重短路：这一段课程已经写过，本次不落盘、不入队、不调模型。
+    // 这是"重播"的正常结果，不是失败；但必须让用户看得出来是"已记过"，
+    // 否则界面上静默无反应会被当成插件没工作。
+    // 注意：此分支的 job 为 null（没有新任务），不能按任务状态判断。
+    if (ingested.covered) {
+      new Notice('这一段已经记过，本次重播不重复写入');
+      return '已覆盖 · 未重复写入';
+    }
 
     // 同一段重复投递：已完成就什么都不做。这不算失败，也不该触发第二次写盘。
-    if (deduplicated && queued.status === JOB_STATUS.COMMITTED) {
+    if (deduplicated && queued?.status === JOB_STATUS.COMMITTED) {
       return this.evidenceLabel(segment, bundle);
     }
 
     // 目标笔记缺失时不猜路径：留在 persisted，由用户绑定
-    if (queued.status !== 'queued') {
+    if (queued?.status !== 'queued') {
       new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');
       return this.evidenceLabel(segment, bundle);
     }

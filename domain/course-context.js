@@ -29,6 +29,9 @@ const DEFAULT_LIMITS = Object.freeze({
   // 前文正文的字符预算。给太多会挤掉证据，给太少模型看不出"这段讲过了"。
   // 约 1200 字足够覆盖 2–3 个完整段落，同时不压过证据本身。
   recentBodyChars: 1200,
+  // 已有章节清单只列标题，取最近 12 个足够覆盖一节视频的章节数；
+  // 不设更小是因为"该续写哪个"往往要回看前两三个标题。
+  sectionListMax: 12,
 });
 
 function emptyContext() {
@@ -202,8 +205,16 @@ function applyDelta(context, delta, options = {}) {
 /**
  * 生成提示词视图。分三层预算：
  *   长期：概念 + 公式（含适用条件）——只放必要字段
- *   中期：当前章节 + 未完成例题
+ *   中期：当前章节 + 未完成例题 + 已有章节清单
  *   短期：最近段落由调用方另行提供，这里不重复
+ *
+ * `sections` 是笔记里已经存在的章节标题（按出现顺序）。
+ *
+ * 为什么必须给这份清单：只给「当前章节」一个标题时，模型看不到自己上一段
+ * 究竟建过哪些章节，于是针对同一主题换一种说法再建一个——
+ * 真机表现就是「电荷密度与电场的高斯定律」之后又出现
+ * 「电场的高斯定律：积分形式与微分形式」，同一主题两个标题。
+ * 给出清单并明确要求"同主题必须用 continue"，是让模型有机会自己选对。
  */
 function buildContextView(context, options = {}) {
   const maxChars = Number.isInteger(options.maxChars) ? options.maxChars : DEFAULT_LIMITS.maxChars;
@@ -211,6 +222,16 @@ function buildContextView(context, options = {}) {
 
   if (context.currentSectionTitle || context.currentSectionId) {
     lines.push(`当前章节：${context.currentSectionTitle || context.currentSectionId}`);
+  }
+
+  const sections = Array.isArray(options.sections) ? options.sections.filter((s) => s && s.title) : [];
+  if (sections.length) {
+    // 只列标题，不带正文：模型需要的是"这些主题已经建过节"，不是内容摘要
+    lines.push('笔记里已有的章节（按顺序）：');
+    for (const section of sections.slice(-DEFAULT_LIMITS.sectionListMax)) {
+      const depth = Number.isInteger(section.depth) ? section.depth : 3;
+      lines.push(`${'  '.repeat(Math.max(0, depth - 3))}- ${section.title}`);
+    }
   }
 
   const concepts = context.concepts.slice(-DEFAULT_LIMITS.concepts);

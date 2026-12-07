@@ -95,7 +95,7 @@ function supportedByEvidence(token, evidenceText) {
  *
  * @param {object} draft  { markdown, contextDelta }
  * @param {object} bundle 证据包 { subtitles:[{text}], frames:[...] }
- * @returns {{ok:boolean, missing:string[], detail:string}}
+ * @returns {{ok:boolean, missing:string[], skipped:boolean, detail:string}}
  */
 function checkDifferentialEvidence(draft, bundle) {
   const markdown = String(draft?.markdown || '');
@@ -105,6 +105,22 @@ function checkDifferentialEvidence(draft, bundle) {
   // 证据文本：字幕原文 + 截图无法提供文字，所以只靠字幕。
   // 字幕是语音识别结果，本身也会读错符号（"ER乘上R"），但至少是"老师说过的东西"。
   const evidenceText = (bundle?.subtitles || []).map((c) => String(c?.text || '')).join('\n');
+
+  // 没有字幕时，"证据里没出现过"不是证据——它是"没有可核对的文本"。
+  //
+  // 真机后果：纯截图段（无字幕轨、或字幕被判串台后降级为无字幕）里，
+  // 板书公式的每个微元都会因为没有字幕文本而命中"缺失"，
+  // 于是模型正确抄下的 dφ、dz 被一起替换成 \cdots，正文退化成一片省略号。
+  // 有截图时模型的公式来自画面，不是来自学科常识；判定补全需要能对照的文本，
+  // 没有文本就只能放弃这条判据，交回提示词层——这是"无法核对"，不是"核对不符"。
+  if (!evidenceText.trim()) {
+    return {
+      ok: true,
+      missing: [],
+      skipped: true,
+      detail: '本段没有字幕文本，无法对照核对微分元，交由提示词约束',
+    };
+  }
 
   const missing = [];
   for (const token of DIFFERENTIALS) {
@@ -116,6 +132,7 @@ function checkDifferentialEvidence(draft, bundle) {
   return {
     ok: missing.length === 0,
     missing,
+    skipped: false,
     detail: missing.length
       ? `草稿断言了证据中从未出现的微分元：${missing.join('、')}。这类符号不能靠学科常识补全，应写作 \\cdots 并列入待核对。`
       : '',
@@ -123,9 +140,36 @@ function checkDifferentialEvidence(draft, bundle) {
 }
 
 /**
- * 把无证据补全的片段降级：把可疑公式替换为保守写法，并追加待核对条目。
+ * marker 注释：让"这处被护栏改过"在 Markdown 里可追溯。
  *
- * 不删除正文其他内容——只动被判定为补全的那几个公式，避免误伤整段。
+ * 为什么需要：降级后如果只写 `\cdots`，用户看到的是"老师板书不清"，
+ * 而实际是"模型写了一个证据里没有的符号、被我们替换了"。两者观感完全不同，
+ * 而且前者会让用户以为板书真的残缺。Markdown 是权威数据，
+ * 追溯信息必须落在 Markdown 里，而不是只存在任务账本的 uncertainClaims 字段
+ * （那个字段目前没有任何渲染路径，等于写进了没人看的地方）。
+ */
+const GUARD_MARKER_OPEN = '<!-- vm-guard:';
+const GUARD_MARKER_CLOSE = '-->';
+
+/** 生成一条可嵌进 Markdown 的追溯标记。 */
+function guardMarker(missing) {
+  return `${GUARD_MARKER_OPEN}${missing.join(',')}${GUARD_MARKER_CLOSE}`;
+}
+
+/**
+ * 把无证据补全的片段降级：把可疑公式替换为保守写法，并追加待核对说明。
+ *
+ * 不删除正文其他内容——只动被判定为补全的那几个符号，避免误伤整段。
+ *
+ * 「可追踪」这一条要求两端都落到 Markdown：
+ *   1. 原位留一条 HTML 注释，注明被替换掉的符号（预览不显示，但源文件可查）；
+ *   2. 正文末尾追加一句中文说明，让用户直接读到"这里有问题、要核对什么"。
+ * 只写 uncertainClaims 是不够的——那个字段不进入笔记。
+ *
+ * 只替换公式区间（$...$ / $$...$$）内的符号：
+ * 正文里的 `dz` 可能出现在"老师说的 dz 是指……"这种行文里，
+ * 把行文中的字母也换成 \cdots 会得到读不通的句子。公式是断言，
+ * 行文是解释，两者的处理不该一样。
  */
 function softenUnsupportedDifferentials(draft, { missing = [] } = {}) {
   if (!missing.length) return { draft, softened: false };
@@ -134,23 +178,42 @@ function softenUnsupportedDifferentials(draft, { missing = [] } = {}) {
     return new RegExp(`(?<![A-Za-z\\\\])${escaped}(?![A-Za-z0-9])`, 'gi');
   });
 
-  const soften = (text) => {
+  const softenRaw = (text) => {
     let out = String(text || '');
     for (const re of patterns) out = out.replace(re, '\\cdots');
     return out;
   };
 
+  /** 只对数学区间做替换，行文原样保留。 */
+  const soften = (text) => {
+    const source = String(text || '');
+    // $$...$$ 优先，避免被行内规则切断；随后处理 $...$
+    let out = source.replace(/\$\$[\s\S]*?\$\$/g, (m) => softenRaw(m));
+    out = out.replace(/(?<!\$)\$(?!\$)[^\n$]*?\$(?!\$)/g, (m) => softenRaw(m));
+    return out;
+  };
+
+  const note = `板书中的 ${missing.join('、')} 在证据里找不到，已按保守写法保留缺口，待核对。`;
+  const marker = guardMarker(missing);
+
+  const original = String(draft.markdown || '');
+  let body = soften(original);
+  if (body !== original) {
+    // 正文里确实有被替换的符号：在正文末尾用引用块写清待核对项，
+    // 并在其前留一条注释标记，便于后续脚本或人工定位改动点。
+    body = `${body.trimEnd()}\n\n${marker}\n> 待核对：${note}`;
+  }
+
   const next = {
     ...draft,
-    markdown: soften(draft.markdown),
+    markdown: body,
   };
   if (Array.isArray(draft.contextDelta?.formulas)) {
     next.contextDelta = {
       ...draft.contextDelta,
-      formulas: draft.contextDelta.formulas.map((f) => ({ ...f, expression: soften(f.expression) })),
+      formulas: draft.contextDelta.formulas.map((f) => ({ ...f, expression: softenRaw(f.expression) })),
     };
   }
-  const note = `板书中的 ${missing.join('、')} 在证据里找不到，已按保守写法保留缺口，待核对。`;
   next.uncertainClaims = Array.isArray(draft.uncertainClaims)
     ? draft.uncertainClaims.concat([note])
     : [note];
@@ -159,8 +222,10 @@ function softenUnsupportedDifferentials(draft, { missing = [] } = {}) {
 
 module.exports = {
   DIFFERENTIALS,
+  GUARD_MARKER_OPEN,
   countOccurrences,
   stripEllipsisContexts,
   checkDifferentialEvidence,
   softenUnsupportedDifferentials,
+  guardMarker,
 };

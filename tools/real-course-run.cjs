@@ -1,0 +1,201 @@
+'use strict';
+
+/**
+ * 在隔离库真实播放器里打开 B 站课程，启动跟随，然后只观察。
+ *
+ * 阶段：
+ *   1. 用真实命令打开课程 URL（走插件自己的「打开视频」路径）
+ *   2. 等视频可播放、字幕就绪
+ *   3. 点工具栏真实按钮启动跟随（若没绑定笔记，走 bindSource 的既有绑定）
+ *   4. 播放（静音），由插件自己 settle / ingest / 生成 / 写入
+ *   5. 轮询账本与笔记，直到达到目标段数或超时
+ *
+ * 除了"播放/暂停"这个用户本来就会做的动作，不注入任何东西。
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { waitForTarget, connect, listTargets, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
+
+const arg = (name, fallback) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+};
+
+const BV = arg('bv', 'BV1Jc6TYoEzQ');
+const PART = arg('p', '3');
+const URL_ = arg('url', `https://www.bilibili.com/video/${BV}/?p=${PART}`);
+const NOTE = arg('note', '');
+const PLAY_MS = Number(arg('play', '200000')); // 最多播多久（毫秒）
+const TARGET_SEGMENTS = Number(arg('segments', '3'));
+const START_AT = Number(arg('at', '0')); // 起播秒数
+
+const STATE_DIR = path.join(ISO_VAULT, '.obsidian', 'plugins', 'video-margin', 'pipeline2');
+
+/** 直接读账本文件（Obsidian 写到磁盘后这里就能看到），不依赖插件内部对象。 */
+function readJobs() {
+  const file = path.join(STATE_DIR, 'job-store.json');
+  if (!fs.existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Object.values(parsed.jobs || {});
+  } catch { return []; }
+}
+
+function readCoverage() {
+  const file = path.join(STATE_DIR, 'coverage.json');
+  if (!fs.existsSync(file)) return [];
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).records || []; } catch { return []; }
+}
+
+function snapshotNote(p) {
+  if (!p) return null;
+  const abs = path.join(ISO_VAULT, p);
+  if (!fs.existsSync(abs)) return null;
+  const stat = fs.statSync(abs);
+  const text = fs.readFileSync(abs, 'utf8');
+  return { path: p, bytes: stat.size, mtime: stat.mtime.toISOString(), sha: require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0, 16) };
+}
+
+(async () => {
+  let page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!page) { console.error('没有可连接的 page target，请先运行 cdp-real-course.cjs'); process.exitCode = 1; return; }
+  const cdp = await connect(page.webSocketDebuggerUrl);
+  console.log(`已连接：${page.title}`);
+
+  const vault = await cdp.evaluate(`app.vault.getName()`);
+  if (vault !== 'vm-isolated-vault') {
+    console.error(`拒绝操作：当前库是 ${vault}，不是隔离库`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const before = { jobs: readJobs().length, coverage: readCoverage().length };
+  console.log(`起跑前：jobs=${before.jobs} coverage=${before.coverage}`);
+
+  // 1) 用插件自己的命令打开视频（真实入口，不是直接改 DOM）
+  await cdp.evaluate(`
+    (async () => {
+      const plugin = app.plugins.plugins['video-margin'];
+      // 走插件的 openMedia / 等价入口
+      if (plugin.openUrl) { await plugin.openUrl(${JSON.stringify(URL_)}); return 'openUrl'; }
+      if (plugin.open) { await plugin.open(${JSON.stringify(URL_)}); return 'open'; }
+      return 'no-entry';
+    })()
+  `).then((how) => console.log(`打开视频入口：${how}`));
+  await sleep(9000);
+
+  // 2) 等播放器就绪
+  const ready = await cdp.evaluate(`
+    (async () => {
+      const out = { views: 0, videos: 0, title: '', duration: 0 };
+      const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
+      out.views = leaves.length;
+      for (const leaf of leaves) {
+        const v = leaf.view?.containerEl?.querySelector?.('video');
+        if (v) { out.videos += 1; out.duration = v.duration || 0; break; }
+      }
+      out.leaves = Object.values(app.workspace.getLeavesOfType('webviewer')).length;
+      return JSON.stringify(out);
+    })()
+  `);
+  console.log('播放器状态：', ready);
+
+  // 3) 通过真实命令启动跟随（与用户点击工具栏等价）
+  const startResult = await cdp.evaluate(`
+    (async () => {
+      const plugin = app.plugins.plugins['video-margin'];
+      const commands = Object.keys(app.commands.commands).filter(k => k.startsWith('video-margin'));
+      // 找"开始跟随"类命令
+      const startCmd = commands.find(k => /follow|start|begin|follow-toggle/i.test(k));
+      if (startCmd) { app.commands.executeCommandById(startCmd); return 'cmd:' + startCmd; }
+      return 'commands:' + commands.join(',');
+    })()
+  `);
+  console.log(`启动跟随：${startResult}`);
+  await sleep(3000);
+
+  // 4) 定位 video 并播放（静音）。窗口可见性不足时 Chromium 会暂停无音轨视频，
+  //    这里保持窗口可见（不最小化），只静音。
+  const playResult = await cdp.evaluate(`
+    (async () => {
+      const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
+      for (const leaf of leaves) {
+        const v = leaf.view?.containerEl?.querySelector?.('video');
+        if (!v) continue;
+        v.muted = true;
+        if (${START_AT} > 0) v.currentTime = ${START_AT};
+        await v.play();
+        return JSON.stringify({ ok: true, duration: v.duration, at: v.currentTime });
+      }
+      return JSON.stringify({ ok: false });
+    })()
+  `);
+  console.log('播放：', playResult);
+
+  // 5) 只观察：轮询账本与笔记
+  const startedAt = Date.now();
+  const known = new Set(readJobs().map((j) => j.jobId));
+  let lastLine = '';
+  while (Date.now() - startedAt < PLAY_MS) {
+    await sleep(5000);
+    const jobs = readJobs();
+    const fresh = jobs.filter((j) => !known.has(j.jobId));
+    const tally = {};
+    for (const j of fresh) tally[j.status] = (tally[j.status] || 0) + 1;
+    const line = `t+${Math.round((Date.now() - startedAt) / 1000)}s 新增 ${fresh.length} 段 ${JSON.stringify(tally)}`;
+    if (line !== lastLine) { console.log(line); lastLine = line; }
+
+    // 时钟是否在推进（用来确认真的在播，不是卡住）
+    const clock = await cdp.evaluate(`
+      (() => {
+        const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
+        for (const leaf of leaves) {
+          const v = leaf.view?.containerEl?.querySelector?.('video');
+          if (v) return JSON.stringify({ t: Math.round(v.currentTime), paused: v.paused, ended: v.ended });
+        }
+        return '[]';
+      })()
+    `).catch(() => '[]');
+    if (clock && clock !== '[]') process.stdout.write(`        时钟 ${clock}\n`);
+
+    const committed = fresh.filter((j) => j.status === 'committed').length;
+    if (committed >= TARGET_SEGMENTS) { console.log(`已达 ${committed} 段 committed，结束观察`); break; }
+  }
+
+  // 6) 收尾：暂停播放，避免继续消耗
+  await cdp.evaluate(`
+    (() => {
+      const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
+      for (const leaf of leaves) {
+        const v = leaf.view?.containerEl?.querySelector?.('video');
+        if (v) { v.pause(); return 'paused'; }
+      }
+      return 'none';
+    })()
+  `).catch(() => {});
+
+  // 7) 汇总
+  const jobs = readJobs();
+  const fresh = jobs.filter((j) => !known.has(j.jobId));
+  const cov = readCoverage();
+  console.log('\n=== 结果 ===');
+  console.log(`新增任务 ${fresh.length} 段：`);
+  for (const j of fresh) {
+    const fr = (j.evidence?.bundle?.frames || []).map((f) => f.atMs);
+    const subs = (j.evidence?.bundle?.subtitles || []).length;
+    console.log(`  ${j.status.padEnd(10)} ${j.range.startMs}-${j.range.endMs}  帧=${JSON.stringify(fr)} 字幕=${subs} 会话=${j.sessionId} 笔记=${j.targetPath}`);
+    if (j.lastError?.reason) console.log(`     错误：${j.lastError.reason.slice(0, 140)}`);
+  }
+  console.log(`覆盖记录：${cov.length} 条（起跑前 ${before.coverage}）`);
+  const notes = [...new Set(fresh.map((j) => j.targetPath).filter(Boolean))];
+  for (const p of notes) console.log('笔记：', JSON.stringify(snapshotNote(p)));
+
+  // 落盘证据便于复核
+  const outDir = 'D:/9_Code_Workspace/_diag/vm-p2/real-course';
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, `jobs-${Date.now()}.json`), JSON.stringify({ fresh, coverage: cov }, null, 2), 'utf8');
+  console.log(`证据已写入 ${outDir}`);
+
+  cdp.close();
+})().catch((e) => { console.error('异常：', e); process.exitCode = 1; });

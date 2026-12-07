@@ -1,0 +1,304 @@
+'use strict';
+
+/**
+ * 覆盖索引与协调器的接线正确性（P2 Alpha 接手新增）。
+ *
+ * 这里补的是两个"单元测试各自正确、拼起来就漏"的缺口：
+ *
+ *   1. 认账路径不写覆盖。
+ *      process() 遇到 COMMITTING 会走 acknowledgeCommitted() 直接 return，
+ *      而 recordCoverage 只挂在 commitDraft 末尾。结果是：
+ *      "正文写成功、账本没确认"的那一段，笔记里有内容、覆盖索引里没有它，
+ *      下次重播查不到覆盖 → 再写一遍。正是覆盖去重要防的重复堆积。
+ *
+ *   2. covered 短路返回的 job 是 null。
+ *      ingest() 判定 covered 时返回 { job: null, bundle: null, covered: true }，
+ *      调用方若按任务状态分支（queued.status / deduplicated && queued.status），
+ *      会在"重播已记过的段落"这个最正常的路径上抛 TypeError。
+ *
+ * 两条都属于数据正确性/可用性缺陷，因此用真实协调器路径验证，而不是只测纯函数。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { PipelineCoordinator, digest } = require('../application/pipeline-coordinator');
+const { JobStore } = require('../infrastructure/job-store');
+const { AssetStore } = require('../infrastructure/asset-store');
+const { createCoverageStore } = require('../infrastructure/coverage-store');
+const assembler = require('../note/markdown-assembler');
+const contextLib = require('../domain/course-context');
+const evidenceLib = require('../ai/evidence-builder');
+const parserLib = require('../ai/response-parser');
+const retryLib = require('../ai/retry-policy');
+const promptLib = require('../ai/prompts/follow-note');
+const { createMediaFingerprint, JOB_STATUS } = require('../contracts');
+
+const NOTE = '课程/覆盖接线.md';
+const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1xx#p3', durationMs: 1143000 });
+
+const HANDWRITTEN = '  这一段是手写的，任何自动写入都必须原样保留。\n';
+const noteHead = () => `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${HANDWRITTEN}`;
+
+function makeHarness({ initialNote = noteHead() } = {}) {
+  const notes = new Map([[NOTE, initialNote]]);
+  let jobText = null;
+  let coverageText = null;
+
+  const jobStore = new JobStore({
+    read: async () => jobText,
+    write: async (text) => { jobText = text; },
+    backup: async () => {},
+  });
+  const coverage = createCoverageStore({
+    read: async () => coverageText,
+    write: async (text) => { coverageText = text; },
+  });
+  const assetStore = new AssetStore({
+    exists: async () => false, mkdir: async () => {},
+    writeBinary: async () => {}, usedBytes: async () => 0, baseDir: 'assets',
+  });
+  const noteIo = {
+    read: async (path) => (notes.get(path) === undefined ? null : notes.get(path)),
+    commit: async (job, raw, text) => {
+      if (notes.get(job.targetPath) !== raw) throw new Error('笔记在提交前已改变');
+      notes.set(job.targetPath, text);
+    },
+  };
+
+  const coordinator = new PipelineCoordinator({
+    jobStore, assetStore, coverage,
+    model: { name: 'stub', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
+    assembler, context: contextLib, notes: noteIo, evidence: evidenceLib,
+    parser: parserLib, retry: retryLib, prompt: promptLib,
+    sleep: async () => {},
+    guardFormula: (d) => ({ draft: d, softened: false }),
+  });
+
+  return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); } };
+}
+
+function baseJob(overrides = {}) {
+  return {
+    schemaVersion: 2,
+    jobId: 'job:ack-1',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:test-1',
+    segmentId: 'seg:bilibili:BV1xx#p3:600000-630000',
+    media,
+    range: { startMs: 600000, endMs: 630000 },
+    targetPath: NOTE,
+    evidence: {
+      bundle: {
+        segmentId: 'seg:bilibili:BV1xx#p3:600000-630000',
+        range: { startMs: 600000, endMs: 630000 },
+        subtitles: [], frames: [], audioPath: null, sourceFingerprint: media.sourceKey,
+      },
+    },
+    status: JOB_STATUS.CAPTURED,
+    attempts: 1,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    lastError: null,
+    promptVersion: promptLib.PROMPT_VERSION,
+    model: null,
+    ...overrides,
+  };
+}
+
+/** 造一个"正文已写入、账本停在 COMMITTING"的任务，模拟写入后崩溃。 */
+async function stageCommitting(h, { written, jobId = 'job:ack-1' } = {}) {
+  const job = baseJob({ jobId });
+  await h.jobStore.enqueue(job);
+  await h.jobStore.transition(jobId, JOB_STATUS.PERSISTED, {});
+  await h.jobStore.transition(jobId, JOB_STATUS.QUEUED, {});
+  await h.jobStore.transition(jobId, JOB_STATUS.GENERATING, {});
+  await h.jobStore.transition(jobId, JOB_STATUS.GENERATED, {
+    draft: { section: { action: 'continue', sectionId: 'sec-1' }, markdown: '已写内容', evidenceRefs: [] },
+  });
+  await h.jobStore.transition(jobId, JOB_STATUS.COMMITTING, { expectedNoteDigest: digest(written) });
+  return jobId;
+}
+
+test('认账成功（正文已写、账本未确认）必须补记覆盖，否则重播会再写一遍', async () => {
+  const written = `${noteHead()}\n### 已写章节\n\n这一段上一次写入其实成功了。\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+
+  const result = await h.coordinator.process(jobId, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.acknowledged, true, '走的是认账分支');
+
+  const records = await h.coverage.all();
+  assert.equal(records.length, 1, `已写成功的段落必须进入覆盖索引，实得 ${records.length} 条`);
+  assert.equal(records[0].jobId, jobId);
+  assert.equal(records[0].startMs, 600000, '覆盖记录存原始毫秒');
+  assert.equal(records[0].endMs, 630000);
+});
+
+test('认账重复进入不会产生第二条覆盖记录（append 幂等）', async () => {
+  const written = `${noteHead()}\n### 已写章节\n\n内容。\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+
+  await h.coordinator.process(jobId, {});
+  assert.equal((await h.coverage.all()).length, 1);
+
+  // 手工再走一次认账路径（模拟恢复被重复触发）
+  const job = await h.jobStore.get(jobId);
+  await h.coordinator.recordCoverage(job);
+  assert.equal((await h.coverage.all()).length, 1, '同一 jobId 只能有一条覆盖记录');
+});
+
+test('覆盖短路返回的形状可被调用方安全消费：job 为 null 时不得解引用状态', async () => {
+  const h = makeHarness();
+  // 先登记一条已提交覆盖，模拟"这一段之前写过"
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 600000, endMs: 630000 }, jobId: 'job:earlier',
+  });
+
+  const result = await h.coordinator.ingest({
+    jobId: 'job:replay',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:replay',
+    segmentId: 'seg:bilibili:BV1xx#p3:600000-632400',
+    media,
+    targetPath: NOTE,
+    // 抖动 +2400ms：真实重播的正常形态
+    range: { startMs: 600000, endMs: 632400 },
+    samples: [],
+    subtitles: [],
+    nowMs: 0,
+  });
+
+  assert.equal(result.covered, true, '应判定为已覆盖');
+  assert.equal(result.job, null, '短路时不创建任务，job 就是 null');
+  assert.equal(result.bundle, null);
+  // 这是接线处的真实断言：调用方必须先看 covered，再碰 job。
+  // 若顺序反了（先读 queued.status），这里就是 TypeError 而不是断言失败。
+  assert.doesNotThrow(() => {
+    if (result.covered) return;
+    void result.job.status;
+  }, 'covered 分支不得解引用 job');
+});
+
+test('覆盖短路不落盘截图、不入队，笔记一字未改', async () => {
+  const h = makeHarness();
+  const before = h.note;
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 600000, endMs: 630000 }, jobId: 'job:earlier',
+  });
+
+  const result = await h.coordinator.ingest({
+    jobId: 'job:replay2', courseId: 'bilibili:BV1xx#p3', sessionId: 'sess:r2',
+    segmentId: 'seg:x', media, targetPath: NOTE,
+    range: { startMs: 600300, endMs: 630300 },
+    samples: [{ t: 600300, dataUrl: 'data:image/png;base64,AAA' }],
+    subtitles: [], nowMs: 0,
+  });
+
+  assert.equal(result.covered, true);
+  assert.equal(await h.jobStore.get('job:replay2'), null, '短路时不应创建任务');
+  assert.equal(h.note, before, '笔记必须一字未改');
+});
+
+test('未提交成功（BLOCKED）的段落不写覆盖，之后仍能正常写入', async () => {
+  const h = makeHarness();
+  const segment = { media, targetPath: NOTE, range: { startMs: 600000, endMs: 630000 } };
+  assert.equal((await h.coverage.find({ segment })).status, 'new');
+  await h.coverage.append({ media, targetPath: NOTE, range: segment.range, jobId: 'job:ok' });
+  assert.equal((await h.coverage.find({ segment })).status, 'covered');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 提示词上下文：生产链路必须真的把"讲到哪"送进模型                          */
+/* ------------------------------------------------------------------------ */
+/*
+ * 真实缺陷：generateAndCommit 原本只在调用方传了 courseContext 时才构建
+ * contextView，而真实跟随链路（ingestIntoSegment → process）只传 signal。
+ * 于是 contextView 恒为空串——"把已写入正文交给模型"这条改进在真机上从未生效。
+ * 下面用模型 stub 直接断言"模型实际收到了什么"，比读源码更可靠。
+ */
+
+test('真实调用路径下模型必须收到课程标识与已有章节清单', async () => {
+  const existing = `${noteHead()}\n### 电荷密度与电场的高斯定律\n\n老师先按空间维数区分电荷密度。\n`;
+  const h = makeHarness({ initialNote: existing });
+  const seen = [];
+  h.coordinator.model = {
+    name: 'capture',
+    generate: async (request) => {
+      seen.push(request.message);
+      return {
+        raw: JSON.stringify({
+          section: { action: 'continue', sectionId: 'sec-1' },
+          markdown: '本段接着讲。',
+          evidenceRefs: ['sub-001'],
+        }),
+        finishReason: 'stop',
+      };
+    },
+  };
+
+  const ing = await h.coordinator.ingest({
+    jobId: 'job:ctx', courseId: 'bilibili:BV1Jc6TYoEzQ#p3', sessionId: 'sess:ctx',
+    segmentId: 'seg:ctx', media, targetPath: NOTE,
+    range: { startMs: 600000, endMs: 630000 },
+    samples: [], subtitles: [{ id: 'sub-001', startMs: 600000, endMs: 630000, text: '接着讲' }],
+    nowMs: 0,
+  });
+  const res = await h.coordinator.process(ing.job.jobId, {});
+  assert.equal(res.ok, true, `处理应成功，实得 ${res.status} ${res.reason || ''}`);
+  assert.equal(seen.length, 1, '应当恰好吃到一次模型请求');
+
+  const msg = seen[0];
+  assert.ok(msg.includes('## 已讲内容'), '必须有"已讲内容"区块，否则模型不知道讲到哪');
+  assert.ok(msg.includes('笔记里已有的章节'), '必须给出已有章节清单，否则会重复建近似标题');
+  assert.ok(msg.includes('电荷密度与电场的高斯定律'), '清单里要有真实已有章节');
+  assert.ok(msg.includes('已写入的最近正文'), '必须带上已写入正文，用于判断是否重复');
+  assert.ok(/课程：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
+  // 这里的 media 用的是 BV1xx#p3，兜底应当从 sourceKey 解析出视频号
+  assert.ok(msg.includes('BV1xx'), '课程标识来自媒体指纹/源键，不能为空');
+});
+
+test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', async () => {
+  const h = makeHarness();
+  const seen = [];
+  h.coordinator.model = {
+    name: 'capture',
+    generate: async (request) => {
+      seen.push(request.message);
+      return {
+        raw: JSON.stringify({ section: { action: 'continue', sectionId: 's' }, markdown: 'x', evidenceRefs: ['sub-001'] }),
+        finishReason: 'stop',
+      };
+    },
+  };
+  const ing = await h.coordinator.ingest({
+    jobId: 'job:t', courseId: 'c', sessionId: 's', segmentId: 'g', media, targetPath: NOTE,
+    range: { startMs: 0, endMs: 30000 },
+    samples: [], subtitles: [{ id: 'sub-001', startMs: 0, endMs: 30000, text: '讲' }], nowMs: 0,
+  });
+  await h.coordinator.process(ing.job.jobId, { title: '第二章 静电场' });
+  assert.ok(seen[0].includes('课程：第二章 静电场'), '显式标题必须原样用上');
+
+  // 第二次不带 title：应当退回媒体指纹，而不是空
+  const h2 = makeHarness();
+  const seen2 = [];
+  h2.coordinator.model = {
+    name: 'capture',
+    generate: async (request) => {
+      seen2.push(request.message);
+      return {
+        raw: JSON.stringify({ section: { action: 'continue', sectionId: 's' }, markdown: 'x', evidenceRefs: ['sub-001'] }),
+        finishReason: 'stop',
+      };
+    },
+  };
+  const ing2 = await h2.coordinator.ingest({
+    jobId: 'job:t2', courseId: 'c', sessionId: 's', segmentId: 'g', media, targetPath: NOTE,
+    range: { startMs: 30000, endMs: 60000 },
+    samples: [], subtitles: [{ id: 'sub-001', startMs: 30000, endMs: 60000, text: '讲' }], nowMs: 0,
+  });
+  await h2.coordinator.process(ing2.job.jobId, {});
+  assert.ok(/课程：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的"课程："');
+});

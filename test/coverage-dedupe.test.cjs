@@ -14,6 +14,7 @@ const { test } = require('node:test');
 
 const {
   overlapRatio, isAdjacent, findCovering, appendCoverage, coveredRanges, DEFAULT_THRESHOLD,
+  uncoveredMs, MAX_UNCOVERED_MS,
 } = require('../domain/coverage-index');
 
 const MEDIA = { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p3' };
@@ -174,4 +175,54 @@ test('coveredRanges 只返回同课程同笔记的区间', () => {
   const r = coveredRanges(records, { media: MEDIA, targetPath: NOTE });
   assert.equal(r.length, 1);
   assert.equal(r[0].jobId, 'a');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 归一口径的漏洞：比例过阈值 ≠ 没有新内容                                    */
+/* ------------------------------------------------------------------------ */
+/*
+ * 真机暴露的问题：重叠率是 intersection / min(duration)，是**比例**。
+ * 对 30 秒窗口，0.90 意味着 3 秒内容可以判为"已覆盖"而永久丢掉。
+ * 而实测重播抖动最大 2382ms —— 3 秒的新增量与抖动同量级，
+ * 单看比例无法区分"抖了一下"和"多讲了三秒"。
+ * 因此 covered 必须同时要求"未覆盖量"足够小。
+ */
+
+test('未覆盖量按并集计算，相接的多条记录不产生假缺口', () => {
+  const records = [rec(0, 30000, { jobId: 'a' }), rec(30000, 60000, { jobId: 'b' })];
+  assert.equal(uncoveredMs({ startMs: 0, endMs: 60000 }, records), 0, '首尾相接应视为全覆盖');
+  assert.equal(uncoveredMs({ startMs: 10000, endMs: 70000 }, records), 10000, '尾部多出的 10s 是缺口');
+  assert.equal(uncoveredMs({ startMs: -5000, endMs: 30000 }, records), 5000, '头部多出的 5s 是缺口');
+});
+
+test('反样本：比例达标但新增 3 秒尾部必须判 partial，不能吞掉', () => {
+  // 重叠率 27000/30000 = 0.90，恰好等于阈值；但确实是回拖后多讲了 3 秒
+  const records = [rec(300000, 330000)];
+  const d = findCovering({ segment: seg(297000, 327000), records });
+  assert.equal(d.status, 'partial', '有 3 秒未覆盖内容时不能判已覆盖');
+  assert.equal(d.ratio, 0.9);
+  assert.ok(d.uncoveredMs > MAX_UNCOVERED_MS, `未覆盖量应超过上限，实得 ${d.uncoveredMs}`);
+});
+
+test('正样本：实测最大抖动 +2382ms 仍判 covered（阈值必须覆盖真实重播）', () => {
+  // 依据 docs/p2-replay-measurement.md 的实测最大值
+  const records = [rec(300000, 330000)];
+  const d = findCovering({ segment: seg(302382, 332382), records });
+  assert.equal(d.status, 'covered', `未覆盖量 ${d.uncoveredMs}ms 在容差内，应判已覆盖`);
+  assert.ok(d.uncoveredMs <= MAX_UNCOVERED_MS);
+});
+
+test('未覆盖量容差边界：等于上限仍判 covered，超过即 partial', () => {
+  const records = [rec(300000, 330000)];
+  const atLimit = findCovering({ segment: seg(300000 + MAX_UNCOVERED_MS, 330000 + MAX_UNCOVERED_MS), records });
+  assert.equal(atLimit.status, 'covered', '恰好等于容差应当放行，否则真实重播会被反复写入');
+  const overLimit = findCovering({ segment: seg(300000 + MAX_UNCOVERED_MS + 1, 330000 + MAX_UNCOVERED_MS + 1), records });
+  assert.equal(overLimit.status, 'partial');
+});
+
+test('三条已提交段拼成的连续区间：重播整段仍判 covered', () => {
+  const records = [rec(0, 30000, { jobId: 'a' }), rec(30000, 60000, { jobId: 'b' }), rec(60000, 90000, { jobId: 'c' })];
+  const d = findCovering({ segment: seg(200, 89700), records });
+  assert.equal(d.status, 'covered', '对齐到已覆盖并集内，未覆盖量应为 0');
+  assert.equal(d.uncoveredMs, 0);
 });

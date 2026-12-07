@@ -73,6 +73,27 @@ function evidenceIdsOf(bundle) {
 }
 
 /**
+ * 从媒体指纹里取一个可读的课程标识，作为提示词"课程："的兜底。
+ *
+ * 只用指纹里已有的字段（videoId / pageId / sourceKey），不额外请求接口：
+ * 这里的目标是"让模型知道自己在整理哪个视频的哪一集"，
+ * 不是拿到人类可读的完整标题（那需要网络，不能放在提交路径上）。
+ */
+function titleFromMedia(media) {
+  if (!media) return '';
+  const sourceKey = String(media.sourceKey || '');
+  // 指纹里的 videoId 不是必填（只有 capture-bridge 会从 sourceKey 解析）。
+  // 这里同时对 sourceKey 做一次解析，避免上游没填时退化成空串。
+  const fromKey = /^(?:bilibili:)?(BV[0-9A-Za-z]{10})(?:#(.+))?$/.exec(sourceKey);
+  const videoId = media.videoId || fromKey?.[1] || '';
+  const pageId = media.pageId || fromKey?.[2] || '';
+  if (videoId) return pageId ? `${videoId} P${pageId}` : String(videoId);
+  // vault:课程/a.mp4 这种本地视频，用文件名当标识
+  const tail = sourceKey.split(/[\\/:]/).filter(Boolean).pop() || '';
+  return tail;
+}
+
+/**
  * 从笔记全文取出"随堂笔记"里已写入的正文，交给模型当"别重写这些"的参照。
  *
  * 为什么不用整份文件：frontmatter、用户手写的其他小节与本文无关，
@@ -593,6 +614,16 @@ class PipelineCoordinator {
         updatedAtMs: Date.now(),
       });
       this.emit();
+      // 认账成功 = 正文确实写进去了，覆盖索引必须同步补记。
+      //
+      // 这里曾经漏记：认账路径直接 return，只有 commitDraft 末尾会 recordCoverage。
+      // 结果是"写入成功但账本确认前中断"的那一段，正文在笔记里、覆盖索引里却没有它，
+      // 下次重播会因为查不到覆盖而再写一遍——正是覆盖去重要防的那个重复堆积。
+      // 补记是幂等的（appendCoverage 按 jobId 去重），重复进入不会产生第二条。
+      await this.recordCoverage(job).catch((error) => {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      });
       return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true };
     } catch (error) {
       throw this.storageError(jobId, error);
@@ -616,10 +647,18 @@ class PipelineCoordinator {
     }
     const noteBaseDigest = digest(rawSnapshot);
 
+    // 课程标题：优先用调用方给的，其次用任务上已入账的，最后从媒体指纹兜底。
+    //
+    // 为什么要兜底：真实跟随链路（main.js:ingestIntoSegment）调 process() 时
+    // 只传 signal，从不传 title。若这里直接落到空串，提示词里的"课程：xxx"
+    // 整行消失——模型失去"这是哪门课、哪个分P"的唯一线索，
+    // 写出来的标题就只能靠字幕内容猜。
+    const courseTitle = title || job.title || titleFromMedia(job.media) || '';
     const generating = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATING, {
       attempts: job.attempts + 1,
       targetPath,
       noteBaseDigest,
+      ...(courseTitle ? { title: courseTitle } : {}),
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
     });
@@ -627,14 +666,23 @@ class PipelineCoordinator {
     this.emit();
 
     const allowed = evidenceIdsOf(bundle);
+    // 章节清单必须来自**磁盘上的正文**，不是内存里的索引。
+    // 索引是缓存，重载/换设备后可能为空；正文才是权威数据。
+    const sections = this.assembler.existingSections(rawSnapshot);
+    // courseContext 由调用方按需传入；真实跟随链路不维护这个索引实例，
+    // 因此缺省时从正文重建一份。重建是确定性的（标题 + 加粗术语），不调模型。
+    //
+    // 这里曾经直接依赖调用方传入：生产链路从不传，于是 contextView 恒为空串，
+    // "把已写入正文交给模型"这条改进在真机上从未生效——docs/p2-course-regression.md
+    // 观察到的"第二段仍新建近似标题"，根因就在这里。
+    const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(bundle),
-      contextView: courseContext
-        // 把"已写入的正文"一并交给模型：只给概念/公式索引时，
-        // 模型知道"例题2"在册却不知道上一段已经把它讲完，于是完整重讲一遍。
-        ? this.context.buildContextView(courseContext, { recentBody: previousBody(rawSnapshot) })
-        : '',
-      title,
+      contextView: this.context.buildContextView(view, {
+        recentBody: previousBody(rawSnapshot),
+        sections,
+      }),
+      title: courseTitle,
       rangeText: `${Math.round(bundle.range.startMs / 1000)}s – ${Math.round(bundle.range.endMs / 1000)}s`,
     });
 
