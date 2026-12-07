@@ -23,6 +23,7 @@ const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
 const { FollowSession, collectEvidence, recordInterval, noteInput, MIN_ADAPTIVE_SECONDS } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
+const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { createHash } = require('node:crypto');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
 
@@ -143,6 +144,10 @@ const DEFAULTS = {
   prompt: DEFAULT_PROMPT,
   ttsEnabled: false,
   ttsVoice: 'stella',
+  // 2.0 链路：默认关闭；正式库默认拒写，需显式授权
+  pipeline2: false,
+  pipeline2RealVault: '',
+  pipeline2AllowRealVault: false,
   // 内部
 };
 
@@ -868,7 +873,73 @@ class VideoMarginPlugin extends Plugin {
     this.register(() => { for (const remove of this.viewerListeners.values()) remove(); });
     this.registerInterval(window.setInterval(() => this.tick(), 500));
     this.registerEvent(this.app.workspace.on('css-change', () => this.reapplyStyle()));
-    this.app.workspace.onLayoutReady(() => this.sync());
+    this.app.workspace.onLayoutReady(() => {
+      this.sync();
+      void this.setupPipeline2();
+    });
+  }
+
+  /**
+   * 2.0 链路的组装与生命周期。
+   *
+   * 这里只做三件事：创建、恢复状态、把排空时机交给用户操作。
+   * 具体的证据/模型/写入逻辑全在 adapters/obsidian-pipeline.js 与 application/ 里，
+   * 不往本文件搬运业务逻辑——否则 main.js 会重新变成巨型文件。
+   *
+   * 默认不启用：设置里没有打开 pipeline2 时 setupPipeline2 直接返回，
+   * 旧链路行为一字不变。
+   */
+  async setupPipeline2() {
+    if (this.pipeline2) return;
+    try {
+      const created = createPipeline2({
+        app: this.app,
+        settings: this.settings,
+        getModel: () => this.model,
+        onState: (snapshot) => { this.lastPipelineState = snapshot; },
+      });
+      if (!created.enabled) {
+        // 未启用是正常状态，不是错误；只在调试信息里留痕
+        this.pipeline2Status = created.reason;
+        return;
+      }
+      this.pipeline2 = created;
+      this.pipeline2Status = `已启用（${created.scope}）`;
+      // 只恢复状态，不在这里自动发请求：打开 Obsidian 不该立刻烧 API
+      const resumed = await created.resume();
+      this.pipeline2Resume = resumed;
+      if (resumed.errors?.length) {
+        console.warn('[video-margin] 2.0 恢复异常', resumed.errors);
+      }
+    } catch (error) {
+      this.pipeline2Status = `装配失败：${error.message}`;
+      console.error('[video-margin] 2.0 装配失败', error);
+    }
+  }
+
+  /**
+   * 手动排空 2.0 任务队列。
+   *
+   * 结果如实告知用户：处理了几段、剩下多少待处理、多少需要人工处理。
+   * 不把"跑过一遍"说成"全部完成"。
+   */
+  async drainPipeline2() {
+    if (!this.pipeline2) {
+      const why = this.settings?.pipeline2 ? (this.pipeline2Status || '2.0 未就绪') : '设置中未开启 2.0 链路';
+      new Notice(why);
+      return;
+    }
+    try {
+      const summary = await this.pipeline2.drain();
+      const counts = await this.pipeline2.jobStore.counts();
+      const parts = [`处理 ${summary.processed} 段`];
+      if (counts.pending) parts.push(`待处理 ${counts.pending}`);
+      if (counts.blocked) parts.push(`需处理 ${counts.blocked}`);
+      if (counts.failed) parts.push(`失败 ${counts.failed}`);
+      new Notice(`2.0 · ${parts.join(' · ')}`);
+    } catch (error) {
+      new Notice(`2.0 处理失败：${this.short(error)}`);
+    }
   }
 
   /**
@@ -978,6 +1049,11 @@ class VideoMarginPlugin extends Plugin {
 
   onunload() {
     this.unloading = true;
+    // 2.0：先中断在途请求并释放，任务保留在账本里等下次启动恢复
+    if (this.pipeline2) {
+      this.pipeline2.dispose();
+      this.pipeline2 = null;
+    }
     this.notePreview?.close();
     for (const follow of this.followers) follow.dispose();
     for (const s of this.sessions.values()) this.destroy(s);
@@ -1009,6 +1085,12 @@ class VideoMarginPlugin extends Plugin {
     this.addCommand({ id: 'dump-subtitles', name: '写入整段字幕', checkCallback: when((s, v) => this.dumpSubtitles(v)) });
     this.addCommand({ id: 'tidy-note', name: '整理本篇笔记（去重、统一结构）', checkCallback: when((s) => this.tidy(s)) });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
+    // 2.0：手动排空待处理任务。不自动跑，避免打开库就消耗额度。
+    this.addCommand({
+      id: 'pipeline2-drain',
+      name: '2.0：处理待记录片段',
+      callback: () => this.drainPipeline2(),
+    });
     this.addCommand({ id: 'clean-legacy-note', name: '备份当前笔记并清理旧版标记', checkCallback: (checking) => {
       const file = this.app.workspace.getActiveFile();
       if (file?.extension !== 'md') return false;
@@ -2413,6 +2495,58 @@ class VMSettingTab extends PluginSettingTab {
     el.createEl('p', {
       cls: 'setting-item-description',
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
+    });
+
+    /* ---- 2.0 链路：默认关闭，且正式库需二次授权 ---- */
+    el.createEl('h3', { text: '2.0 链路（实验）' });
+    el.createEl('p', {
+      cls: 'setting-item-description',
+      text: '新架构：证据与草稿先落盘，崩溃/断网后可恢复，不重复写入。默认关闭，旧链路不受影响。',
+    });
+
+    new Setting(el)
+      .setName('启用 2.0 链路')
+      .setDesc('关闭时完全走旧链路；开启后新架构接管任务持久化与恢复。')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.pipeline2 === true)
+        .onChange(async (value) => {
+          this.plugin.settings.pipeline2 = value;
+          await this.plugin.saveData(this.plugin.settings);
+          if (value) {
+            this.plugin.pipeline2 = null;
+            await this.plugin.setupPipeline2();
+          } else if (this.plugin.pipeline2) {
+            this.plugin.pipeline2.dispose();
+            this.plugin.pipeline2 = null;
+            this.plugin.pipeline2Status = '已关闭';
+          }
+          this.display();
+        }));
+
+    new Setting(el)
+      .setName('正式库名称')
+      .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝 2.0 自动写入。')
+      .addText((text) => text
+        .setPlaceholder('留空表示不标记')
+        .setValue(this.plugin.settings.pipeline2RealVault || '')
+        .onChange(async (value) => {
+          this.plugin.settings.pipeline2RealVault = value.trim();
+          await this.plugin.saveData(this.plugin.settings);
+        }));
+
+    new Setting(el)
+      .setName('允许在正式库自动写入')
+      .setDesc('高风险：开启后 2.0 会直接写你的课程笔记。建议先在隔离库验证。')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.pipeline2AllowRealVault === true)
+        .onChange(async (value) => {
+          this.plugin.settings.pipeline2AllowRealVault = value;
+          await this.plugin.saveData(this.plugin.settings);
+        }));
+
+    el.createEl('p', {
+      cls: 'setting-item-description',
+      text: `当前状态：${this.plugin.pipeline2Status || '未启用'}`,
     });
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */

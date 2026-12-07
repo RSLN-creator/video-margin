@@ -1,0 +1,143 @@
+'use strict';
+
+/**
+ * P1-C 装配层的边界测试。
+ *
+ * 这一层最容易出的错不是"功能不work"，而是"在没有授权的地方生效了"：
+ * 默认启用、误写正式库、把 2.0 状态混进旧链路。因此测试重心在权限与隔离，
+ * 而不是跑通一次生成——生成链路由 integration/p1a 覆盖。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { createPipeline2, vaultAllowed } = require('../adapters/obsidian-pipeline');
+
+/** 最小 App stub：只提供装配层真正会碰到的接口。 */
+function makeApp({ vaultName = 'isolated-vault', files = new Map() } = {}) {
+  const adapter = {
+    exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(`${p}/`)),
+    read: async (p) => files.get(p) ?? '',
+    write: async (p, text) => { files.set(p, text); },
+    writeBinary: async (p) => { files.set(p, Buffer.alloc(0)); },
+    mkdir: async (p) => { files.set(`${p}/`, null); },
+  };
+  return {
+    vault: {
+      configDir: '.obsidian',
+      getName: () => vaultName,
+      adapter,
+      getAbstractFileByPath: (p) => (files.has(p) ? { path: p } : null),
+      read: async (p) => files.get(p) ?? '',
+      modify: async (p, text) => { files.set(p, text); },
+      getFiles: () => [],
+    },
+    files,
+    adapter,
+  };
+}
+
+test('默认不启用：没打开开关时装配层返回 null 且不构造任何存储', () => {
+  const app = makeApp();
+  const settings = {};
+  const result = createPipeline2({ app, settings, getModel: () => null });
+  assert.equal(result.enabled, false);
+  assert.match(result.reason, /未开启/);
+  // 不得创建任何文件
+  assert.equal(app.files.size, 0, '未启用时不得写盘');
+});
+
+test('只认真正的 true，字符串 "true" 不算开启', () => {
+  const app = makeApp();
+  for (const value of ['true', 1, 'yes', {}, []]) {
+    const result = createPipeline2({ app, settings: { pipeline2: value }, getModel: () => null });
+    assert.equal(result.enabled, false, `pipeline2=${JSON.stringify(value)} 不得被当作开启`);
+  }
+});
+
+test('正式库默认拒绝：即使打开了 2.0 开关', () => {
+  const app = makeApp({ vaultName: '0-Obsidian' });
+  const settings = { pipeline2: true, pipeline2RealVault: '0-Obsidian' };
+  const result = createPipeline2({ app, settings, getModel: () => ({ generate: async () => '' }) });
+  assert.equal(result.enabled, false);
+  assert.equal(result.scope, 'real');
+  assert.match(result.reason, /正式库/);
+  assert.equal(app.files.size, 0, '被拒绝时不得写入正式库任何文件');
+});
+
+test('正式库必须显式授权才放行', () => {
+  const app = makeApp({ vaultName: '0-Obsidian' });
+  const settings = { pipeline2: true, pipeline2RealVault: '0-Obsidian', pipeline2AllowRealVault: true };
+  const result = createPipeline2({ app, settings, getModel: () => ({ generate: async () => '' }) });
+  assert.equal(result.enabled, true);
+  assert.equal(result.scope, 'real');
+  result.dispose();
+});
+
+test('隔离库直接放行，且数据落在插件目录而不是库根', () => {
+  const app = makeApp({ vaultName: 'vm-isolated-vault' });
+  const settings = { pipeline2: true };
+  const result = createPipeline2({ app, settings, getModel: () => ({ generate: async () => '' }) });
+  assert.equal(result.enabled, true);
+  assert.equal(result.scope, 'isolated');
+  assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
+  // 不能把任务账本写到库根或课程目录
+  assert.ok(!result.paths.jobStore.startsWith('课程/'));
+  result.dispose();
+});
+
+test('未标记正式库时任何库都按隔离库放行（不误拦测试库）', () => {
+  const app = makeApp({ vaultName: 'whatever' });
+  const verdict = vaultAllowed(app, {});
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.scope, 'isolated');
+});
+
+test('正式库名字为空时不会被误判（避免空串匹配所有库）', () => {
+  const app = makeApp({ vaultName: '' });
+  const verdict = vaultAllowed(app, { pipeline2RealVault: '' });
+  assert.equal(verdict.ok, true, '空名字不得让所有库都被当成正式库');
+});
+
+test('缺少 getModel 时明确报错，不静默降级', () => {
+  const app = makeApp();
+  assert.throws(
+    () => createPipeline2({ app, settings: { pipeline2: true } }),
+    /需要 getModel/,
+  );
+});
+
+test('装配出的 coordinator 具备完整依赖，且能读空账本', async () => {
+  const app = makeApp();
+  const result = createPipeline2({ app, settings: { pipeline2: true }, getModel: () => ({ generate: async () => '' }) });
+  assert.equal(result.enabled, true);
+  assert.equal(typeof result.coordinator.ingest, 'function');
+  assert.equal(typeof result.coordinator.process, 'function');
+  assert.equal(typeof result.coordinator.resume, 'function');
+  // 空账本：不存在的文件按"没有任务"处理，而不是抛错
+  const jobs = await result.jobStore.all();
+  assert.deepEqual(jobs, []);
+  result.dispose();
+});
+
+test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 pipeline 组', async () => {
+  const app = makeApp();
+  const seen = [];
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true },
+    getModel: () => ({ generate: async () => '' }),
+    onState: (snap) => seen.push(snap),
+  });
+  assert.equal(result.enabled, true);
+  // 触发一次快照
+  await result.coordinator.snapshot();
+  result.coordinator.emit();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(seen.length >= 1, 'onState 必须被调用');
+  assert.ok(Object.hasOwn(seen[0], 'pipeline'));
+  // StudySessionState 里也拿到了同一份
+  const snapshot = result.state.snapshot();
+  assert.equal(typeof snapshot.pipeline.pending, 'number');
+  result.dispose();
+});
