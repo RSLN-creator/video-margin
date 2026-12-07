@@ -92,6 +92,10 @@
 
 > 当前真实运行链路仍是 `main.js → follow.js → capture/evidence → AI → NoteLedger`（0.4.12）。
 > 上表所有 ✅ 模块均**未接入**这条链路；P1 接入前的可靠性由 P0.6 修复保证，而不是由测试数量保证。
+>
+> 具体到存储：`main.js` 只读写 `note-ledger.json` 与 `data.json`，**从不接触 `job-store.json`**。
+> 因此当前升级或回退都不会改变线上行为，`job-store.json` 的回退风险在接线前为零——
+> 但接线之后这条界限消失，届时第 1.3 节的高版本拒绝策略就是唯一的回退保护。
 
 ### 1.3 存储归属（不可混淆）
 
@@ -104,6 +108,15 @@
 | `course-state.json` | `schemaVersion: 1` | 课程索引与观看进度 |
 
 `JobStore` **不搬运** `notes` 字段。早期把两者混存的设计会让旧 `NoteLedger` 读到 v2 结构后拒绝工作；现在 `JobStore` 遇到含 `notes` 的旧文件只做备份并留下 `containsLegacyNotes` 标记，不复制内容。
+
+**`job-store.json` 的 schema 兼容策略**（`infrastructure/job-store.js`，写入即生效）：
+
+1. **只增不减**：新版本只允许给任务对象加可选字段、给顶层加元数据。必填字段变化必须升 `JOB_SCHEMA_VERSION` 并写迁移，不靠读侧宽容蒙混。
+2. **未知字段原样保留**：迁移与 `patch`/`transition` 都用展开复制，不重建对象、不白名单裁剪——否则未来版本写下的字段会被旧代码读到一次就抹掉。
+3. **高版本拒绝，不降级**：读到 `schemaVersion > JOB_SCHEMA_MAX_SUPPORTED` 立即抛错并保持文件原样。这正是回退保护：装回旧版插件时它明确拒绝，而不是忽略新字段后把账本重写回旧形状。
+4. **状态枚举只增**：读侧遇到未知状态不崩溃、不猜测、不改写，只记入 `dataWarnings.unknownStatus` 供 UI 提示。
+
+当前 `JOB_SCHEMA_VERSION = 1`，与 `contracts.SCHEMA_VERSION = 2` 独立演进：前者是磁盘格式，后者是运行时对象形状。
 
 ### 1.4 资产 ID 与证据事件 ID 必须分离
 
@@ -156,6 +169,24 @@ RETRY_WAIT = QUEUED + nextAttemptAtMs（同一状态，带时间闸门）
 - **卸载中断 ≠ 用户取消**：卸载把任务回 `QUEUED`，等待下次启动；只有用户显式取消才进 `CANCELLED`。
 - **不承诺 Exactly Once**。模型请求可能已被服务器处理但响应丢失。正确策略是
   **At-least-once 执行 + Idempotent Commit**：稳定 `jobId`，Markdown 提交幂等，重复响应不产生重复笔记。
+
+#### `targetPath` 必填性由状态决定
+
+唯一权威定义是 `contracts.TARGET_REQUIRED_STATUSES`，不是某个入口的入参校验：
+
+| 状态 | 是否必须有 `targetPath` | 理由 |
+| --- | --- | --- |
+| `CAPTURED` / `PERSISTED` | 否 | 采集了、还没绑定到哪份笔记，是合法暂存 |
+| `QUEUED` 及之后 | 是 | 进入排队就意味着迟早要落笔，没路径只可能写错文件或写空路径 |
+| `BLOCKED` / `FAILED` / `CANCELLED` | 否 | 停靠态，不会自行落笔 |
+
+因此：
+
+- `ingest()` 可以不带 `targetPath`，此时任务停在 `PERSISTED` 并计入 `resume().unbound`，不进调度；
+- `bindTarget(jobId, path)` 是唯一允许写入目标路径的入口，绑定即入队；已绑定的任务**不允许改绑**
+  （改绑会让同一段证据落到两份笔记）；
+- 空字符串与"未绑定"必须可区分：空字符串直接拒绝，不当作缺省；
+- 适配器不得为缺失路径猜默认目录，也不得复用上一门课的路径。
 
 #### 什么才算 committed
 

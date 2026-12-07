@@ -46,26 +46,36 @@
 | Cards | 两类卡、数量由单元决定、SR 格式 | `test/cards.test.cjs`（`npm run test:future`） |
 | 应用协调器 | 完整链路、幂等、并发编辑拦截、状态出口、证据恢复、调度、取消 | `test/integration.test.cjs` |
 
-**门槛**：`npm run test:core` 退出码 0。当前 175 项：
+**门槛**：`npm run test:core` 退出码 0。当前 190 项：
 - 逻辑 53
-- Node 122（核心：契约/领域/存储/AI/组装/集成）
+- Node 137（核心：契约/领域/存储/AI/组装/集成）
 
 `organize` 与 `cards` 共 28 项用 `npm run test:future` 单独跑，**不计入核心发布门槛**，CI 里也一样（`continue-on-error`）——它们不阻塞跟随功能。
 
 ### 1.2 第二层：故障恢复测试（✅ P0.6 已完成，待实机）
 
-`test/integration.test.cjs` 覆盖的八项（均为真实模块 + 真实 JobStore 落盘序列，不是 mock 状态机）：
+`test/integration.test.cjs` 覆盖的十二项（均为真实模块 + 真实 JobStore 落盘序列，不是 mock 状态机）：
 
 | # | 场景 | 覆盖的故障点 |
 | --- | --- | --- |
 | ① | 销毁实例，仅凭磁盘 `resume` + `process`（不传 bundle） | 任务保存后、请求前关闭 |
 | ② | `GENERATED` + 已存草稿恢复提交，模型调用次数为 0 | 生成成功、写入前关闭 |
+| ②b | `GENERATED` 但草稿丢失 → 回队列重新生成，`drain()` 也能选中 | 旧任务兼容 |
 | ③ | 模型持续截断 → `BLOCKED`，0 次写入，调度器不再重试 | 输出截断 |
 | ④ | `dispose()` → 模型 `signal.aborted` 为真，之后不提交 | 插件正常卸载 |
 | ⑤ | 无字幕 + 截断 → 不抛 TypeError，任务保留 | 无字幕课堂 |
 | ⑥ | `CAPTURED` / 中断态经合法迁移回 `QUEUED` | 采集后、入队前关闭 |
 | ⑦ | 恢复提交时用户已改笔记 → `noteBaseDigest` 不一致，拒绝覆盖 | 并发编辑 |
 | ⑧ | 状态写入失败 → 抛出，不谎报 committed / resumable | 磁盘故障 |
+| ⑨ | 未绑定目标的采集停在 `persisted`，不调度、不写任何笔记、证据不丢 | 采集了但还不知道写哪份笔记 |
+| ⑩ | 空字符串目标被拒绝，与"未绑定"可区分 | 目标路径语义 |
+| ⑪ | 绑定目标后才入队；改绑被拒绝，不写第二份笔记 | 目标误写 |
+| ⑫ | 未绑定任务跨重启后证据仍在，绑定即能提交 | 绑定前关闭 |
+| ⑬ | 旧账本里无路径的 `queued` 任务：调度器不取，`requeue` 明确要求先绑定 | 旧数据死锁 |
+
+**目标路径契约（唯一权威定义在 `contracts.TARGET_REQUIRED_STATUSES`）**：
+`captured` / `persisted` 允许没有 `targetPath`（合法暂存）；`queued` 及之后一律必填。
+适配器不得为缺失路径猜默认目录，也不得复用上一门课的路径。
 
 尚未覆盖（仍属未完成）：
 

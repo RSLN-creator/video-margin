@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { JobStore, assertSerializable } = require('../infrastructure/job-store');
+const { JobStore, assertSerializable, JOB_SCHEMA_VERSION } = require('../infrastructure/job-store');
 const { JOB_STATUS, createJob, createMediaFingerprint, SCHEMA_VERSION } = require('../contracts');
 
 const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1#p1', durationMs: 3600000 });
@@ -16,7 +16,11 @@ function makeJob(id, overrides = {}) {
     media,
     range: { startMs: overrides.startMs ?? 0, endMs: overrides.endMs ?? 45000 },
     evidence: { subtitles: 3, frames: 2 },
+    // 入队之后的任务必然有目标笔记；这里给默认值，让用例专注于队列行为本身。
+    // "未绑定目标"的合法形态由 contracts 与 integration 的专项用例覆盖。
+    targetPath: '课程/数字逻辑.md',
     nowMs: 0,
+    ...overrides,
   });
 }
 
@@ -100,9 +104,93 @@ test('迁移不产生 notes 字段——旧 NoteLedger 读自己的文件不会�
 });
 
 test('不支持的版本拒绝载入', async () => {
-  const fs = memoryFs(JSON.stringify({ schemaVersion: 99, jobs: {} }));
+  // 低于当前版本且没有迁移路径：明确拒绝，不猜测。
+  // 高于当前版本的走"回退保护"分支，由下面的专项用例覆盖。
+  const fs = memoryFs(JSON.stringify({ schemaVersion: 0, jobs: {} }));
   const store = new JobStore(fs);
   await assert.rejects(() => store.load(), /不支持的任务账本版本/);
+});
+
+/* ------------------------------------------------------------------ */
+/* schema 兼容策略：只增不减、未知字段保留、高版本拒绝                  */
+/* ------------------------------------------------------------------ */
+
+test('更高版本的账本拒绝载入，且文件不被重写——这是回退保护', async () => {
+  const text = JSON.stringify({ schemaVersion: JOB_SCHEMA_VERSION + 1, jobs: { a: { jobId: 'a' } }, order: ['a'] });
+  const fs = memoryFs(text);
+  const store = new JobStore(fs);
+  await assert.rejects(() => store.load(), /高于本插件支持/);
+  // 旧代码若"尽力解析"，会把新字段读丢后再写回旧形状，静默抹掉新状态
+  assert.equal(fs.state.text, text, '拒绝读取时文件必须保持原样');
+  assert.equal(fs.state.writes, 0, '不得发生任何写入');
+});
+
+test('未知状态不崩溃也不改写，只记录告警', async () => {
+  const text = JSON.stringify({
+    schemaVersion: JOB_SCHEMA_VERSION,
+    jobs: { a: { jobId: 'a', status: 'future-status-from-newer-plugin' } },
+    order: ['a'],
+  });
+  const fs = memoryFs(text);
+  const store = new JobStore(fs);
+  const jobs = await store.all();
+  assert.equal(jobs.length, 1, '未知状态不影响读取');
+  assert.equal(jobs[0].status, 'future-status-from-newer-plugin', '状态原样保留，不猜测替换');
+  assert.equal(store.dataWarnings?.unknownStatus?.[0]?.jobId, 'a', '必须留下可诊断的告警');
+  assert.equal(fs.state.writes, 0, '读不写：不得因为看不懂就重写');
+});
+
+test('未知字段在字段更新后原样保留，不被白名单裁剪', async () => {
+  const text = JSON.stringify({
+    schemaVersion: JOB_SCHEMA_VERSION,
+    futureTopLevel: { keep: true },
+    jobs: {
+      a: {
+        ...makeJob('a'),
+        futureJobField: 'must-survive',
+      },
+    },
+    order: ['a'],
+  });
+  const fs = memoryFs(text);
+  const store = new JobStore(fs);
+  await store.patch('a', { updatedAtMs: 5 });
+  const persisted = JSON.parse(fs.state.text);
+  assert.equal(persisted.jobs.a.futureJobField, 'must-survive', '任务级未知字段必须保留');
+  assert.equal(persisted.futureTopLevel?.keep, true, '顶层未知字段必须保留');
+  assert.equal(persisted.schemaVersion, JOB_SCHEMA_VERSION, '版本号不因字段更新而变');
+});
+
+test('patch 只能改字段，不能绕过状态机改状态', async () => {
+  const fs = memoryFs();
+  const store = new JobStore(fs);
+  await store.enqueue(makeJob('a'));
+  await assert.rejects(() => store.patch('a', { status: JOB_STATUS.QUEUED }), /patch 不允许改状态/);
+  assert.equal((await store.get('a')).status, JOB_STATUS.CAPTURED);
+});
+
+test('patch 后仍走完整校验：缺目标路径的任务推不进 queued', async () => {
+  const fs = memoryFs();
+  const store = new JobStore(fs);
+  // 采集阶段允许没有目标路径，但进入队列时会被状态相关的必填约束拦下
+  await store.enqueue(makeJob('a', { targetPath: null }));
+  await store.transition('a', JOB_STATUS.PERSISTED);
+  await assert.rejects(
+    () => store.transition('a', JOB_STATUS.QUEUED),
+    /targetPath 必须是非空字符串/,
+  );
+  assert.equal((await store.get('a')).status, JOB_STATUS.PERSISTED, '失败后停在原状态，不谎报入队');
+});
+
+test('patch 补上目标路径后即可合法入队', async () => {
+  const fs = memoryFs();
+  const store = new JobStore(fs);
+  await store.enqueue(makeJob('a', { targetPath: null }));
+  await store.transition('a', JOB_STATUS.PERSISTED);
+  const patched = await store.patch('a', { targetPath: '课程/数字逻辑.md' });
+  assert.equal(patched.status, JOB_STATUS.PERSISTED, 'patch 不改状态');
+  const queued = await store.transition('a', JOB_STATUS.QUEUED);
+  assert.equal(queued.targetPath, '课程/数字逻辑.md');
 });
 
 test('统计待处理与失败数量，committed 不计入 pending', async () => {

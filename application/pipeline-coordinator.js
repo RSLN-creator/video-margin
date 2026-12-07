@@ -110,23 +110,30 @@ class PipelineCoordinator {
    * 落盘失败时任务不进队列并抛出，调用方据此提示用户；
    * 不允许插入指向不存在文件的图片链接，也不允许提交到未知路径。
    *
+   * 目标路径的两种合法形态（与 contracts.TARGET_REQUIRED_STATUSES 一致）：
+   *   - 已知目标 → captured → persisted → queued，立即可处理；
+   *   - 未绑定目标 → 只到 persisted，停在"已采集待绑定"，由 bindTarget() 补路径后入队。
+   *     不会为缺失路径猜默认目录，也不会把证据写进其他课程的笔记。
+   *
    * @param {object} input
    * @param {string} input.jobId
    * @param {string} input.courseId
    * @param {string} input.sessionId
    * @param {string} input.segmentId
    * @param {object} input.media 媒体指纹
-   * @param {string} input.targetPath 目标笔记路径（必填）
+   * @param {string|null} [input.targetPath] 目标笔记路径；缺省时任务停在 persisted 等待绑定
    * @param {{startMs:number,endMs:number}} input.range
    * @param {Array} input.samples 窗口内采样（含 dataUrl 与 feature）
    * @param {Array} input.subtitles 字幕区间
    * @param {number} [input.nowMs]
    */
   async ingest(input) {
-    const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0, targetPath } = input;
+    const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0 } = input;
+    const targetPath = input.targetPath ?? null;
 
-    if (typeof targetPath !== 'string' || !targetPath.trim()) {
-      throw new Error('ingest 缺少 targetPath：任务必须记录要写入的笔记路径，否则恢复后无法提交');
+    // 只拒绝"给了但不是字符串"这种明确错误；null/缺省是合法的"未绑定"，不是缺参。
+    if (targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) {
+      throw new Error('ingest 的 targetPath 必须是非空字符串或省略：空字符串无法区分"未绑定"与"绑定错"');
     }
 
     const picked = this.evidence.selectFrames(samples);
@@ -192,9 +199,92 @@ class PipelineCoordinator {
 
     await this.jobStore.enqueue(job);
     await this.jobStore.transition(jobId, JOB_STATUS.PERSISTED, { updatedAtMs: nowMs });
-    await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, { updatedAtMs: nowMs });
+    if (targetPath) {
+      await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, { updatedAtMs: nowMs });
+    } else {
+      // 未绑定目标：停在 persisted。既没进队列，也没丢证据，等 bindTarget() 补路径。
+      this.emit();
+    }
     // 返回完整证据，供同一次流程直接使用（不必从磁盘回读）
     return { job: await this.jobStore.get(jobId), bundle, frames };
+  }
+
+  /**
+   * 给"已采集但未绑定笔记"的任务补上目标路径并入队。
+   *
+   * 这是 persisted 唯一的前进方式，也是唯一允许写入 targetPath 的地方——
+   * 适配器不得自行猜测默认目录或复用上一门课的路径。
+   * 已绑定过的任务不允许改绑：改绑会让同一段证据写到两份笔记里。
+   *
+   * @param {string} jobId
+   * @param {string} targetPath
+   */
+  async bindTarget(jobId, targetPath) {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) {
+      throw new Error('bindTarget 需要非空的笔记路径');
+    }
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED || job.status === JOB_STATUS.CANCELLED) {
+      return { ok: false, status: job.status, reason: '任务已结束，不能再绑定目标' };
+    }
+    if (job.targetPath && job.targetPath !== targetPath) {
+      return {
+        ok: false,
+        status: job.status,
+        reason: `任务已绑定到 ${job.targetPath}，不允许改绑到 ${targetPath}`,
+      };
+    }
+    const nowMs = Date.now();
+    if (job.status === JOB_STATUS.PERSISTED) {
+      try {
+        const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
+          targetPath,
+          updatedAtMs: nowMs,
+        });
+        this.emit();
+        return { ok: true, status: next.status, job: next };
+      } catch (error) {
+        throw this.storageError(jobId, error);
+      }
+    }
+    if (job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED) {
+      // 已经在队列里但缺路径（旧账本）：补上路径即可，状态不动
+      if (job.targetPath) return { ok: true, status: job.status, job };
+      return this.attachPath(jobId, targetPath, nowMs);
+    }
+    // 因缺路径被卡住的任务：补路径并直接回队列，用户不必再点一次"重新排队"
+    if (job.status === JOB_STATUS.BLOCKED && job.blockReason === BLOCK_REASON.TARGET_MISSING) {
+      try {
+        const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
+          targetPath,
+          blockReason: null,
+          lastError: null,
+          nextAttemptAtMs: null,
+          updatedAtMs: nowMs,
+        });
+        this.emit();
+        return { ok: true, status: next.status, job: next };
+      } catch (error) {
+        throw this.storageError(jobId, error);
+      }
+    }
+    return {
+      ok: false,
+      status: job.status,
+      reason: `任务处于 ${job.status}，需先 resume() 或人工重新排队后再绑定目标`,
+    };
+  }
+
+  /** 就地补写 targetPath，不改状态。会写盘并返回最新任务。 */
+  async attachPath(jobId, targetPath, nowMs = Date.now()) {
+    try {
+      const next = await this.jobStore.patch(jobId, { targetPath, updatedAtMs: nowMs });
+      this.emit();
+      return { ok: true, status: next.status, job: next };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -236,7 +326,7 @@ class PipelineCoordinator {
    */
   async resume() {
     const jobs = await this.jobStore.all();
-    const counts = { resumable: 0, blocked: 0, committed: 0, failed: 0, cancelled: 0, errors: [] };
+    const counts = { resumable: 0, blocked: 0, unbound: 0, committed: 0, failed: 0, cancelled: 0, errors: [] };
     const nowMs = Date.now();
 
     // 中断态回到队列必须走合法迁移：captured 只能经 persisted 再入队。
@@ -252,20 +342,33 @@ class PipelineCoordinator {
       if (job.status === JOB_STATUS.CANCELLED) { counts.cancelled += 1; continue; }
       if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
       if (job.status === JOB_STATUS.BLOCKED) { counts.blocked += 1; continue; }
-      if (job.status === JOB_STATUS.QUEUED) { counts.resumable += 1; continue; }
-      // generated 保持不动：有草稿时直接提交，草稿缺失时由 process 自己回队列
-      if (job.status === JOB_STATUS.GENERATED) { counts.resumable += 1; continue; }
 
+      // 缺目标路径的任务不计入 resumable：它进不了队列，进队列也只会在
+      // 第一行就 BLOCKED。如实算作"等待绑定"，让 UI 能提示用户去选笔记。
+      const hasTarget = Boolean(job.targetPath);
       const steps = pathToQueued[job.status];
+
+      if (job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED) {
+        if (hasTarget) counts.resumable += 1;
+        else counts.unbound += 1;
+        continue;
+      }
+
       if (!steps) {
         counts.errors.push({ jobId: job.jobId, message: `未知任务状态：${job.status}` });
         continue;
       }
+
+      // captured/persisted 且没有目标：只恢复到 persisted 为止，不推进到 queued
+      const target = hasTarget ? steps : steps.filter((to) => to !== JOB_STATUS.QUEUED);
+      if (!target.length) { counts.unbound += 1; continue; }
+
       try {
-        for (const to of steps) {
+        for (const to of target) {
           await this.jobStore.transition(job.jobId, to, { updatedAtMs: nowMs });
         }
-        counts.resumable += 1;
+        if (hasTarget) counts.resumable += 1;
+        else counts.unbound += 1;
       } catch (error) {
         // 存储异常必须被记录并如实上报，不能算成恢复成功
         counts.errors.push({ jobId: job.jobId, message: error.message });
@@ -347,7 +450,8 @@ class PipelineCoordinator {
   /** 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。 */
   async generateAndCommit(job, bundle, { title = '', courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
-    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? '';
+    // 不退回空字符串：'' 会被 notes.read 当成"读空路径"，错误会推迟到写盘时才暴露。
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath) {
       return this.block(jobId, BLOCK_REASON.TARGET_MISSING, '任务缺少目标笔记路径，无法生成与提交');
     }
@@ -421,7 +525,7 @@ class PipelineCoordinator {
    */
   async commitDraft(job, draft, { rawSnapshot = null, courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
-    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? '';
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath) {
       return this.block(jobId, BLOCK_REASON.TARGET_MISSING, '任务缺少目标笔记路径，无法提交');
     }
@@ -707,12 +811,25 @@ class PipelineCoordinator {
     }
   }
 
-  /** BLOCKED 任务由用户处理后重新排队；这是唯一离开 BLOCKED 的自动路径之外的操作。 */
+  /**
+   * BLOCKED 任务由用户处理后重新排队；这是离开 BLOCKED 的显式动作。
+   *
+   * 因缺目标路径被卡住时，必须先 bindTarget() 补路径，否则重新排队会立刻
+   * 再次 BLOCKED，形成"点了没用"的死循环。这里直接拒绝并说明该怎么做。
+   */
   async requeue(jobId) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
     if (job.status === JOB_STATUS.COMMITTED) return { ok: false, status: job.status, reason: '任务已提交' };
     if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消' };
+    if (!job.targetPath) {
+      return {
+        ok: false,
+        status: job.status,
+        reason: '任务还没有目标笔记路径，请先绑定目标（bindTarget）再重新排队',
+        needsTarget: true,
+      };
+    }
     const nowMs = Date.now();
     try {
       const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
@@ -783,12 +900,16 @@ class PipelineCoordinator {
    * 除 QUEUED 外还要把 GENERATED 纳入：它有已校验的草稿，直接提交即可，
    * 若只认 QUEUED，重启后带草稿的任务将永远无人推进（既不再请求模型，也不提交）。
    * BLOCKED / CANCELLED / FAILED / COMMITTED 一律不取。
+   *
+   * 缺 targetPath 的不取：取出只会推成 BLOCKED(target-missing)，而 requeue 回
+   * queued 又要求路径，用户就再也救不回来。让它留在队列里等 bindTarget() 补路径。
    */
   async nextQueued(nowMs = Date.now()) {
     const jobs = await this.jobStore.all();
     const ready = jobs.filter((job) => {
       const runnable = job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED;
       if (!runnable) return false;
+      if (!job.targetPath) return false;
       return job.nextAttemptAtMs === null || job.nextAttemptAtMs === undefined || job.nextAttemptAtMs <= nowMs;
     });
     ready.sort((a, b) => (a.createdAtMs - b.createdAtMs) || String(a.jobId).localeCompare(String(b.jobId)));

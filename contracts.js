@@ -43,6 +43,25 @@ const JOB_STATUS = Object.freeze({
 });
 
 /**
+ * 必须带目标笔记路径的状态。这是 targetPath 必填性的**唯一权威定义**。
+ *
+ * 分界线在 persisted 与 queued 之间：
+ *   - captured / persisted 允许没有路径（采集了、还没绑定到笔记，合法暂存）；
+ *   - queued 及其之后一律必须有路径——进入排队就意味着迟早要写文件，
+ *     没有路径的任务只可能写错文件或写空路径。
+ *   - blocked / failed / cancelled 不需要：它们是停靠态，不会自行落笔。
+ *
+ * 因此"必填"不是入参规则，而是状态规则。适配器不得为缺失的路径猜默认值。
+ */
+const TARGET_REQUIRED_STATUSES = Object.freeze([
+  'queued',
+  'generating',
+  'generated',
+  'committing',
+  'committed',
+]);
+
+/**
  * 阻塞原因。BLOCKED 必须带原因，否则用户无法判断该改设置还是该重新采集。
  */
 const BLOCK_REASON = Object.freeze({
@@ -375,8 +394,13 @@ function validateJob(job) {
   requireMediaMs(job.updatedAtMs, 'updatedAtMs');
   if (job.lastError !== null && typeof job.lastError !== 'object') fail('job.lastError', 'job.lastError 必须是对象或 null');
 
-  // 以下字段均为可选：旧账本没有它们，读入后由处理流程判定是否需要人工介入。
+  // ---- 可选字段：旧账本没有它们，读入后由处理流程判定是否需要人工介入 ----
   if (job.targetPath !== undefined && job.targetPath !== null) {
+    requireNonEmptyString(job.targetPath, 'targetPath');
+  }
+  // targetPath 必填由**状态**决定，不由入参决定：queued 之后没有路径的任务
+  // 只可能写错文件或写空路径。captured/persisted 允许暂存，由流程在入队前补齐。
+  if (TARGET_REQUIRED_STATUSES.includes(job.status)) {
     requireNonEmptyString(job.targetPath, 'targetPath');
   }
   if (job.noteBaseDigest !== undefined && job.noteBaseDigest !== null) {
@@ -454,6 +478,7 @@ module.exports = {
   BLOCK_REASON,
   JOB_TRANSITIONS,
   JOB_TERMINAL,
+  TARGET_REQUIRED_STATUSES,
   ERROR_KIND,
   SECTION_ACTION,
   WATCH_STATUS,

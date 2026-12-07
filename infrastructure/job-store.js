@@ -22,8 +22,27 @@ const { JOB_STATUS, validateJob, canTransition } = require('../contracts');
  * 与 contracts.SCHEMA_VERSION 分开：契约描述的是运行时对象形状，
  * 这里描述的是 job-store.json 的磁盘格式。两者可以不同步演进，
  * 但都必须各自有明确版本号与迁移路径。
+ *
+ * ------------------------------------------------------------------
+ * 版本 1（当前）：{ schemaVersion: 1, jobs: {...}, order: [...] }
+ *   任务对象为 contracts.SchemaVersion 2 的形状。
+ *
+ * 兼容承诺（写入即生效，不是"以后再说"）：
+ *   1. **只增不减**：新版本只允许给任务对象加可选字段或给顶层加元数据。
+ *      必填字段变化必须升 JOB_SCHEMA_VERSION 并提供迁移，不得靠读侧宽容蒙混。
+ *   2. **未知字段原样保留**：迁移与 patch/transition 都用展开复制，
+ *      不重建对象、不白名单裁剪——否则未来版本写下的字段会被旧代码读到一次就抹掉。
+ *   3. **高版本拒绝，不降级**：读到 schemaVersion > 当前值即抛错并保持文件原样，
+ *      绝不"尽力解析"。这条正是回退保护：装回旧版插件时它会明确拒绝，
+ *      而不是忽略新字段后把账本重写回旧形状、把新状态抹掉。
+ *   4. **状态枚举只增**：读侧遇到未知状态不崩溃、不猜测、不改写，
+ *      只记入 dataWarnings.unknownStatus 供调用方提示；任务本身原样留在账本里，
+ *      不会因为本版不认识而被删除或降级。
  */
 const JOB_SCHEMA_VERSION = 1;
+
+/** 读取时能接受的最高版本。高于它一律拒绝载入，见上方兼容承诺第 3 条。 */
+const JOB_SCHEMA_MAX_SUPPORTED = JOB_SCHEMA_VERSION;
 
 /** 拒绝不可序列化的值。循环引用、函数、Promise、DOM 节点都会被拦下。 */
 function assertSerializable(value, path = 'job') {
@@ -62,6 +81,8 @@ class JobStore {
     this.backup = backup;
     this.data = null;
     this.tail = Promise.resolve();
+    /** 载入时的只读体检结果（未知状态等），供 UI 提示，不影响读写。 */
+    this.dataWarnings = null;
   }
 
   /**
@@ -115,9 +136,20 @@ class JobStore {
     const looksLikeLedger = !Object.hasOwn(parsed, 'jobs');
     const version = parsed.schemaVersion ?? parsed.version ?? JOB_SCHEMA_VERSION;
 
+    // 回退保护：文件由更高版本写过时，拒绝载入并保持文件原样。
+    // 绝不"尽力解析"——那会让旧代码忽略新字段后把账本重写回旧形状，静默抹掉新状态。
+    if (!looksLikeLedger && typeof version === 'number' && version > JOB_SCHEMA_MAX_SUPPORTED) {
+      throw new Error(
+        `任务账本版本 ${version} 高于本插件支持的 ${JOB_SCHEMA_MAX_SUPPORTED}，`
+        + '拒绝读取以免覆盖更新的数据。请升级插件，或先备份该文件再手动处理。',
+      );
+    }
+
     if (!looksLikeLedger && version === JOB_SCHEMA_VERSION) {
       if (typeof parsed.jobs !== 'object') throw new Error('任务账本 jobs 不是对象');
       if (!Array.isArray(parsed.order)) parsed.order = Object.keys(parsed.jobs);
+      // 未知状态只记录计数，不改写：读到什么就保留什么，由调用方决定如何提示。
+      this.auditUnknownJobFields(parsed);
       return parsed;
     }
 
@@ -138,6 +170,22 @@ class JobStore {
     }
 
     throw new Error(`不支持的任务账本版本：${version}`);
+  }
+
+  /**
+   * 只读体检：找出本版不认识的状态，供调用方提示。
+   * 不修改 data，不写盘——读到什么就留什么。
+   */
+  auditUnknownJobFields(data) {
+    const known = new Set(Object.values(JOB_STATUS));
+    const unknownStatus = [];
+    for (const [jobId, job] of Object.entries(data.jobs ?? {})) {
+      if (!job || typeof job !== 'object') continue;
+      if (!known.has(job.status)) unknownStatus.push({ jobId, status: job.status });
+    }
+    // 总是写入（哪怕为空），避免上一次载入的告警残留到这一次
+    this.dataWarnings = { unknownStatus };
+    return { unknownStatus };
   }
 
   async flush() {
@@ -182,6 +230,26 @@ class JobStore {
 
   async get(jobId) {
     return this.run(async (data) => data.jobs[jobId] ?? null);
+  }
+
+  /**
+   * 只更新字段、不改状态。用于补写 targetPath 这类"不改变任务所处阶段"的信息。
+   *
+   * 与 transition 的区别：transition 必须过状态机，patch 不动 status（也不允许动，
+   * 否则就成了绕过状态机的后门）。写完仍走 validateJob，状态相关的必填约束照旧生效。
+   */
+  async patch(jobId, fields = {}) {
+    if (Object.hasOwn(fields, 'status')) throw new Error('patch 不允许改状态，请使用 transition');
+    return this.run(async (data, flush) => {
+      const job = data.jobs[jobId];
+      if (!job) throw new Error(`任务不存在：${jobId}`);
+      const next = { ...job, ...fields };
+      validateJob(next);
+      assertSerializable(next);
+      data.jobs[jobId] = next;
+      await flush();
+      return next;
+    });
   }
 
   async all() {
@@ -246,4 +314,4 @@ class JobStore {
   }
 }
 
-module.exports = { JobStore, assertSerializable };
+module.exports = { JobStore, assertSerializable, JOB_SCHEMA_VERSION, JOB_SCHEMA_MAX_SUPPORTED };

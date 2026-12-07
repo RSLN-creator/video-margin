@@ -491,6 +491,119 @@ test('⑧ 存储失败：不得报告恢复或提交成功', async () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* 目标绑定（P1 开工前的规格收敛）                                      */
+/* ------------------------------------------------------------------ */
+
+test('⑨ 未绑定目标的采集：停在 persisted，不写任何笔记，不丢证据', async () => {
+  const h = makeHarness();
+  const { job } = await h.coordinator.ingest(ingestInput({ targetPath: undefined }));
+  assert.equal(job.status, JOB_STATUS.PERSISTED, '未绑定目标只能到 persisted');
+  assert.equal(job.targetPath, null);
+
+  // 调度器不得把没目标的任务取出来跑
+  const drained = await h.coordinator.drain();
+  assert.equal(drained.processed, 0, '没有目标的任务不得进入调度');
+  assert.equal(h.writes, 0, '不得写进任何笔记');
+  assert.equal(h.note, START_NOTE, '正文必须原样不动');
+
+  // resume 如实区分"等待绑定"，不算作可恢复
+  const resume = await h.coordinator.resume();
+  assert.equal(resume.unbound, 1);
+  assert.equal(resume.resumable, 0);
+  assert.equal((await h.jobStore.get('job-1')).status, JOB_STATUS.PERSISTED);
+  assert.ok((await h.jobStore.get('job-1')).evidence.bundle, '证据必须完整保留');
+});
+
+test('⑩ 空字符串目标被拒绝——它与"未绑定"必须可区分', async () => {
+  const h = makeHarness();
+  await assert.rejects(
+    () => h.coordinator.ingest(ingestInput({ targetPath: '  ' })),
+    /必须是非空字符串/,
+  );
+  assert.equal((await h.jobStore.all()).length, 0, '拒绝后不得残留半个任务');
+});
+
+test('⑪ 绑定目标后才入队；改绑被拒绝，不会写到第二份笔记', async () => {
+  const h = makeHarness();
+  await h.coordinator.ingest(ingestInput({ targetPath: undefined }));
+
+  const bound = await h.coordinator.bindTarget('job-1', NOTE_PATH);
+  assert.equal(bound.ok, true);
+  assert.equal(bound.status, JOB_STATUS.QUEUED, '绑定即入队');
+
+  // 改绑会让同一段证据落到两份笔记，必须拦住
+  const rebind = await h.coordinator.bindTarget('job-1', '课程/模拟电路.md');
+  assert.equal(rebind.ok, false);
+  assert.match(rebind.reason, /不允许改绑/);
+
+  const result = await h.coordinator.process('job-1', {});
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(h.writes, 1);
+  assert.ok(h.note.includes('### 2.1 与运算'));
+  assert.equal(h.storage.notes.size, 1, '不得创建第二个笔记');
+});
+
+test('⑫ 未绑定任务跨重启：证据还在，绑定后仍能提交', async () => {
+  const storage = makeStorage();
+  const first = makeHarness({ storage });
+  await first.coordinator.ingest(ingestInput({ targetPath: undefined }));
+
+  // 销毁实例，只共享磁盘
+  const second = makeHarness({ storage });
+  const resume = await second.coordinator.resume();
+  assert.equal(resume.unbound, 1, '重启后仍算等待绑定，不会被误当作可执行');
+  assert.equal((await second.jobStore.get('job-1')).status, JOB_STATUS.PERSISTED);
+
+  const bound = await second.coordinator.bindTarget('job-1', NOTE_PATH);
+  assert.equal(bound.status, JOB_STATUS.QUEUED);
+  const result = await second.coordinator.process('job-1', {});
+  assert.equal(result.ok, true, result.reason);
+  assert.ok(second.note.includes('### 2.1 与运算'), '重启并绑定后仍能写入正文');
+  assert.equal(second.writes, 1);
+});
+
+test('⑬ 旧账本里无路径的 queued 任务：调度器不取，也不会被推成死锁', async () => {
+  const h = makeHarness({ model: scriptedModel([goodDraft()]) });
+  // 模拟旧版本写下的账本：有完整证据但从来没有 targetPath
+  const job = {
+    schemaVersion: 2, jobId: 'legacy', courseId: 'course-1', sessionId: 'session-1',
+    segmentId: 'seg:bilibili:BV1xx#p1:0-45000', media,
+    range: { startMs: 0, endMs: 45000 },
+    evidence: {
+      bundle: {
+        segmentId: 'seg:bilibili:BV1xx#p1:0-45000',
+        range: { startMs: 0, endMs: 45000 },
+        subtitles: [{ id: 'sub-001', startMs: 0, endMs: 20000, text: '与运算' }],
+        frames: [], audioPath: null, sourceFingerprint: 'bilibili:BV1xx#p1',
+      },
+    },
+    status: JOB_STATUS.QUEUED,
+    attempts: 0, createdAtMs: 0, updatedAtMs: 0,
+    lastError: null, promptVersion: null, model: null,
+  };
+  // 绕过 enqueue 校验直接写盘，还原"旧代码写下的不合规账本"
+  h.storage.jobText = JSON.stringify({ schemaVersion: 1, jobs: { legacy: job }, order: ['legacy'] });
+  const fresh = makeHarness({ storage: h.storage, model: scriptedModel([goodDraft()]) });
+
+  // 取出来只会推成 BLOCKED(target-missing)，而 requeue 又要求路径 —— 那就是死锁
+  const drained = await fresh.coordinator.drain();
+  assert.equal(drained.processed, 0, '缺路径的任务不得被取出');
+  assert.equal((await fresh.jobStore.get('legacy')).status, JOB_STATUS.QUEUED, '留在队列里等绑定，不被推成 blocked');
+
+  const requeue = await fresh.coordinator.requeue('legacy');
+  assert.equal(requeue.ok, false);
+  assert.equal(requeue.needsTarget, true, '必须明确告知缺目标，而不是让它再卡一次');
+
+  const bound = await fresh.coordinator.bindTarget('legacy', NOTE_PATH);
+  assert.equal(bound.ok, true);
+  const after = await fresh.coordinator.drain();
+  assert.equal(after.processed, 1);
+  assert.equal((await fresh.jobStore.get('legacy')).status, JOB_STATUS.COMMITTED);
+  assert.equal(fresh.writes, 1);
+  assert.ok(fresh.note.includes('### 2.1 与运算'));
+});
+
+/* ------------------------------------------------------------------ */
 /* 调度与状态出口                                                      */
 /* ------------------------------------------------------------------ */
 

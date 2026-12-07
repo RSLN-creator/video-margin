@@ -136,3 +136,57 @@ test('schemaVersion 不匹配即拒绝，不做兼容猜测', () => {
   assert.doesNotThrow(() => C.validateCourse(course));
   assert.throws(() => C.validateCourse({ ...course, schemaVersion: 1 }), /schemaVersion/);
 });
+
+/* ------------------------------------------------------------------ */
+/* targetPath 的必填性由状态决定，不由入参决定                          */
+/* ------------------------------------------------------------------ */
+
+const jobMedia = C.createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1#p1', durationMs: 3600000 });
+
+function bareJob(overrides = {}) {
+  return C.createJob({
+    jobId: 'j1',
+    courseId: 'c1',
+    sessionId: 's1',
+    segmentId: 'seg:bilibili:BV1#p1:0-45000',
+    media: jobMedia,
+    range: { startMs: 0, endMs: 45000 },
+    evidence: {},
+    nowMs: 0,
+    ...overrides,
+  });
+}
+
+test('采集阶段允许暂存：captured 与 persisted 可以没有目标路径', () => {
+  const job = bareJob();
+  assert.equal(job.targetPath, null);
+  assert.doesNotThrow(() => C.validateJob(job), 'captured 无路径是合法的"已采集未绑定"');
+  assert.doesNotThrow(() => C.validateJob({ ...job, status: C.JOB_STATUS.PERSISTED }));
+});
+
+test('进入队列即必须有目标路径，不能写空路径', () => {
+  const job = bareJob();
+  // 分界线在 persisted 与 queued 之间：排队意味着迟早要落笔
+  assert.throws(
+    () => C.validateJob({ ...job, status: C.JOB_STATUS.QUEUED }),
+    /targetPath 必须是非空字符串/,
+  );
+  // 空字符串与不填不同：它无法区分"未绑定"和"绑定错"
+  assert.throws(
+    () => C.validateJob({ ...job, status: C.JOB_STATUS.CAPTURED, targetPath: '   ' }),
+    /targetPath/,
+  );
+});
+
+test('每个需要落笔的状态都强制目标路径，停靠态不强制', () => {
+  const job = bareJob();
+  for (const status of C.TARGET_REQUIRED_STATUSES) {
+    assert.throws(() => C.validateJob({ ...job, status }), /targetPath/, `${status} 必须要求目标路径`);
+    assert.doesNotThrow(() => C.validateJob({ ...job, status, targetPath: '课程/x.md' }));
+  }
+  for (const status of [C.JOB_STATUS.CAPTURED, C.JOB_STATUS.PERSISTED, C.JOB_STATUS.FAILED, C.JOB_STATUS.CANCELLED]) {
+    assert.doesNotThrow(() => C.validateJob({ ...job, status }), `${status} 不强制目标路径`);
+  }
+  // blocked 是停靠态同样不强制，但它另有必填项：必须能解释为什么卡住
+  assert.doesNotThrow(() => C.validateJob({ ...job, status: C.JOB_STATUS.BLOCKED, blockReason: C.BLOCK_REASON.TRUNCATED }));
+});
