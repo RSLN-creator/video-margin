@@ -7,18 +7,55 @@
  * → NoteCommit 串成一次可恢复的事务。它是 application 层的核心。
  *
  * 关键数据流：
- *   ingest(segment)  采集证据，图片落盘，任务入队（status=queued）
- *   process(job)     生成 → 解析 → 组装 → 提交 → 标记 committed
- *   resume()         插件启动时把 outstanding 任务重新排队
+ *   ingest(segment)  采集证据，图片落盘，证据包与目标路径入账，任务入队（queued）
+ *   drain()          单并发取出到期的 queued 任务，逐个 process
+ *   process(job)     恢复证据 → 生成 → 校验 → 持久化草稿 → 组装 → 提交 → committed
+ *   resume()         插件启动时整理中断状态；只恢复状态，不隐式发请求
  *
  * 不可违反的约束：
  *   - 全部依赖通过构造参数注入（adapter 模式），本模块不 require obsidian。
  *   - 模型调用成功不等于写入成功，两者分别确认。
  *   - 任何阶段失败都保留任务，状态可恢复，绝不静默删除。
  *   - 一段任务最多提交一次；重复 process 相同 jobId 直接跳过（幂等）。
+ *   - 任务状态迁移成功不等于任务成功：只有"证据完整 + 草稿已校验 + 目标笔记未被并发改动
+ *     + 提交已确认"四件事同时成立，才算 committed。
+ *   - 需要人处理的问题进 BLOCKED 并停在那里；自动调度器绝不重试 BLOCKED，
+ *     否则模型持续截断会无限消耗额度。
+ *   - 截断不做自动二分：宁可整段保留待人工处理，也不提交半段却报告成功。
  */
 
-const { JOB_STATUS } = require('../contracts');
+const { createHash } = require('node:crypto');
+
+const {
+  JOB_STATUS,
+  BLOCK_REASON,
+  ERROR_KIND,
+  validateEvidenceBundle,
+  validateNoteDraft,
+} = require('../contracts');
+
+/** 笔记内容摘要：用于确认"生成前的正文"与"提交时的正文"是同一份。 */
+const digest = (text) => createHash('sha256').update(String(text ?? '').replace(/\r\n/g, '\n')).digest('hex');
+
+const DEFAULT_RETRY_BACKOFF_MS = 800;
+const MAX_RETRY_BACKOFF_MS = 30_000;
+
+/** 证据缺失：不是"暂时读不到"，而是记录里的引用已经对不上磁盘。 */
+class EvidenceUnavailable extends Error {
+  constructor(message, blockReason = BLOCK_REASON.EVIDENCE_MISSING) {
+    super(message);
+    this.name = 'EvidenceUnavailable';
+    this.blockReason = blockReason;
+  }
+}
+
+/** 收集证据 ID，用于校验模型返回的 evidenceRefs。 */
+function evidenceIdsOf(bundle) {
+  const ids = new Set();
+  for (const cue of bundle?.subtitles ?? []) ids.add(cue.id);
+  for (const frame of bundle?.frames ?? []) ids.add(frame.evidenceId);
+  return ids;
+}
 
 class PipelineCoordinator {
   /**
@@ -34,6 +71,7 @@ class PipelineCoordinator {
    * @param {object} deps.retry            { classifyError, nextAction }
    * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION }
    * @param {(state:object) => void} [deps.onState]  状态快照回调（给 UI）
+   * @param {(error:Error) => void} [deps.onStateError] 状态快照失败回调
    * @param {(ms:number) => Promise<void>} [deps.sleep]
    */
   constructor(deps) {
@@ -44,15 +82,33 @@ class PipelineCoordinator {
     Object.assign(this, deps);
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
+    this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
+    /** 单任务处理中（drain 循环的互斥标志）。 */
     this.running = false;
+    /** 正在请求模型的段数，供 UI 显示"生成中"。 */
+    this.generating = 0;
+    /** dispose 之后不再取新任务；与"用户取消某个任务"是两件事。 */
+    this.stopped = false;
+    /** 当前排空循环的 promise，保证单并发。 */
+    this.draining = null;
+    /** 生命周期信号：dispose 时终止在途请求，任务保留在队列。 */
     this.abort = new AbortController();
+    /** 当前正在处理的任务，用于把用户取消精确投递给它。 */
+    this.active = null;
+    /** 用户明确取消的 jobId；与卸载中断分开处理。 */
+    this.cancelRequested = new Set();
+    this.stateErrors = [];
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 采集                                                                */
+  /* ------------------------------------------------------------------ */
+
   /**
-   * 采集一段内容：图片先落盘，任务再入队。
+   * 采集一段内容：图片先落盘，证据包与目标笔记路径入账，任务再入队。
    *
-   * 落盘失败时任务停在 captured 并抛出，调用方据此提示用户；
-   * 不允许插入指向不存在文件的图片链接。
+   * 落盘失败时任务不进队列并抛出，调用方据此提示用户；
+   * 不允许插入指向不存在文件的图片链接，也不允许提交到未知路径。
    *
    * @param {object} input
    * @param {string} input.jobId
@@ -60,13 +116,18 @@ class PipelineCoordinator {
    * @param {string} input.sessionId
    * @param {string} input.segmentId
    * @param {object} input.media 媒体指纹
+   * @param {string} input.targetPath 目标笔记路径（必填）
    * @param {{startMs:number,endMs:number}} input.range
    * @param {Array} input.samples 窗口内采样（含 dataUrl 与 feature）
    * @param {Array} input.subtitles 字幕区间
    * @param {number} [input.nowMs]
    */
   async ingest(input) {
-    const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0 } = input;
+    const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0, targetPath } = input;
+
+    if (typeof targetPath !== 'string' || !targetPath.trim()) {
+      throw new Error('ingest 缺少 targetPath：任务必须记录要写入的笔记路径，否则恢复后无法提交');
+    }
 
     const picked = this.evidence.selectFrames(samples);
     const frames = [];
@@ -81,18 +142,29 @@ class PipelineCoordinator {
       frames.push(saved);
     }
 
+    // 完整证据包入账：字幕正文与起止时间、帧路径与哈希、源指纹都要在，
+    // 否则重启后没有依据重建 bundle，只能报"缺少证据包"。
+    // 仍然不存 Base64 —— 图片只保留路径引用。
     const bundle = {
       segmentId,
-      range,
+      range: { startMs: range.startMs, endMs: range.endMs },
       subtitles: subtitles.map((cue, i) => ({
         id: cue.id || `sub-${String(i + 1).padStart(3, '0')}`,
         startMs: cue.startMs,
         endMs: cue.endMs,
         text: cue.text,
-      })),
-      frames,
+      })).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs),
+      frames: frames.map((f) => ({
+        evidenceId: f.evidenceId,
+        assetId: f.assetId,
+        atMs: f.atMs,
+        path: f.path,
+        sha256: f.sha256,
+      })).sort((a, b) => a.atMs - b.atMs),
+      audioPath: null,
       sourceFingerprint: media.sourceKey,
     };
+    validateEvidenceBundle(bundle);
 
     const job = {
       schemaVersion: 2,
@@ -102,10 +174,12 @@ class PipelineCoordinator {
       segmentId,
       media,
       range,
+      targetPath,
       evidence: {
+        bundle,
         subtitleIds: bundle.subtitles.map((c) => c.id),
-        frameEvidenceIds: frames.map((f) => f.evidenceId),
-        framePaths: frames.map((f) => f.path),
+        frameEvidenceIds: bundle.frames.map((f) => f.evidenceId),
+        framePaths: bundle.frames.map((f) => f.path),
       },
       status: JOB_STATUS.CAPTURED,
       attempts: 0,
@@ -123,92 +197,286 @@ class PipelineCoordinator {
     return { job: await this.jobStore.get(jobId), bundle, frames };
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 恢复                                                                */
+  /* ------------------------------------------------------------------ */
+
   /**
-   * 处理一个已入队的任务。
+   * 从磁盘记录重建 EvidenceBundle，并确认所有截图仍在。
+   *
+   * 不猜、不回填、不跳过：任何一项对不上都抛 EvidenceUnavailable，
+   * 由调用方把任务置为 BLOCKED 并保留原记录。
+   */
+  async bundleFromJob(job) {
+    const stored = job?.evidence?.bundle;
+    if (!stored) {
+      throw new EvidenceUnavailable('任务记录里没有完整证据包（旧版任务），需要重新采集该片段');
+    }
+    let bundle;
+    try {
+      bundle = validateEvidenceBundle(stored);
+    } catch (error) {
+      throw new EvidenceUnavailable(`任务记录里的证据包已损坏：${error.message}`);
+    }
+    const missing = [];
+    for (const frame of bundle.frames) {
+      if (!(await this.assetStore.exists(frame.path))) missing.push(frame.path);
+    }
+    if (missing.length) {
+      throw new EvidenceUnavailable(`证据图片缺失：${missing.join('、')}，需要重新采集该片段`);
+    }
+    return bundle;
+  }
+
+  /**
+   * 恢复：整理中断任务的状态，**不**发起任何模型请求。
+   *
+   * 返回值区分 resumable（可继续处理）与 blocked（需人工处理），
+   * 并且不把状态写入失败算成恢复成功。
+   */
+  async resume() {
+    const jobs = await this.jobStore.all();
+    const counts = { resumable: 0, blocked: 0, committed: 0, failed: 0, cancelled: 0, errors: [] };
+    const nowMs = Date.now();
+
+    // 中断态回到队列必须走合法迁移：captured 只能经 persisted 再入队。
+    const pathToQueued = {
+      [JOB_STATUS.CAPTURED]: [JOB_STATUS.PERSISTED, JOB_STATUS.QUEUED],
+      [JOB_STATUS.PERSISTED]: [JOB_STATUS.QUEUED],
+      [JOB_STATUS.GENERATING]: [JOB_STATUS.QUEUED],
+      [JOB_STATUS.COMMITTING]: [JOB_STATUS.QUEUED],
+    };
+
+    for (const job of jobs) {
+      if (job.status === JOB_STATUS.COMMITTED) { counts.committed += 1; continue; }
+      if (job.status === JOB_STATUS.CANCELLED) { counts.cancelled += 1; continue; }
+      if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
+      if (job.status === JOB_STATUS.BLOCKED) { counts.blocked += 1; continue; }
+      if (job.status === JOB_STATUS.QUEUED) { counts.resumable += 1; continue; }
+      // generated 保持不动：有草稿时直接提交，草稿缺失时由 process 自己回队列
+      if (job.status === JOB_STATUS.GENERATED) { counts.resumable += 1; continue; }
+
+      const steps = pathToQueued[job.status];
+      if (!steps) {
+        counts.errors.push({ jobId: job.jobId, message: `未知任务状态：${job.status}` });
+        continue;
+      }
+      try {
+        for (const to of steps) {
+          await this.jobStore.transition(job.jobId, to, { updatedAtMs: nowMs });
+        }
+        counts.resumable += 1;
+      } catch (error) {
+        // 存储异常必须被记录并如实上报，不能算成恢复成功
+        counts.errors.push({ jobId: job.jobId, message: error.message });
+      }
+    }
+
+    this.emit();
+    return { ...counts, ok: counts.errors.length === 0 };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 处理                                                                */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * 处理一个任务。
    *
    * 状态推进：queued → generating → generated → committing → committed
-   * 失败：回到 queued（可重试）或 failed（不可恢复）。
+   * 已有合法草稿的 generated 任务直接从 generated → committing，不重新请求模型。
    *
-   * @returns {{ok:boolean, status:string, reason?:string}}
+   * @param {string} jobId
+   * @param {object} [options]
+   * @param {object} [options.bundle] 同一次流程手里已有的证据包；缺省时从任务记录重建
+   * @param {string} [options.title]
+   * @param {object} [options.courseContext]
+   * @param {AbortSignal} [options.signal] 单任务取消信号（与生命周期信号合并）
+   * @returns {Promise<{ok:boolean, status:string, reason?:string}>}
    */
-  async process(jobId, { bundle, title = '', courseContext = null, signal = null } = {}) {
+  async process(jobId, { bundle = null, title = '', courseContext = null, signal = null } = {}) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
-    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: JOB_STATUS.COMMITTED };
-    if (job.status === JOB_STATUS.FAILED) return { ok: false, status: job.status, reason: '任务已失败，需人工重试' };
-    if (!bundle) return { ok: false, status: job.status, reason: '缺少证据包，无法处理' };
+    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
+    if (job.status === JOB_STATUS.FAILED) {
+      return { ok: false, status: job.status, reason: job.lastError?.reason || '任务已失败，需人工重试' };
+    }
+    if (job.status === JOB_STATUS.BLOCKED) {
+      return { ok: false, status: job.status, reason: job.lastError?.reason || '任务需要人工处理', blockReason: job.blockReason };
+    }
 
-    await this.jobStore.transition(jobId, JOB_STATUS.GENERATING, { attempts: job.attempts + 1 });
+    const taskSignal = this.mergeSignal(signal);
+    let resolvedBundle;
+    try {
+      resolvedBundle = bundle ? validateEvidenceBundle(bundle) : await this.bundleFromJob(job);
+    } catch (error) {
+      const blockReason = error.blockReason || BLOCK_REASON.EVIDENCE_MISSING;
+      return this.block(jobId, blockReason, error.message);
+    }
+
+    // GENERATED：有合法草稿就直接提交（不重复请求模型）；草稿缺失或损坏则回队列重新生成
+    if (job.status === JOB_STATUS.GENERATED) {
+      const draft = job.draft ? this.validateSavedDraft(job.draft, resolvedBundle) : null;
+      if (draft) {
+        return this.commitDraft(job, draft, { rawSnapshot: null, courseContext, signal: taskSignal });
+      }
+      const requeued = await this.transitionOrThrow(jobId, JOB_STATUS.QUEUED, {
+        draft: null,
+        nextAttemptAtMs: null,
+        updatedAtMs: Date.now(),
+        lastError: {
+          reason: job.draft ? '已保存的草稿未通过校验，重新生成' : '缺少已保存的草稿，重新生成',
+          at: Date.now(),
+        },
+      });
+      return this.generateAndCommit(requeued, resolvedBundle, { title, courseContext, signal: taskSignal });
+    }
+
+    if (job.status !== JOB_STATUS.QUEUED) {
+      return {
+        ok: false,
+        status: job.status,
+        reason: `任务处于 ${job.status}，需先 resume() 或人工重新排队`,
+        recoverable: true,
+      };
+    }
+    return this.generateAndCommit(job, resolvedBundle, { title, courseContext, signal: taskSignal });
+  }
+
+  /** 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。 */
+  async generateAndCommit(job, bundle, { title = '', courseContext = null, signal = null } = {}) {
+    const jobId = job.jobId;
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? '';
+    if (!targetPath) {
+      return this.block(jobId, BLOCK_REASON.TARGET_MISSING, '任务缺少目标笔记路径，无法生成与提交');
+    }
+
+    const rawSnapshot = await this.notes.read(targetPath);
+    if (rawSnapshot === null || rawSnapshot === undefined) {
+      return this.block(jobId, BLOCK_REASON.TARGET_MISSING, `目标笔记不存在：${targetPath}`);
+    }
+    const noteBaseDigest = digest(rawSnapshot);
+
+    const generating = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATING, {
+      attempts: job.attempts + 1,
+      targetPath,
+      noteBaseDigest,
+      nextAttemptAtMs: null,
+      updatedAtMs: Date.now(),
+    });
+    this.generating += 1;
     this.emit();
 
-    const allowed = new Set([
-      ...bundle.subtitles.map((c) => c.id),
-      ...bundle.frames.map((f) => f.evidenceId),
-    ]);
-
-    const sequence = this.evidence.buildSequence(bundle);
-    const contextView = courseContext
-      ? this.context.buildContextView(courseContext)
-      : '';
+    const allowed = evidenceIdsOf(bundle);
     const message = this.prompt.buildUserMessage({
-      sequence,
-      contextView,
+      sequence: this.evidence.buildSequence(bundle),
+      contextView: courseContext ? this.context.buildContextView(courseContext) : '',
       title,
       rangeText: `${Math.round(bundle.range.startMs / 1000)}s – ${Math.round(bundle.range.endMs / 1000)}s`,
     });
 
-    // 生成前先快照笔记原文。提交时用它做 CAS 比对：
-    // 若用户在这期间编辑过，raw 会对不上，必须拒绝覆盖。
-    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? '';
-    const rawSnapshot = await this.notes.read(targetPath);
-    if (rawSnapshot === null || rawSnapshot === undefined) {
-      await this.failOrRequeue(jobId, '目标笔记不存在', false);
-      return { ok: false, status: 'failed', reason: '目标笔记不存在' };
+    let generated;
+    try {
+      generated = await this.generateWithRetry({ job: generating, bundle, message, allowed, signal });
+    } finally {
+      this.generating -= 1;
+      this.emit();
     }
 
-    // 生成（含重试与截断切分）
-    const generated = await this.generateWithRetry({ job, bundle, message, allowed, signal });
     if (!generated.ok) {
-      await this.failOrRequeue(jobId, generated.reason, generated.retryable);
-      return generated;
+      if (generated.outcome === 'cancelled') return this.settleInterrupted(jobId);
+      if (generated.outcome === 'blocked') return this.block(jobId, generated.blockReason, generated.reason);
+      return this.settleFailure(jobId, {
+        retryable: generated.outcome === 'retryable',
+        reason: generated.reason,
+        delayMs: generated.delayMs,
+      });
     }
-    const { draft } = generated;
 
-    await this.jobStore.transition(jobId, JOB_STATUS.GENERATED, {
+    // 取消之后不得继续写入：草稿可以丢，笔记不能被改
+    const interrupted = this.interruptKind(jobId);
+    if (interrupted) return this.settleInterrupted(jobId);
+
+    // 先落盘草稿，再进 GENERATED —— 两者在同一次原子写里完成
+    const saved = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATED, {
+      draft: generated.draft,
       promptVersion: this.prompt.PROMPT_VERSION,
       model: this.model.name || null,
+      noteBaseDigest,
+      targetPath,
+      nextAttemptAtMs: null,
+      updatedAtMs: Date.now(),
     });
+    this.emit();
 
-    // 组装：章节去重 → 只追加 → 校验。
-    // 用生成前的快照组装，保证"读到的就是提交时比对的"。
-    const raw = rawSnapshot;
-    const sections = this.assembler.existingSections(raw);
-    const normalized = this.assembler.normalizeSection(draft, { sections, currentSectionId: courseContext?.currentSectionId ?? null });
-    const block = this.assembler.assembleBlock(normalized);
-    const merged = this.assembler.mergeIntoNote(raw, block);
-    const check = this.assembler.validateAssembly(raw, merged);
-    if (!check.ok) {
-      await this.failOrRequeue(jobId, `组装校验失败：${check.reason}`, false);
-      return { ok: false, status: 'failed', reason: check.reason };
+    return this.commitDraft(saved, generated.draft, { rawSnapshot, courseContext, signal });
+  }
+
+  /**
+   * 提交阶段：校验并发编辑 → 组装 → 校验 → 写入 → 标记完成。
+   *
+   * rawSnapshot 为同一次流程里的正文快照；从 RESTORE 路径进入时为 null，
+   * 此时用持久化的 noteBaseDigest 判断正文是否被改过。
+   */
+  async commitDraft(job, draft, { rawSnapshot = null, courseContext = null, signal = null } = {}) {
+    const jobId = job.jobId;
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? '';
+    if (!targetPath) {
+      return this.block(jobId, BLOCK_REASON.TARGET_MISSING, '任务缺少目标笔记路径，无法提交');
     }
 
-    await this.jobStore.transition(jobId, JOB_STATUS.COMMITTING);
+    let raw = rawSnapshot;
+    if (raw === null) {
+      raw = await this.notes.read(targetPath);
+      if (raw === null || raw === undefined) {
+        return this.block(jobId, BLOCK_REASON.TARGET_MISSING, `目标笔记不存在：${targetPath}`);
+      }
+      // 恢复提交：生成可能发生在很久以前，用户很可能改过正文
+      if (job.noteBaseDigest && digest(raw) !== job.noteBaseDigest) {
+        return this.block(
+          jobId,
+          BLOCK_REASON.NOTE_CONFLICT,
+          '目标笔记在生成之后被修改过，已停止自动提交并保留你的编辑；确认后可手动重新排队',
+        );
+      }
+    }
+
+    if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
+
+    const sections = this.assembler.existingSections(raw);
+    const normalized = this.assembler.normalizeSection(draft, {
+      sections,
+      currentSectionId: courseContext?.currentSectionId ?? null,
+    });
+    const assembled = this.assembler.assembleBlock(normalized);
+    const merged = this.assembler.mergeIntoNote(raw, assembled);
+    const check = this.assembler.validateAssembly(raw, merged);
+    if (!check.ok) {
+      return this.block(jobId, BLOCK_REASON.DRAFT_INVALID, `组装校验失败：${check.reason}`);
+    }
+
+    if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
+
+    await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTING, { updatedAtMs: Date.now() });
     this.emit();
     try {
       await this.notes.commit(job, raw, merged);
     } catch (error) {
       // 写入失败：任务留在待恢复，不标记完成
-      await this.failOrRequeue(jobId, `写入失败：${error.message}`, true);
-      return { ok: false, status: 'queued', reason: error.message };
+      return this.settleFailure(jobId, { retryable: true, reason: `写入失败：${error.message}` });
     }
-    await this.jobStore.transition(jobId, JOB_STATUS.COMMITTED);
+    await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
+      nextAttemptAtMs: null,
+      updatedAtMs: Date.now(),
+    });
     this.emit();
 
     // 提交成功后才更新课程上下文（索引用的是已提交内容）
     if (courseContext && normalized.contextDelta) {
       this.context.applyDelta(courseContext, normalized.contextDelta, {
         segmentId: job.segmentId,
-        allowedEvidenceRefs: allowed,
+        allowedEvidenceRefs: evidenceIdsOf(job.evidence?.bundle ?? {}),
         section: normalized.section,
       });
     }
@@ -216,104 +484,345 @@ class PipelineCoordinator {
   }
 
   /**
-   * 生成，按错误类型决定重试 / 切分 / 放弃。
-   * 截断时按证据边界切分（不是按时间等分），子任务完成后才算父任务成功。
+   * 生成，按错误类型决定重试 / 阻塞 / 放弃。
+   *
+   * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
+   * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
    */
-  async generateWithRetry({ job, bundle, message, allowed, signal }) {
+  async generateWithRetry({ job, bundle, message, allowed, signal = null }) {
+    const allowedIds = allowed ?? evidenceIdsOf(bundle);
     let attempt = 0;
-    let current = { bundle, message };
+
     while (attempt < 5) {
+      if (this.interruptKind(job.jobId, signal)) return { ok: false, outcome: 'cancelled' };
       attempt += 1;
+
       let response;
       try {
         response = await this.model.generate({
           system: this.prompt.buildSystemPrompt({}),
-          message: current.message,
-          images: current.bundle.frames.map((f) => f.path),
+          message,
+          images: (bundle?.frames ?? []).map((f) => f.path),
           signal,
         });
       } catch (error) {
         const kind = this.retry.classifyError({ message: error.message, cancelled: signal?.aborted });
         const action = this.retry.nextAction(kind.kind, attempt);
-        if (action.action === 'retry') { await this.sleep(action.delayMs); continue; }
-        return { ok: false, status: JOB_STATUS.FAILED, reason: action.reason, retryable: action.action !== 'fail' };
+        const outcome = this.outcomeFor(kind.kind, action, attempt);
+        if (outcome.retry) { await this.sleep(outcome.delayMs); continue; }
+        return outcome;
       }
+
+      if (this.interruptKind(job.jobId, signal)) return { ok: false, outcome: 'cancelled' };
 
       const parsed = this.parser.parseDraft(response.raw, {
         finishReason: response.finishReason,
-        allowedEvidenceIds: new Set([
-          ...current.bundle.subtitles.map((c) => c.id),
-          ...current.bundle.frames.map((f) => f.evidenceId),
-        ]),
+        allowedEvidenceIds: allowedIds,
       });
-
       if (parsed.ok) return { ok: true, draft: parsed.draft };
 
-      const kind = parsed.reason === 'TRUNCATED' ? 'truncated' : parsed.reason === 'EMPTY' ? 'empty' : 'bad-request';
+      const kind = parsed.reason === 'TRUNCATED'
+        ? ERROR_KIND.TRUNCATED
+        : parsed.reason === 'EMPTY' ? ERROR_KIND.EMPTY : ERROR_KIND.BAD_REQUEST;
       const action = this.retry.nextAction(kind, attempt);
-      if (action.action === 'retry') { await this.sleep(action.delayMs); continue; }
-      if (action.action === 'split') {
-        const split = this.evidence.splitAtEvidenceBoundary(current.bundle);
-        if (!split) {
-          return { ok: false, status: JOB_STATUS.FAILED, reason: '内容过长且无法按证据边界切分', retryable: false };
-        }
-        // 只用左半段重试；右半段由调用方作为独立任务入队，保证父任务只有在两段都完成后才成功
-        current = {
-          bundle: { ...current.bundle, range: split.leftRange, subtitles: split.left.subtitles, frames: split.left.frames },
-          message: this.prompt.buildUserMessage({
-            sequence: this.evidence.buildSequence({
-              subtitles: split.left.subtitles,
-              frames: split.left.frames,
-              range: split.leftRange,
-            }),
-            title: '',
-            rangeText: `${Math.round(split.leftRange.startMs / 1000)}s – ${Math.round(split.leftRange.endMs / 1000)}s`,
-          }),
-        };
-        continue;
-      }
-      return { ok: false, status: JOB_STATUS.FAILED, reason: parsed.detail || parsed.reason, retryable: false };
+      const outcome = this.outcomeFor(kind, action, attempt, parsed.detail || parsed.reason);
+      if (outcome.retry) { await this.sleep(outcome.delayMs); continue; }
+      return outcome;
     }
-    return { ok: false, status: JOB_STATUS.FAILED, reason: '超过最大重试次数', retryable: false };
-  }
-
-  async failOrRequeue(jobId, reason, retryable) {
-    const job = await this.jobStore.get(jobId);
-    if (!job) return;
-    const patch = { lastError: { reason, at: Date.now() }, updatedAtMs: job.updatedAtMs };
-    if (retryable) {
-      // 回到 queued 等待下一轮；只要没达到上限就保留，不删除
-      await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, patch).catch(() => {});
-    } else {
-      await this.jobStore.transition(jobId, JOB_STATUS.FAILED, patch).catch(() => {});
-    }
-    this.emit();
+    return { ok: false, outcome: 'failed', reason: '超过最大重试次数' };
   }
 
   /**
-   * 恢复：把未完成任务重新排队。
-   * 插件启动时调用一次。已提交的任务不会重复处理（幂等）。
+   * 把「错误种类 + 重试动作」翻译成对任务的实际后果。
+   * 这里只决定"重试 / 阻塞 / 失败 / 取消"，不产生任何写入。
    */
-  async resume() {
-    const outstanding = await this.jobStore.outstanding();
-    const counts = { resumed: 0, committed: 0, failed: 0 };
-    for (const job of outstanding) {
-      if (job.status === JOB_STATUS.COMMITTED) { counts.committed += 1; continue; }
-      if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
-      // 停在中间态的任务回到 queued，等待重新处理
-      if (job.status !== JOB_STATUS.QUEUED) {
-        const canBack = job.status === JOB_STATUS.GENERATING
-          || job.status === JOB_STATUS.GENERATED
-          || job.status === JOB_STATUS.COMMITTING
-          || job.status === JOB_STATUS.PERSISTED;
-        if (canBack) {
-          await this.jobStore.transition(job.jobId, JOB_STATUS.QUEUED, { updatedAtMs: Date.now() }).catch(() => {});
-        }
-      }
-      counts.resumed += 1;
+  outcomeFor(kind, action, attempt, detail = '') {
+    if (kind === ERROR_KIND.CANCELLED || action.action === 'stop') {
+      return { ok: false, outcome: 'cancelled' };
     }
-    this.emit();
-    return counts;
+    if (kind === ERROR_KIND.TRUNCATED || action.action === 'split') {
+      return {
+        ok: false,
+        outcome: 'blocked',
+        blockReason: BLOCK_REASON.TRUNCATED,
+        reason: '本段内容超出模型单次输出上限（输出被截断）。证据与时间范围已完整保留，'
+          + '不会写入半段正文；请缩短单段时长或调整输出设置后手动重新排队。',
+      };
+    }
+    if (kind === ERROR_KIND.AUTH || kind === ERROR_KIND.BALANCE) {
+      return {
+        ok: false,
+        outcome: 'blocked',
+        blockReason: BLOCK_REASON.AUTH,
+        reason: action.reason || '鉴权或额度问题，请检查模型配置后手动重新排队',
+      };
+    }
+    if (action.action === 'retry') {
+      return { ok: false, retry: true, delayMs: action.delayMs };
+    }
+    return {
+      ok: false,
+      outcome: 'failed',
+      reason: detail ? `${action.reason}（${detail}）` : action.reason,
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 状态收敛                                                            */
+  /* ------------------------------------------------------------------ */
+
+  /** 需要人处理：停在 BLOCKED，不自动重试。 */
+  async block(jobId, blockReason, reason) {
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.CANCELLED) {
+      return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
+    }
+    const nowMs = Date.now();
+    try {
+      const next = await this.jobStore.transition(jobId, JOB_STATUS.BLOCKED, {
+        blockReason,
+        lastError: { reason, at: nowMs },
+        nextAttemptAtMs: null,
+        updatedAtMs: nowMs,
+      });
+      this.emit();
+      return { ok: false, status: next.status, reason, blockReason };
+    } catch (error) {
+      // 连"卡住"都写不进磁盘，必须让调用方知道，不能装作已处理
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  /** 可重试：回到队列并设下次可执行时间；不可重试：FAILED。 */
+  async settleFailure(jobId, { retryable, reason, delayMs = null }) {
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.CANCELLED) {
+      return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
+    }
+    const nowMs = Date.now();
+    const backoff = delayMs ?? Math.min(MAX_RETRY_BACKOFF_MS, DEFAULT_RETRY_BACKOFF_MS * 2 ** Math.max(0, job.attempts - 1));
+    try {
+      if (retryable) {
+        const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
+          lastError: { reason, at: nowMs },
+          nextAttemptAtMs: nowMs + Math.max(0, Math.round(backoff)),
+          updatedAtMs: nowMs,
+        });
+        this.emit();
+        return { ok: false, status: next.status, reason, retryAtMs: next.nextAttemptAtMs };
+      }
+      const next = await this.jobStore.transition(jobId, JOB_STATUS.FAILED, {
+        lastError: { reason, at: nowMs },
+        nextAttemptAtMs: null,
+        updatedAtMs: nowMs,
+      });
+      this.emit();
+      return { ok: false, status: next.status, reason };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  /**
+   * 被中断：用户取消 → CANCELLED；插件卸载 → 回队列等下次启动。
+   * 两者不能混为一谈，否则卸载会永久丢掉课堂片段。
+   */
+  async settleInterrupted(jobId) {
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.CANCELLED) {
+      return { ok: false, status: job.status, reason: '任务已取消' };
+    }
+    const nowMs = Date.now();
+    const byUser = this.cancelRequested.has(jobId);
+    try {
+      if (byUser) {
+        const next = await this.jobStore.transition(jobId, JOB_STATUS.CANCELLED, {
+          lastError: { reason: '用户取消', at: nowMs },
+          nextAttemptAtMs: null,
+          updatedAtMs: nowMs,
+        });
+        this.emit();
+        return { ok: false, status: next.status, reason: '用户取消' };
+      }
+      const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
+        lastError: { reason: '插件卸载中断，任务已保留', at: nowMs },
+        nextAttemptAtMs: null,
+        updatedAtMs: nowMs,
+      });
+      this.emit();
+      return { ok: false, status: next.status, reason: '插件卸载中断，任务已保留' };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  storageError(jobId, error) {
+    const wrapped = new Error(`任务状态写入失败（${jobId}）：${error.message}`);
+    wrapped.cause = error;
+    wrapped.jobId = jobId;
+    return wrapped;
+  }
+
+  /** 关键路径上的状态迁移：写不进磁盘就抛，绝不返回"处理成功"。 */
+  async transitionOrThrow(jobId, to, patch = {}) {
+    try {
+      return await this.jobStore.transition(jobId, to, patch);
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  /** 用户明确取消一段任务。与 dispose（插件卸载）严格区分。 */
+  async cancel(jobId, reason = '用户取消') {
+    this.cancelRequested.add(jobId);
+    if (this.active && this.active.jobId === jobId) {
+      this.active.controller.abort();
+      // 由正在运行的 process 收敛为 CANCELLED，避免两个写入者
+      return { ok: true, status: JOB_STATUS.GENERATING, deferred: true, reason };
+    }
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED) {
+      this.cancelRequested.delete(jobId);
+      return { ok: false, status: job.status, reason: '任务已提交，无法取消' };
+    }
+    if (job.status === JOB_STATUS.CANCELLED) return { ok: true, status: job.status };
+    const nowMs = Date.now();
+    try {
+      const next = await this.jobStore.transition(jobId, JOB_STATUS.CANCELLED, {
+        lastError: { reason, at: nowMs },
+        nextAttemptAtMs: null,
+        updatedAtMs: nowMs,
+      });
+      this.emit();
+      return { ok: true, status: next.status };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  /** BLOCKED 任务由用户处理后重新排队；这是唯一离开 BLOCKED 的自动路径之外的操作。 */
+  async requeue(jobId) {
+    const job = await this.jobStore.get(jobId);
+    if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
+    if (job.status === JOB_STATUS.COMMITTED) return { ok: false, status: job.status, reason: '任务已提交' };
+    if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消' };
+    const nowMs = Date.now();
+    try {
+      const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
+        blockReason: null,
+        lastError: null,
+        nextAttemptAtMs: null,
+        updatedAtMs: nowMs,
+      });
+      this.cancelRequested.delete(jobId);
+      this.emit();
+      return { ok: true, status: next.status };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 调度                                                                */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * 单并发排空：一次只处理一个到期任务，直到没有可处理项。
+   *
+   * 不会碰 BLOCKED / CANCELLED / FAILED / COMMITTED；
+   * 会尊重 nextAttemptAtMs，所以可重试任务不会在同一轮里被反复取出。
+   */
+  async drain({ signal = null, maxJobs = 50 } = {}) {
+    if (this.draining) return this.draining;
+    const run = this.drainLoop({ signal, maxJobs });
+    this.draining = run;
+    try {
+      return await run;
+    } finally {
+      this.draining = null;
+    }
+  }
+
+  async drainLoop({ signal = null, maxJobs = 50 } = {}) {
+    const results = [];
+    while (!this.stopped && results.length < maxJobs) {
+      const job = await this.nextQueued();
+      if (!job) break;
+      this.running = true;
+      this.emit();
+      const controller = new AbortController();
+      this.active = { jobId: job.jobId, controller };
+      try {
+        const merged = this.mergeSignal(signal, controller.signal);
+        const result = await this.process(job.jobId, { signal: merged });
+        results.push({ jobId: job.jobId, ...result });
+      } catch (error) {
+        // 状态写入失败等存储层异常：记录并停止本轮，绝不假装处理成功
+        this.stateErrors.push(error);
+        results.push({ jobId: job.jobId, ok: false, status: 'storage-error', reason: error.message });
+        break;
+      } finally {
+        this.active = null;
+        this.running = false;
+        this.emit();
+      }
+    }
+    return { processed: results.length, results, stopped: this.stopped };
+  }
+
+  /**
+   * 选出下一个可执行任务。
+   *
+   * 除 QUEUED 外还要把 GENERATED 纳入：它有已校验的草稿，直接提交即可，
+   * 若只认 QUEUED，重启后带草稿的任务将永远无人推进（既不再请求模型，也不提交）。
+   * BLOCKED / CANCELLED / FAILED / COMMITTED 一律不取。
+   */
+  async nextQueued(nowMs = Date.now()) {
+    const jobs = await this.jobStore.all();
+    const ready = jobs.filter((job) => {
+      const runnable = job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED;
+      if (!runnable) return false;
+      return job.nextAttemptAtMs === null || job.nextAttemptAtMs === undefined || job.nextAttemptAtMs <= nowMs;
+    });
+    ready.sort((a, b) => (a.createdAtMs - b.createdAtMs) || String(a.jobId).localeCompare(String(b.jobId)));
+    return ready[0] ?? null;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 信号与状态出口                                                      */
+  /* ------------------------------------------------------------------ */
+
+  /** 合并生命周期信号与单任务信号，任一触发都终止在途请求。 */
+  mergeSignal(signal, extra = null) {
+    const parts = [this.abort.signal];
+    if (signal) parts.push(signal);
+    if (extra) parts.push(extra);
+    return parts.length === 1 ? parts[0] : AbortSignal.any(parts);
+  }
+
+  /** 中断来源：user 表示用户取消，lifecycle 表示插件卸载。 */
+  interruptKind(jobId, signal = null) {
+    if (this.cancelRequested.has(jobId)) return 'user';
+    if (this.abort.signal.aborted) return 'lifecycle';
+    if (signal?.aborted) return 'user';
+    return null;
+  }
+
+  /** 校验已持久化的草稿；不合法返回 null，由调用方决定重新生成。 */
+  validateSavedDraft(draft, bundle) {
+    try {
+      validateNoteDraft(draft, { allowedEvidenceIds: evidenceIdsOf(bundle) });
+      return draft;
+    } catch (error) {
+      return null;
+    }
   }
 
   /** 当前状态快照，供 UI 订阅。UI 不应直接访问 jobStore。 */
@@ -321,8 +830,10 @@ class PipelineCoordinator {
     const counts = await this.jobStore.counts();
     return {
       pipeline: {
-        generating: this.running ? 1 : 0,
+        generating: this.generating > 0 ? 1 : 0,
+        running: this.running,
         pending: counts.pending,
+        blocked: counts.blocked ?? 0,
         failed: counts.failed,
         committed: counts.committed,
       },
@@ -330,13 +841,22 @@ class PipelineCoordinator {
   }
 
   emit() {
-    void this.snapshot().then((state) => this.onState(state)).catch(() => {});
+    void this.snapshot()
+      .then((state) => this.onState(state))
+      .catch((error) => {
+        // 状态出口失败不影响任务本身，但必须留痕，不能静默吞掉
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+        if (this.onStateError) this.onStateError(error);
+      });
   }
 
   dispose() {
+    this.stopped = true;
     this.abort.abort();
     this.running = false;
+    for (const controller of this.active ? [this.active.controller] : []) controller.abort();
   }
 }
 
-module.exports = { PipelineCoordinator };
+module.exports = { PipelineCoordinator, EvidenceUnavailable, evidenceIdsOf, digest };

@@ -17,7 +17,18 @@
 
 const SCHEMA_VERSION = 2;
 
-/** 持久化任务状态机。任意可恢复阶段可回到 QUEUED；不可恢复错误进 FAILED。 */
+/**
+ * 持久化任务状态机。
+ *
+ * 关键区分（不可合并成"失败"一个状态）：
+ *   - FAILED    不可恢复，需人工判断是否丢弃。
+ *   - BLOCKED   需要人处理才能继续（输出截断、证据缺失、鉴权失效、笔记冲突）。
+ *               自动调度器**绝不**重试 BLOCKED，否则模型持续截断会无限消耗额度。
+ *   - CANCELLED 用户明确取消。卸载插件不算取消，那是中断，仍可恢复。
+ *
+ * RETRY_WAIT 用 queued + nextAttemptAtMs 表示，不单独设状态：两者语义相同
+ * （等待下一次自动执行），只是后者带时间闸门。
+ */
 const JOB_STATUS = Object.freeze({
   CAPTURED: 'captured',
   PERSISTED: 'persisted',
@@ -27,22 +38,40 @@ const JOB_STATUS = Object.freeze({
   COMMITTING: 'committing',
   COMMITTED: 'committed',
   FAILED: 'failed',
+  BLOCKED: 'blocked',
+  CANCELLED: 'cancelled',
+});
+
+/**
+ * 阻塞原因。BLOCKED 必须带原因，否则用户无法判断该改设置还是该重新采集。
+ */
+const BLOCK_REASON = Object.freeze({
+  TRUNCATED: 'truncated',
+  EVIDENCE_MISSING: 'evidence-missing',
+  NOTE_CONFLICT: 'note-conflict',
+  AUTH: 'auth',
+  TARGET_MISSING: 'target-missing',
+  DRAFT_INVALID: 'draft-invalid',
 });
 
 /** 允许的状态迁移。未列出的迁移一律拒绝，不允许"差不多"地放行。 */
 const JOB_TRANSITIONS = Object.freeze({
-  captured: ['persisted', 'failed'],
-  persisted: ['queued', 'failed'],
-  queued: ['generating', 'failed'],
-  generating: ['generated', 'queued', 'failed'],
-  generated: ['committing', 'failed'],
-  committing: ['committed', 'queued', 'failed'],
+  captured: ['persisted', 'blocked', 'failed', 'cancelled'],
+  persisted: ['queued', 'blocked', 'failed', 'cancelled'],
+  queued: ['generating', 'blocked', 'failed', 'cancelled'],
+  // 生成中途被中断（卸载、崩溃）回 queued 重新生成；模型允许重复调用，提交幂等
+  generating: ['generated', 'queued', 'blocked', 'failed', 'cancelled'],
+  // generated 允许回 queued：草稿缺失或损坏时才重新生成，有草稿则直接提交
+  generated: ['committing', 'queued', 'blocked', 'failed', 'cancelled'],
+  committing: ['committed', 'queued', 'blocked', 'failed', 'cancelled'],
   committed: [],
-  failed: ['queued'],
+  failed: ['queued', 'cancelled'],
+  blocked: ['queued', 'failed', 'cancelled'],
+  cancelled: [],
 });
 
 /** 终态：不再自动推进，只有用户操作才可能离开。 */
-const JOB_TERMINAL = Object.freeze(['committed']);
+const JOB_TERMINAL = Object.freeze(['committed', 'cancelled']);
 
 /**
  * 失败分类。同一套异常在不同 HTTP 状态下的处理完全不同，
@@ -301,7 +330,7 @@ function validateEvidenceBundle(bundle) {
  * 持久化任务。只允许可序列化数据与本地资源引用：
  * 禁止 DOM、Promise、播放器实例、函数。
  */
-function createJob({ jobId, courseId, sessionId, segmentId, media, range, evidence, status = JOB_STATUS.CAPTURED, nowMs = 0 }) {
+function createJob({ jobId, courseId, sessionId, segmentId, media, range, evidence, status = JOB_STATUS.CAPTURED, nowMs = 0, targetPath = null }) {
   requireNonEmptyString(jobId, 'jobId');
   requireNonEmptyString(courseId, 'courseId');
   requireNonEmptyString(sessionId, 'sessionId');
@@ -320,6 +349,7 @@ function createJob({ jobId, courseId, sessionId, segmentId, media, range, eviden
     media,
     range,
     evidence,
+    targetPath,
     status,
     attempts: 0,
     createdAtMs: nowMs,
@@ -344,6 +374,25 @@ function validateJob(job) {
   requireMediaMs(job.createdAtMs, 'createdAtMs');
   requireMediaMs(job.updatedAtMs, 'updatedAtMs');
   if (job.lastError !== null && typeof job.lastError !== 'object') fail('job.lastError', 'job.lastError 必须是对象或 null');
+
+  // 以下字段均为可选：旧账本没有它们，读入后由处理流程判定是否需要人工介入。
+  if (job.targetPath !== undefined && job.targetPath !== null) {
+    requireNonEmptyString(job.targetPath, 'targetPath');
+  }
+  if (job.noteBaseDigest !== undefined && job.noteBaseDigest !== null) {
+    requireNonEmptyString(job.noteBaseDigest, 'noteBaseDigest');
+  }
+  if (job.nextAttemptAtMs !== undefined && job.nextAttemptAtMs !== null) {
+    requireMediaMs(job.nextAttemptAtMs, 'nextAttemptAtMs');
+  }
+  if (job.blockReason !== undefined && job.blockReason !== null) {
+    const allowed = Object.values(BLOCK_REASON);
+    if (!allowed.includes(job.blockReason)) fail('job.blockReason', `job.blockReason 必须是 ${allowed.join(' / ')}`);
+  }
+  // BLOCKED 必须能解释原因，否则用户只能看到"卡住了"却无从下手
+  if (job.status === JOB_STATUS.BLOCKED && !job.blockReason) {
+    fail('blockReason', 'blocked 状态必须带 blockReason');
+  }
   return job;
 }
 
@@ -402,6 +451,7 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
 module.exports = {
   SCHEMA_VERSION,
   JOB_STATUS,
+  BLOCK_REASON,
   JOB_TRANSITIONS,
   JOB_TERMINAL,
   ERROR_KIND,

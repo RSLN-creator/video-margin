@@ -34,12 +34,15 @@ function emptyState() {
 }
 
 class StudySessionState {
-  constructor({ throttleMs = 120 } = {}) {
+  constructor({ throttleMs = 120, onListenerError = null } = {}) {
     this.state = emptyState();
     this.listeners = new Set();
     this.throttleMs = throttleMs;
     this.timer = null;
     this.pending = false;
+    /** 单个订阅者抛异常不能中断其他订阅者，但必须被记录下来，不能静默吞掉。 */
+    this.onListenerError = typeof onListenerError === 'function' ? onListenerError : null;
+    this.listenerErrors = [];
   }
 
   /** 浅合并到对应分组。分组不存在即失败，不做自动创建。 */
@@ -97,7 +100,14 @@ class StudySessionState {
   flush() {
     const snap = this.snapshot();
     for (const listener of this.listeners) {
-      try { listener(snap); } catch (_) { /* 单个订阅者异常不影响其他 */ }
+      try {
+        listener(snap);
+      } catch (error) {
+        // 单个订阅者异常不影响其他订阅者，但要留痕（UI 已卸载时最常出现）
+        this.listenerErrors.push(error);
+        if (this.listenerErrors.length > 20) this.listenerErrors.shift();
+        if (this.onListenerError) this.onListenerError(error);
+      }
     }
   }
 

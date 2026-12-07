@@ -119,13 +119,21 @@ function frameOrderInSequence({ subtitles = [], frames = [] }) {
 
 /**
  * 按证据边界切分（截断恢复用，不按时间等分）。
- * 优先在字幕句子边界切；若窗口内没有字幕，退化为在最长停顿处切。
+ *
+ * 返回结构必须恒定：无论有没有字幕，都给出 left / right / leftRange / rightRange。
+ * 早期版本在无字幕时只返回两个 range，调用方读 split.left.subtitles 直接 TypeError，
+ * 无字幕课堂（黑板推导）会因此卡死在 generating。
  */
 function splitAtEvidenceBoundary({ subtitles = [], frames = [], range }) {
+  if (!range) return null;
   if (!subtitles.length) {
-    if (!range) return null;
     const mid = Math.floor((range.startMs + range.endMs) / 2);
-    return { leftRange: { startMs: range.startMs, endMs: mid }, rightRange: { startMs: mid, endMs: range.endMs } };
+    return {
+      leftRange: { startMs: range.startMs, endMs: mid },
+      rightRange: { startMs: mid, endMs: range.endMs },
+      left: { subtitles: [], frames: frames.filter((f) => f.atMs < mid) },
+      right: { subtitles: [], frames: frames.filter((f) => f.atMs >= mid) },
+    };
   }
   let best = null;
   for (let i = 0; i < subtitles.length - 1; i += 1) {
@@ -137,6 +145,7 @@ function splitAtEvidenceBoundary({ subtitles = [], frames = [], range }) {
   const rightSubtitles = subtitles.filter((c) => c.startMs >= cut);
   const leftFrames = frames.filter((f) => f.atMs < cut);
   const rightFrames = frames.filter((f) => f.atMs >= cut);
+  // 切点两侧必须都有证据才叫"按证据边界切"，否则返回 null 由调用方转人工处理
   if (!leftSubtitles.length || !rightSubtitles.length) return null;
   return {
     leftRange: { startMs: range.startMs, endMs: cut },

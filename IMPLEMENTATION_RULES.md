@@ -39,8 +39,8 @@
 Select-String -Path domain\*.js -Pattern "require\('obsidian'\)|window\.|document\."
 # note/ai 纯逻辑层同样不得依赖 Obsidian
 Select-String -Path ai\*.js,ai\prompts\*.js,note\*.js -Pattern "require\('obsidian'\)"
-# 空 catch 一律不合格
-Select-String -Path *.js,domain\*.js,ai\*.js,note\*.js,infrastructure\*.js -Pattern "catch\s*\([^)]*\)\s*\{\s*\}"
+# 空 catch 一律不合格（含 .catch(() => {}) 形态，脚本自带正反样本自测）
+npm run check:catch
 ```
 
 ## 3. 数据与可靠性约束
@@ -96,7 +96,7 @@ Select-String -Path *.js,domain\*.js,ai\*.js,note\*.js,infrastructure\*.js -Patt
 - 禁止在没有测试的情况下修改核心时间轴、任务状态机、笔记事务。
 - **禁止删除、跳过或弱化既有测试来获得通过结果**。
 - 新增模块必须有明确输入、输出、失败行为。
-- 任何异常都不能用空 catch 静默吞掉。
+- 任何异常都不能用空 catch 静默吞掉。合理的"隔离单个订阅者/保持队列可继续"必须显式记录错误（日志或字段），不能靠注释说明意图。
 - 日志不得泄露 API Key、课程隐私、原始音频。
 
 ## 7. 测试约束

@@ -11,7 +11,7 @@
 | 落地版本 | 0.4.12 |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
-| 测试 | `npm test`：180 项（逻辑 53 + Node 127） |
+| 测试 | `npm run test:core`：175 项（逻辑 53 + Node 122）；`test:future`：28 项（不计入发布门槛） |
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
@@ -64,25 +64,34 @@
 
 ### 1.2 已落地模块
 
-| 层 | 文件 | 职责 | 状态 |
-| --- | --- | --- | --- |
-| 契约 | `contracts.js` | 枚举、ID 生成、五个核心对象校验 | ✅ |
-| domain | `domain/media-timeline.js` | 跳播检测、观看区间并集、覆盖率 | ✅ |
-| domain | `domain/completion-policy.js` | 三维状态判定（观看/笔记/学习） | ✅ |
-| domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建 | ✅ |
-| ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ |
-| ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ |
-| ai | `ai/retry-policy.js` | 错误分类、退避、Retry-After | ✅ |
-| ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ |
-| infrastructure | `infrastructure/job-store.js` | 任务持久化、状态机、迁移、配额 | ✅ |
-| infrastructure | `infrastructure/asset-store.js` | 截图/音频落盘、哈希去重、配额 | ✅ |
-| application | `application/pipeline-coordinator.js` | 采集→落盘→入队→生成→组装→提交 | ✅ |
-| application | `application/study-session-state.js` | UI 唯一状态出口 | ✅ |
-| note | `note/markdown-assembler.js` | 章节连续性、只追加、组装校验 | ✅ |
-| note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ 未来功能 |
-| note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ 未来功能 |
+状态列分三态，**不得合并**——"有测试"不等于"在跑"：
+
+- `已实现`：代码存在且通过测试
+- `已接线`：真实运行链路调用它（`main.js` / `follow.js` 直接使用）
+- `已实机`：在 Obsidian Electron 里跑过真实课程
+
+| 层 | 文件 | 职责 | 已实现 | 已接线 | 已实机 |
+| --- | --- | --- | --- | --- | --- |
+| 契约 | `contracts.js` | 枚举、ID 生成、五个核心对象校验 | ✅ | ❌ | ❌ |
+| domain | `domain/media-timeline.js` | 跳播检测、观看区间并集、覆盖率 | ✅ | ❌ | ❌ |
+| domain | `domain/completion-policy.js` | 三维状态判定（观看/笔记/学习） | ✅ | ❌ | ❌ |
+| domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建 | ✅ | ❌ | ❌ |
+| ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ | ❌ | ❌ |
+| ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ | ❌ | ❌ |
+| ai | `ai/retry-policy.js` | 错误分类、退避、Retry-After | ✅ | ❌ | ❌ |
+| ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ | ❌ | ❌ |
+| infrastructure | `infrastructure/job-store.js` | 任务持久化、状态机、迁移、配额 | ✅ | ❌ | ❌ |
+| infrastructure | `infrastructure/asset-store.js` | 截图/音频落盘、哈希去重、配额 | ✅ | ❌ | ❌ |
+| application | `application/pipeline-coordinator.js` | 采集→落盘→入队→生成→组装→提交、调度、恢复 | ✅ | ❌ | ❌ |
+| application | `application/study-session-state.js` | UI 唯一状态出口 | ✅ | ❌ | ❌ |
+| note | `note/markdown-assembler.js` | 章节连续性、只追加、组装校验 | ✅ | ❌ | ❌ |
+| note | `note/organize.js` | 安全整理：唯一性校验、差异预览 | ✅ 未来功能 | ❌ | ❌ |
+| note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ 未来功能 | ❌ | ❌ |
 
 待建：`ui/`（工具栏与玻璃渲染器）、`adapters/`（Obsidian / 播放器 / DeepSeek 适配）。
+
+> 当前真实运行链路仍是 `main.js → follow.js → capture/evidence → AI → NoteLedger`（0.4.12）。
+> 上表所有 ✅ 模块均**未接入**这条链路；P1 接入前的可靠性由 P0.6 修复保证，而不是由测试数量保证。
 
 ### 1.3 存储归属（不可混淆）
 
@@ -132,14 +141,37 @@ Course（一门课，身份 = 媒体指纹）
 
 ```
 CAPTURED → PERSISTED → QUEUED → GENERATING → GENERATED → COMMITTING → COMMITTED
-              ↓           ↑         ↓
-           FAILED ←───────┴─────────┘   （可人工重试回 QUEUED）
+    ↓          ↓          ↓          ↓            ↓            ↓
+    └──────────┴──────────┴──────────┴────────────┴────────────┴──→ BLOCKED / FAILED / CANCELLED
+
+BLOCKED → QUEUED（人工处理后手动重新排队）
+FAILED  → QUEUED（人工确认可重试）
+RETRY_WAIT = QUEUED + nextAttemptAtMs（同一状态，带时间闸门）
 ```
 
-- 任意可恢复阶段可回 `QUEUED`；不可恢复错误进 `FAILED`。
-- `COMMITTED` 是唯一终态。非法迁移抛错，不"尽力而为"。
+- 任意可恢复阶段可回 `QUEUED`（`generated` 也允许，用于草稿损坏时重新生成）；非法迁移抛错，不"尽力而为"。
+- `COMMITTED` 与 `CANCELLED` 是终态。
+- **`BLOCKED` 与 `FAILED` 不能合并**：前者是"改一下设置或处理冲突就能继续"，后者是"这段没法自动完成"。
+- `BLOCKED` 必须带 `blockReason`，且**自动调度器绝不重试**，否则持续截断会无限消耗额度。
+- **卸载中断 ≠ 用户取消**：卸载把任务回 `QUEUED`，等待下次启动；只有用户显式取消才进 `CANCELLED`。
 - **不承诺 Exactly Once**。模型请求可能已被服务器处理但响应丢失。正确策略是
   **At-least-once 执行 + Idempotent Commit**：稳定 `jobId`，Markdown 提交幂等，重复响应不产生重复笔记。
+
+#### 什么才算 committed
+
+状态迁移成功不等于任务成功。以下四件事同时成立才允许写 `COMMITTED`：
+
+1. 证据包完整：字幕正文、起止时间、帧路径与哈希都在磁盘上，且截图文件确实存在。
+2. 草稿已通过 `validateNoteDraft`：证据引用全部合法，非空正文。
+3. 目标笔记未被并发改动：生成前的 `noteBaseDigest` 与提交时重新计算的一致。
+4. 写入已确认：`notes.commit` 成功返回，且提交状态已落盘。
+
+任一条不成立 → `BLOCKED`（需人处理）或 `QUEUED`（可自动重试），**不得**标 `COMMITTED`。
+
+#### 截断不自动二分
+
+模型输出被截断时，任务进 `BLOCKED`，保留完整原始证据与时间范围，由用户缩短单段时长或调整输出设置后手动重新排队。
+父子任务模型（`parentJobId` / `children` / 部分失败合并）留给后续阶段：先保证"不丢、不假成功"，再追求自动拆分。
 
 ### 2.3 账本版本
 
@@ -165,13 +197,17 @@ PlayerAdapter → MediaTimeline → CaptureAdapter → selectFrames
 ### 3.2 生成与提交
 
 ```
-JobStore(queued) → buildContextView → buildSequence（时间交错）
-    → 模型（JSON）→ parseDraft → validateNoteDraft
+JobStore(queued) → bundleFromJob（校验证据与附件）→ buildContextView → buildSequence（时间交错）
+    → 快照正文 + noteBaseDigest → 模型（JSON）→ parseDraft → validateNoteDraft
+    → 持久化草稿 + 转 GENERATED
     → normalizeSection（标题去重）→ assembleBlock → mergeIntoNote
     → validateAssembly → NoteLedger.commit（CAS）→ JobStore(committed)
 ```
 
 **模型调用成功 ≠ 写入成功**。两者必须分别确认，不能出现两个互不相干的"提交成功"状态。
+
+草稿在转 `GENERATED` 的同一次原子写里落盘。重启后 `GENERATED` + 已存草稿直接提交，**不重复请求模型**；
+只有草稿缺失或校验不过才回 `QUEUED` 重新生成。
 
 ### 3.3 上下文三层预算
 

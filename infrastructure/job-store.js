@@ -64,13 +64,22 @@ class JobStore {
     this.tail = Promise.resolve();
   }
 
-  /** 串行化所有读写，避免并发落盘互相覆盖。 */
+  /**
+   * 串行化所有读写，避免并发落盘互相覆盖。
+   *
+   * tail 只用来"排队"，不负责吞错：每个调用方拿到的 task 仍会正常 reject，
+   * 队列本身则继续接受下一次操作（所以这里必须捕获，否则后续操作全部连锁失败）。
+   * 链上最近一次失败记录在 lastError 里，供诊断用。
+   */
   run(operation) {
     const task = this.tail.then(async () => {
       if (!this.data) await this.load();
       return operation(this.data, () => this.flush());
     });
-    this.tail = task.catch(() => {});
+    this.tail = task.then(
+      () => { this.lastError = null; },
+      (error) => { this.lastError = error; },
+    );
     return task;
   }
 
@@ -179,10 +188,12 @@ class JobStore {
     return this.run(async (data) => data.order.map((id) => data.jobs[id]).filter(Boolean));
   }
 
-  /** 未完成的任务（可恢复范围）。 */
+  /** 未完成的任务（可恢复范围）。blocked 与 cancelled 另算，不混进待处理。 */
   async outstanding() {
     const jobs = await this.all();
-    return jobs.filter((job) => job.status !== JOB_STATUS.COMMITTED && job.status !== JOB_STATUS.FAILED);
+    return jobs.filter((job) => job.status !== JOB_STATUS.COMMITTED
+      && job.status !== JOB_STATUS.FAILED
+      && job.status !== JOB_STATUS.CANCELLED);
   }
 
   async failed() {
@@ -190,12 +201,20 @@ class JobStore {
     return jobs.filter((job) => job.status === JOB_STATUS.FAILED);
   }
 
+  /** 需要人处理的任务：BLOCKED 不会被自动调度器重试。 */
+  async blocked() {
+    const jobs = await this.all();
+    return jobs.filter((job) => job.status === JOB_STATUS.BLOCKED);
+  }
+
   async counts() {
     const jobs = await this.all();
-    const out = { total: jobs.length, pending: 0, failed: 0, committed: 0 };
+    const out = { total: jobs.length, pending: 0, blocked: 0, cancelled: 0, failed: 0, committed: 0 };
     for (const job of jobs) {
       if (job.status === JOB_STATUS.COMMITTED) out.committed += 1;
       else if (job.status === JOB_STATUS.FAILED) out.failed += 1;
+      else if (job.status === JOB_STATUS.BLOCKED) out.blocked += 1;
+      else if (job.status === JOB_STATUS.CANCELLED) out.cancelled += 1;
       else out.pending += 1;
     }
     return out;
