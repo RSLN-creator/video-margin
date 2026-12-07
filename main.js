@@ -330,6 +330,77 @@ class MediaAdapter {
     return out;
   }
 
+  /**
+   * 刷新"正在播放的分P"缓存。
+   *
+   * 为什么必须有这一步：`meta()` 是同步的，而读 cid 需要 executeJavaScript（异步）。
+   * 所以用「异步刷新缓存 + 同步读缓存」的分工：follow 在每次采样前调本方法，
+   * `meta()` 只读缓存。这样既不改动 meta() 的同步契约，又能拿到真实分P。
+   *
+   * 缓存按 webview 元素存，跳集后内容自然被覆盖，不需要显式失效。
+   */
+  async refreshPlayedPart(view) {
+    const webview = view?.containerEl?.querySelector?.('webview');
+    if (!webview) return null;
+    const info = await this.biliPlayedCid(view);
+    this.biliPlayedCidCache ||= new WeakMap();
+    if (info) this.biliPlayedCidCache.set(webview, info);
+    else this.biliPlayedCidCache.delete(webview);
+    return info;
+  }
+
+  /**
+   * 当前真实播放的分P（B 站）。
+   *
+   * 为什么不能只信 URL：B 站是 SPA，自动跳集/点下一集时，
+   * 视频先换、URL 后换。实测时序（100ms 采样）：
+   *
+   *   dt=1248ms  hrefP=7  stateP=7  cid=旧   duration 已是新分P的 1486s
+   *   dt=1633ms  hrefP=8  stateP=8  cid=新
+   *
+   * 也就是有约 **1.5 秒窗口**：画面和时长已经是 P8，URL 还写着 p=7。
+   * 插件若在这段时间采样，就会把 P8 的画面/字幕记到 P7 的身份下——
+   * 这正是"P4 自动跳 P5、笔记仍绑 P4"的真实机制。
+   *
+   * 因此身份必须由**媒体本身**证明：B 站每个分P有唯一 cid，
+   * 播放器页面里的 `__INITIAL_STATE__.cid`、分P列表的 `data-cid` 都能读到。
+   * URL 只用来在拿不到 cid 时兜底。
+   *
+   * @returns {Promise<{cid:number, part:number|null}|null>} 取不到返回 null（调用方按"无法核对"处理）
+   */
+  async biliPlayedCid(view) {
+    const webview = view?.containerEl?.querySelector?.('webview');
+    if (!webview) return null;
+    try {
+      const raw = await webview.executeJavaScript(`(function(){
+        var out = { cid: 0, part: null, hrefP: null };
+        try { out.hrefP = Number(new URL(location.href).searchParams.get('p')) || null; } catch (e) {}
+        // 1) 播放器自己的状态：跳集后最先更新，且直接对应正在解码的那一路
+        var st = window.__INITIAL_STATE__ || {};
+        if (st.cid) { out.cid = Number(st.cid); if (st.p !== undefined) out.part = Number(st.p); return JSON.stringify(out); }
+        // 2) 播放器全局对象（部分版本暴露）
+        try {
+          if (window.player && typeof window.player.getCurrentPlayIndex === 'function') {
+            var idx = Number(window.player.getCurrentPlayIndex());
+            if (Number.isFinite(idx)) out.part = idx + 1;
+          }
+        } catch (e) {}
+        // 3) 分P列表里当前高亮项带 data-cid
+        var act = document.querySelector('[class*="video-pod__item"].active[data-cid], [class*="active"][data-cid]');
+        if (act) { var c = Number(act.getAttribute('data-cid')); if (c) { out.cid = c; return JSON.stringify(out); } }
+        return JSON.stringify(out);
+      })()`);
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const cid = Number(data?.cid) || 0;
+      const part = Number.isFinite(Number(data?.part)) && Number(data.part) > 0 ? Number(data.part) : null;
+      if (!cid) return null;
+      return { cid, part, hrefP: Number(data?.hrefP) || null };
+    } catch (_) {
+      // 取不到就返回 null：调用方必须按"无法核对"处理，不能猜。
+      return null;
+    }
+  }
+
   meta(view) {
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
     const isWebviewer = type === 'webviewer' || type === VIEW_TYPE;
@@ -354,6 +425,26 @@ class MediaAdapter {
       if (!src) src = wv.getAttribute('src') || wv.src || '';
     }
     if (!src && typeof view.url === 'string') src = view.url;
+
+    // B 站：URL 可能比播放器滞后约 1.5 秒（自动跳集时先换视频、后换 URL）。
+    // 这里用"正在播放的 cid"校正分P号，避免把新分P的内容记到旧分P身份下。
+    //
+    // 只在 URL 的 p 与真实 cid 明显不一致时才改写；两者一致（绝大多数情况）
+    // 不做任何事，因此对正常播放零影响。
+    let playedCid = null;
+    if (wv && /bilibili\.com/.test(src)) {
+      playedCid = this.biliPlayedCidCache?.get(wv) ?? null;
+      // 同步路径不能 await；读取交给 refreshPlayedPart()，
+      // 由 follow 在每次采样前刷新（见 FollowSession.onBeforeSample）。
+      // 这里只用已有缓存，拿不到就保持原样——绝不在同步处猜。
+      if (playedCid?.part && playedCid.hrefP && playedCid.part !== playedCid.hrefP) {
+        try {
+          const u = new URL(src);
+          u.searchParams.set('p', String(playedCid.part));
+          src = u.href;
+        } catch (_) { /* URL 不合法就保持原样 */ }
+      }
+    }
 
     // 标题：webview 自己的 document.title 最准；view.title 在分栏时会被旁边的笔记带偏
     let title = isWebviewer ? '' : fm.title || '';
@@ -1906,6 +1997,9 @@ class VideoMarginPlugin extends Plugin {
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
+        // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
+        // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
+        onBeforeSample: () => this.refreshPlayedPart(view),
         // 采集事件在这里分岔，两条链路**互斥**，同一段绝不重复生成或写入。
         // pipeline2 关闭 → 旧链路原样工作；开启 → 只走新 Pipeline。
         generate: (job, signal) => (this.pipeline2

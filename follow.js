@@ -30,9 +30,12 @@ function makeSessionId() {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null }) {
+  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
     this.onBeforeSettle = typeof onBeforeSettle === 'function' ? onBeforeSettle : null;
+    // 采样前钩子：用于刷新"当前真实播放的是哪一集"这类异步信息。
+    // 必须在 identify() 之前跑完，否则本次采样拿到的仍是上一集的身份。
+    this.onBeforeSample = typeof onBeforeSample === 'function' ? onBeforeSample : null;
     this.window = null;
     this.sceneOrdinal = 0;
     this.jobs = [];
@@ -47,6 +50,13 @@ class FollowSession {
     if (this.sampling || this.stopped || this.abort.signal.aborted) return;
     this.sampling = true;
     try {
+      // 先刷新"当前真实播放内容"，再 identify()。
+      // B 站自动跳集时 URL 比播放器滞后约 1.5 秒；不在这里刷新，
+      // identify() 读到的就是旧分P，新分P的采样会被记到旧身份下。
+      // 失败不阻塞采样——拿不到就退回只看 URL 的旧行为。
+      if (this.onBeforeSample) {
+        await Promise.resolve().then(() => this.onBeforeSample()).catch(() => {});
+      }
       const source = this.identify();
       if (!source.key) {
         if (this.binding) {
