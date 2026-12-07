@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "build": "node build.cjs",
-    "test": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs test/subtitles.test.cjs"
+    "test": "node test/logic.test.cjs && node --test test/follow.test.cjs test/note-ledger.test.cjs test/pricing.test.cjs test/subtitles.test.cjs test/contracts.test.cjs test/domain.test.cjs test/job-store.test.cjs test/asset-store.test.cjs test/ai-pipeline.test.cjs test/markdown-assembler.test.cjs test/organize.test.cjs test/cards.test.cjs",
+    "test:new": "node --test test/contracts.test.cjs test/domain.test.cjs test/job-store.test.cjs test/asset-store.test.cjs test/ai-pipeline.test.cjs test/markdown-assembler.test.cjs test/organize.test.cjs test/cards.test.cjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

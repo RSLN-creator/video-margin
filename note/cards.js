@@ -1,0 +1,244 @@
+'use strict';
+
+/**
+ * 复习卡：两类卡（记忆卡 / 输出卡），数量由可考单元决定，不乘固定系数。
+ *
+ * 这个模块是什么：单元清单 → 卡片渲染 → Spaced Repetition 格式校验 → 独立文件内容。
+ *
+ * 关键数据流：笔记正文 + 课程上下文 → 单元清单 → renderCards → validateCards
+ * → 独立 <课程>-复习卡.md。
+ *
+ * 不可违反的约束：
+ *   - 不写死张数。一个可考单元最多两张：记忆卡 + 输出卡。
+ *   - 输出卡只在有推导/条件/例题时才出——不是每个概念都值得要求推导。
+ *   - 卡片写独立文件，绝不进入主笔记 —— SR 全文扫描会把孤立 `?` 行当分隔符。
+ *   - 卡片正文中的 `?` 必须替换为全角，空行必须折叠。
+ */
+
+const { requireNonEmptyString } = require('../contracts');
+
+/** 硬上限，防止一节课产出上百张卡。超出按权重截断并记入待补卡。 */
+const MAX_CARDS_PER_COURSE = 60;
+
+const UNIT_KIND = Object.freeze({
+  CONCEPT: 'concept',
+  FORMULA: 'formula',
+  EXAMPLE: 'example',
+  CONTRAST: 'contrast',
+});
+
+/** 该单元是否值得出输出卡（要求独立推导/解释/应用）。 */
+function deservesOutputCard(unit) {
+  if (!unit) return false;
+  if (unit.kind === UNIT_KIND.FORMULA) return Boolean(unit.conditions || unit.derivation);
+  if (unit.kind === UNIT_KIND.EXAMPLE) return true;
+  if (unit.kind === UNIT_KIND.CONCEPT) return Boolean(unit.conditions || unit.relations || unit.derivation);
+  return false;
+}
+
+/** 单元权重：决定截断时先保谁。有推导与例题的优先。 */
+function unitWeight(unit) {
+  let weight = 1;
+  if (unit.kind === UNIT_KIND.EXAMPLE) weight += 3;
+  if (unit.kind === UNIT_KIND.FORMULA) weight += 2;
+  if (unit.conditions) weight += 1;
+  if (unit.derivation) weight += 2;
+  return weight;
+}
+
+/** 清洗卡片文本：折叠空行、替换孤立问号、去代码围栏。 */
+function sanitizeCardText(text) {
+  return String(text == null ? '' : text)
+    .replace(/\r\n/g, '\n')
+    .replace(/^```[a-zA-Z]*\s*\n?/, '')
+    .replace(/\n?```\s*$/, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((line) => (line.trim() === '?' || line.trim() === '??' ? line.replace(/\?/g, '？') : line))
+    .join('\n')
+    .replace(/([^\n])\?([^\n])/g, '$1？$2')
+    .trim();
+}
+
+/**
+ * 渲染卡片。
+ *
+ * 多行 `?` 语法：问题多行，单独一行 `?`，答案多行。
+ * 问题与答案都必须非空；任一为空则丢弃该卡。
+ *
+ * @param {Array<object>} units 单元清单
+ * @param {object} [options]
+ * @param {string} [options.deck] 牌组名（写入 #flashcards/<deck>）
+ * @returns {{ cards:Array, skipped:Array, truncated:boolean }}
+ */
+function renderCards(units, options = {}) {
+  const deck = String(options.deck || '').trim();
+  const maxCards = Number.isInteger(options.maxCards) ? options.maxCards : MAX_CARDS_PER_COURSE;
+  const list = Array.isArray(units) ? units : [];
+
+  // 截断：按权重排序后取前 N 个单元，保持原顺序输出
+  let kept = list;
+  let truncated = false;
+  const projected = list.reduce((sum, unit) => sum + 1 + (deservesOutputCard(unit) ? 1 : 0), 0);
+  if (projected > maxCards) {
+    truncated = true;
+    const ranked = list
+      .map((unit, index) => ({ unit, index, weight: unitWeight(unit) }))
+      .sort((a, b) => b.weight - a.weight || a.index - b.index);
+    const budget = Math.max(1, Math.floor(maxCards / 2));
+    const chosen = new Set(ranked.slice(0, budget).map((r) => r.index));
+    kept = list.filter((_, index) => chosen.has(index));
+  }
+
+  const cards = [];
+  const skipped = [];
+
+  for (const unit of kept) {
+    const name = String(unit?.name || unit?.expression || unit?.question || '').trim();
+    if (!name) { skipped.push({ unit, reason: 'NO_NAME' }); continue; }
+
+    // 记忆卡：每个单元一张
+    const recallFront = sanitizeCardText(unit.recallQuestion || questionFor(unit));
+    const recallBack = sanitizeCardText(unit.answer || answerFor(unit));
+    if (recallFront && recallBack) {
+      cards.push({
+        kind: 'recall',
+        unitKind: unit.kind,
+        front: recallFront,
+        back: recallBack,
+        sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+      });
+    } else {
+      skipped.push({ unit, reason: 'EMPTY_RECALL_CARD' });
+    }
+
+    // 输出卡：只在值得时出
+    if (deservesOutputCard(unit)) {
+      const outputFront = sanitizeCardText(unit.outputQuestion || outputQuestionFor(unit));
+      const outputBack = sanitizeCardText(unit.outputAnswer || outputAnswerFor(unit));
+      if (outputFront && outputBack) {
+        cards.push({
+          kind: 'output',
+          unitKind: unit.kind,
+          front: outputFront,
+          back: outputBack,
+          sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+        });
+      }
+    }
+  }
+
+  return { cards: cards.slice(0, maxCards), skipped, truncated, deck };
+}
+
+function questionFor(unit) {
+  if (unit.kind === UNIT_KIND.FORMULA) return `${unit.expression} 中各项的含义是什么？`;
+  if (unit.kind === UNIT_KIND.EXAMPLE) return `这道例题${unit.name ? `（${unit.name}）` : ''}的条件是什么？${unit.question || ''}`.trim();
+  if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？`;
+  return `${unit.name} 是什么？`;
+}
+
+function answerFor(unit) {
+  if (unit.kind === UNIT_KIND.EXAMPLE) {
+    return [unit.question ? `题目：${unit.question}` : '', unit.steps ? `步骤：${unit.steps}` : '', unit.answerNote || '']
+      .filter(Boolean).join('\n\n');
+  }
+  const parts = [unit.definition, unit.expression, unit.answerNote].filter(Boolean);
+  return parts.join('\n\n') || unit.summary || '';
+}
+
+function outputQuestionFor(unit) {
+  if (unit.kind === UNIT_KIND.FORMULA) return `请推导或解释 ${unit.expression} 的成立过程，并说明适用条件。`;
+  if (unit.kind === UNIT_KIND.EXAMPLE) {
+    return `不看笔记，独立重做这道例题${unit.name ? `（${unit.name}）` : ''}，写出关键步骤。${unit.question || ''}`.trim();
+  }
+  return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
+}
+
+function outputAnswerFor(unit) {
+  const parts = [unit.derivation, unit.conditions ? `适用条件：${unit.conditions}` : '', unit.steps, unit.pitfalls ? `易错点：${unit.pitfalls}` : '']
+    .filter(Boolean);
+  return parts.join('\n\n') || unit.answer || '';
+}
+
+/**
+ * 生成独立复习卡文件内容。
+ * 首行牌组标签必须在 `#flashcards` 命名空间下，SR 才认。
+ */
+function buildCardsFile({ cards, deck, courseTitle = '', notePath = null }) {
+  const deckTag = deck ? `#flashcards/${deck}` : '#flashcards';
+  const lines = [deckTag, ''];
+  if (courseTitle) lines.push(`# ${courseTitle} · 复习卡`, '');
+  if (notePath) lines.push(`> 来源笔记：[[${notePath}]]`, '');
+  lines.push(`共 ${cards.length} 张。记忆卡按 Spaced Repetition 排期；输出卡请打开插件复习面板完成。`, '');
+
+  for (const [index, card] of cards.entries()) {
+    const label = card.kind === 'output' ? '输出' : '记忆';
+    lines.push(`<!-- vm-card:${index + 1} kind:${card.kind} -->`);
+    lines.push(`**${label} · ${card.unitKind}**`);
+    lines.push('');
+    lines.push(card.front);
+    lines.push('?');
+    lines.push(card.back);
+    lines.push('');
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+/**
+ * 校验：张数一致、无空答案、无孤立分隔符导致的额外卡。
+ * @returns {{ok:boolean, reasons:string[], detectedCount:number}}
+ */
+function validateCards(content, expectedCount) {
+  const reasons = [];
+  const text = String(content || '');
+  if (!/#flashcards/.test(text)) reasons.push('缺少 #flashcards 牌组标签');
+
+  const lines = text.split('\n');
+  const separatorTops = lines.filter((line) => line.trim() === '?').length;
+  const separatorBoth = lines.filter((line) => line.trim() === '??').length;
+  const detected = separatorTops + separatorBoth;
+  if (expectedCount !== undefined && detected !== expectedCount) {
+    reasons.push(`分隔符数量 ${detected} 与预期卡数 ${expectedCount} 不一致`);
+  }
+
+  // 每个 `?` 前后必须都有非空内容
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim() !== '?') continue;
+    let before = i - 1;
+    while (before >= 0 && !lines[before].trim()) before -= 1;
+    let after = i + 1;
+    while (after < lines.length && !lines[after].trim()) after += 1;
+    if (before < 0 || !lines[before].trim()) reasons.push(`第 ${i + 1} 行分隔符缺少问题`);
+    if (after >= lines.length || !lines[after].trim()) reasons.push(`第 ${i + 1} 行分隔符缺少答案`);
+  }
+
+  if (/^\s*\?\s*$/m.test(text.replace(/^.*\?.*$/gm, (m) => (m.trim() === '?' ? m : ''))) === false && expectedCount > 0) {
+    // 兜底提示，不重复报错
+  }
+
+  return { ok: reasons.length === 0, reasons, detectedCount: detected };
+}
+
+/** 待补卡清单：被截断掉的单元，用户可手动展开。 */
+function pendingUnits(units, cards) {
+  const covered = new Set(cards.map((c) => c.unitKind + ':' + c.front));
+  return units.filter((unit) => {
+    const name = String(unit?.name || unit?.expression || '').trim();
+    if (!name) return false;
+    return !cards.some((c) => c.front.includes(name) || c.back.includes(name));
+  });
+}
+
+module.exports = {
+  MAX_CARDS_PER_COURSE,
+  UNIT_KIND,
+  deservesOutputCard,
+  unitWeight,
+  sanitizeCardText,
+  renderCards,
+  buildCardsFile,
+  validateCards,
+  pendingUnits,
+  requireNonEmptyString,
+};

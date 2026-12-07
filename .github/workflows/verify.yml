@@ -16,7 +16,34 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Test
+
+      - name: Install
+        run: npm ci
+
+      - name: Architecture boundaries
+        # IMPLEMENTATION_RULES.md §2：domain 不得依赖 Obsidian/DOM，
+        # ai 与 note 不得依赖 Obsidian，且不允许空 catch。
         run: |
-          npm ci
-          npm test
+          set -e
+          fail=0
+          check() {
+            local label="$1"; shift
+            if "$@" > /tmp/out 2>&1 && [ -s /tmp/out ]; then
+              echo "❌ $label"; cat /tmp/out; fail=1
+            else
+              echo "✅ $label"
+            fi
+          }
+          hit_obsidian_domain() { grep -nE "require\('obsidian'\)|window\.|document\." domain/*.js; }
+          hit_obsidian_pure()   { grep -nE "require\('obsidian'\)" ai/*.js ai/prompts/*.js note/*.js; }
+          hit_empty_catch()     { grep -nE "catch\s*\([^)]*\)\s*\{\s*\}" contracts.js domain/*.js ai/*.js note/*.js infrastructure/*.js; }
+          check "domain 不依赖 Obsidian/DOM" hit_obsidian_domain
+          check "ai/note 不依赖 Obsidian" hit_obsidian_pure
+          check "无空 catch" hit_empty_catch
+          exit $fail
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build

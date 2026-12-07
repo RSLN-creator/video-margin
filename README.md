@@ -18,13 +18,32 @@ Video Margin 是 Obsidian Desktop 视频笔记插件。B 站视频在 Obsidian �
 
 ## 架构
 
-完整模块职责、与计划的差异及未覆盖的验收项见[代码架构与计划对账](ARCHITECTURE.md)。
+Video Margin 2.0 采用六层架构，规范文档三份：
 
-- `player.js` 把 B 站链接交给官方 `webviewer`，只在 B 站视频页挂载跟随。库内文件优先交给已注册的 Media Extended `mx-file`，本地回退复用其 `vault.getResourcePath()` 路径。
-- `capture.js` 采样媒体时钟、实际画面和可选音轨。音频使用 Chromium captureStream 和 PCM 短缓冲，按段落边界转为 DeepSeek 支持的 WAV。播放器支持差异通过状态提示，缺音轨仍可用截图。
-- `follow.js` 通过媒体时钟划分记录窗口，采样与生成队列独立，跳播和切源隔离证据。可选智能间隔在稳定换页时提前结算。
-- `main.js` 接入播放器、B 站字幕、DeepSeek 及工具栏，`logic.js` 管理时间锚与 Markdown 写入。写入通过精确视频身份／绑定文件，按段幂等，保留手写正文和其他小节。
-- `glass.js` 生成位移和高光贴图，`styles.css` 管理同一工具栏的完整与收起形态。折射支持取决于 Electron 渲染环境。
+- [系统架构](ARCHITECTURE.md)——模块边界、数据模型、状态机、数据流
+- [AI 实现约束](IMPLEMENTATION_RULES.md)——代码变更纪律（不遵守不合并）
+- [验收标准](ACCEPTANCE.md)——四层测试体系与可量化指标
+- [历史验收记录](docs/acceptance-log.md)——0.4.0–0.4.12 各版本证据
+
+当前已落地的模块：
+
+| 层 | 模块 | 职责 |
+| --- | --- | --- |
+| 契约 | `contracts.js` | 枚举、ID 生成、核心对象校验 |
+| domain | `domain/media-timeline.js` | 跳播检测、观看区间并集、覆盖率 |
+| domain | `domain/completion-policy.js` | 观看/笔记/学习三维状态判定 |
+| domain | `domain/course-context.js` | 概念·公式·例题增量索引 |
+| ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 |
+| ai | `ai/response-parser.js` | JSON 解析、截断识别 |
+| ai | `ai/retry-policy.js` | 错误分类与退避 |
+| ai | `ai/prompts/follow-note.js` | 提示词与版本号 |
+| infrastructure | `infrastructure/job-store.js` | 任务持久化与状态机 |
+| infrastructure | `infrastructure/asset-store.js` | 截图落盘、哈希去重、配额 |
+| note | `note/markdown-assembler.js` | 章节连续性、只追加 |
+| note | `note/organize.js` | 安全整理（唯一性校验、差异预览） |
+| note | `note/cards.js` | 记忆卡与输出卡 |
+
+运行路径（`main.js`、`follow.js`、`capture.js`）尚未接入新管道，正式库行为与 0.4.12 一致。接口冻结前不改动运行代码。
 
 ### 历史分段试验与验证范围
 
@@ -36,7 +55,7 @@ Obsidian 1.15.1 使用指定 B 站课程 `BV1mL4y1H7oc` 的 58.58–67.24 秒实
 
 ```powershell
 npm ci
-npm test
+npm test          # 180 项：逻辑 53 + Node 127
 npm run build
 ./package-release.ps1
 ```
