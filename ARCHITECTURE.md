@@ -109,6 +109,31 @@
 
 `JobStore` **不搬运** `notes` 字段。早期把两者混存的设计会让旧 `NoteLedger` 读到 v2 结构后拒绝工作；现在 `JobStore` 遇到含 `notes` 的旧文件只做备份并留下 `containsLegacyNotes` 标记，不复制内容。
 
+### 1.3.1 提交认账：两次磁盘写之间的那道缝
+
+写入 Markdown 与写 `COMMITTED` 是两次独立的磁盘操作，中间崩溃就会出现
+「正文已改、账本不知道」。早期实现对此的处理有实际缺陷：
+
+```
+resume() 把 committing 回滚成 queued
+  → drain() 重新生成
+  → 再合并一次
+  → 正文重复追加
+```
+
+标题去重会把第二个标题降级成 `continue`，所以只数标题的断言看不出来——
+这是 P1-A 崩溃注入测试跑出来才发现的，不是设计推演。
+
+现在的做法：
+
+1. 进入 `COMMITTING` 时先记下 `expectedNoteDigest`（写完之后正文应有的 SHA256）；
+2. 恢复时 `resume()` **不回滚** `committing`，原样交给 `process()`；
+3. `acknowledgeCommitted()` 比对磁盘正文摘要与 `expectedNoteDigest`：
+   相等即认定上次已写成功，直接确认 `COMMITTED`，**不再请求模型、不再写正文**；
+4. 对不上才走重新生成，且合并仍是幂等的。
+
+因此 `status === committed` 现在可以追到证据：要么当场写成功，要么重启后凭摘要认账。
+
 **`job-store.json` 的 schema 兼容策略**（`infrastructure/job-store.js`，写入即生效）：
 
 1. **只增不减**：新版本只允许给任务对象加可选字段、给顶层加元数据。必填字段变化必须升 `JOB_SCHEMA_VERSION` 并写迁移，不靠读侧宽容蒙混。

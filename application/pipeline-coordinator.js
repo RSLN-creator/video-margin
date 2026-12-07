@@ -49,6 +49,21 @@ class EvidenceUnavailable extends Error {
   }
 }
 
+/**
+ * 属于"环境暂时不可用"的错误种类：任务本身没坏，重试可能成功。
+ *
+ * 与 AUTH/BALANCE（配置错，重试无用）和 BAD_REQUEST（请求错，重试无用）分开：
+ * 前两者要用户改配置，后者说明代码有问题，都该停在原状等人工判断；
+ * 这一组只需等环境恢复，因此耗尽自动重试后进 BLOCKED 而不是 FAILED。
+ */
+const RETRYABLE_KINDS = new Set([
+  ERROR_KIND.NETWORK,
+  ERROR_KIND.TIMEOUT,
+  ERROR_KIND.RATE_LIMIT,
+  ERROR_KIND.SERVER,
+  ERROR_KIND.EMPTY,
+]);
+
 /** 收集证据 ID，用于校验模型返回的 evidenceRefs。 */
 function evidenceIdsOf(bundle) {
   const ids = new Set();
@@ -330,11 +345,14 @@ class PipelineCoordinator {
     const nowMs = Date.now();
 
     // 中断态回到队列必须走合法迁移：captured 只能经 persisted 再入队。
+    //
+    // COMMITTING 刻意不在这里回滚：它可能已经写成功、只是没确认，
+    // 回滚成 queued 会让调度器重新生成并再次追加正文。
+    // 让它保持 committing 交给 process() 认账——认得上就直接确认，认不上才重来。
     const pathToQueued = {
       [JOB_STATUS.CAPTURED]: [JOB_STATUS.PERSISTED, JOB_STATUS.QUEUED],
       [JOB_STATUS.PERSISTED]: [JOB_STATUS.QUEUED],
       [JOB_STATUS.GENERATING]: [JOB_STATUS.QUEUED],
-      [JOB_STATUS.COMMITTING]: [JOB_STATUS.QUEUED],
     };
 
     for (const job of jobs) {
@@ -349,6 +367,13 @@ class PipelineCoordinator {
       const steps = pathToQueued[job.status];
 
       if (job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED) {
+        if (hasTarget) counts.resumable += 1;
+        else counts.unbound += 1;
+        continue;
+      }
+
+      // COMMITTING 原样保留，交给 process() 认账（可能只是没来得及写 COMMITTED）
+      if (job.status === JOB_STATUS.COMMITTING) {
         if (hasTarget) counts.resumable += 1;
         else counts.unbound += 1;
         continue;
@@ -418,14 +443,26 @@ class PipelineCoordinator {
       return this.block(jobId, blockReason, error.message);
     }
 
-    // GENERATED：有合法草稿就直接提交（不重复请求模型）；草稿缺失或损坏则回队列重新生成
-    if (job.status === JOB_STATUS.GENERATED) {
+    // COMMITTING：上一次已经进入写入阶段，但没来得及确认完成。
+    // 先看磁盘正文是否恰好等于当时的"期望摘要"——相等就说明写成功了，
+    // 只是账本没跟上；此时必须直接认账，绝不能重新生成再合并一遍（那会重复追加正文）。
+    if (job.status === JOB_STATUS.COMMITTING) {
+      const acknowledged = await this.acknowledgeCommitted(job);
+      if (acknowledged) return acknowledged;
+      // 认不了账：正文不等于期望摘要，说明写入没完成或被改过。
+      // 此时若已有草稿，走 GENERATED 分支直接重新组装提交；
+      // 没有草稿就只能重新生成——两种情况都用同一套幂等合并，不会重复追加。
+    }
+
+    // GENERATED（含认账失败的 COMMITTING）：有合法草稿就直接提交，不重复请求模型
+    if (job.status === JOB_STATUS.GENERATED || job.status === JOB_STATUS.COMMITTING) {
       const draft = job.draft ? this.validateSavedDraft(job.draft, resolvedBundle) : null;
       if (draft) {
         return this.commitDraft(job, draft, { rawSnapshot: null, courseContext, signal: taskSignal });
       }
       const requeued = await this.transitionOrThrow(jobId, JOB_STATUS.QUEUED, {
         draft: null,
+        expectedNoteDigest: null,
         nextAttemptAtMs: null,
         updatedAtMs: Date.now(),
         lastError: {
@@ -445,6 +482,47 @@ class PipelineCoordinator {
       };
     }
     return this.generateAndCommit(job, resolvedBundle, { title, courseContext, signal: taskSignal });
+  }
+
+  /**
+   * 认账：判断"上次写入其实成功了，只是账本没确认"。
+   *
+   * 判据只有一个——磁盘正文的摘要等于提交前记下的 expectedNoteDigest。
+   * 相等说明 Markdown 已经落笔且没被别人改过，那就不该再写一次。
+   *
+   * 返回 null 表示无法认账（没有期望摘要、笔记不存在、内容对不上），
+   * 由调用方按正常流程重新处理。
+   */
+  async acknowledgeCommitted(job) {
+    const jobId = job.jobId;
+    const expected = job.expectedNoteDigest;
+    if (!expected) return null;
+    const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
+    if (!targetPath) return null;
+
+    let raw;
+    try {
+      raw = await this.notes.read(targetPath);
+    } catch (error) {
+      // 读不到就不是"已写成功"，交给正常流程判断
+      return null;
+    }
+    if (raw === null || raw === undefined) return null;
+    if (digest(raw) !== expected) return null;
+
+    try {
+      await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
+        expectedNoteDigest: null,
+        noteBaseDigest: null,
+        nextAttemptAtMs: null,
+        lastError: null,
+        updatedAtMs: Date.now(),
+      });
+      this.emit();
+      return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true };
+    } catch (error) {
+      throw this.storageError(jobId, error);
+    }
   }
 
   /** 生成阶段：快照正文 → 请求模型 → 校验 → 持久化草稿 → 提交。 */
@@ -552,8 +630,7 @@ class PipelineCoordinator {
     const normalized = this.assembler.normalizeSection(draft, {
       sections,
       currentSectionId: courseContext?.currentSectionId ?? null,
-    });
-    const assembled = this.assembler.assembleBlock(normalized);
+    });    const assembled = this.assembler.assembleBlock(normalized);
     const merged = this.assembler.mergeIntoNote(raw, assembled);
     const check = this.assembler.validateAssembly(raw, merged);
     if (!check.ok) {
@@ -562,7 +639,17 @@ class PipelineCoordinator {
 
     if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
 
-    await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTING, { updatedAtMs: Date.now() });
+    // 提交前把"写完之后正文应有的摘要"一并入账。
+    //
+    // 为什么必须这样做：写入 Markdown 与写 COMMITTED 是两次独立的磁盘操作，
+    // 中间崩溃就会出现"正文已改、账本不知道"的状态。若不记录期望摘要，
+    // 恢复时只能重新生成再合并一次，正文就会重复追加（标题去重掩盖不了这一点）。
+    // 有了 expectedDigest，恢复时只要磁盘正文恰好等于它，就能确认"上次其实写成功了"。
+    const expectedDigest = digest(merged);
+    await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTING, {
+      expectedNoteDigest: expectedDigest,
+      updatedAtMs: Date.now(),
+    });
     this.emit();
     try {
       await this.notes.commit(job, raw, merged);
@@ -571,6 +658,7 @@ class PipelineCoordinator {
       return this.settleFailure(jobId, { retryable: true, reason: `写入失败：${error.message}` });
     }
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
+      expectedNoteDigest: null,
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
     });
@@ -663,6 +751,20 @@ class PipelineCoordinator {
     }
     if (action.action === 'retry') {
       return { ok: false, retry: true, delayMs: action.delayMs };
+    }
+    // 网络/超时/5xx/429 这一类是"环境暂时不可用"，任务本身没坏。
+    // 同一轮里重试耗尽不等于这段内容失败：课堂已录下、证据完整，
+    // 只是此刻连不上。判成 FAILED 会让第二天网络恢复后也没人继续处理，
+    // 等于让课堂内容静默丢失。因此耗尽后进 BLOCKED，等网络/配置恢复再人工排队。
+    if (RETRYABLE_KINDS.has(kind)) {
+      return {
+        ok: false,
+        outcome: 'blocked',
+        blockReason: BLOCK_REASON.RETRY_EXHAUSTED,
+        reason: (detail ? `${action.reason}（${detail}）` : action.reason)
+          + '。网络或服务暂时不可用，证据与时间范围已完整保留；'
+          + '网络恢复后请手动重新排队，不会重复写入已提交的内容。',
+      };
     }
     return {
       ok: false,
@@ -907,7 +1009,10 @@ class PipelineCoordinator {
   async nextQueued(nowMs = Date.now()) {
     const jobs = await this.jobStore.all();
     const ready = jobs.filter((job) => {
-      const runnable = job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED;
+      // COMMITTING 也要取：它可能已经写成功只是没确认，直接认账比重新生成安全得多。
+      const runnable = job.status === JOB_STATUS.QUEUED
+        || job.status === JOB_STATUS.GENERATED
+        || job.status === JOB_STATUS.COMMITTING;
       if (!runnable) return false;
       if (!job.targetPath) return false;
       return job.nextAttemptAtMs === null || job.nextAttemptAtMs === undefined || job.nextAttemptAtMs <= nowMs;

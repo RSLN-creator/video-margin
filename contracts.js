@@ -71,6 +71,8 @@ const BLOCK_REASON = Object.freeze({
   AUTH: 'auth',
   TARGET_MISSING: 'target-missing',
   DRAFT_INVALID: 'draft-invalid',
+  /** 自动重试轮次耗尽：网络长期不可用，需要人确认网络/配置后再排。 */
+  RETRY_EXHAUSTED: 'retry-exhausted',
 });
 
 /** 允许的状态迁移。未列出的迁移一律拒绝，不允许"差不多"地放行。 */
@@ -405,6 +407,11 @@ function validateJob(job) {
   }
   if (job.noteBaseDigest !== undefined && job.noteBaseDigest !== null) {
     requireNonEmptyString(job.noteBaseDigest, 'noteBaseDigest');
+  }
+  // 提交前记下的"写完之后正文应有的摘要"。恢复时凭它认账：
+  // 磁盘正文与之相等，就说明上次写入已成功，无需再写一遍。
+  if (job.expectedNoteDigest !== undefined && job.expectedNoteDigest !== null) {
+    requireNonEmptyString(job.expectedNoteDigest, 'expectedNoteDigest');
   }
   if (job.nextAttemptAtMs !== undefined && job.nextAttemptAtMs !== null) {
     requireMediaMs(job.nextAttemptAtMs, 'nextAttemptAtMs');

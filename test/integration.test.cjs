@@ -204,7 +204,11 @@ test('模型报错时不提交，任务保留可重试', async () => {
   assert.ok(calls >= 1);
   assert.equal(h.writes, 0, '失败不得写入');
   const job = await h.jobStore.get('job-1');
-  assert.ok(job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.FAILED, '任务保留，未删除');
+  // 网络类失败是"环境暂时不可用"，不是"这段内容坏了"：
+  // 停在 BLOCKED(retry-exhausted) 等网络恢复后人工排队，而不是终态 FAILED，
+  // 否则第二天网络好了也没人继续处理，等于静默丢段。
+  assert.equal(job.status, JOB_STATUS.BLOCKED, `网络故障必须保留可继续，实际 ${job.status}`);
+  assert.equal(job.blockReason, BLOCK_REASON.RETRY_EXHAUSTED);
   assert.equal((await h.jobStore.all()).length, 1);
 });
 
@@ -481,9 +485,16 @@ test('⑧ 存储失败：不得报告恢复或提交成功', async () => {
   assert.equal((await h.jobStore.get('job-1')).status, JOB_STATUS.COMMITTING, '任务保留在原状态，未被谎报完成');
   assert.equal(h.writes, 1, '正文可能已写，但绝不标记 committed');
 
-  // resume 期间的写入失败必须进入 errors，而不是计入 resumable
-  h.jobStore.transition = async () => { throw new Error('磁盘已满（测试注入）'); };
-  const resume = await h.coordinator.resume();
+  // 换个真正需要迁移的任务来测"resume 期间的写入失败计入 errors 而非 resumable"：
+  // committing 现在刻意不做回滚（要留给 process 认账），不能拿来验证迁移失败。
+  const second = makeHarness({ model: scriptedModel([goodDraft()]) });
+  await second.jobStore.enqueue({
+    schemaVersion: 2, jobId: 'r1', courseId: 'c', sessionId: 's', segmentId: 'seg:x:0-1000',
+    media, targetPath: NOTE_PATH, range: { startMs: 0, endMs: 1000 }, evidence: {}, status: JOB_STATUS.GENERATING,
+    attempts: 0, createdAtMs: 0, updatedAtMs: 0, lastError: null, promptVersion: null, model: null,
+  });
+  second.jobStore.transition = async () => { throw new Error('磁盘已满（测试注入）'); };
+  const resume = await second.coordinator.resume();
   assert.equal(resume.ok, false);
   assert.equal(resume.resumable, 0);
   assert.equal(resume.errors.length, 1);

@@ -26,6 +26,7 @@ const SCAN_TARGETS = [
   'note',
   'infrastructure',
   'application',
+  'adapters',
 ];
 
 /** 两种形态都要覆盖：语句式 try/catch 与 Promise 的 .catch()。 */
