@@ -15,8 +15,13 @@
 | P1.0 | 两处规格收敛（targetPath 状态规则、job-store 兼容策略） | ✅ | `1c202c2` |
 | P1-A | 真实文件系统崩溃注入，三个故障场景可恢复 | ✅ | `89bbdbf`，`test/p1a-crash.test.cjs` 9 项 |
 | P1-B | 隔离 Vault + 库内播放器真实运行 | ✅ | `b463643`，`docs/p1b-isolated-vault.md` |
-| P1-C | 新旧架构渐进接线，独立开关 | ✅ | `aef9a25`，`test/p1c-wiring.test.cjs` |
+| P1-C | 装配、开关、生命周期、权限隔离 | ✅ | `aef9a25`，`test/p1c-wiring.test.cjs` |
 | P1-D | 实机试运行：播放生命周期、插件重载、错误归因 | ✅ | `78355ce`、`6d6b762`，`docs/p1d-runtime.md` |
+| P1-E | 采集接线，首个真实端到端闭环 | ✅ | `e226695`，`docs/p1e-e2e.md` |
+
+> **P1-C 的口径修正**：`aef9a25` 当时只做到装配与生命周期，采集事件未进入新 Pipeline
+> （`main.js` 里 `.ingest(` 零调用）。这一点在 P1-E 才真正补上，
+> 详见 `docs/p1e-e2e.md` 开头。
 
 ## P1-A：三个崩溃场景
 
@@ -109,12 +114,22 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 
 | 项 | 结果 |
 | --- | --- |
-| `npm run test:core` | 220 项（logic 53 + Node 167），fail 0 |
+| `npm run test:core` | 242 项（logic 53 + Node 189），fail 0 |
 | `npm run test:future` | 28 项，fail 0 |
-| `npm run check:catch` | 自测 11 项 + 扫描 17 文件无命中 |
-| `npm run build` | `dist.main.js` 301.7kb |
-| GitHub Actions `verify` | success（209 → 213 → 220，逐轮通过） |
+| `npm run check:catch` | 自测 11 项 + 扫描 18 文件无命中 |
+| `npm run build` | `dist.main.js` 309.2kb |
+| GitHub Actions `verify` | success（209 → 213 → 220 → 242，逐轮通过） |
 | `git diff --check` | exit 0 |
+
+## P1-E：首个真实端到端闭环
+
+`docs/p1e-e2e.md` 有完整读数。要点：
+
+- 桥接是纯函数（`adapters/capture-bridge.js`），转换规则可离线穷举
+- `main.js` 唯一分岔点决定走新链路还是旧链路，两条互斥
+- 真实 DeepSeek 调用：`attempts: 1`，3 条字幕 + 2 张截图，range 0–24000ms
+- 笔记 68 → 181 字符，手写内容原样保留，内容确实来自字幕
+- 重载后再次投递同一段：`err=null`，正文长度不变，任务数 1 → 1
 
 ## 环境状态（已还原）
 
@@ -127,15 +142,20 @@ application/ + infrastructure/ + ai/ + note/   业务逻辑，不依赖 Obsidian
 
 | 项 | 说明 |
 | --- | --- |
-| 2.0 成功路径（采集→生成→写入） | 需要有效 DeepSeek 密钥；本轮只验证了失败路径会安全收敛 |
-| Electron 内进程被杀后的恢复 | P1-A 已用真实 fs 验证；P1-D 验证了插件卸载/重载，但没用 kill 进程方式 |
-| 采集到的截图与时间对应 | 未开启记录（无有效密钥），未产生真实截图 |
-| 字幕 / ASR / 音频提取 | 未验证 |
-| B 站 Web Viewer 路径 | 未验证（本轮只用库内播放器） |
-| 真实课程连续 60 分钟 | 本轮最长 10 秒（30 秒素材） |
+| **真实播放触发的自动采集** | P1-E 用构造片段直接调 `ingestIntoSegment`，未走"播放到间隔自动 settle"的完整时序 |
+| **真实视频帧截图** | P1-E 的截图是 canvas 生成的测试图，不是从视频里截的 |
+| **B 站字幕 / ASR / 音频** | 本轮字幕是注入的固定文本 |
+| 真实课程连续 60 分钟 | 未做 |
+| Electron 内 kill 进程后的恢复 | 已验插件卸载/重载，未用 kill 方式 |
 | 旧链路逐项功能回归 | B 站、Media Extended、玻璃 UI 均未回归 |
 | 明暗主题、285px 窄栏 | 未验证 |
-| 正式库开启后的行为 | 按要求未在正式库做破坏性测试 |
+| 正式库开启后的行为 | 按要求未做；全程未写入（时间戳仍是 2026-12-01） |
+
+## 下一步（P2-A 之前必须先做的）
+
+打开一节真实课程、让**真实播放**触发采集，走完
+`播放 → 自动 settle → ingest → 生成 → 写入`，而不是手工构造片段。
+这是"2.0 能用于真实课程"的最后一道未验证环节。
 
 ## 下一个该验的
 
