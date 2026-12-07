@@ -1,0 +1,238 @@
+'use strict';
+
+/**
+ * 许可判定测试。
+ *
+ * 这一组守的不是"能识别 CC"，而是**默认拒绝**：
+ * 解析不出来必须归 unknown，绝不能因为"看起来像免费图"就放行。
+ * 一条判错方向的测试（把 unknown 断言成 open）比没有测试更危险，
+ * 所以每个未知表达都同时断言 status 与 requiresAttribution。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  LICENSE_STATUS,
+  NORMALIZED,
+  classifyLicense,
+  isUsableForNote,
+  normalizeForMatch,
+} = require('../domain/image-license');
+
+const statusOf = (licenseName, extra = {}) => classifyLicense({ licenseName, ...extra }).status;
+
+test('明确自由的许可判为 open', () => {
+  const cases = [
+    ['CC0', NORMALIZED.CC0],
+    ['CC0 1.0 Universal', NORMALIZED.CC0],
+    ['cc-0', NORMALIZED.CC0],
+    ['Public Domain', NORMALIZED.PUBLIC_DOMAIN],
+    ['public domain mark 1.0', NORMALIZED.PUBLIC_DOMAIN],
+    ['公共领域', NORMALIZED.PUBLIC_DOMAIN],
+    ['CC BY', NORMALIZED.CC_BY],
+    ['CC-BY-4.0', NORMALIZED.CC_BY],
+    ['cc by 3.0', NORMALIZED.CC_BY],
+    ['Creative Commons Attribution 4.0', NORMALIZED.CC_BY],
+    ['CC BY-SA', NORMALIZED.CC_BY_SA],
+    ['CC BY-SA 4.0 International', NORMALIZED.CC_BY_SA],
+  ];
+  for (const [text, expected] of cases) {
+    const result = classifyLicense({ licenseName: text });
+    assert.equal(result.status, LICENSE_STATUS.OPEN, `${text} 应判 open，实际 ${result.status}`);
+    assert.equal(result.normalized, expected, `${text} 归一化标识`);
+  }
+});
+
+test('允许非商业使用但需署名的许可判为 permissive', () => {
+  const cases = [
+    ['CC BY-NC', NORMALIZED.CC_BY_NC],
+    ['CC BY-NC 4.0', NORMALIZED.CC_BY_NC],
+    ['CC BY-NC-SA', NORMALIZED.CC_BY_NC_SA],
+    ['CC BY-NC-SA 3.0', NORMALIZED.CC_BY_NC_SA],
+    ['CC BY-NC-ND', NORMALIZED.CC_BY_NC_ND],
+    ['CC BY-ND', NORMALIZED.CC_BY_ND],
+    ['GFDL', NORMALIZED.GFDL],
+    ['GNU Free Documentation License 1.3', NORMALIZED.GFDL],
+  ];
+  for (const [text, expected] of cases) {
+    const result = classifyLicense({ licenseName: text });
+    assert.equal(result.status, LICENSE_STATUS.PERMISSIVE, `${text} 应判 permissive`);
+    assert.equal(result.normalized, expected, `${text} 归一化标识`);
+    assert.equal(result.requiresAttribution, true, `${text} 必须要求署名`);
+  }
+});
+
+test('中文与全角写法同样能识别', () => {
+  // 中文输入法常打出全角字母与全角连字符，NFKC 归一化后必须与半角等价
+  const fullwidth = classifyLicense({ licenseName: 'ＣＣ－ＢＹ－ＮＣ ４.０' });
+  assert.equal(fullwidth.status, LICENSE_STATUS.PERMISSIVE);
+  assert.equal(fullwidth.normalized, NORMALIZED.CC_BY_NC);
+
+  const chinese = classifyLicense({ licenseName: '知识共享 署名-非商业性使用-相同方式共享 4.0' });
+  assert.equal(chinese.status, LICENSE_STATUS.PERMISSIVE);
+  assert.equal(chinese.normalized, NORMALIZED.CC_BY_NC_SA);
+
+  const chineseOpen = classifyLicense({ licenseName: '知识共享 署名 4.0 国际' });
+  assert.equal(chineseOpen.status, LICENSE_STATUS.OPEN);
+  assert.equal(chineseOpen.normalized, NORMALIZED.CC_BY);
+});
+
+test('大小写与分隔符漂移不影响判定', () => {
+  for (const text of ['cc by sa', 'CC-BY-SA', 'Cc_By_Sa', 'CC BY-SA 4.0 Unported']) {
+    assert.equal(statusOf(text), LICENSE_STATUS.OPEN, `${text} 应判 open`);
+  }
+  assert.equal(normalizeForMatch('  CC  BY\tNC  '), 'cc by nc');
+});
+
+test('合理使用与保留权利判为 restricted', () => {
+  const restricted = [
+    ['Fair use', NORMALIZED.FAIR_USE],
+    ['fair dealing', NORMALIZED.FAIR_USE],
+    ['合理使用', NORMALIZED.FAIR_USE],
+    ['All rights reserved', NORMALIZED.ALL_RIGHTS_RESERVED],
+    ['All Rights Reserved © 2024', NORMALIZED.ALL_RIGHTS_RESERVED],
+    ['版权所有', NORMALIZED.ALL_RIGHTS_RESERVED],
+    ['保留所有权利，严禁转载', NORMALIZED.ALL_RIGHTS_RESERVED],
+  ];
+  for (const [text, expected] of restricted) {
+    const result = classifyLicense({ licenseName: text });
+    assert.equal(result.status, LICENSE_STATUS.RESTRICTED, `${text} 应判 restricted`);
+    assert.equal(result.normalized, expected, `${text} 归一化标识`);
+    assert.equal(result.requiresAttribution, false, `${text} 不可用，不涉及署名`);
+  }
+});
+
+test('缺失许可一律 unknown，绝不乐观判成 open', () => {
+  const empties = [
+    {},
+    { licenseName: '' },
+    { licenseName: '   ' },
+    { licenseName: null, licenseUrl: null },
+    { pageUrl: 'https://example.com/a' },
+  ];
+  for (const input of empties) {
+    const result = classifyLicense(input);
+    assert.equal(result.status, LICENSE_STATUS.UNKNOWN, `${JSON.stringify(input)} 必须判 unknown`);
+    assert.equal(result.normalized, NORMALIZED.UNKNOWN);
+    assert.match(result.note, /人工确认/);
+  }
+});
+
+test('无法解析的许可文本归 unknown 而不是猜成最宽松许可', () => {
+  const unknown = [
+    '详见页面底部说明',
+    'CC',
+    'creative commons',
+    'see terms',
+    '图片来自网络',
+  ];
+  for (const text of unknown) {
+    assert.equal(statusOf(text), LICENSE_STATUS.UNKNOWN, `${text} 应判 unknown`);
+  }
+});
+
+test('只标注版权归属而没有许可时归 unknown 而非 restricted', () => {
+  // 有权利人 ≠ 明确禁止。这两者的处置不同：unknown 要人去确认，restricted 直接拒绝。
+  const result = classifyLicense({ licenseName: 'Copyright 2024 某某大学' });
+  assert.equal(result.status, LICENSE_STATUS.UNKNOWN);
+  assert.equal(result.normalized, NORMALIZED.COPYRIGHT_ONLY);
+  assert.match(result.note, /未给出任何使用许可/);
+});
+
+test('许可名称没写时退回许可链接识别', () => {
+  const result = classifyLicense({
+    licenseUrl: 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
+  });
+  assert.equal(result.status, LICENSE_STATUS.PERMISSIVE);
+  assert.equal(result.normalized, NORMALIZED.CC_BY_NC_SA);
+});
+
+test('许可名称优先于许可链接，不被通用链接带偏', () => {
+  // 站点常把许可链接指向自己的 /license 页；名称才是提供方明确给出的表述
+  const result = classifyLicense({
+    licenseName: 'All rights reserved',
+    licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+  });
+  assert.equal(result.status, LICENSE_STATUS.RESTRICTED);
+});
+
+test('isUsableForNote：open 与 permissive 可用，unknown 需人工确认，restricted 拒绝', () => {
+  const open = isUsableForNote(classifyLicense({ licenseName: 'CC0' }));
+  assert.equal(open.ok, true);
+
+  const permissive = isUsableForNote(classifyLicense({ licenseName: 'CC BY-NC' }));
+  assert.equal(permissive.ok, true);
+  assert.match(permissive.reason, /署名/);
+
+  const unknown = isUsableForNote(classifyLicense({}));
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.reason, /人工确认/);
+
+  const restricted = isUsableForNote(classifyLicense({ licenseName: 'All rights reserved' }));
+  assert.equal(restricted.ok, false);
+  assert.match(restricted.reason, /禁止/);
+});
+
+test('isUsableForNote 可直接接受状态字符串，非法状态按不可用处理', () => {
+  assert.equal(isUsableForNote(LICENSE_STATUS.OPEN).ok, true);
+  assert.equal(isUsableForNote(LICENSE_STATUS.PERMISSIVE).ok, true);
+  assert.equal(isUsableForNote(LICENSE_STATUS.UNKNOWN).ok, false);
+  assert.equal(isUsableForNote('whatever').ok, false);
+  assert.equal(isUsableForNote(undefined).ok, false);
+});
+
+test('署名信息进入说明，缺失时明确写出未提供', () => {
+  const withAuthor = classifyLicense({ licenseName: 'CC BY', attribution: '张三 / 某大学' });
+  assert.equal(withAuthor.requiresAttribution, true);
+  assert.match(withAuthor.note, /必须署名：张三/);
+
+  const withoutAuthor = classifyLicense({ licenseName: 'CC BY' });
+  assert.match(withoutAuthor.note, /作者未提供/);
+
+  // CC0 不需要署名
+  const cc0 = classifyLicense({ licenseName: 'CC0' });
+  assert.equal(cc0.requiresAttribution, false);
+  assert.doesNotMatch(cc0.note, /必须署名/);
+});
+
+/* ---------------- 个人学习自用档（用户明确用途后新增） ---------------- */
+
+test('个人学习自用：许可未知也可用，但必须署名并要求保留来源', () => {
+  const license = classifyLicense({});
+  const strict = isUsableForNote(license);
+  const personal = isUsableForNote(license, { personalStudy: true });
+
+  assert.equal(strict.ok, false, '默认仍然拒绝：不能因为"可能自用"就全局放行');
+  assert.equal(personal.ok, true, '显式开启个人自用后才放行');
+  assert.equal(personal.requiresAttribution, true, '放行必须带署名/来源要求');
+  assert.match(personal.reason, /待核实/, '必须标明许可待核实，而不是当作合规');
+  assert.match(personal.reason, /个人学习自用/);
+});
+
+test('个人学习自用不能突破"明确禁止再利用"', () => {
+  const restricted = classifyLicense({ licenseName: 'All rights reserved' });
+  assert.equal(restricted.status, LICENSE_STATUS.RESTRICTED);
+  for (const personalStudy of [false, true]) {
+    const verdict = isUsableForNote(restricted, { personalStudy });
+    assert.equal(verdict.ok, false, 'restricted 即使个人自用也拒绝');
+  }
+});
+
+test('开放许可在两种档位下行为一致', () => {
+  const cc0 = classifyLicense({ licenseName: 'CC0' });
+  const a = isUsableForNote(cc0);
+  const b = isUsableForNote(cc0, { personalStudy: true });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(a.requiresAttribution, false);
+});
+
+test('可用性判定总是返回 requiresAttribution 布尔值（供 UI 决定是否强制加来源）', () => {
+  for (const input of [{ licenseName: 'CC0' }, { licenseName: 'CC BY' }, {}, { licenseName: 'All rights reserved' }]) {
+    for (const personalStudy of [false, true]) {
+      const verdict = isUsableForNote(classifyLicense(input), { personalStudy });
+      assert.equal(typeof verdict.requiresAttribution, 'boolean', `${JSON.stringify(input)} 缺少 requiresAttribution`);
+    }
+  }
+});

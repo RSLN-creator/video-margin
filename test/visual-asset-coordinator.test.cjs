@@ -1,0 +1,660 @@
+'use strict';
+
+/**
+ * 视觉资产协调层。
+ *
+ * 这一层的失败方式都很"安静"：返回一个指向不存在文件的资产、把配额超限说成
+ * "这张图没价值"、取消之后继续落盘。用户看到的是一篇引用了坏图片的笔记，
+ * 而账本上一切正常。所以下面重点断言**失败时到底返回了什么**，
+ * 而不只是断言"抛了错"。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { VisualAssetCoordinator, FAILURE_CODE, COORDINATOR_VERSION } = require('../application/visual-asset-coordinator');
+const { AssetStore, sniffImageMime } = require('../infrastructure/asset-store');
+const { PLANNER_VERSION, planCandidates, fullFrameCandidate } = require('../ai/visual-region-planner');
+const completeness = require('../ai/visual-completeness');
+const { VISUAL_SOURCE, VISUAL_KIND, validateVisualRegion, createCropCandidate, createVisualRegion, cropCandidateId } = require('../contracts');
+
+/* ------------------------------------------------------------------ */
+/* 假件                                                                */
+/* ------------------------------------------------------------------ */
+
+/** 真实 PNG 头（1×1 透明 PNG），用于让 sniffImageMime 认得出格式。 */
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+/** 真实 JPEG 头（FF D8 FF E0 ...）。 */
+const JPEG_HEAD = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+  Buffer.alloc(32, 0),
+]);
+const GIF_HEAD = Buffer.from('GIF89a' + '\u0000'.repeat(20), 'latin1');
+const NOT_AN_IMAGE = Buffer.from('<html>404 not found</html>');
+
+function memoryStore({ quota = 512 * 1024 * 1024, used = 0, writeError = null } = {}) {
+  const files = new Map();
+  const dirs = new Set();
+  let usedExtra = used;
+  const store = new AssetStore({
+    exists: async (p) => dirs.has(p) || files.has(p),
+    mkdir: async (p) => { dirs.add(p); },
+    writeBinary: async (p, buffer) => {
+      if (writeError) throw writeError;
+      files.set(p, buffer);
+      usedExtra += buffer.length;
+    },
+    readBinary: async (p) => files.get(p) ?? null,
+    usedBytes: async () => usedExtra,
+    baseDir: 'Video Notes/_assets',
+    quotaBytes: quota,
+  });
+  return { store, files, dirs };
+}
+
+/** 裁剪器：把候选矩形编码进返回字节，便于断言"裁的是这一块"。 */
+function fakeCropper({ mime = 'image/png', bytes = PNG_1X1, fail = null, onCall = null } = {}) {
+  return {
+    calls: [],
+    async crop({ buffer, rect, mime: inputMime }) {
+      if (onCall) onCall({ buffer, rect, inputMime });
+      if (fail) throw fail;
+      this.calls.push({ rect });
+      return { buffer: Buffer.concat([bytes, Buffer.from(JSON.stringify(rect))]), mime };
+    },
+  };
+}
+
+function makeCandidate(region = { x: 0.1, y: 0.2, w: 0.4, h: 0.2 }, atMs = 1000) {
+  const visualRegion = createVisualRegion({
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs,
+    ...region,
+    frameWidth: 1920,
+    frameHeight: 1080,
+  });
+  return createCropCandidate({
+    id: cropCandidateId('evidence-frame-1000', visualRegion),
+    kind: VISUAL_KIND.QUESTION,
+    region: visualRegion,
+    score: 0.9,
+    reasons: ['测试候选'],
+  });
+}
+
+function makeCoordinator({ storeOpts = {}, cropperOpts = {}, onState = null, onError = null } = {}) {
+  const { store, files, dirs } = memoryStore(storeOpts);
+  const cropper = fakeCropper(cropperOpts);
+  const stateCalls = [];
+  const errors = [];
+  const coordinator = new VisualAssetCoordinator({
+    assetStore: store,
+    planner: { planCandidates, fullFrameCandidate, PLANNER_VERSION },
+    completeness,
+    cropper,
+    onState: (state) => { stateCalls.push(state); if (onState) onState(state); },
+    onError: (error) => { errors.push(error); if (onError) onError(error); },
+  });
+  return { coordinator, cropper, store, files, dirs, stateCalls, errors };
+}
+
+/* ------------------------------------------------------------------ */
+/* 成功落盘                                                            */
+/* ------------------------------------------------------------------ */
+
+test('成功落盘：返回可引用的 video_crop 资产，字段齐全', async () => {
+  const { coordinator, files } = makeCoordinator();
+  const candidate = makeCandidate();
+  const result = await coordinator.materialize({
+    courseKey: 'BV1xx',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [candidate],
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.assets.length, 1);
+  const asset = result.assets[0];
+  assert.equal(asset.source, VISUAL_SOURCE.VIDEO_CROP);
+  assert.equal(asset.source, 'video_crop');
+  assert.equal(asset.visualId, candidate.id);
+  assert.equal(asset.evidenceId, 'evidence-frame-1000');
+  assert.equal(asset.atMs, 1000);
+  assert.match(asset.path, /^Video Notes\/_assets\/BV1xx\/sha256-[0-9a-f]{16}\.png$/);
+  assert.equal(asset.sha256.length, 64);
+  assert.ok(asset.bytes > 0);
+  assert.ok(files.has(asset.path), '文件必须真的在盘上');
+});
+
+test('成功落盘：资产带 region 与 provenance，可追溯到原始帧与算法版本', async () => {
+  const { coordinator } = makeCoordinator();
+  const candidate = makeCandidate();
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [candidate],
+  });
+  const asset = result.assets[0];
+  validateVisualRegion(asset.region);
+  assert.equal(asset.region.frameEvidenceId, 'evidence-frame-1000');
+  assert.equal(asset.region.atMs, 1000);
+  assert.equal(asset.provenance.algorithm, PLANNER_VERSION);
+  assert.equal(asset.provenance.coordinator, COORDINATOR_VERSION);
+  assert.equal(asset.provenance.candidateId, candidate.id);
+  assert.deepEqual(asset.provenance.crop, { x: 192, y: 216, width: 768, height: 216 });
+});
+
+test('成功落盘：裁剪矩形由 regionToPixels 统一换算（不在协调层另算一遍）', async () => {
+  const { coordinator, cropper } = makeCoordinator();
+  await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [makeCandidate({ x: 0.5, y: 0.5, w: 0.25, h: 0.25 })],
+  });
+  const { regionToPixels } = require('../contracts');
+  const expected = regionToPixels(makeCandidate({ x: 0.5, y: 0.5, w: 0.25, h: 0.25 }).region, 1920, 1080);
+  assert.deepEqual(cropper.calls[0].rect, expected);
+});
+
+test('成功落盘：帧字节从 AssetStore 按路径读回（调用方不必自己读文件）', async () => {
+  const { coordinator, store, files } = makeCoordinator();
+  const framePath = 'Video Notes/_assets/c/frame.png';
+  await store.saveFrame({ courseKey: 'c', atMs: 1000, dataUrl: `data:image/png;base64,${PNG_1X1.toString('base64')}` });
+  files.set(framePath, PNG_1X1);
+
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    framePath,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, true);
+});
+
+test('成功落盘：多种候选各自落盘，资产数量与候选数一致', async () => {
+  const { coordinator } = makeCoordinator();
+  const candidates = [
+    makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.4, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.05, y: 0.5, w: 0.3, h: 0.15 }),
+  ];
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.assets.length, 3);
+  assert.deepEqual(result.assets.map((a) => a.visualId), candidates.map((c) => c.id));
+});
+
+/* ------------------------------------------------------------------ */
+/* 裁剪器失败                                                          */
+/* ------------------------------------------------------------------ */
+
+test('裁剪器抛错：如实返回 CROP_FAILED，不产生资产也不留文件', async () => {
+  const { coordinator, files } = makeCoordinator({ cropperOpts: { fail: new Error('canvas 上下文丢失') } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CROP_FAILED);
+  assert.match(result.reason, /canvas 上下文丢失/);
+  assert.deepEqual(result.assets, []);
+  assert.equal(files.size, 0, '裁剪失败不能留下半成品文件');
+});
+
+test('裁剪器返回非 Buffer：返回 CROP_INVALID，不进 AssetStore', async () => {
+  const { coordinator, files } = makeCoordinator();
+  coordinator.cropper = { crop: async () => ({ buffer: 'not-a-buffer', mime: 'image/png' }) };
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CROP_INVALID);
+  assert.equal(files.size, 0);
+});
+
+test('裁剪器返回空字节：返回 CROP_INVALID，不落盘空文件', async () => {
+  const { coordinator, files } = makeCoordinator();
+  coordinator.cropper = { crop: async () => ({ buffer: Buffer.alloc(0), mime: 'image/png' }) };
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CROP_INVALID);
+  assert.match(result.reason, /字节为空/);
+  assert.equal(files.size, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* 非法图片格式                                                        */
+/* ------------------------------------------------------------------ */
+
+test('非法图片格式：裁剪器返回 HTML 时按魔数拒绝，不落盘', async () => {
+  const { coordinator, files } = makeCoordinator({ cropperOpts: { bytes: NOT_AN_IMAGE } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.INVALID_IMAGE);
+  assert.match(result.reason, /魔数|位图/);
+  assert.equal(files.size, 0);
+});
+
+test('格式嗅探优先于裁剪器自报的 mime（PNG 字节不能存成 .jpg）', async () => {
+  const { coordinator } = makeCoordinator({ cropperOpts: { mime: 'image/jpeg', bytes: PNG_1X1 } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, true);
+  // 自报 jpeg、实际 PNG → 必须按 PNG 命名
+  assert.match(result.assets[0].path, /\.png$/);
+  assert.equal(result.assets[0].provenance.frameMime, 'image/png');
+});
+
+test('GIF 能被嗅探但不支持落盘：报 UNSUPPORTED_FORMAT 而不是"文件损坏"', async () => {
+  const { coordinator, files } = makeCoordinator({ cropperOpts: { mime: 'image/gif', bytes: GIF_HEAD } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.UNSUPPORTED_FORMAT);
+  assert.match(result.reason, /image\/gif/);
+  assert.equal(files.size, 0);
+});
+
+test('JPEG 裁剪结果正常落盘为 .jpg', async () => {
+  const { coordinator } = makeCoordinator({ cropperOpts: { bytes: JPEG_HEAD } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: JPEG_HEAD, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, true);
+  assert.match(result.assets[0].path, /\.jpg$/);
+  assert.equal(sniffImageMime(JPEG_HEAD), 'image/jpeg');
+});
+
+/* ------------------------------------------------------------------ */
+/* 配额                                                                */
+/* ------------------------------------------------------------------ */
+
+test('配额超限：返回 QUOTA_EXCEEDED，不谎报成功', async () => {
+  const { coordinator } = makeCoordinator({ storeOpts: { quota: 10 } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.QUOTA_EXCEEDED);
+  assert.match(result.reason, /上限/);
+  assert.deepEqual(result.assets, []);
+});
+
+test('配额超限：部分候选成功后超限，如实分开报告可用资产与失败', async () => {
+  // 配额刚好够第一张：第一张成功、其余超限
+  const { coordinator } = makeCoordinator({ storeOpts: { quota: PNG_1X1.length * 2 + 20 } });
+  const candidates = [
+    makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.4, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.05, y: 0.5, w: 0.3, h: 0.15 }),
+  ];
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates,
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.assets.length >= 1, '已成功的资产必须如实返回');
+  assert.ok(result.failures.length >= 1);
+  assert.ok(result.failures.some((f) => f.code === FAILURE_CODE.QUOTA_EXCEEDED));
+});
+
+test('落盘抛非配额错误：返回 SAVE_FAILED 并保留原因', async () => {
+  const { coordinator } = makeCoordinator({ storeOpts: { writeError: new Error('EACCES 无写权限') } });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.SAVE_FAILED);
+  assert.match(result.reason, /EACCES/);
+});
+
+/* ------------------------------------------------------------------ */
+/* 取帧失败                                                            */
+/* ------------------------------------------------------------------ */
+
+test('读不到原始帧：返回 FRAME_UNREADABLE，不去裁剪', async () => {
+  const { coordinator, cropper } = makeCoordinator();
+  const result = await coordinator.materialize({
+    courseKey: 'c', framePath: 'missing.png', frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.FRAME_UNREADABLE);
+  assert.equal(cropper.calls.length, 0);
+});
+
+test('既没帧字节也没帧路径：返回 FRAME_UNREADABLE', async () => {
+  const { coordinator } = makeCoordinator();
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.FRAME_UNREADABLE);
+});
+
+test('缺必填参数：返回 INVALID_INPUT 而不是继续执行', async () => {
+  const { coordinator } = makeCoordinator();
+  for (const patch of [
+    { courseKey: '', frameEvidenceId: 'e', atMs: 1000 },
+    { courseKey: 'c', frameEvidenceId: '', atMs: 1000 },
+    { courseKey: 'c', frameEvidenceId: 'e', atMs: -1 },
+    { courseKey: 'c', frameEvidenceId: 'e', atMs: 1000.5 },
+  ]) {
+    const result = await coordinator.materialize({ ...patch, frameBuffer: PNG_1X1, candidates: [makeCandidate()] });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, FAILURE_CODE.INVALID_INPUT);
+  }
+});
+
+test('空候选列表：ok 且 skipped，不算失败', async () => {
+  const { coordinator } = makeCoordinator();
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [],
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.assets, []);
+  assert.equal(result.skipped, true);
+});
+
+/* ------------------------------------------------------------------ */
+/* 取消                                                                */
+/* ------------------------------------------------------------------ */
+
+test('取消：signal 已中止时立即返回 CANCELLED，不裁剪不落盘', async () => {
+  const { coordinator, cropper, files } = makeCoordinator();
+  const controller = new AbortController();
+  controller.abort();
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [makeCandidate()],
+    signal: controller.signal,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CANCELLED);
+  assert.equal(cropper.calls.length, 0);
+  assert.equal(files.size, 0);
+});
+
+test('取消：中途取消时返回已落盘资产，不删也不谎报全部成功', async () => {
+  const controller = new AbortController();
+  const { coordinator } = makeCoordinator();
+  let count = 0;
+  coordinator.cropper = {
+    async crop() {
+      count += 1;
+      // 第二次进入裁剪前取消：第一张已真正落盘，第二张不该继续
+      if (count === 2) controller.abort();
+      return { buffer: Buffer.concat([PNG_1X1, Buffer.from(String(count))]), mime: 'image/png' };
+    },
+  };
+  const candidates = [
+    makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.4, y: 0.1, w: 0.3, h: 0.15 }),
+    makeCandidate({ x: 0.05, y: 0.5, w: 0.3, h: 0.15 }),
+  ];
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates, signal: controller.signal,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CANCELLED);
+  assert.equal(result.assets.length, 1, '已真正落盘的那张必须如实上报');
+  assert.equal(count, 2, '取消后不该继续裁剪第三张');
+});
+
+test('取消：裁剪器抛 AbortError 时报告 CANCELLED 而非裁剪失败', async () => {
+  const { coordinator } = makeCoordinator();
+  const abortError = new Error('aborted');
+  abortError.name = 'AbortError';
+  coordinator.cropper = { crop: async () => { throw abortError; } };
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, FAILURE_CODE.CANCELLED);
+});
+
+/* ------------------------------------------------------------------ */
+/* 幂等                                                                */
+/* ------------------------------------------------------------------ */
+
+test('幂等：同一候选重复调用只产生一份文件与一条资产', async () => {
+  const { coordinator, files } = makeCoordinator();
+  const candidate = makeCandidate();
+  const first = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [candidate],
+  });
+  const second = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [candidate],
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(second.assets[0].visualId, first.assets[0].visualId);
+  assert.equal(second.assets[0].path, first.assets[0].path);
+  assert.equal(files.size, 1, '重复调用不该产生第二个文件');
+});
+
+test('幂等：同一批里重复出现的候选只处理一次', async () => {
+  const { coordinator } = makeCoordinator();
+  const candidate = makeCandidate();
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [candidate, candidate, candidate],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.assets.length, 1, '结果数组不得重复 append');
+});
+
+test('幂等：内容相同但 visualId 不同时各自保留身份、复用同一文件', async () => {
+  const { coordinator, files } = makeCoordinator();
+  // 裁剪器对两块不同区域返回同样的字节（真实场景：两块空白区域）
+  coordinator.cropper = { crop: async () => ({ buffer: PNG_1X1, mime: 'image/png' }) };
+  const a = makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 });
+  const b = makeCandidate({ x: 0.4, y: 0.1, w: 0.3, h: 0.15 });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [a, b],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.assets.length, 2, '两个候选是两条不同资产');
+  assert.notEqual(result.assets[0].visualId, result.assets[1].visualId);
+  assert.equal(result.assets[0].path, result.assets[1].path, '内容相同按哈希复用同一文件');
+  assert.equal(files.size, 1);
+});
+
+test('幂等：不同课程各自独立，不复用别的课程的路径', async () => {
+  const { coordinator } = makeCoordinator();
+  const candidate = makeCandidate();
+  const a = await coordinator.materialize({
+    courseKey: 'course-a', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [candidate],
+  });
+  const b = await coordinator.materialize({
+    courseKey: 'course-b', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [candidate],
+  });
+  assert.ok(a.assets[0].path.includes('/course-a/'));
+  assert.ok(b.assets[0].path.includes('/course-b/'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 状态回调与失败留痕                                                  */
+/* ------------------------------------------------------------------ */
+
+test('状态回调：报告裁剪与完成阶段', async () => {
+  const { coordinator, stateCalls } = makeCoordinator();
+  await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.ok(stateCalls.some((s) => s.phase === 'crop'));
+  assert.ok(stateCalls.some((s) => s.phase === 'done' && s.assets === 1 && s.failures === 0));
+});
+
+test('状态回调抛错不中断落盘，但必须留痕（不能空 catch）', async () => {
+  const { coordinator, files, errors } = makeCoordinator({
+    onState: () => { throw new Error('订阅者坏了'); },
+  });
+  const result = await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(result.ok, true, '订阅者出错不能丢失已落盘的资产');
+  assert.equal(files.size, 1);
+  assert.ok(errors.some((e) => /订阅者坏了/.test(e.message)));
+});
+
+test('失败留痕：非致命失败进入 failures 列表并回调 onError', async () => {
+  const { coordinator, errors } = makeCoordinator({ cropperOpts: { bytes: NOT_AN_IMAGE } });
+  await coordinator.materialize({
+    courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
+  });
+  assert.equal(coordinator.failures.length, 1);
+  assert.equal(coordinator.failures[0].code, FAILURE_CODE.INVALID_IMAGE);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, FAILURE_CODE.INVALID_IMAGE);
+});
+
+/* ------------------------------------------------------------------ */
+/* plan：从任务与证据包规划候选                                        */
+/* ------------------------------------------------------------------ */
+
+test('plan：按帧分组产出候选，并把不可用候选记进 rejected', async () => {
+  const { coordinator } = makeCoordinator();
+  const bundle = {
+    frames: [{ evidenceId: 'evidence-frame-1000', atMs: 1000, path: 'a.png', sha256: 'x' }],
+  };
+  const layouts = {
+    'evidence-frame-1000': {
+      // 像素坐标必须与帧尺寸一起给：规划层拒绝猜帧大小
+      frameWidth: 1280,
+      frameHeight: 720,
+      coordSpace: 'pixel',
+      contentBox: { x: 0, y: 40, w: 1280, h: 600 },
+      textBlocks: [
+        { bbox: { x: 100, y: 100, w: 500, h: 30 }, text: '1、求电流' },
+        { bbox: { x: 100, y: 140, w: 500, h: 30 }, text: '已知 R1=10' },
+      ],
+      figureBlocks: [{ bbox: { x: 700, y: 100, w: 400, h: 300 }, kind: VISUAL_KIND.CIRCUIT, textDensity: 0.01 }],
+      exclusions: [{ bbox: { x: 0, y: 640, w: 1280, h: 80 }, kind: 'player-ui' }],
+    },
+  };
+  const result = await coordinator.plan({}, bundle, { layouts });
+  assert.equal(result.ok, true);
+  assert.equal(result.frames.length, 1);
+  const frame = result.frames[0];
+  assert.equal(frame.frameEvidenceId, 'evidence-frame-1000');
+  assert.equal(frame.atMs, 1000);
+  assert.ok(frame.candidates.length > 0);
+  assert.ok(Array.isArray(frame.rejected));
+  assert.equal(frame.fallback, null);
+});
+
+test('plan：完整性判定全拒时回退整帧，并通过 planner 构造（不自己造区域）', async () => {
+  const { coordinator } = makeCoordinator();
+  const bundle = { frames: [{ evidenceId: 'e1', atMs: 5000, path: 'a.png', sha256: 'x' }] };
+  const layouts = {
+    e1: {
+      frameWidth: 320,
+      frameHeight: 180,
+      textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.3, h: 0.1 }, text: '1、题' }],
+    },
+  };
+  // 低分辨率（320×180）+ 无其它证据 → 全部候选被拒
+  const result = await coordinator.plan({}, bundle, { layouts });
+  const frame = result.frames[0];
+  assert.equal(frame.fallback, 'full-frame');
+  assert.equal(frame.candidates.length, 1);
+  const full = frame.candidates[0];
+  assert.deepEqual(
+    { x: full.region.x, y: full.region.y, w: full.region.w, h: full.region.h },
+    { x: 0, y: 0, w: 1, h: 1 },
+  );
+  assert.equal(full.score, 0);
+  assert.ok(frame.reasons.length > 0, '回退必须写明原因');
+});
+
+test('plan：缺版面线索的帧被记进 skipped，不伪造"这一帧没有内容"', async () => {
+  const { coordinator } = makeCoordinator();
+  const bundle = {
+    frames: [
+      { evidenceId: 'e1', atMs: 1000, path: 'a.png', sha256: 'x' },
+      { evidenceId: 'e2', atMs: 2000, path: 'b.png', sha256: 'y' },
+    ],
+  };
+  const result = await coordinator.plan({}, bundle, {
+    layouts: { e1: { textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '题' }] } },
+  });
+  assert.equal(result.frames.length, 1);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0].frameEvidenceId, 'e2');
+  assert.match(result.skipped[0].reason, /版面线索/);
+});
+
+test('plan：证据包没有截图时返回空规划而不报错', async () => {
+  const { coordinator } = makeCoordinator();
+  const result = await coordinator.plan({}, { frames: [] }, {});
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.frames, []);
+  assert.match(result.reasons.join(''), /没有截图/);
+});
+
+test('plan：某帧版面线索非法时只跳过该帧，其余帧照常规划', async () => {
+  const { coordinator } = makeCoordinator();
+  const bundle = {
+    frames: [
+      { evidenceId: 'bad', atMs: 1000, path: 'a.png', sha256: 'x' },
+      { evidenceId: 'good', atMs: 2000, path: 'b.png', sha256: 'y' },
+    ],
+  };
+  const result = await coordinator.plan({}, bundle, {
+    layouts: {
+      bad: { textBlocks: [{ bbox: { x: 1.5, y: 0.1, w: 0.4, h: 0.1 }, text: '越界框' }] },
+      good: { textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '正常题' }] },
+    },
+  });
+  assert.equal(result.frames.length, 1);
+  assert.equal(result.frames[0].frameEvidenceId, 'good');
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0].frameEvidenceId, 'bad');
+  assert.match(result.skipped[0].reason, /越界/);
+});
+
+test('plan：低置信候选被标记待复核而不是静默当成高置信', async () => {
+  const { coordinator } = makeCoordinator();
+  const bundle = { frames: [{ evidenceId: 'e1', atMs: 1000, path: 'a.png', sha256: 'x' }] };
+  const result = await coordinator.plan({}, bundle, {
+    layouts: { e1: { textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '一道题' }] } },
+    evidence: { e1: { frameWidth: 1280, frameHeight: 720 } }, // 只有尺寸，其余证据缺失
+  });
+  const frame = result.frames[0];
+  assert.ok(frame.needsReview.length >= 1, '缺证据时应收但不高置信');
+});
+
+/* ------------------------------------------------------------------ */
+/* 构造校验                                                            */
+/* ------------------------------------------------------------------ */
+
+test('构造：缺依赖立即报错，不留下半装配实例', () => {
+  for (const key of ['assetStore', 'planner', 'completeness', 'cropper']) {
+    const deps = {
+      assetStore: {}, planner: {}, completeness: {}, cropper: {},
+    };
+    delete deps[key];
+    assert.throws(() => new VisualAssetCoordinator(deps), new RegExp(`缺少依赖：${key}`));
+  }
+});

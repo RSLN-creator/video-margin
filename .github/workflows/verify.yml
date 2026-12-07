@@ -55,6 +55,11 @@ jobs:
         # 核心发布门槛：整理与闪卡（future）不阻塞跟随功能。
         run: npm run test:core
 
+      - name: Test counts self-consistent
+        # 数量与文件清单必须自洽：文档里的测试数抄自这里，
+        # 而手抄过一次就漏过 53 项（logic.test.cjs 不在 node --test 的汇总里）。
+        run: node tools/test-counts.cjs
+
       - name: Future feature tests
         # 单独跑，失败不阻塞核心门槛；保留可见性以便及时发现回归。
         continue-on-error: true

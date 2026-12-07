@@ -1,0 +1,325 @@
+'use strict';
+
+/**
+ * 视觉接线层的测试。
+ *
+ * 这层最关键的性质是**永不拖垮笔记**：图片失败时正文必须原样落地。
+ * 因此几乎每个用例都在问同一个问题——"图坏了，知识还在吗"。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock } = require('../application/visual-pipeline-bridge');
+const embedder = require('../note/visual-embedder');
+
+function asset(overrides = {}) {
+  return {
+    visualId: 'crop:a',
+    source: 'video_crop',
+    assetId: 'sha256-aaaaaaaaaaaaaaaa',
+    evidenceId: 'evidence-frame-120000',
+    path: 'Video Notes/_assets/c/sha256-aaaaaaaaaaaaaaaa.png',
+    sha256: 'a'.repeat(64),
+    bytes: 10,
+    kind: 'circuit',
+    region: null,
+    atMs: 120000,
+    provenance: { algorithm: 'box', version: '1' },
+    license: null,
+    alt: '电路图',
+    ...overrides,
+  };
+}
+
+function draftWithRequest(overrides = {}) {
+  return {
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '由虚短可得两输入端电位近似相等，因此可以建立方程。',
+    evidenceRefs: ['evidence-frame-120000'],
+    visualRequests: [{ kind: 'video_crop', sourceEvidenceRefs: ['evidence-frame-120000'], alt: '电路图' }],
+    ...overrides,
+  };
+}
+
+/** 可控的视觉协调器替身：能指定 plan 与 materialize 的行为。 */
+function fakeCoordinator({ planResult = { planned: [{ frameEvidenceId: 'evidence-frame-120000', atMs: 120000, framePath: 'p.png', candidates: [] }] }, produce = [asset()], planError = null, materializeError = null } = {}) {
+  return {
+    calls: { plan: 0, materialize: 0 },
+    async plan() {
+      this.calls.plan += 1;
+      if (planError) throw planError;
+      return planResult;
+    },
+    async materialize() {
+      this.calls.materialize += 1;
+      if (materializeError) throw materializeError;
+      return { ok: true, assets: produce };
+    },
+  };
+}
+
+/* ---------------- 零成本路径 ---------------- */
+
+test('没有视觉需求时不调用协调器，正文一字不改', async () => {
+  const coordinator = fakeCoordinator();
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder });
+  const draft = { markdown: '正文。', section: { action: 'continue', sectionId: 's' }, evidenceRefs: [] };
+  const result = await bridge.enrich({ courseId: 'c' }, draft);
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_NO_REQUEST);
+  assert.equal(result.draft.markdown, '正文。');
+  assert.equal(coordinator.calls.plan, 0, '没有需求就不该花任何算力');
+});
+
+test('未接入视觉能力时在正文标缺图，不假装成功', async () => {
+  const bridge = new VisualPipelineBridge({ visualCoordinator: null, embedder });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
+  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.ok(result.draft.markdown.includes('未接入视觉处理能力'));
+  // 原文必须还在
+  assert.ok(result.draft.markdown.includes('由虚短可得'));
+});
+
+/* ---------------- 成功路径 ---------------- */
+
+test('正常路径：图片插入正文，且原有字段不动', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest();
+  const result = await bridge.enrich({ courseId: 'c' }, draft, { bundle: {} });
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.visual.inserted, 1);
+  assert.ok(result.draft.markdown.includes('![['), '图片必须进去了');
+  assert.deepEqual(result.draft.section, draft.section);
+  assert.deepEqual(result.draft.evidenceRefs, draft.evidenceRefs);
+});
+
+test('资产不在磁盘上时不插入坏链接，改为标缺图', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => false },
+  });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.ok(!result.draft.markdown.includes('![['), '绝不能留坏链接');
+  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+});
+
+/* ---------------- 失败不拖垮笔记 ---------------- */
+
+test('规划阶段抛错时正文完整保留', async () => {
+  const errors = [];
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ planError: new Error('版面线索损坏') }),
+    embedder,
+    onError: (e) => errors.push(e),
+  });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(result.draft.markdown.includes('由虚短可得'), '知识必须还在');
+  assert.match(result.visual.reason, /视觉处理失败/);
+  assert.equal(errors.length, 1, '必须留痕，不能静默');
+});
+
+test('裁切抛错时其余帧继续，不因一帧失败丢全部图片', async () => {
+  const coordinator = {
+    async plan() {
+      return {
+        planned: [
+          { frameEvidenceId: 'f1', atMs: 1, framePath: 'a.png', candidates: [] },
+          { frameEvidenceId: 'f2', atMs: 2, framePath: 'b.png', candidates: [] },
+        ],
+      };
+    },
+    async materialize({ frameEvidenceId }) {
+      if (frameEvidenceId === 'f1') throw new Error('裁剪器崩了');
+      return { ok: true, assets: [asset({ evidenceId: 'f2', visualId: 'crop:b' })] };
+    },
+  };
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, assetStore: { has: async () => true } });
+  const result = await bridge.enrich({}, draftWithRequest({ visualRequests: [{ sourceEvidenceRefs: ['f2'], alt: '电路图' }] }));
+  assert.ok(result.draft.markdown.includes('![['), '第二帧的图应该还在');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+});
+
+test('materialize 返回 ok:false 时按失败记录，不当作成功', async () => {
+  const errors = [];
+  const coordinator = {
+    async plan() { return { planned: [{ frameEvidenceId: 'f1', atMs: 1, framePath: 'a.png', candidates: [] }] }; },
+    async materialize() { return { ok: false, reason: '配额超限' }; },
+  };
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, onError: (e) => errors.push(e) });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.match(errors[0].message, /配额超限/);
+});
+
+test('embedder 抛错时正文仍可提交', async () => {
+  const brokenEmbedder = {
+    embedVisuals: async () => { throw new Error('插入器坏了'); },
+  };
+  const bridge = new VisualPipelineBridge({ visualCoordinator: fakeCoordinator(), embedder: brokenEmbedder });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(result.draft.markdown.includes('由虚短可得'));
+});
+
+/* ---------------- 来源过滤 ---------------- */
+
+test('外部来源图片不得混入视频裁切链路', async () => {
+  const external = asset({ source: 'external', evidenceId: 'evidence-frame-120000', visualId: 'ext:1' });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [external] }),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich({}, draftWithRequest());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(!result.draft.markdown.includes('![['), '外部图片不该在这条链路上被引用');
+});
+
+/* ---------------- 取消 ---------------- */
+
+test('已取消时不做任何视觉处理', async () => {
+  const coordinator = fakeCoordinator();
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder });
+  const controller = new AbortController();
+  controller.abort();
+  const result = await bridge.enrich({}, draftWithRequest(), { signal: controller.signal });
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
+  assert.equal(coordinator.calls.plan, 0);
+});
+
+/* ---------------- 状态与内容 ---------------- */
+
+test('last 状态可供 UI 读取，且不含图片二进制', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  await bridge.enrich({}, draftWithRequest());
+  assert.ok(bridge.last);
+  assert.equal(bridge.last.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.ok(Array.isArray(bridge.last.assetIds));
+  // 规范 §6.3：禁止把图片二进制塞进任务存储/状态
+  assert.equal(JSON.stringify(bridge.last).includes('base64'), false);
+});
+
+test('缺图说明块给出原因，且不伪造图片引用', () => {
+  const note = buildPendingBlock({ reason: '没有产出任何可用的图片资产' });
+  assert.ok(note.includes('待补充图示'));
+  assert.ok(note.includes('没有产出任何可用的图片资产'));
+  assert.ok(!note.includes('![['));
+});
+
+test('构造时缺少 embedder 直接报错，不留到运行期', () => {
+  assert.throws(() => new VisualPipelineBridge({}), /需要 embedder\.embedVisuals/);
+});
+
+/* ---------------- 配图尝试上限 → 转文字讲解 ---------------- */
+
+const { VisualAttemptBudget } = require('../domain/visual-attempt-budget');
+
+/** 一直失败的协调器：用来测"试到上限就放弃"。 */
+function alwaysFailingCoordinator() {
+  return {
+    calls: { plan: 0 },
+    async plan() {
+      this.calls.plan += 1;
+      throw new Error('搜索无结果');
+    },
+    async materialize() { return { ok: false, reason: '无候选' }; },
+  };
+}
+
+function draftWithTopic(topic = '电磁波极化示意图') {
+  return draftWithRequest({ visualRequests: [{ sourceRefs: [], sourceEvidenceRefs: ['evidence-frame-120000'], alt: topic, relatedTopic: topic }] });
+}
+
+test('未达上限时标"待补充图示"，达上限后转文字讲解', async () => {
+  const coordinator = alwaysFailingCoordinator();
+  const budget = new VisualAttemptBudget({ maxAttempts: 2 });
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget, assetStore: { has: async () => false } });
+
+  // 第 1 次：还在配额内 → 待补充图示
+  const first = await bridge.enrich({}, draftWithTopic());
+  assert.equal(first.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(first.draft.markdown.includes('待补充图示'));
+  assert.equal(first.visual.attemptsLeft, 1);
+
+  // 第 2 次：用完配额 → 转文字讲解
+  const second = await bridge.enrich({}, draftWithTopic());
+  assert.equal(second.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXHAUSTED);
+  assert.ok(second.draft.markdown.includes('电磁波极化示意图'));
+  assert.ok(second.draft.markdown.includes('已尝试 2 次'));
+  assert.equal(second.draft.markdown.includes('待补充图示'), false, '放弃后不该再留"待补充"');
+});
+
+test('配额用尽后不再发请求（上限必须真的生效）', async () => {
+  const coordinator = alwaysFailingCoordinator();
+  const budget = new VisualAttemptBudget({ maxAttempts: 1 });
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget });
+
+  await bridge.enrich({}, draftWithTopic());
+  const before = coordinator.calls.plan;
+  const after = await bridge.enrich({}, draftWithTopic());
+  assert.equal(coordinator.calls.plan, before, '第二次不该再调用规划');
+  assert.equal(after.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXHAUSTED);
+});
+
+test('已成功过的知识点不再取第二张图', async () => {
+  const budget = new VisualAttemptBudget({ maxAttempts: 3 });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    budget,
+    assetStore: { has: async () => true },
+  });
+  await bridge.enrich({}, draftWithTopic());
+  const second = await bridge.enrich({}, draftWithTopic());
+  assert.equal(second.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
+  assert.match(second.visual.reason, /已有配图/);
+});
+
+test('不同知识点各自独立计数', async () => {
+  const coordinator = alwaysFailingCoordinator();
+  // 用 2 次配额：这样"第一次失败"仍在配额内（FAILED），才能观察到两个知识点互不牵连
+  const budget = new VisualAttemptBudget({ maxAttempts: 2 });
+  const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget });
+
+  const a = await bridge.enrich({}, draftWithTopic('电场线'));
+  const b = await bridge.enrich({}, draftWithTopic('磁力线'));
+  assert.equal(a.visual.outcome, VISUAL_OUTCOME.FAILED, 'A 第一次还在配额内');
+  assert.equal(b.visual.outcome, VISUAL_OUTCOME.FAILED, 'B 有自己的配额，不该被 A 牵连');
+  assert.equal(a.visual.attemptsLeft, 1);
+  assert.equal(b.visual.attemptsLeft, 1);
+});
+
+test('配额为 1 时，第一次失败即达到上限并转文字', async () => {
+  const budget = new VisualAttemptBudget({ maxAttempts: 1 });
+  const bridge = new VisualPipelineBridge({ visualCoordinator: alwaysFailingCoordinator(), embedder, budget });
+  const result = await bridge.enrich({}, draftWithTopic('只许一次'));
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXHAUSTED);
+  assert.ok(result.draft.markdown.includes('已尝试 1 次'));
+});
+
+test('成功插入图片后不写任何缺图提示', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+    budget: new VisualAttemptBudget({ maxAttempts: 1 }),
+  });
+  const result = await bridge.enrich({}, draftWithTopic());
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
+  assert.equal(result.draft.markdown.includes('已尝试'), false);
+  assert.ok(result.draft.markdown.includes('![['));
+});

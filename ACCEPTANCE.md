@@ -5,27 +5,35 @@
 
 ## 0. 当前状态（诚实基线）
 
+> **2026-12-08 更正**：本节与 §1.1 原先写着 209 / 333 / 343 三个不同的测试总数，
+> 且多行标"❌ 未开始"而实际早已接线。三处互相矛盾本身说明文档没有跟代码走。
+> 本轮按 `npm run test:core` 的**实测输出**改正，并把口径改成"某次实测值 + 复现命令"，
+> 不再写会过期的裸数字。详见 `docs/q0-baseline-audit.md`。
+
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
 | 架构契约 | ✅ 已落地 | `contracts.js` + `ARCHITECTURE.md` |
-| 领域层（时间轴/完成策略/上下文） | ✅ 已落地并测试 | 30 项测试 |
-| 任务持久化（JobStore） | ✅ 已落地并测试 | 9 项测试 |
-| 附件存储（AssetStore） | ✅ 已落地并测试 | 7 项测试 |
-| AI 管道（证据/解析/重试） | ✅ 已落地并测试 | 20 项测试 |
-| 笔记组装（章节连续性） | ✅ 已落地并测试 | 14 项测试 |
-| 安全整理 | ✅ 已落地并测试 | 15 项测试 |
-| 复习卡 | ✅ 已落地并测试 | 13 项测试 |
-| 应用协调器（PipelineCoordinator） | ✅ 已落地并测试 | 集成测试 11 项 |
+| 领域层（时间轴/完成策略/上下文） | ✅ 已落地并测试 | `test/domain.test.cjs` 18 项 |
+| 任务持久化（JobStore） | ✅ 已落地并测试 | `test/job-store.test.cjs` 16 项 |
+| 附件存储（AssetStore） | ✅ 已落地并测试 | `test/asset-store.test.cjs` 7 项 |
+| AI 管道（证据/解析/重试） | ✅ 已落地并测试 | `test/ai-pipeline.test.cjs` 25 项 |
+| 笔记组装（章节连续性） | ✅ 已落地并测试 | `test/markdown-assembler.test.cjs` 21 项 |
+| 安全整理 | ✅ 已落地并测试 | `test/organize.test.cjs`（future） |
+| 复习卡 | ✅ 已落地并测试 | `test/cards.test.cjs`（future） |
+| 应用协调器（PipelineCoordinator） | ✅ 已落地、已接线、已实机 | `test/integration.test.cjs` 30 项 + 真实笔记 |
 | 状态出口（StudySessionState） | ✅ 已落地并测试 | 同上 |
-| UI 层（分屏/自动滚动/玻璃） | ❌ 未开始 | 现有工具栏需按新规范重做 |
-| 适配层改造 | ❌ 未开始 | 现有 `follow.js`/`capture.js` 未接入新管道 |
-| 故障注入测试 | ❌ 未开始 | 见 §1.2 |
-| Golden Set | ❌ 未开始 | 见 §1.3 |
-| 真实课程端到端 | ❌ 未开始 | 见 §1.4 |
+| 2.0 链路装配 | ✅ 已接线、已实机 | `adapters/obsidian-pipeline.js`，真实库产出两篇笔记 |
+| AI 写作身份（Q1） | ✅ 已实现、已测试；❌ 未实机复验 | `ai/prompts/follow-note.js` v3.0.0 + 25 项判据测试 |
+| Golden Set | 🟡 已建立 24 条；❌ 真实模型对照未跑 | `ai/golden-set.js`、`tools/golden-set-report.cjs` |
+| 视频视觉智能提取（Q2） | 🟡 已实现、已测试；❌ 未接线 | `ai/visual-*.js`、`application/visual-asset-coordinator.js` |
+| 互联网图片补充（Q3） | 🟡 已实现、已测试；❌ Provider 未接入真实服务 | `domain/image-license.js`、`adapters/image-*.js` |
+| 图文统一写入（Q4） | 🟡 部分接线 | 见 `docs/q4-visual-integration.md` |
+| UI 层（分屏/自动滚动/玻璃） | ❌ 未按新规范重做 | 现有工具栏仍由 `main.js` 承担 |
+| 故障注入测试 | ✅ 已落地 | `test/p1a-crash.test.cjs` 9 项、`test/e3-recovery.test.cjs` 9 项 |
 
-**说明**：本轮补齐了应用协调层与完整链路集成测试（Fake Adapter 走通真实业务链路），
-并修正两处数据边界缺陷（存储归属、资产/证据身份分离）。
-`main.js` 仍未接入新管道，正式库行为与 0.4.12 一致——**这是刻意保留的最后一步**。
+**说明**：2.0 已是唯一产品链路，`main.js` 通过 `adapters/obsidian-pipeline.js` 装配。
+"已实现 / 已测试 / 已接线 / 已实机 / 已验收"五档必须分开看——
+本表里"已落地并测试"只覆盖前两档，第三档见 `ARCHITECTURE.md` §1.2 的三态表。
 
 ## 1. 四层测试体系
 
@@ -46,11 +54,20 @@
 | Cards | 两类卡、数量由单元决定、SR 格式 | `test/cards.test.cjs`（`npm run test:future`） |
 | 应用协调器 | 完整链路、幂等、并发编辑拦截、状态出口、证据恢复、调度、取消 | `test/integration.test.cjs` |
 
-**门槛**：`npm run test:core` 退出码 0。当前 209 项：
-- 逻辑 53
-- Node 156（核心：契约/领域/存储/AI/组装/集成/崩溃注入/装配边界）
+**门槛**：`npm run test:core` 退出码 0。2026-12-08 实测 **831 项**：
+- 逻辑 53（`test/logic.test.cjs` 内部断言）
+- Node 778（`node --test` 48 个文件求和）
 
-`organize` 与 `cards` 共 28 项用 `npm run test:future` 单独跑，**不计入核心发布门槛**，CI 里也一样（`continue-on-error`）——它们不阻塞跟随功能。
+**唯一取数口径是脚本，不是手抄：**
+
+```powershell
+node tools/test-counts.cjs
+```
+
+它按 `package.json` 的真实 script 拆分执行、分别取数再加总。
+本文件先前写过 209 / 333 / 343 三个互相矛盾的值，根因就是手抄时
+漏掉了 `logic.test.cjs` 那 53 条（`npm run test:core | Select-String "ℹ tests"`
+拿不到它的格式）。**不要引用本文的旧值，跑脚本。**
 
 `organize` 与 `cards` 共 28 项用 `npm run test:future` 单独跑，**不计入核心发布门槛**，CI 里也一样（`continue-on-error`）——它们不阻塞跟随功能。
 

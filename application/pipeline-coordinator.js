@@ -156,6 +156,11 @@ class PipelineCoordinator {
     /** 用户明确取消的 jobId；与卸载中断分开处理。 */
     this.cancelRequested = new Set();
     this.stateErrors = [];
+    /**
+     * 被移除的非法图片引用。这是"模型试图越界"的证据，供诊断与 UI 提示。
+     * 上限 50 条：它是排查线索，不是审计日志，不占无界内存。
+     */
+    this.embedViolations = [];
   }
 
   /* ------------------------------------------------------------------ */
@@ -868,6 +873,79 @@ class PipelineCoordinator {
   }
 
   /**
+   * 引用白名单过滤：模型正文里任何无法证明合法的图片引用都会被移除。
+   *
+   * 三条边界：
+   *   - 只放行**资产目录下、真实存在、可渲染位图**，其余一律移除；
+   *   - 移除必须留痕（进 embedViolations 供诊断），不能悄悄吞掉；
+   *   - 过滤本身出错时**保留原文并记录**，而不是让整段提交失败——
+   *     宁可这次少一层保护，也不能因为过滤器的 bug 丢课堂内容。
+   *     这条取舍写在这里，是因为"安全层故障该 fail-open 还是 fail-closed"
+   *     在笔记场景里没有唯一答案：丢知识不可逆，越权可事后发现。
+   *
+   * @param {object} draft
+   * @returns {Promise<object>}
+   */
+  async sanitizeDraftEmbeds(draft) {
+    const sanitizer = this.embedSanitizer;
+    if (!sanitizer || typeof sanitizer.sanitizeEmbeds !== 'function') return draft;
+    const markdown = String(draft?.markdown ?? '');
+    if (!markdown.includes('![')) return draft;
+
+    try {
+      const result = await sanitizer.sanitizeEmbeds(markdown, {
+        assetPrefix: this.assetPrefix || '',
+        exists: this.assetStore && typeof this.assetStore.has === 'function'
+          ? (path) => this.assetStore.has(path)
+          : null,
+      });
+      if (result.removed.length) {
+        // 被移除的引用必须可查：这是"模型试图越界"的证据
+        this.embedViolations.push(...result.removed);
+        if (this.embedViolations.length > 50) this.embedViolations.splice(0, this.embedViolations.length - 50);
+      }
+      return { ...draft, markdown: result.markdown };
+    } catch (error) {
+      // 过滤器自身出错：保留原文 + 留痕。理由见函数头注释。
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      return draft;
+    }
+  }
+
+  /**
+   * 视觉素材增强：把草稿里的 visualRequests 换成真实图片引用。
+   *
+   * 未装配 `visualBridge` 时**原样返回**，行为与未引入本能力时完全一致——
+   * 这是"新能力默认不改变既有链路"的保证，也让关闭视觉能力成为可行选项。
+   *
+   * 这里只做"转发 + 兜底"，不做任何几何、格式或落盘判断：
+   * 那些在 visual-asset-coordinator（顺序与失败语义）与 visual-embedder（插入规则）里。
+   *
+   * @param {object} job
+   * @param {object} draft
+   * @param {object} [options]
+   * @returns {Promise<object>} 恒为草稿对象；失败时是原草稿或带缺图说明的草稿
+   */
+  async enrichVisuals(job, draft, { bundle = null, signal = null } = {}) {
+    if (!this.visualBridge) return draft;
+    try {
+      const result = await this.visualBridge.enrich(job, draft, {
+        bundle,
+        courseKey: job.courseId,
+        signal,
+      });
+      return result?.draft ?? draft;
+    } catch (error) {
+      // bridge 自己的契约是永不抛错，这里是第二道防线：
+      // 万一它还是抛了，也不能让整段知识因为插图失败而丢掉。
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      return draft;
+    }
+  }
+
+  /**
    * 提交阶段：校验并发编辑 → 组装 → 校验 → 写入 → 标记完成。
    *
    * rawSnapshot 为同一次流程里的正文快照；从 RESTORE 路径进入时为 null，
@@ -898,11 +976,34 @@ class PipelineCoordinator {
 
     if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
 
+    // 视觉素材增强（Q4 接线）：在章节判定**之前**把图片插进正文。
+    //
+    // 为什么放在 normalizeSection 之前：图片是正文的一部分，不是外挂附件。
+    // 若放到组装之后再往成品里塞，就必须绕开 assembleBlock 的段落处理，
+    // 等于在"只追加"通道旁边开第二个写入口——那正是规范 §5.3 禁止的。
+    //
+    // 为什么它不改变失败语义：enrich 的契约是**永不抛错**，图片拿不到就原样返回正文
+    // 并在末尾标"待补充图示"。视觉失败绝不能导致知识写不进去
+    // （规范 §1.3：课堂证据完整 > 图片真实完整）。
+    const enriched = await this.enrichVisuals(job, draft, { bundle: job.evidence?.bundle ?? null, signal });
+
+    // 引用白名单过滤：真实越权的兜底闸门。
+    //
+    // 为什么必须有，而且必须在提交路径上：
+    //   提示词已经写明"AI 不输出文件路径"，但模型仍可照写。
+    //   实测 `![[../../Secret/凭据笔记]]` 与 `![[.../不存在.png]]` 都能穿过
+    //   validateAssembly 进入成品（那个校验只看历史行有没有被改，
+    //   不看新增内容里有没有越界引用）。
+    //   后果：模型可诱导用户把库内任意文件嵌进笔记，也可制造坏链接。
+    //   规范 §5.3 要求"图片资产实际存在""资源引用合法"，这一层就是它的执行点。
+    const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
+
     const sections = this.assembler.existingSections(raw);
-    const normalized = this.assembler.normalizeSection(draft, {
+    const normalized = this.assembler.normalizeSection(sanitized, {
       sections,
       currentSectionId: courseContext?.currentSectionId ?? null,
-    });    const assembled = this.assembler.assembleBlock(normalized);
+    });
+    const assembled = this.assembler.assembleBlock(normalized);
     const merged = this.assembler.mergeIntoNote(raw, assembled);
     const check = this.assembler.validateAssembly(raw, merged);
     if (!check.ok) {
@@ -1388,7 +1489,37 @@ class PipelineCoordinator {
         blocked: counts.blocked ?? 0,
         failed: counts.failed,
         committed: counts.committed,
+        // 诊断计数必须暴露出去，否则"留痕"只是代码里 push 了几下、没人看得见。
+        // 第二轮盲评指出：8 处 push 无一处读取，等于静默吞错（规范 §6.2 第 8 条）。
+        // 这里只给**数量**，不给内容：状态快照进 UI，不能塞完整 Error 对象。
+        stateErrorCount: this.stateErrors.length,
+        embedViolationCount: this.embedViolations.length,
       },
+    };
+  }
+
+  /**
+   * 诊断详情：内部错误的文字摘要与被移除的非法引用。
+   *
+   * 为什么不放进 snapshot：snapshot 每处状态变化都会推给 UI，
+   * 塞完整错误串会让推送变重；而排障时需要的是"到底出了什么错"。
+   * 因此分成两个出口：快照给计数，这个方法给内容。
+   *
+   * @param {number} [limit] 最多返回多少条
+   */
+  diagnostics({ limit = 10 } = {}) {
+    const cap = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 10;
+    return {
+      stateErrors: this.stateErrors.slice(-cap).map((error) => ({
+        message: String(error?.message ?? error),
+        code: error?.code ?? null,
+      })),
+      embedViolations: this.embedViolations.slice(-cap).map((item) => ({
+        target: item.target,
+        reason: item.reason,
+      })),
+      stateErrorCount: this.stateErrors.length,
+      embedViolationCount: this.embedViolations.length,
     };
   }
 

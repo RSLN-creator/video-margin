@@ -34,6 +34,17 @@ const parserLib = require('../ai/response-parser');
 const formulaGuard = require('../ai/formula-guard');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
+const embedSanitizer = require('../note/embed-sanitizer');
+const visualEmbedder = require('../note/visual-embedder');
+const visualCoordinatorLib = require('../application/visual-asset-coordinator');
+const visualPlanner = require('../ai/visual-region-planner');
+const visualCompleteness = require('../ai/visual-completeness');
+const { VisualPipelineBridge } = require('../application/visual-pipeline-bridge');
+const externalImageLib = require('../application/external-image-coordinator');
+const imageDownloadLib = require('../adapters/image-download');
+const imageSearchProviderLib = require('../adapters/image-search-provider');
+const deepseekImageSearch = require('../adapters/deepseek-image-search');
+const deepseekTextImageSearch = require('../adapters/deepseek-text-image-search');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
@@ -42,6 +53,107 @@ const COVERAGE_FILE = 'coverage.json';
 const ASSET_DIR = 'Video Notes/_assets';
 
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
+
+/**
+ * 创建视觉素材桥。
+ *
+ * 只有**整条能力都就绪**时才返回 bridge，否则返回 null。
+ *
+ * 为什么坚持"全有或全无"：视觉链路需要两个宿主侧组件——
+ * 版面线索提取器（OCR 文本框、图形连通块、播放器 UI 遮挡区）
+ * 与 canvas 裁剪器。这两件都还没实现。
+ * 若硬接一个缺件版本，`enabled` 会是 true 但每次 materialize 都失败，
+ * 于是**每一段笔记都多出一行"待补充图示"**——那比不接更糟，因为它污染正文。
+ *
+ * 所以这里显式检查两个注入点是否都在，缺一个就返回 null，
+ * 让 coordinator 的 enrichVisuals 走"零改动"分支（行为与未引入视觉能力前一致）。
+ *
+ * @param {object} deps
+ * @param {object} deps.settings 插件设置
+ * @param {() => object|null} deps.getModel 模型适配器
+ * @param {object} deps.assetStore
+ * @returns {VisualPipelineBridge|null}
+ */
+function createVisualBridge({ settings, getModel, assetStore, onState = null } = {}) {
+  if (settings?.visualAssets !== true) return null;
+
+  // 两个宿主侧注入点：未提供就整层停用（见上方注释）。
+  const layoutExtractor = settings?.visualLayoutExtractor || null;
+  const cropper = settings?.visualCropper || null;
+  if (typeof layoutExtractor !== 'function' || typeof cropper !== 'function') {
+    return null;
+  }
+
+  const visualCoordinator = new visualCoordinatorLib.VisualAssetCoordinator({
+    assetStore,
+    planner: visualPlanner,
+    completeness: visualCompleteness,
+    cropper,
+    onState,
+  });
+
+  return new VisualPipelineBridge({
+    visualCoordinator,
+    embedder: visualEmbedder,
+    assetStore,
+    onState,
+    // 配图尝试上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
+    maxAttemptsPerTopic: Number(settings?.visualMaxAttempts ?? 3),
+  });
+}
+
+/**
+ * 创建外部图片协调器（联网搜图）。
+ *
+ * 两条检索方式都能接，但**按设置分别启用**：
+ *   - 文字搜图（DeepSeek Search+Fetch，按次计费）→ settings.imageSearchText
+ *   - 以图搜图（DeepSeek 联网工具 image_search，免费只算 token）→ settings.imageSearchByImage
+ *
+ * 返回 null 表示未启用，调用方据此不做外部补充。
+ *
+ * 许可策略：settings.imageSearchPersonalStudy 为 true 时按"个人学习自用"放宽
+ * 许可未知的图（强制带来源与待核实标记）；默认 false 保持严格拒绝。
+ */
+function createExternalImageRuntime({ settings, getModel, assetStore, onState = null } = {}) {
+  const textEnabled = settings?.imageSearchText === true;
+  const imageEnabled = settings?.imageSearchByImage === true;
+  if (!textEnabled && !imageEnabled) return null;
+
+  const downloader = imageDownloadLib.createImageDownloader({
+    limits: settings?.imageDownloadLimits || {},
+  });
+
+  // 关键词搜图的 provider：resolve() 要求非空 searchProvider。
+  // 未启用文字搜图时给一个**永远返回未配置**的占位，
+  // 而不是 createSearchProvider({})——后者虽然也报 NOT_CONFIGURED，
+  // 但它的语义是"用户把地址填错了"，而这个占位的语义是"功能没开"，
+  // 两者在 UI 上该给的提示不同。
+  const searchProvider = textEnabled
+    ? deepseekTextImageSearch.createDeepSeekTextImageSearch({ model: getModel() })
+    : {
+      provider: 'disabled',
+      async search() {
+        return {
+          ok: false,
+          code: 'NOT_CONFIGURED',
+          reason: '未启用文字搜图（设置里的「联网搜图」未打开），本次不做外部图片补充',
+        };
+      },
+    };
+
+  const imageSearchProvider = imageEnabled
+    ? deepseekImageSearch.createDeepSeekImageSearch({ model: getModel() })
+    : null;
+
+  return externalImageLib.createExternalImageCoordinator({
+    searchProvider,
+    imageSearchProvider,
+    downloader,
+    assetStore,
+    personalStudy: settings?.imageSearchPersonalStudy === true,
+    onState,
+  });
+}
 
 /**
  * 判断某个库是否允许启用 2.0 链路。
@@ -345,6 +457,16 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     parser: parserLib,
     retry: retryLib,
     prompt: promptLib,
+    // 引用白名单：模型正文里任何无法证明合法的 ![[...]] 都会被移除。
+    // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
+    embedSanitizer,
+    assetPrefix: ASSET_DIR,
+    // 视觉素材（Q2/Q4）。默认停用，因为它的两个宿主侧提取器尚未实现：
+    // 版面线索提取（OCR/连通域/UI 遮挡区）与 canvas 裁剪器。
+    // 传一个 cropper 为 null 的协调器会让 enabled=true 却在 materialize 阶段
+    // 每段都失败、每段都写"待补充图示"——那比不接更糟。详见
+    // docs/q4-visual-integration.md §6.1。
+    visualBridge: createVisualBridge({ settings, getModel, assetStore, onState: null }),
     onState: (snapshot) => {
       // 状态出口只有一个：coordinator 的快照推给 StudySessionState，UI 再订阅它。
       // update() 对未知分组会抛错，这里只写 pipeline 这一组。
@@ -372,6 +494,8 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
 
 module.exports = {
   createPipeline2,
+  createVisualBridge,
+  createExternalImageRuntime,
   vaultAllowed,
   obsidianNotes,
   obsidianJobStore,

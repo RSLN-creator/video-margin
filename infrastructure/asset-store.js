@@ -38,6 +38,33 @@ const EXT_BY_MIME = Object.freeze({
   'audio/webm': 'webm',
 });
 
+/**
+ * 从字节头判断真实图片格式。
+ *
+ * 外部图片的 Content-Type 由服务器给，可以是任意值（包括 image/png 却返回 HTML），
+ * 因此格式校验必须看魔数，不能信 header。返回 null 表示"不是我们认识的位图"。
+ */
+function sniffImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  // WebP: RIFF....WEBP
+  if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  // GIF: GIF87a / GIF89a —— 能识别但不支持落盘（EXT_BY_MIME 没有），
+  // 返回出来让调用方给出"格式不支持"而不是"文件损坏"的准确原因。
+  if (buffer.toString('latin1', 0, 6) === 'GIF87a' || buffer.toString('latin1', 0, 6) === 'GIF89a') {
+    return 'image/gif';
+  }
+  return null;
+}
+
 class AssetStore {
   /**
    * @param {object} deps
@@ -158,6 +185,59 @@ class AssetStore {
     return { path, sha256: digest, bytes: buffer.length };
   }
 
+  /**
+   * 写入一张"已裁好的图片"（Q2 视频裁切 / Q3 外部图片）。
+   *
+   * 与 saveFrame 的区别只在身份：
+   *   - saveFrame 的 evidenceId 由时间点决定，一个时间点只可能有一张图（整帧）；
+   *   - 这里同一个时间点可以有多张图（同一帧的不同裁剪），所以必须带 visualId，
+   *     并且资产名不能只用时间，否则互相覆盖。
+   *
+   * 文件仍按内容哈希命名：两张裁剪结果碰巧相同（例如同一张板书截两次）只存一份，
+   * 但它们的 visualId 不同、在笔记里的位置也不同，因此身份不能合并。
+   *
+   * @param {object} input
+   * @param {string} input.courseKey 库内子目录，与整帧截图同体系
+   * @param {string} input.visualId 裁剪/图片来源的稳定身份
+   * @param {Buffer} input.buffer 已裁好的图片字节
+   * @param {string} input.mime image/png | image/jpeg | image/webp
+   * @returns {Promise<{assetId:string,path:string,sha256:string,bytes:number,reused:boolean}>}
+   */
+  async saveVisual({ courseKey, visualId, buffer, mime = 'image/png' }) {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new Error('视觉资产字节为空，拒绝落盘');
+    }
+    const ext = EXT_BY_MIME[mime];
+    if (!ext) throw new Error(`不支持的图片格式：${mime}`);
+
+    const digest = sha256(buffer);
+    const assetId = `sha256-${digest.slice(0, 16)}`;
+    const dir = `${this.baseDir}/${courseKey}`;
+    const path = `${dir}/${assetId}.${ext}`;
+    // memo 键必须含 visualId：同一份字节被两个 candidtate 引用时要各自拿到结果
+    const memoKey = `visual:${courseKey}:${visualId}:${digest}`;
+    if (this.written.has(memoKey)) return this.written.get(memoKey);
+
+    const used = await this.usedBytes();
+    if (used + buffer.length > this.quotaBytes) {
+      const err = new Error(`附件存储已达上限（${Math.round(this.quotaBytes / 1048576)} MB），本张图片未保存`);
+      err.code = 'QUOTA_EXCEEDED';
+      throw err;
+    }
+
+    await this.ensureDir(dir);
+    const existed = this.savedAssets.has(path);
+    if (!existed) {
+      await this.writeBinary(path, buffer);
+      this.savedAssets.add(path);
+    }
+    const result = {
+      visualId, assetId, path, sha256: digest, bytes: buffer.length, mime, reused: existed,
+    };
+    this.written.set(memoKey, result);
+    return result;
+  }
+
   /** 配额状态：给 UI 用。ratio >= 0.8 时提示，>= 1 时拒绝新增。 */
   async quotaStatus() {
     const used = await this.usedBytes();
@@ -171,4 +251,4 @@ class AssetStore {
   }
 }
 
-module.exports = { AssetStore, decodeDataUrl, sha256, DEFAULT_QUOTA_BYTES, WARN_RATIO };
+module.exports = { AssetStore, decodeDataUrl, sha256, sniffImageMime, DEFAULT_QUOTA_BYTES, WARN_RATIO };

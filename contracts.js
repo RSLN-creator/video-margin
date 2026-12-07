@@ -528,6 +528,204 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
   return draft;
 }
 
+/* ------------------------------------------------------------------ */
+/* 视觉资产（Q2 视频裁切 / Q3 外部图片）                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 学习价值类别。用于候选排序与 UI 展示，**不参与安全判定**：
+ * 判"这张图能不能写进笔记"的是完整性与来源校验，不是类别。
+ */
+const VISUAL_KIND = Object.freeze({
+  QUESTION: 'question',
+  CIRCUIT: 'circuit',
+  EQUATION: 'equation',
+  DIAGRAM: 'diagram',
+  CHART: 'chart',
+  TABLE: 'table',
+  TEXT: 'text',
+  OTHER: 'other',
+});
+
+/**
+ * 视觉素材来源。两者的必备证据不同，不能合并成一个 kind：
+ *   - video_crop：必须能追到原始帧、时间点、归一化区域与裁剪算法版本；
+ *   - external：必须能追到原始页面、图片地址与许可信息。
+ * 合并会导致"没有来源的图片"也能通过校验。
+ */
+const VISUAL_SOURCE = Object.freeze({
+  VIDEO_CROP: 'video_crop',
+  EXTERNAL: 'external',
+});
+
+/** 归一化坐标的容差。0.9999 + 0.0001 这类浮点边界不应被判非法。 */
+const REGION_EPSILON = 1e-6;
+
+/**
+ * 归一化视觉区域。
+ *
+ * 坐标相对**原始视频帧**（frameWidth × frameHeight），不是缩放后的显示尺寸——
+ * 否则播放器窗口一变，同一区域的物理内容就变了，历史证据全部错位。
+ *
+ * @param {object} input
+ * @param {string} input.frameEvidenceId 原始证据事件 ID（不是资产哈希）
+ * @param {number} input.atMs 该帧的媒体时间
+ * @param {number} input.x 左边界 0..1
+ * @param {number} input.y 上边界 0..1
+ * @param {number} input.w 宽 0..1
+ * @param {number} input.h 高 0..1
+ * @param {number} [input.frameWidth] 原始帧像素宽，仅用于记录与换算
+ * @param {number} [input.frameHeight]
+ */
+function createVisualRegion({ frameEvidenceId, atMs, x, y, w, h, frameWidth = null, frameHeight = null }) {
+  requireNonEmptyString(frameEvidenceId, 'frameEvidenceId');
+  requireMediaMs(atMs, 'atMs');
+  for (const [key, value] of Object.entries({ x, y, w, h })) {
+    if (!Number.isFinite(value)) fail(key, `region.${key} 必须是有限数`);
+  }
+  if (w <= 0 || h <= 0) fail('region', 'region 宽高必须为正数');
+  if (x < -REGION_EPSILON || y < -REGION_EPSILON) fail('region', 'region 起点不得为负');
+  if (x + w > 1 + REGION_EPSILON || y + h > 1 + REGION_EPSILON) {
+    fail('region', 'region 超出画面：x+w 与 y+h 不得超过 1');
+  }
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  return Object.freeze({
+    frameEvidenceId,
+    atMs,
+    x: clamp01(x),
+    y: clamp01(y),
+    w: clamp01(w),
+    h: clamp01(h),
+    frameWidth: Number.isFinite(frameWidth) && frameWidth > 0 ? Math.round(frameWidth) : null,
+    frameHeight: Number.isFinite(frameHeight) && frameHeight > 0 ? Math.round(frameHeight) : null,
+  });
+}
+
+function validateVisualRegion(region) {
+  if (!region || typeof region !== 'object') fail('region', 'region 缺失');
+  requireNonEmptyString(region.frameEvidenceId, 'region.frameEvidenceId');
+  requireMediaMs(region.atMs, 'region.atMs');
+  for (const key of ['x', 'y', 'w', 'h']) {
+    if (!Number.isFinite(region[key])) fail(`region.${key}`, `region.${key} 必须是有限数`);
+    if (region[key] < -REGION_EPSILON || region[key] > 1 + REGION_EPSILON) {
+      fail(`region.${key}`, `region.${key} 必须在 0..1`);
+    }
+  }
+  if (region.w <= 0 || region.h <= 0) fail('region', 'region 宽高必须为正数');
+  if (region.x + region.w > 1 + REGION_EPSILON || region.y + region.h > 1 + REGION_EPSILON) {
+    fail('region', 'region 超出画面');
+  }
+  return region;
+}
+
+/** 归一化区域 → 原始帧像素矩形。裁剪执行层只认这个结果，自己不做取整。 */
+function regionToPixels(region, frameWidth, frameHeight) {
+  validateVisualRegion(region);
+  const width = Math.round(Number(frameWidth));
+  const height = Math.round(Number(frameHeight));
+  if (!Number.isInteger(width) || width <= 0) fail('frameWidth', 'frameWidth 必须是正整数');
+  if (!Number.isInteger(height) || height <= 0) fail('frameHeight', 'frameHeight 必须是正整数');
+  const x = Math.min(width - 1, Math.max(0, Math.floor(region.x * width)));
+  const y = Math.min(height - 1, Math.max(0, Math.floor(region.y * height)));
+  const right = Math.min(width, Math.max(x + 1, Math.round((region.x + region.w) * width)));
+  const bottom = Math.min(height, Math.max(y + 1, Math.round((region.y + region.h) * height)));
+  return Object.freeze({ x, y, width: right - x, height: bottom - y });
+}
+
+/** 两个归一化区域的交并比。用于候选去重（NMS）与"是否误含相邻题目"判断。 */
+function regionIoU(a, b) {
+  const ax2 = a.x + a.w;
+  const ay2 = a.y + a.h;
+  const bx2 = b.x + b.w;
+  const by2 = b.y + b.h;
+  const iw = Math.min(ax2, bx2) - Math.max(a.x, b.x);
+  const ih = Math.min(ay2, by2) - Math.max(a.y, b.y);
+  if (iw <= 0 || ih <= 0) return 0;
+  const inter = iw * ih;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * 裁剪候选。id 必须**由内容确定**（frameEvidenceId + 量化后的区域），
+ * 这样同一帧重复规划得到同一批 id，任务重试才能幂等。
+ *
+ * 刻意不把 score 放进 id：评分算法换版本会导致 id 漂移，
+ * 那样"同一区域"会被重复保存成两张图。
+ */
+function createCropCandidate({ id, kind, region, score = 0, reasons = [] }) {
+  requireNonEmptyString(id, 'candidate.id');
+  const allowed = Object.values(VISUAL_KIND);
+  if (!allowed.includes(kind)) fail('candidate.kind', `candidate.kind 必须是 ${allowed.join(' / ')}`);
+  validateVisualRegion(region);
+  if (!Number.isFinite(score)) fail('candidate.score', 'candidate.score 必须是有限数');
+  if (!Array.isArray(reasons)) fail('candidate.reasons', 'candidate.reasons 必须是数组');
+  return Object.freeze({ schemaVersion: SCHEMA_VERSION, id, kind, region, score, reasons: [...reasons] });
+}
+
+/** 候选 id：帧身份 + 量化到 0.1% 的区域。评分变化不影响 id。 */
+function cropCandidateId(frameEvidenceId, region) {
+  requireNonEmptyString(frameEvidenceId, 'frameEvidenceId');
+  const q = (v) => String(Math.round(v * 1000)).padStart(4, '0');
+  return `crop:${frameEvidenceId}:${q(region.x)}-${q(region.y)}-${q(region.w)}-${q(region.h)}`;
+}
+
+/**
+ * 已落盘的视觉资产。
+ *
+ * 身份三分（与截图一致，不可合并）：
+ *   assetId     内容 SHA256，同一张图复用同一文件
+ *   evidenceId  证据事件（video_crop 才有），同一画面不同时刻是两次证据
+ *   visualId    裁剪决策身份（候选项），同一证据可有多个不同裁剪
+ */
+function createVisualAsset({
+  visualId, source, assetId, evidenceId = null, path, sha256, bytes = 0,
+  kind = VISUAL_KIND.OTHER, region = null, atMs = null,
+  provenance = null, license = null, alt = '',
+}) {
+  requireNonEmptyString(visualId, 'visualAsset.visualId');
+  const sources = Object.values(VISUAL_SOURCE);
+  if (!sources.includes(source)) fail('visualAsset.source', `visualAsset.source 必须是 ${sources.join(' / ')}`);
+  requireNonEmptyString(assetId, 'visualAsset.assetId');
+  requireNonEmptyString(path, 'visualAsset.path');
+  requireNonEmptyString(sha256, 'visualAsset.sha256');
+  if (ownerKindInvalid(kind)) fail('visualAsset.kind', `visualAsset.kind 非法：${kind}`);
+  if (source === VISUAL_SOURCE.VIDEO_CROP) {
+    if (!region) fail('visualAsset.region', 'video_crop 资产必须带 region');
+    validateVisualRegion(region);
+    if (!Number.isInteger(atMs) || atMs < 0) fail('visualAsset.atMs', 'video_crop 资产必须带 atMs');
+    if (!provenance || typeof provenance !== 'object') {
+      fail('visualAsset.provenance', 'video_crop 资产必须带裁剪来源（算法与版本）');
+    }
+    requireNonEmptyString(provenance.algorithm, 'visualAsset.provenance.algorithm');
+  }
+  if (source === VISUAL_SOURCE.EXTERNAL) {
+    // 外部图片没有来源就没有可追溯性，一律拒绝入库
+    if (!provenance || typeof provenance !== 'object') {
+      fail('visualAsset.provenance', '外部图片必须带来源（页面地址与取得方式）');
+    }
+    requireNonEmptyString(provenance.pageUrl, 'visualAsset.provenance.pageUrl');
+    if (!license || typeof license !== 'object') {
+      fail('visualAsset.license', '外部图片必须带许可信息');
+    }
+    requireNonEmptyString(license.status, 'visualAsset.license.status');
+  }
+  return Object.freeze({
+    schemaVersion: SCHEMA_VERSION,
+    visualId, source, assetId, evidenceId, path, sha256,
+    bytes: Number.isFinite(bytes) ? bytes : 0,
+    kind, region, atMs,
+    provenance: provenance ? Object.freeze({ ...provenance }) : null,
+    license: license ? Object.freeze({ ...license }) : null,
+    alt: String(alt || ''),
+  });
+}
+
+/** 单独的判定函数，避免 createVisualAsset 里的 fail 顺序影响可读性。 */
+function ownerKindInvalid(kind) {
+  return !Object.values(VISUAL_KIND).includes(kind);
+}
+
 module.exports = {
   SCHEMA_VERSION,
   JOB_STATUS,
@@ -541,6 +739,9 @@ module.exports = {
   NOTE_STATUS,
   LEARNING_STATUS,
   PROVIDER,
+  VISUAL_KIND,
+  VISUAL_SOURCE,
+  REGION_EPSILON,
   ContractError,
   requireNonEmptyString,
   requireMediaMs,
@@ -563,4 +764,11 @@ module.exports = {
   canTransition,
   assertTransition,
   validateNoteDraft,
+  createVisualRegion,
+  validateVisualRegion,
+  regionToPixels,
+  regionIoU,
+  createCropCandidate,
+  cropCandidateId,
+  createVisualAsset,
 };

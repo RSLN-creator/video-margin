@@ -1,0 +1,231 @@
+'use strict';
+
+/**
+ * 图片嵌入的测试。
+ *
+ * 这些用例守的是"图不会被写坏"：不存在的文件不许引用、模型给的字符串不许当路径、
+ * 同图不许重复插入、插入不许碰既有行。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  toEmbed,
+  isRenderableImage,
+  resolveRequests,
+  insertImages,
+  pendingVisualNote,
+  existingAssetIdsIn,
+  embedVisuals,
+} = require('../note/visual-embedder');
+
+const { validateAssembly, mergeIntoNote } = require('../note/markdown-assembler');
+
+function asset(overrides = {}) {
+  return {
+    visualId: 'v1',
+    source: 'video_crop',
+    assetId: 'sha256-aaaaaaaaaaaaaaaa',
+    evidenceId: 'evidence-frame-120000',
+    path: 'Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png',
+    sha256: 'a'.repeat(64),
+    bytes: 100,
+    kind: 'circuit',
+    region: null,
+    atMs: 120000,
+    provenance: { algorithm: 'box', version: '1' },
+    license: null,
+    alt: '反相比例运算电路',
+    ...overrides,
+  };
+}
+
+/* ---------------- 引用格式 ---------------- */
+
+test('embed 使用 Obsidian wiki 链接，而不是相对路径 Markdown', () => {
+  assert.equal(toEmbed('Video Notes/_assets/a/b.png'), '![[Video Notes/_assets/a/b.png]]');
+  // 反斜杠必须归一，Windows 路径直接拼会断
+  assert.equal(toEmbed('Video Notes\\_assets\\a\\b.png'), '![[Video Notes/_assets/a/b.png]]');
+  // 前导斜杠必须去掉，否则 Obsidian 解析成根路径
+  assert.equal(toEmbed('/Video Notes/a.png'), '![[Video Notes/a.png]]');
+  assert.equal(toEmbed(''), '');
+});
+
+test('只接受 Obsidian 能渲染的图片类型', () => {
+  assert.equal(isRenderableImage('a/b.png'), true);
+  assert.equal(isRenderableImage('a/b.JPG'), true);
+  assert.equal(isRenderableImage('a/b.webp'), true);
+  assert.equal(isRenderableImage('a/b.svg'), false, 'SVG 可携带脚本，不接受');
+  assert.equal(isRenderableImage('a/b.pdf'), false);
+});
+
+/* ---------------- 需求匹配 ---------------- */
+
+test('证据 ID 精确命中优先于主题词匹配', () => {
+  const exact = asset({ visualId: 'exact', evidenceId: 'evidence-frame-120000', alt: '不相关的说明' });
+  const byTopic = asset({ visualId: 'topic', evidenceId: 'evidence-frame-999999', alt: '反相比例运算电路' });
+  const { matched } = resolveRequests(
+    [{ kind: 'video_crop', sourceEvidenceRefs: ['evidence-frame-120000'], relatedTopic: '反相比例运算电路' }],
+    [byTopic, exact],
+  );
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].asset.visualId, 'exact');
+});
+
+test('同一资产不会被两条需求重复占用', () => {
+  const one = asset({ visualId: 'only' });
+  const { matched, unmatched } = resolveRequests(
+    [
+      { sourceEvidenceRefs: ['evidence-frame-120000'] },
+      { sourceEvidenceRefs: ['evidence-frame-120000'] },
+    ],
+    [one],
+  );
+  assert.equal(matched.length, 1);
+  assert.equal(unmatched.length, 1);
+  assert.match(unmatched[0].reason, /没有与证据/);
+});
+
+test('解析不到的需求给出可读原因，而不是静默丢弃', () => {
+  const { matched, unmatched } = resolveRequests(
+    [{ sourceEvidenceRefs: ['evidence-frame-1'], alt: '电路图' }],
+    [],
+  );
+  assert.equal(matched.length, 0);
+  assert.equal(unmatched.length, 1);
+  assert.ok(unmatched[0].reason.length > 0);
+});
+
+/* ---------------- 插入与安全 ---------------- */
+
+test('图片不在磁盘上时拒绝引用，改为报告跳过', async () => {
+  const result = await insertImages(
+    { markdown: '正文段落。', matched: [{ asset: asset(), request: { alt: '电路图' } }] },
+    { exists: async () => false },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.ok(result.markdown.includes('正文段落。'), '正文不得被破坏');
+  assert.ok(!result.markdown.includes('![['), '绝不能留下指向不存在文件的链接');
+  assert.match(result.skipped[0].reason, /不在磁盘上/);
+});
+
+test('资产存在时插入 embed 与图注，图注紧跟图片', async () => {
+  const result = await insertImages(
+    { markdown: '由于运放工作在线性区，可以应用虚短。', matched: [{ asset: asset(), request: { alt: '反相比例运算电路' } }] },
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 1);
+  assert.ok(result.markdown.includes('![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]'));
+  assert.ok(result.markdown.includes('*反相比例运算电路*'), '图注必须存在');
+  // 图片应在正文之后，不能跑到前面
+  assert.ok(result.markdown.indexOf('![[') > result.markdown.indexOf('由于运放'));
+});
+
+test('同一 assetId 不重复插入（幂等）', async () => {
+  const existing = '已有内容\n\n![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]';
+  const result = await insertImages(
+    { markdown: existing, matched: [{ asset: asset(), request: { alt: 'x' } }] },
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.match(result.skipped[0].reason, /已在本段插入过/);
+  // 正文里的引用数量不变
+  assert.equal((result.markdown.match(/!\[\[/g) || []).length, 1);
+});
+
+test('不可渲染的类型即使存在也不引用', async () => {
+  const svg = asset({ path: 'Video Notes/_assets/a.svg' });
+  const result = await insertImages(
+    { markdown: '正文。', matched: [{ asset: svg, request: {} }] },
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.match(result.skipped[0].reason, /不是可渲染的图片类型/);
+});
+
+test('存在性检查抛错时按不存在处理，不中断整段', async () => {
+  const result = await insertImages(
+    { markdown: '正文。', matched: [{ asset: asset(), request: {} }] },
+    { exists: async () => { throw new Error('vault 挂了'); } },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.ok(!result.markdown.includes('![['));
+});
+
+test('没有需求时原样返回，不产生空行噪音', async () => {
+  const result = await insertImages({ markdown: '正文。', matched: [] });
+  assert.equal(result.markdown, '正文。');
+  assert.equal(result.inserted.length, 0);
+});
+
+/* ---------------- 缺图标记 ---------------- */
+
+test('缺图必须在正文里标出来，不能让读者以为漏看', () => {
+  const note = pendingVisualNote([
+    { request: { alt: '电磁波极化示意图' }, reason: '本段没有对应已落盘图片' },
+  ]);
+  assert.ok(note.includes('待补充图示'));
+  assert.ok(note.includes('电磁波极化示意图'));
+  assert.ok(note.includes('本段没有对应已落盘图片'));
+  assert.equal(pendingVisualNote([]), '');
+});
+
+/* ---------------- 跨段落去重 ---------------- */
+
+test('能从既有正文反推 assetId，用于跨段去重', () => {
+  const md = 'a\n\n![[Video Notes/_assets/x/sha256-0123456789abcdef.png]]\n\nb\n\n![[other/photo.png]]';
+  const ids = existingAssetIdsIn(md);
+  assert.deepEqual(ids, ['sha256-0123456789abcdef']);
+});
+
+/* ---------------- 与只追加通道的兼容 ---------------- */
+
+test('图片插入后的正文仍能通过组装校验，不破坏既有行', async () => {
+  const before = '## 随堂笔记\n\n### 第一节\n\n原有内容。\n';
+  const block = await insertImages(
+    { markdown: '新增段落讲新知识。', matched: [{ asset: asset(), request: { alt: '电路图' } }] },
+    { exists: async () => true },
+  );
+  const after = mergeIntoNote(before, { text: `${block.markdown}\n` });
+  const check = validateAssembly(before, after);
+  assert.equal(check.ok, true, `图片插入后组装必须合法：${check.reason}`);
+  assert.ok(after.includes('原有内容。'), '历史正文必须原样保留');
+  assert.ok(after.includes('![['), '图片必须真的进去了');
+});
+
+test('embedVisuals 只吃 video_crop 来源，不把外部图片混进来', async () => {
+  const external = asset({ visualId: 'ext', source: 'external', evidenceId: null });
+  const result = await embedVisuals(
+    { markdown: '正文。', visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'] }] },
+    [external],
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.equal(result.unmatched.length, 1);
+  // 外部图片混进来会让"这张图哪来的"变成不可判定
+  assert.ok(result.draft.markdown.includes('待补充图示'), '缺图要标出来');
+});
+
+test('embedVisuals 不动 section / evidenceRefs / contextDelta', async () => {
+  const draft = {
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '正文。',
+    evidenceRefs: ['evidence-frame-120000'],
+    contextDelta: { concepts: [{ name: 'x' }] },
+    visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'] }],
+  };
+  const result = await embedVisuals(draft, [asset()], { exists: async () => true });
+  assert.deepEqual(result.draft.section, draft.section);
+  assert.deepEqual(result.draft.evidenceRefs, draft.evidenceRefs);
+  assert.deepEqual(result.draft.contextDelta, draft.contextDelta);
+  assert.ok(result.draft.markdown.includes('![['));
+});
+
+test('没有视觉需求时正文一字不改', async () => {
+  const draft = { section: { action: 'continue', sectionId: 's' }, markdown: '正文原文。', evidenceRefs: [] };
+  const result = await embedVisuals(draft, [asset()], { exists: async () => true });
+  assert.equal(result.draft.markdown, '正文原文。');
+  assert.equal(result.inserted.length, 0);
+  assert.equal(result.pendingNote, '');
+});

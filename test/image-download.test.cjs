@@ -1,0 +1,597 @@
+'use strict';
+
+/**
+ * 图片下载安全测试。
+ *
+ * 这一组是本阶段最重要的测试：每条用例守的是一个**绕过路径**，
+ * 不是一个功能点。少一条，攻击面就多一条：
+ *   - 只校验首个 URL → 重定向到内网；
+ *   - 只匹配字符串 127.0.0.1 → 十进制/十六进制/八进制变体；
+ *   - 相信 Content-Type → HTML 冒充 PNG；
+ *   - 用 arrayBuffer() 一次性读完 → 超大文件打爆内存；
+ *   - 异常时返回已读的 chunks → 半截图片被当成证据写入笔记。
+ * 半截图片比没有图片更糟：用户会以为拿到了证据。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  DOWNLOAD_CODE,
+  DEFAULT_LIMITS,
+  createImageDownloader,
+  isBlockedHost,
+  validateUrl,
+  parseIpv4,
+  looksLikeSvg,
+} = require('../adapters/image-download');
+
+/* ------------------------------------------------------------------ */
+/* 真实位图字节（魔数必须是真的，测试才有意义）                        */
+/* ------------------------------------------------------------------ */
+
+const PNG_1x1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** 最小 JPEG 头 + 填充，够过嗅探且体积可控。 */
+const JPEG_BYTES = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.alloc(64, 0x20),
+  Buffer.from([0xff, 0xd9]),
+]);
+
+const WEBP_BYTES = Buffer.concat([
+  Buffer.from('RIFF', 'latin1'),
+  Buffer.from([0x24, 0x00, 0x00, 0x00]),
+  Buffer.from('WEBPVP8 ', 'latin1'),
+  Buffer.alloc(32, 0x00),
+]);
+
+const GIF_BYTES = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(32, 0x00)]);
+const HTML_BYTES = Buffer.from('<!doctype html><html><body>404 not found</body></html>', 'utf8');
+const SVG_BYTES = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
+const SVG_NO_DECL = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+
+/** 把字节包成可流式读取的响应体，模拟真实 fetch 的 body。 */
+function streamBody(buffer, { chunkSize = 8 } = {}) {
+  let offset = 0;
+  return {
+    async *[Symbol.asyncIterator]() {
+      while (offset < buffer.length) {
+        const end = Math.min(buffer.length, offset + chunkSize);
+        yield buffer.subarray(offset, end);
+        offset = end;
+      }
+    },
+  };
+}
+
+/** 构造一个响应对象；headers 只实现下载器实际用到的 get()。 */
+function response({ status = 200, body = null, headers = {} } = {}) {
+  const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => map.get(String(name).toLowerCase()) ?? null },
+    body,
+  };
+}
+
+/** 按 URL 决定返回什么的假 fetch，记录每一跳。 */
+function routedFetch(routes) {
+  const calls = [];
+  const impl = async (url, options) => {
+    calls.push({ url, options });
+    const handler = routes[url];
+    if (!handler) throw new Error(`未登记的地址：${url}`);
+    return typeof handler === 'function' ? handler(url, options) : handler;
+  };
+  impl.calls = calls;
+  return impl;
+}
+
+const IMAGE_URL = 'https://cdn.example.com/a.png';
+
+/**
+ * 测试用 DNS 解析：除显式登记为内网的域名外，一律解析到公网地址。
+ *
+ * 为什么这一组测试必须注入 dnslookup（2026-12-08 变更）：
+ * 下载器新增了"解析后再按真实 IP 判一次"的防线，用来挡住
+ * `127.0.0.1.nip.io` 这类字面正常、解析进内网的域名。
+ * 而本组用例用的 `cdn.example.com` 是**不可解析的假域名**，
+ * 真实 DNS 会失败，于是全部用例变成"主机名无法解析"。
+ *
+ * 这不是放宽标准：内网判定仍然逐条测（下方有专门的解析型绕过用例），
+ * 只是把"这个域名指向哪里"这件事显式化，避免依赖测试机网络。
+ */
+function fakeDns(map = {}) {
+  const calls = [];
+  const lookup = async (host) => {
+    calls.push(host);
+    const fixed = map[host];
+    if (fixed) return fixed.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+    // 未登记的域名一律当作公网。刻意**不用** 203.0.113.0/24（TEST-NET-3）：
+    // 那一整段在 blocklist 里属于保留地址，用它会让所有用例变成 BLOCKED_HOST。
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  lookup.calls = calls;
+  return lookup;
+}
+
+/** 构造下载器时默认带上 fakeDns，保持既有用例语义不变。 */
+function makeDownloader(options = {}) {
+  return createImageDownloader({ dnsLookup: fakeDns(), ...options });
+}
+
+test('正常 PNG 通过：返回字节、真实 MIME、最终地址', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(PNG_1x1) }) });
+  const downloader = makeDownloader({ fetchImpl });
+  const result = await downloader.download({ url: IMAGE_URL });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.mime, 'image/png');
+  assert.equal(result.bytes, PNG_1x1.length);
+  assert.ok(Buffer.isBuffer(result.buffer));
+  assert.equal(result.buffer.length, PNG_1x1.length);
+  assert.equal(result.finalUrl, IMAGE_URL);
+  assert.deepEqual(result.redirects, []);
+});
+
+test('JPEG 与 WebP 都能通过', async () => {
+  for (const [buffer, mime] of [[JPEG_BYTES, 'image/jpeg'], [WEBP_BYTES, 'image/webp']]) {
+    const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(buffer) }) });
+    const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+    assert.equal(result.ok, true, `${mime} 应通过`);
+    assert.equal(result.mime, mime);
+  }
+});
+
+test('拒绝 http 明文地址，一次请求都不发', async () => {
+  const fetchImpl = routedFetch({});
+  const result = await makeDownloader({ fetchImpl }).download({ url: 'http://cdn.example.com/a.png' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NOT_HTTPS);
+  assert.match(result.reason, /只允许 https/);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('拒绝非 HTTP 协议（file / data / ftp）', async () => {
+  for (const url of ['file:///C:/Windows/win.ini', 'data:image/png;base64,AAAA', 'ftp://example.com/a.png']) {
+    const result = await makeDownloader({ fetchImpl: routedFetch({}) }).download({ url });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.code === DOWNLOAD_CODE.NOT_HTTPS || result.code === DOWNLOAD_CODE.INVALID_URL,
+      `${url} 应被拒绝，实际 ${result.code}`,
+    );
+  }
+});
+
+test('非法地址返回 INVALID_URL 而不是抛错', async () => {
+  const result = await makeDownloader({ fetchImpl: routedFetch({}) }).download({ url: 'not a url' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.INVALID_URL);
+});
+
+test('isBlockedHost：环回、私网、链路本地、组播全部拦掉', () => {
+  const blocked = [
+    'localhost', '127.0.0.1', '127.1', '127.255.255.254', '0.0.0.0', '0',
+    '10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254',
+    '192.168.0.1', '192.168.255.255', '169.254.169.254', '169.254.0.1',
+    '100.64.0.1', '192.0.0.1', '198.18.0.1', '224.0.0.1', '255.255.255.255',
+    '::1', '::', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1',
+    '::ffff:127.0.0.1', '::ffff:10.0.0.1', '2002:7f00:1::',
+    'metadata.google.internal', 'metadata', 'foo.local', 'nas.lan',
+    'intranet', 'anything.internal',
+  ];
+  for (const host of blocked) {
+    assert.equal(isBlockedHost(host), true, `${host} 必须被拦`);
+  }
+  const allowed = ['cdn.example.com', '8.8.8.8', '1.1.1.1', 'images.unsplash.com', '172.32.0.1'];
+  for (const host of allowed) {
+    assert.equal(isBlockedHost(host), false, `${host} 不应被拦`);
+  }
+});
+
+test('isBlockedHost：IP 的十进制/十六进制/八进制变体一并拦掉', () => {
+  // 只匹配 127.0.0.1 字面量会把这三种全部放过——这是最常见的 SSRF 绕过
+  const variants = [
+    '2130706433',        // 127.0.0.1 的十进制
+    '0x7f000001',        // 十六进制
+    '0177.0.0.1',        // 八进制首段
+    '0x7f.0.0.1',        // 混合写法
+    '127.0.1',           // 三段式（末段吃掉剩余字节）
+    '3232235777',        // 192.168.1.1 的十进制
+    '0xa9fea9fe',        // 169.254.169.254 的十六进制
+  ];
+  for (const host of variants) {
+    assert.equal(isBlockedHost(host), true, `${host} 必须被拦`);
+  }
+  // 反向确认解析结果确实指向私网，而不是碰巧被更宽的规则拦掉
+  assert.equal(parseIpv4('2130706433'), '127.0.0.1');
+  assert.equal(parseIpv4('0x7f000001'), '127.0.0.1');
+  assert.equal(parseIpv4('0177.0.0.1'), '127.0.0.1');
+});
+
+test('拒绝内网地址时不发请求', async () => {
+  const fetchImpl = routedFetch({});
+  const result = await makeDownloader({ fetchImpl }).download({ url: 'https://127.0.0.1/a.png' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('十进制 IP 变体在完整下载链路上也被拦', async () => {
+  const fetchImpl = routedFetch({});
+  // Node 的 URL 解析会把 2130706433 规范化成 127.0.0.1，两种形态都必须拦
+  const result = await makeDownloader({ fetchImpl }).download({ url: 'https://2130706433/a.png' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('伪造 Content-Type：HTML 冒充 image/png 被拒绝', async () => {
+  const fetchImpl = routedFetch({
+    [IMAGE_URL]: response({
+      body: streamBody(HTML_BYTES),
+      headers: { 'content-type': 'image/png' },
+    }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NOT_IMAGE);
+  assert.match(result.reason, /魔数不匹配/);
+  // 必须点出服务器声明的类型不可信，否则排查时会被误导
+  assert.match(result.reason, /image\/png，不可信/);
+});
+
+test('拒绝 SVG（可执行脚本载体）', async () => {
+  for (const buffer of [SVG_BYTES, SVG_NO_DECL]) {
+    const fetchImpl = routedFetch({
+      [IMAGE_URL]: response({ body: streamBody(buffer), headers: { 'content-type': 'image/svg+xml' } }),
+    });
+    const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, DOWNLOAD_CODE.SVG_REJECTED);
+    assert.match(result.reason, /SVG/);
+  }
+  assert.equal(looksLikeSvg(SVG_BYTES), true);
+  assert.equal(looksLikeSvg(SVG_NO_DECL), true);
+  assert.equal(looksLikeSvg(PNG_1x1), false);
+});
+
+test('GIF 能识别但不在可保存格式内，给出准确的格式原因', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(GIF_BYTES) }) });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.UNSUPPORTED_FORMAT);
+  assert.match(result.reason, /image\/gif/);
+});
+
+test('超过字节上限立即中止，不返回半截 buffer', async () => {
+  // 12 KiB 的合法 PNG 头 + 大量填充，上限设 1 KiB
+  const oversized = Buffer.concat([PNG_1x1, Buffer.alloc(12 * 1024, 0x00)]);
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(oversized, { chunkSize: 128 }) }) });
+  const result = await makeDownloader({ fetchImpl, limits: { maxBytes: 1024 } }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.TOO_LARGE);
+  // 关键断言：失败结果里绝不能带 buffer，否则调用方可能把它当成可用图片
+  assert.equal(result.buffer, undefined);
+  assert.match(result.reason, /超过上限/);
+});
+
+test('声明的 Content-Length 超限时提前拒绝，不读响应体', async () => {
+  let bodyRead = false;
+  const fetchImpl = routedFetch({
+    [IMAGE_URL]: () => response({
+      body: {
+        async *[Symbol.asyncIterator]() {
+          bodyRead = true;
+          yield PNG_1x1;
+        },
+      },
+      headers: { 'content-length': String(50 * 1024 * 1024) },
+    }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.TOO_LARGE);
+  assert.equal(bodyRead, false, '声明超限就该直接拒绝，不必先读完');
+});
+
+test('读流中途断开时返回失败，绝不返回半截数据', async () => {
+  const fetchImpl = routedFetch({
+    [IMAGE_URL]: () => response({
+      body: {
+        async *[Symbol.asyncIterator]() {
+          yield PNG_1x1.subarray(0, 20);
+          throw Object.assign(new Error('premature close'), { code: 'ECONNRESET' });
+        },
+      },
+    }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NETWORK);
+  assert.equal(result.buffer, undefined);
+  assert.match(result.reason, /下载中断/);
+});
+
+test('重定向到内网被拦，且拦下之后不再发请求', async () => {
+  const start = 'https://cdn.example.com/redirect.png';
+  const fetchImpl = routedFetch({
+    [start]: response({ status: 302, headers: { location: 'https://127.0.0.1/secret.png' } }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: start });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.match(result.reason, /重定向第 1 跳/);
+  assert.equal(fetchImpl.calls.length, 1, '内网目标一次请求都不该发出');
+});
+
+test('重定向到私有 IP 的字面量变体同样被拦', async () => {
+  const start = 'https://cdn.example.com/r.png';
+  const fetchImpl = routedFetch({
+    [start]: response({ status: 301, headers: { location: 'https://2130706433/x.png' } }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: start });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+});
+
+/* ------------------------------------------------------------------ */
+/* DNS 解析型 SSRF（2026-12-08 由独立盲评发现并修复）                   */
+/* ------------------------------------------------------------------ */
+
+test('字面正常但解析到环回的域名必须被拦（盲评实测的绕过）', async () => {
+  // 这些域名在字符串上完全看不出内网：127.0.0.1.nip.io 只是"把 IP 写进域名"的公共服务。
+  // 修复前 isBlockedHost 只看字面，全部放行，请求真的会发出去。
+  const cases = [
+    ['https://127.0.0.1.nip.io/a.png', '127.0.0.1'],
+    ['https://localtest.me/a.png', '127.0.0.1'],
+    ['https://169.254.169.254.nip.io/latest/meta-data/', '169.254.169.254'],
+    ['https://internal.nip.io/a.png', '10.0.0.7'],
+  ];
+  for (const [url, resolved] of cases) {
+    const fetchImpl = routedFetch({});
+    const dnsLookup = async () => [{ address: resolved, family: 4 }];
+    const result = await createImageDownloader({ fetchImpl, dnsLookup }).download({ url });
+    assert.equal(result.ok, false, `${url} 应被拦`);
+    assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+    assert.match(result.reason, /解析到/, '原因要指出解析结果，便于诊断');
+    assert.equal(fetchImpl.calls.length, 0, `${url} 一次请求都不该发出`);
+  }
+});
+
+test('云元数据地址（169.254.169.254）是首要防护目标', async () => {
+  const fetchImpl = routedFetch({});
+  const result = await createImageDownloader({
+    fetchImpl,
+    dnsLookup: async () => [{ address: '169.254.169.254', family: 4 }],
+  }).download({ url: 'https://metadata.example.com/latest/' });
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('NAT64 的 RFC 8215 前缀变体不能绕过', async () => {
+  // 64:ff9b:1::/48 末 32 位也嵌 IPv4；只判 /96 会漏掉它。
+  const m = require('../adapters/image-download');
+  for (const host of ['[64:ff9b:1::7f00:1]', '64:ff9b:1::7f00:1', '64:ff9b::7f00:1', '::ffff:127.0.0.1']) {
+    assert.equal(m.isBlockedHost(host), true, `${host} 必须被拦`);
+  }
+});
+
+test('其余内嵌 IPv4 的过渡前缀同样不能绕过（第二轮盲评）', async () => {
+  // 这些曾同时穿过字面层与解析层。多数组在多数系统上不可路由，
+  // 但只要有一个栈接受就等于把内网暴露出去。
+  const m = require('../adapters/image-download');
+  const mustBlock = [
+    '::ffff:0:7f00:1',   // IPv4-translated（index 4 = 0xffff）
+    '2001::7f00:1',      // Teredo
+    '5f00::7f00:1',      // SRv6
+    '::7f00:1',          // IPv4-compatible
+    '::ffff:0:a00:1',    // 10.0.0.1 的 translated 形态
+  ];
+  for (const host of mustBlock) {
+    assert.equal(m.isBlockedHost(host), true, `${host} 必须被拦`);
+  }
+});
+
+test('公网 IPv6 地址不得被误杀', async () => {
+  const m = require('../adapters/image-download');
+  for (const host of ['2001:4860:4860::8888', '2606:4700::1111', '2a00:1450:4001:80f::200e']) {
+    assert.equal(m.isBlockedHost(host), false, `${host} 是公网地址，不该被拦`);
+  }
+});
+
+test('重定向到解析为内网的域名也要拦（每一跳都过 DNS 检查）', async () => {
+  const start = 'https://cdn.example.com/r.png';
+  const fetchImpl = routedFetch({
+    [start]: response({ status: 302, headers: { location: 'https://evil.nip.io/x.png' } }),
+  });
+  const dnsLookup = async (host) => (host === 'evil.nip.io'
+    ? [{ address: '10.1.2.3', family: 4 }]
+    : [{ address: '93.184.216.34', family: 4 }]);
+  const result = await createImageDownloader({ fetchImpl, dnsLookup }).download({ url: start });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /重定向第 1 跳/);
+  assert.equal(fetchImpl.calls.length, 1, '内网跳一旦判出就不再请求');
+});
+
+test('没有 DNS 能力时拒绝非 IP 主机名，而不是放行', async () => {
+  // 放行等于把"能不能访问内网"交给一个看不见的解析器。
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(PNG_1x1) }) });
+  const result = await createImageDownloader({ fetchImpl, dnsLookup: null }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.match(result.reason, /无法解析主机名/);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('主机名解析失败时如实报网络错误，不猜成内网', async () => {
+  const fetchImpl = routedFetch({});
+  const result = await createImageDownloader({
+    fetchImpl,
+    dnsLookup: async () => { throw new Error('ENOTFOUND'); },
+  }).download({ url: 'https://no-such-host.example/a.png' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NETWORK);
+  assert.match(result.reason, /无法解析/);
+});
+
+test('解析到公网的多地址中只要有一个是内网就拒绝', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(PNG_1x1) }) });
+  const result = await createImageDownloader({
+    fetchImpl,
+    dnsLookup: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ],
+  }).download({ url: IMAGE_URL });
+  assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST, '混合解析结果必须按最坏情况处理');
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('合法重定向链正常跟随，并记录每一跳', async () => {
+  const a = 'https://a.example.com/1.png';
+  const b = 'https://b.example.com/2.png';
+  const c = 'https://c.example.com/3.png';
+  const fetchImpl = routedFetch({
+    [a]: response({ status: 302, headers: { location: b } }),
+    [b]: response({ status: 307, headers: { location: c } }),
+    [c]: response({ body: streamBody(PNG_1x1) }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: a });
+  assert.equal(result.ok, true);
+  assert.equal(result.finalUrl, c);
+  assert.deepEqual(result.redirects, [b, c]);
+});
+
+test('相对重定向地址按当前地址解析', async () => {
+  const a = 'https://cdn.example.com/dir/1.png';
+  const b = 'https://cdn.example.com/dir/2.png';
+  const fetchImpl = routedFetch({
+    [a]: response({ status: 302, headers: { location: '2.png' } }),
+    [b]: response({ body: streamBody(PNG_1x1) }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: a });
+  assert.equal(result.ok, true);
+  assert.equal(result.finalUrl, b);
+});
+
+test('重定向次数超过上限即中止', async () => {
+  const urls = Array.from({ length: 8 }, (_, i) => `https://cdn.example.com/r${i}.png`);
+  const routes = {};
+  for (let i = 0; i < urls.length - 1; i += 1) {
+    routes[urls[i]] = response({ status: 302, headers: { location: urls[i + 1] } });
+  }
+  routes[urls[urls.length - 1]] = response({ body: streamBody(PNG_1x1) });
+  const fetchImpl = routedFetch(routes);
+  const result = await makeDownloader({ fetchImpl, limits: { maxRedirects: 3 } }).download({ url: urls[0] });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.TOO_MANY_REDIRECTS);
+  // 首跳 + 3 次跟随 = 最多 4 次请求，不能无限跟
+  assert.ok(fetchImpl.calls.length <= 4, `实际发出 ${fetchImpl.calls.length} 次请求`);
+});
+
+test('重定向缺少 location 时给出明确原因', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ status: 302 }) });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.BAD_REDIRECT);
+  assert.match(result.reason, /location/);
+});
+
+test('重定向成 http 明文同样被拒', async () => {
+  const fetchImpl = routedFetch({
+    [IMAGE_URL]: response({ status: 302, headers: { location: 'http://cdn.example.com/b.png' } }),
+  });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NOT_HTTPS);
+});
+
+test('非 2xx（403/404/500）返回 HTTP 并给出可操作提示', async () => {
+  const cases = [[403, /防盗链/], [404, /已被删除/], [500, /HTTP 500/]];
+  for (const [status, pattern] of cases) {
+    const fetchImpl = routedFetch({ [IMAGE_URL]: response({ status }) });
+    const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, DOWNLOAD_CODE.HTTP);
+    assert.match(result.reason, pattern);
+  }
+});
+
+test('空响应体被拒绝', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(Buffer.alloc(0)) }) });
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.EMPTY_BODY);
+});
+
+test('超时返回 TIMEOUT，不挂起也不抛错', async () => {
+  const fetchImpl = async (url, options) => new Promise((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    if (options.signal?.aborted) return onAbort();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    return undefined;
+  });
+  const result = await makeDownloader({ fetchImpl, limits: { timeoutMs: 30 } }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.TIMEOUT);
+  assert.match(result.reason, /超时/);
+});
+
+test('用户取消返回 CANCELLED，与超时区分开', async () => {
+  const fetchImpl = async (url, options) => new Promise((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    if (options.signal?.aborted) return onAbort();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    return undefined;
+  });
+  const controller = new AbortController();
+  const promise = makeDownloader({ fetchImpl, limits: { timeoutMs: 5000 } }).download({
+    url: IMAGE_URL,
+    signal: controller.signal,
+  });
+  controller.abort();
+  const result = await promise;
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.CANCELLED);
+});
+
+test('调用前已取消的 signal 不发请求', async () => {
+  const fetchImpl = routedFetch({});
+  const controller = new AbortController();
+  controller.abort();
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL, signal: controller.signal });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.CANCELLED);
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('网络异常转成 NETWORK，不抛到调用方', async () => {
+  const fetchImpl = async () => { throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }); };
+  const result = await makeDownloader({ fetchImpl }).download({ url: IMAGE_URL });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, DOWNLOAD_CODE.NETWORK);
+  assert.match(result.reason, /socket hang up/);
+});
+
+test('validateUrl 直接给出协议与主机两级原因', () => {
+  assert.equal(validateUrl('http://a.test/x.png').code, DOWNLOAD_CODE.NOT_HTTPS);
+  assert.equal(validateUrl('https://127.0.0.1/x.png').code, DOWNLOAD_CODE.BLOCKED_HOST);
+  assert.equal(validateUrl('https://user:pass@a.test/x.png').code, DOWNLOAD_CODE.INVALID_URL);
+  const ok = validateUrl('https://a.test/x.png');
+  assert.equal(ok.ok, true);
+});
+
+test('默认上限：8 MiB / 3 跳 / 15s，且允许格式与 asset-store 一致', () => {
+  assert.equal(DEFAULT_LIMITS.maxBytes, 8 * 1024 * 1024);
+  assert.equal(DEFAULT_LIMITS.maxRedirects, 3);
+  assert.equal(DEFAULT_LIMITS.timeoutMs, 15_000);
+  // 这三个是 asset-store 的 EXT_BY_MIME 里存在的位图格式；
+  // 若这里多出 gif，下载能通过但落盘会失败，等于给用户一个假成功
+  assert.deepEqual(DEFAULT_LIMITS.allowedMime.slice(), ['image/png', 'image/jpeg', 'image/webp']);
+});

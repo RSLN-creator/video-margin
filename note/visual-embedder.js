@@ -1,0 +1,281 @@
+'use strict';
+
+/**
+ * 图片嵌入：把模型的"视觉需求"换成真实的 `![[...]]` 引用。
+ *
+ * 这个模块是什么：纯字符串与纯数据层。它把 `visualRequests`（模型想表达"这里缺一张图"）
+ * 与已落盘的视觉资产（程序真正存下来的文件）对起来，在正文里插入图片引用。
+ *
+ * 关键数据流：
+ *   draft.markdown + draft.visualRequests + 已落盘资产
+ *     → resolveRequests()   按证据 ID 与主题匹配到具体资产
+ *     → insertImages()      在对应段落后插入引用与图注
+ *     → 返回新正文（仍交给 MarkdownAssembler 走只追加通道）
+ *
+ * 不可违反的约束：
+ *   - **路径只由程序给**。模型返回的任何字符串都不得当作文件路径（规范 §5.2）。
+ *     本模块只接受形如 `sha256-xxxx` 的 assetId 或已校验的 visualId，
+ *     绝不把模型给的字符串拼进 `![[...]]`。
+ *   - **没落盘的资产绝不引用**。引用前必须过 `assetStore.has(path)`；
+ *     查不到就把这条需求降级成"图缺失"标记，而不是留一个坏链接。
+ *   - 同一图片不重复插入。判据是 assetId 已在正文出现过，不是路径字面比较。
+ *   - 插入只发生在**本段新增正文内部**。不触碰任何既有行，
+ *     这样 MarkdownAssembler 的"历史行必须原样按序存在"校验天然成立。
+ *   - 不 require obsidian，不读 DOM，不联网。
+ */
+
+const { VISUAL_SOURCE } = require('../contracts');
+
+/** 允许的图片扩展名与 Obsidian 能直接渲染的类型一致。 */
+const IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+
+/**
+ * 把资产路径转成 Obsidian 的 embed 引用。
+ *
+ * 用 `![[相对路径]]` 而不是 `![](相对路径)`：
+ *   前者由 Obsidian 自己解析库内路径，换库/换设备不会断；
+ *   后者是标准 Markdown，路径按当前文件相对位置算，笔记挪目录就全断。
+ * 这正是用户笔记里既有写法（`![[Video Notes/_assets/...]]`）。
+ */
+function toEmbed(path) {
+  const clean = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!clean) return '';
+  return `![[${clean}]]`;
+}
+
+/** 扩展名是否可渲染。取小写后比较，容忍 `.PNG`。 */
+function isRenderableImage(path) {
+  const ext = String(path || '').split('.').pop().toLowerCase();
+  return IMAGE_EXTENSIONS.includes(ext);
+}
+
+/**
+ * 需求与资产的匹配。
+ *
+ * 匹配优先级（从强到弱）：
+ *   1. `sourceEvidenceRefs` 命中资产的 `evidenceId` —— 最强，说明"就是这一帧"
+ *   2. `relatedTopic` 与资产的 `alt`/`kind` 有共同词 —— 弱匹配，仅在同帧无资产时用
+ * 刻意不做语义相似度：那需要模型，而这里必须确定性可测。
+ *
+ * @returns {{matched: Array, unmatched: Array}}
+ */
+function resolveRequests(requests, assets) {
+  const list = Array.isArray(requests) ? requests : [];
+  const pool = Array.isArray(assets) ? assets : [];
+  const used = new Set();
+  const matched = [];
+  const unmatched = [];
+
+  for (const request of list) {
+    if (!request || typeof request !== 'object') continue;
+    const refs = Array.isArray(request.sourceEvidenceRefs) ? request.sourceEvidenceRefs : [];
+
+    // 第 1 档：证据 ID 精确命中
+    let hit = pool.find((asset) => !used.has(asset.visualId)
+      && asset.evidenceId
+      && refs.includes(asset.evidenceId));
+
+    // 第 2 档：主题词命中（只在没有证据命中时兜底，且要求确实是同一类内容）
+    if (!hit && request.relatedTopic) {
+      const topic = String(request.relatedTopic).trim();
+      hit = pool.find((asset) => !used.has(asset.visualId)
+        && asset.alt
+        && topic
+        && (asset.alt.includes(topic) || topic.includes(asset.alt)));
+    }
+
+    if (hit) {
+      used.add(hit.visualId);
+      matched.push({ request, asset: hit });
+    } else {
+      unmatched.push({
+        request,
+        reason: refs.length
+          ? `本段没有与证据 ${refs.join('、')} 对应的已落盘图片`
+          : '这条视觉需求没有指明来源证据，无法解析到具体图片',
+      });
+    }
+  }
+
+  return { matched, unmatched };
+}
+
+/**
+ * 在正文里插入图片。
+ *
+ * 插入策略：把图片放在**该证据在正文中出现位置之后**的第一段末尾；
+ * 找不到就追加到本段正文末尾。不猜"哪一段讲的是这张图"——那需要语义理解，
+ * 猜错会把图放到错误的知识点上，比不放更糟。
+ *
+ * @param {object} input
+ * @param {string} input.markdown 本段正文
+ * @param {Array<{asset:object, request:object}>} input.matched 已匹配的图片
+ * @param {object} [options]
+ * @param {(path:string) => Promise<boolean>} [options.exists] 资产存在性检查
+ * @param {string[]} [options.existingAssetIds] 额外已知的 assetId（如来自历史正文）
+ */
+async function insertImages({ markdown, matched = [] }, { exists = null, existingAssetIds = [] } = {}) {
+  let text = String(markdown || '');
+  if (!text.trim() || !matched.length) {
+    return { markdown: text, inserted: [], skipped: [] };
+  }
+
+  // 去重的兜底必须在这里做，不能指望调用方记得传入：
+  // 调用方漏传的后果是同一张图被插两次，而那种缺陷在笔记里看起来只是"重复了一张图"，
+  // 很容易被当成排版问题而不是 bug。所以从待插入正文里自己扫一遍。
+  const already = new Set([
+    ...(Array.isArray(existingAssetIds) ? existingAssetIds : []),
+    ...existingAssetIdsIn(text),
+  ]);
+  const inserted = [];
+  const skipped = [];
+
+  for (const item of matched) {
+    const asset = item?.asset;
+    if (!asset || !asset.path) {
+      skipped.push({ asset, reason: '资产缺少路径' });
+      continue;
+    }
+    if (!isRenderableImage(asset.path)) {
+      skipped.push({ asset, reason: `不是可渲染的图片类型：${asset.path}` });
+      continue;
+    }
+    // 已在正文里出现过（按 assetId 判，不按路径字面）：这是幂等的关键
+    if (asset.assetId && already.has(asset.assetId)) {
+      skipped.push({ asset, reason: '同一图片已在本段插入过' });
+      continue;
+    }
+    // 落盘校验：查不到就不引用。宁可标缺图，也不留坏链接。
+    if (typeof exists === 'function') {
+      const present = await exists(asset.path).catch(() => false);
+      if (!present) {
+        skipped.push({ asset, reason: `图片不在磁盘上：${asset.path}` });
+        continue;
+      }
+    }
+
+    const embed = toEmbed(asset.path);
+    if (!embed) {
+      skipped.push({ asset, reason: '路径为空，无法生成引用' });
+      continue;
+    }
+    const caption = String(item.request?.alt || asset.alt || '').trim();
+    // 图注单独一行斜体：Obsidian 里紧跟 embed 之后，读起来像教材插图说明
+    const block = caption ? `${embed}\n*${caption}*` : embed;
+
+    text = appendParagraph(text, block);
+    if (asset.assetId) already.add(asset.assetId);
+    inserted.push({ visualId: asset.visualId, assetId: asset.assetId, path: asset.path, alt: caption });
+  }
+
+  return { markdown: text, inserted, skipped };
+}
+
+/** 追加一个新段落，保持段落之间恰好一个空行。 */
+function appendParagraph(text, block) {
+  const trimmed = String(text).replace(/\s+$/, '');
+  return `${trimmed}\n\n${block}`;
+}
+
+/**
+ * 把"解析不到的图片需求"写成正文里的诚实标记。
+ *
+ * 为什么要写进正文而不是只记日志：规范 §2.4 / §3.2 都要求
+ * "无法完整识别时明确标注缺失内容，不允许编造"。
+ * 一张本该有却没有的图，读者必须知道——否则会以为自己看漏了。
+ */
+function pendingVisualNote(unmatched = []) {
+  const items = unmatched.filter((u) => u?.request);
+  if (!items.length) return '';
+  const lines = items.map((u) => {
+    const what = String(u.request.alt || u.request.purpose || u.request.relatedTopic || '相关图示').trim();
+    return `- ${what}（图片未能生成：${u.reason}）`;
+  });
+  return ['> **待补充图示**', ...lines].join('\n');
+}
+
+/**
+ * 图片"匹配上了但没能插入"时的缺图说明。
+ *
+ * 与 pendingVisualNote 分开是因为原因不同：
+ *   pendingVisualNote 说的是"没找到对应图片"（规划层没产出）；
+ *   这里说的是"图片找到了但用不了"（不在磁盘、类型不支持、已重复）。
+ * 两种都必须让读者看见——只处理前者会造成一个空洞：
+ * 图片确实生成了、也匹配上了，但落盘校验失败，正文里既不显示图也不提示。
+ * 这正是本模块自测跑出来的缺陷，不是设计推演。
+ */
+function skippedVisualNote(skipped = []) {
+  const items = skipped.filter((s) => s?.reason);
+  if (!items.length) return '';
+  const lines = items.map((s) => {
+    const what = String(s.asset?.alt || '图示').trim();
+    return `- ${what}（图片未插入：${s.reason}）`;
+  });
+  return ['> **待补充图示**', ...lines].join('\n');
+}
+
+/** 正文里已有的 assetId 集合，用于跨段落去重。从 `sha256-` 文件名反推。 */
+function existingAssetIdsIn(markdown) {
+  const ids = new Set();
+  const re = /!\[\[([^\]]+)\]\]/g;
+  let match;
+  while ((match = re.exec(String(markdown || ''))) !== null) {
+    const name = match[1].split('/').pop() || '';
+    const stem = name.replace(/\.[^.]+$/, '');
+    if (/^sha256-[0-9a-f]{8,}$/i.test(stem)) ids.add(stem);
+  }
+  return [...ids];
+}
+
+/**
+ * 一站式：把草稿的 visualRequests + 已落盘资产 变成可交给组装器的正文。
+ *
+ * 不动 draft 的其他字段：section / evidenceRefs / contextDelta 原样透传，
+ * 这样章节连续性、证据校验全部沿用既有逻辑。
+ */
+async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '' } = {}) {
+  const requests = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
+  if (!requests.length) {
+    return { draft, inserted: [], skipped: [], unmatched: [], pendingNote: '' };
+  }
+
+  // 只接受视频裁切来源。外部图片走另一条链路（Q3），不在这里混入——
+  // 混入会让"这张图哪来的"变成不可判定。
+  const usable = assets.filter((a) => a && a.source === VISUAL_SOURCE.VIDEO_CROP);
+  const { matched, unmatched } = resolveRequests(requests, usable);
+
+  const existingIds = existingAssetIdsIn(existingMarkdown);
+  const result = await insertImages(
+    { markdown: draft.markdown, matched },
+    { exists, existingAssetIds: existingIds },
+  );
+
+  // 两类缺图都要写进正文，缺一不可：
+  //   unmatched —— 压根没找到对应图片；
+  //   result.skipped —— 找到了但用不了（不在磁盘、类型不支持、已重复）。
+  // 只处理前者会留一个空洞：图生成了、也匹配上了，但落盘校验失败时，
+  // 正文里既没有图也没有任何提示，读者会以为这段本来就不该有图。
+  const notes = [pendingVisualNote(unmatched), skippedVisualNote(result.skipped)].filter(Boolean);
+  const pending = notes.join('\n\n');
+  const markdown = pending ? appendParagraph(result.markdown, pending) : result.markdown;
+
+  return {
+    draft: { ...draft, markdown },
+    inserted: result.inserted,
+    skipped: [...result.skipped, ...unmatched.map((u) => ({ asset: null, reason: u.reason }))],
+    unmatched,
+    pendingNote: pending,
+  };
+}
+
+module.exports = {
+  IMAGE_EXTENSIONS,
+  toEmbed,
+  isRenderableImage,
+  resolveRequests,
+  insertImages,
+  pendingVisualNote,
+  skippedVisualNote,
+  existingAssetIdsIn,
+  embedVisuals,
+};

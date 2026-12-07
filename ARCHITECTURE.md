@@ -11,7 +11,7 @@
 | 落地版本 | 0.4.12 |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
-| 测试 | `npm run test:core`：343 项（逻辑 53 + Node 290）；`test:future`：28 项（不计入发布门槛） |
+| 测试 | `npm run test:core`：2026-12-08 实测 **831 项**（逻辑 53 + Node 778）；`test:future`：28 项（不计入门槛）。**唯一取数口径是 `node tools/test-counts.cjs`**，不手抄 |
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
@@ -93,6 +93,38 @@
 | note | `note/cards.js` | 两类卡、独立文件、SR 格式校验 | ✅ 未来功能 | ❌ | ❌ |
 
 已建：`adapters/`（`capture-bridge.js` 采集桥、`obsidian-pipeline.js` 装配、`fs-store.js` 真实文件系统）。
+
+### 1.4 多模态素材层（Q2/Q3/Q4，2026-12-08）
+
+新增能力全部**落在既有六层里**，没有另起平行管线。规范 §6.1 明确禁止"把新功能全写进 main.js"，
+这里遵守的方式是：纯规则进 domain/ai，顺序与失败语义进 application，宿主接口进 adapters。
+
+| 层 | 文件 | 职责 | 已实现 | 已测试 | 已接线 |
+| --- | --- | --- | --- | --- | --- |
+| 契约 | `contracts.js` 视觉段 | `createVisualRegion`、`regionToPixels`、`regionIoU`、`cropCandidateId`、`createCropCandidate`、`createVisualAsset` | ✅ | ✅ | ✅ |
+| domain | `domain/image-license.js` | 许可四分类，默认拒绝 | ✅ | ✅ | ❌ |
+| ai | `ai/visual-region-planner.js` | 版面线索 → 多尺度候选框、排除区、NMS、可解释评分 | ✅ | ✅ | ✅（经 bridge） |
+| ai | `ai/visual-completeness.js` | 7 项完整性检查、取舍、整帧回退 | ✅ | ✅ | ✅（经 bridge） |
+| ai | `ai/image-need-planner.js` | 是否需要外部图、检索词 | ✅ | ✅ | ❌ |
+| ai | `ai/note-quality-rubric.js` | 写作质量机器判据（四类词面特征） | ✅ | ✅ | ✅ |
+| ai | `ai/golden-set.js` | 24 条验收样本 | ✅ | ✅ | ✅（工具） |
+| note | `note/visual-embedder.js` | 需求 → 已落盘资产 → 正文里插入 `![[...]]` | ✅ | ✅ | ✅ |
+| application | `application/visual-asset-coordinator.js` | 裁剪→嗅探→落盘→造资产 | ✅ | ✅ | ✅（经 bridge） |
+| application | `application/visual-pipeline-bridge.js` | 编排与失败语义：视觉失败不拖垮笔记 | ✅ | ✅ | ✅ |
+| application | `application/external-image-coordinator.js` | 搜索→筛选→下载→落盘 | ✅ | ✅ | ❌ |
+| adapters | `adapters/image-download.js` | 唯一安全边界：HTTPS/SSRF/重定向/魔数/超时 | ✅ | ✅ | ❌ |
+| adapters | `adapters/image-search-provider.js` | Provider 契约（**未接真实服务**） | ✅ | ✅ | ❌ |
+
+**接线点只有一个**：`PipelineCoordinator.commitDraft` 在 `normalizeSection` **之前**
+调用 `enrichVisuals`。放在这之前而不是组装之后，是为了让图片作为正文的一部分
+走同一条"只追加"通道；放到之后就必须绕开 `assembleBlock`，等于开第二个写入口。
+
+`visualBridge` 未装配时 `enrichVisuals` 原样返回同一对象，行为与引入本能力前**完全一致**
+（有专项测试守着）。因此关闭视觉能力是可行选项，不是"半关"。
+
+**两个仍未接线的能力**（外部图画与真实搜索服务）是有意留的：它们需要用户先决定
+用哪家图源与谁的密钥，属产品决策。
+
 待建：`ui/`（工具栏与玻璃渲染器仍由 `main.js` 承担）。
 
 > **运行链路的真实状态（P2.1 更新）**
