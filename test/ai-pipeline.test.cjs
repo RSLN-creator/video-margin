@@ -217,6 +217,34 @@ test('真实证据 ID 与提示词描述的格式一致', () => {
   assert.ok(seq.includes('evidence-frame-281'), `截图 ID 必须出现在序列中：${seq}`);
 });
 
+test('提示词必须说明"什么时候该请求配图"，否则视觉链路永远不会被触发', () => {
+  // 真实缺陷（S6-D 实机跑出来的）：79 个真实任务、覆盖 6 门课（含 B 站板书课），
+  // visualRequests 出现 0 次。日志里是 skipped-no-request——不是接线坏，是模型从不请求。
+  //
+  // 根因在提示词：全篇把画面当**文字来源**讲（"只写看得清的部分""板书不清待核对"），
+  // 从没说过"板书/图表的形状本身是信息，可以请求裁成图"。
+  // 模型于是只从画面里抄文字，不会想到还可以要一张图。
+  // 这类缺口靠单测和探针都发现不了——探针是手工构造 draft 传进去的，
+  // 恰好绕过了"模型会不会主动提需求"这一环。
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+
+  // 1) 必须给出正向触发条件，且点名"形状与空间关系是信息"这类判据
+  assert.ok(/什么时候该写\s*visualRequests/.test(prompt), '必须说明何时该写 visualRequests');
+  assert.ok(/形状与空间关系/.test(prompt), '必须点明图的结构本身承载信息');
+  // 2) 必须列出该请求的具体对象
+  for (const kind of ['板书', '电路图', '表格', '推导']) {
+    assert.ok(prompt.includes(kind), `必须点名「${kind}」这类需要整块保留的内容`);
+  }
+  // 3) 也必须给出不该请求的反例，否则模型会滥发
+  assert.ok(/不该写/.test(prompt), '必须有反例，避免每段都请求配图');
+  assert.ok(/单个公式/.test(prompt), '单个公式应写进正文，不该请求配图');
+  // 4) 判据要可执行，而不是"看情况"
+  assert.ok(/读者只看你写的文字，能不能还原这段信息/.test(prompt), '必须给出可自检的判据');
+  // 5) 一段最多一张，避免重复
+  assert.ok(/一段最多一个\s*visualRequests/.test(prompt), '必须限制单段请求数量');
+});
+
 test('公式必须忠实证据：提示词禁止依据学科常识补全', () => {
   // 真实缺陷：板书只写到 ∫₀^L ∫₀^{2π} E_r r dφ，模型补出了 dz，写成"学科上正确"的完整形式。
   // 对学习工具来说，这比漏写更糟——用户会以为老师写过。

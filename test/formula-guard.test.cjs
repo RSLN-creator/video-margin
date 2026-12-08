@@ -40,6 +40,37 @@ const draftOf = (markdown, formulas = []) => ({
   contextDelta: { formulas: formulas.map((e) => ({ expression: e, conditions: '', symbols: '', evidenceRefs: ['sub-001'] })) },
 });
 
+test('有截图证据时不判补全：公式可能来自画面而不是语音（S6-D 实机缺陷）', () => {
+  // 真实缺陷：P7 那一段字幕只讲"利用正交性确定积分常数""直角坐标系下的拉普拉斯方程"，
+  // 老师没念公式；而截图上的 PPT 明明写着
+  //   ∂²f/∂x² + ∂²g/∂y² + ∂²h/∂z²
+  // 与三个本征方程，dx/dy/dz 一个不少。
+  // 模型照画面正确抄下来，旧逻辑却因为"字幕里没有 dx"判成补全，
+  // 全替换成 \cdots 并告诉用户"板书中的 dx、dy、dz 在证据里找不到"。
+  // 这是判据适用面错了：用语音核对画面必然误判。
+  const withFrame = {
+    subtitles: BUNDLE.subtitles,
+    // 只要这一段有截图证据，文字对照就不再是有效判据
+    frames: [{ atMs: 46419, evidenceId: 'evidence-frame-46419', path: 'x.png' }],
+  };
+  const d = draftOf('分离后得 $\\frac{1}{f}\\frac{d^2 f}{dx^2}+\\frac{1}{g}\\frac{d^2 g}{dy^2}+\\frac{1}{h}\\frac{d^2 h}{dz^2}=0$。');
+  const r = checkDifferentialEvidence(d, withFrame);
+  assert.equal(r.ok, true, '有截图时不得判为补全');
+  assert.equal(r.skipped, true, '必须明确标记"跳过核对"，而不是静默放行');
+  assert.deepEqual(r.missing, []);
+  assert.match(r.detail, /截图/, '跳过原因要能说清，便于诊断');
+});
+
+test('对照：同一段没有截图时仍然会判补全（判据没有被整体放松）', () => {
+  // 上一条只是"有截图才跳过"。若把判据整体关掉，这条会失败——
+  // 而它是真机出现过、必须继续守住的场景（板书只写到 dφ，模型补了 dz）。
+  const noFrame = { subtitles: BUNDLE.subtitles, frames: [] };
+  const d = draftOf('$\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$');
+  const r = checkDifferentialEvidence(d, noFrame);
+  assert.equal(r.ok, false, '无截图时判据必须照常生效');
+  assert.ok(r.missing.includes('dz'));
+});
+
 test('命中：正文断言了证据里没有的 dz', () => {
   // 这正是真机出现过的那句
   const d = draftOf('板书最终呈现为 $\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$，结果写作 $\\rho_L L/\\varepsilon_0$。');
