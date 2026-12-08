@@ -392,7 +392,11 @@ function judge(before, after, sample) {
   const afterSections = assembler.existingSections(after);
   const body = bodyOf(after);
   const guardMarkers = (after.match(/<!-- vm-guard:[^>]*-->/g) || []).length;
-  const pendingNotes = (after.match(/^> 待核对：/gm) || []).length;
+  // F-01 之后"待核对"这两个字不再出现在正文（那是模型侧的占位语，已改口径）。
+  // 程序写入的降级说明改成 `> **公式已降级**：`，模型侧的疑点进折叠 callout。
+  // 两个出口分开计数：混成一个数会看不出"是护栏改的"还是"模型自己没把握"。
+  const pendingNotes = (after.match(/^> \*\*公式已降级\*\*：/gm) || []).length;
+  const uncertainBlocks = (after.match(/^> \[!question\]- 待核实$/gm) || []).length;
   const handKept = after.includes(HANDWRITTEN.trim());
 
   const newSections = afterSections.slice(beforeSections.length);
@@ -427,6 +431,7 @@ function judge(before, after, sample) {
     handKept,
     guardMarkers,
     pendingNotes,
+    uncertainBlocks,
     addedChars: added.length,
     newSectionExpected: sample.expectNewSection,
     newSectionOk: sample.expectNewSection ? newSections.length >= 1 : newSections.length === 0,
@@ -511,7 +516,7 @@ function readKey() {
       console.log(`   章节 ${verdict.sectionCount.before} → ${verdict.sectionCount.after}` +
         `${verdict.newSections.length ? ` 新建: ${JSON.stringify(verdict.newSections)}` : ' 未新建'}` +
         `  期望${sample.expectNewSection ? '新建' : '不新建'} → ${verdict.newSectionOk ? 'OK' : 'MISMATCH'}`);
-      console.log(`   手写保留=${verdict.handKept} 护栏标记=${verdict.guardMarkers} 待核对=${verdict.pendingNotes}`);
+      console.log(`   手写保留=${verdict.handKept} 护栏标记=${verdict.guardMarkers} 公式降级=${verdict.pendingNotes} 待核实区块=${verdict.uncertainBlocks}`);
       if (!verdict.mustKeepOk) console.log(`   ❗ 丢了必须保留的知识：${verdict.mustKeepMissing.join(', ')}`);
       if (verdict.mustNotDuplicateViolated.length) {
         console.log(`   ⚠ 重复了旧内容：${verdict.mustNotDuplicateViolated.join(', ')}`);

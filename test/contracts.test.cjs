@@ -121,6 +121,78 @@ test('start 章节必须带标题，continue 不需要', () => {
   }));
 });
 
+/* ------------------------------------------------------------------ */
+/* uncertainClaims：从"只查是数组"升级为元素级对象校验（F-01）         */
+/* ------------------------------------------------------------------ */
+
+const claimDraft = (uncertainClaims) => ({
+  section: { action: 'continue', sectionId: 'sec-1' },
+  markdown: '正文',
+  evidenceRefs: ['sub-001'],
+  uncertainClaims,
+});
+
+test('待核实项合法对象通过，id 可省略', () => {
+  assert.doesNotThrow(() => C.validateNoteDraft(claimDraft([{
+    claim: '板书只写到 dφ，未见到 dz',
+    evidenceRefs: ['sub-001'],
+    reason: '画面下沿被截断',
+    impact: '该积分式是否含 dz 影响通量结果',
+    verificationHint: '回看 00:42 板书',
+  }]), { allowedEvidenceIds: new Set(['sub-001']) }));
+
+  // id 是可选的：模型给不给都不该拦住一条真实待核实项
+  assert.doesNotThrow(() => C.validateNoteDraft(claimDraft([
+    { claim: '未听清老师说的边界条件', evidenceRefs: [] },
+  ])));
+});
+
+test('待核实项缺少 claim 即拒绝——说不出"哪里不确定"的条目没有核对价值', () => {
+  assert.throws(() => C.validateNoteDraft(claimDraft([{ evidenceRefs: [] }])), /claim 必须是非空字符串/);
+  assert.throws(() => C.validateNoteDraft(claimDraft([{ claim: '   ', evidenceRefs: [] }])), /claim/);
+  // 旧版纯字符串写法必须被明确拒绝，而不是静默放行成"没字段的对象"
+  assert.throws(() => C.validateNoteDraft(claimDraft(['一句话的待核实'])), /必须是对象/);
+});
+
+test('待核实项的 evidenceRefs 必须是数组且走证据白名单', () => {
+  const allowed = new Set(['sub-001']);
+  // 缺字段
+  assert.throws(() => C.validateNoteDraft(claimDraft([{ claim: 'x' }]), { allowedEvidenceIds: allowed }), /必须是数组/);
+  // 类型不对
+  assert.throws(
+    () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: 'sub-001' }]), { allowedEvidenceIds: allowed }),
+    /必须是数组/,
+  );
+  // 引用了不存在的证据
+  assert.throws(
+    () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: ['sub-999'] }]), { allowedEvidenceIds: allowed }),
+    /引用了不存在的证据/,
+  );
+  // 空数组是合法的：否定性判断（证据里根本没有这个符号）没有可引用的 ID
+  assert.doesNotThrow(
+    () => C.validateNoteDraft(claimDraft([{ claim: '证据中未见 dz', evidenceRefs: [] }]), { allowedEvidenceIds: allowed }),
+  );
+});
+
+test('待核实项的其余字段可选，但给了就不能是空串', () => {
+  assert.throws(
+    () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: [], reason: '' }])),
+    /reason 必须是非空字符串/,
+  );
+  assert.throws(
+    () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: [], verificationHint: 42 }])),
+    /verificationHint/,
+  );
+});
+
+test('待核实项带未知字段时不拒绝（与草稿其余字段的处理一致）', () => {
+  assert.doesNotThrow(() => C.validateNoteDraft(claimDraft([{
+    claim: 'x',
+    evidenceRefs: [],
+    severity: 'high',
+  }])));
+});
+
 test('媒体指纹校验 provider 与净源身份', () => {
   const fp = C.createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1xx#p3', videoId: 'BV1xx', pageId: 'p3', durationMs: 3600000 });
   assert.doesNotThrow(() => C.validateMediaFingerprint(fp));

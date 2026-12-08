@@ -157,16 +157,86 @@ function findTemplateFragments(markdown) {
   return { templated: true, labels: [...seen], hits: found };
 }
 
-/** 待核对标记：提示词要求的缺口保留方式。它的存在是**好的**，不是缺陷。 */
+/**
+ * 缺口留白标记：`\cdots` 与省略号是**正确**的留缺口写法，它的存在不是缺陷。
+ *
+ * F-01 之后 "待核对" / "板书不清" 从正文撤走了（那是提示词指令造成的占位旁白），
+ * 待核实内容改走结构化 uncertainClaims + 折叠 callout。因此这里只统计
+ * **缺口符号**；若把新加的 callout 标题也算进来，等于用旧缺陷的尺子量新出口。
+ */
 function countPendingChecks(markdown) {
   const text = String(markdown || '');
-  const patterns = [/待核对/g, /板书不清/g, /\\cdots/g, /省略号/g];
+  const patterns = [/\\cdots/g, /省略号/g];
   let total = 0;
   for (const re of patterns) {
     re.lastIndex = 0;
     total += (text.match(re) || []).length;
   }
   return total;
+}
+
+/**
+ * 正文占位语：模型自己的工作状态写进了知识段落。
+ *
+ * 为什么必须有独立判据（F-01 的验收缺口）：
+ *   F-01 把占位语指令从提示词里删掉，同时把 `待核对`/`板书不清` 从
+ *   countPendingChecks 的 pattern 里一并删除——那两处删除各自正确，
+ *   合起来却产生一个盲区：**正文里再出现占位语，没有任何机器判据会报**。
+ *   v2 方案 §10 的验收门槛是"占位语命中 0"，没有这条判据就无法自动守住。
+ *
+ * 为什么不复用 countPendingChecks：
+ *   那个函数的语义是"留了几个缺口"（越多越可能好，是中性指标）；
+ *   这里的语义是"犯了几处错"（出现即违规）。混成一个数会让
+ *   `\cdots` 的正确使用和占位语错误相抵，越写缺口越"干净"。
+ *
+ * 只在正文判定，不看待核实 callout：callout 里出现"核对"是正常的，
+ * 那是给用户看的核对清单。调用方传进来的 markdown 通常已含 callout，
+ * 所以先剥掉它再判——否则正确实现会被自己的出口判成缺陷。
+ */
+const PLACEHOLDER_PATTERNS = [
+  { id: 'placeholder-uncertain', re: /（?\s*此处?板书不清[^）\n]{0,12}）?/g, label: '正文标注板书不清' },
+  { id: 'placeholder-pending', re: /（?\s*待核对\s*）?/g, label: '正文写待核对' },
+  { id: 'placeholder-unclear', re: /（?\s*图没看清[^）\n]{0,12}）?/g, label: '正文标注图看不清' },
+  { id: 'placeholder-todo', re: /（?\s*(待确认|待补充|待核实)\s*）?/g, label: '正文留下待办旁白' },
+];
+
+/**
+ * 剥掉折叠 callout 区块，只留知识正文。
+ *
+ * 只剥 `> [!question]- 待核实` 这一类由 markdown-assembler 生成的区块：
+ * 它的内容天然含"核对""待核实"等词，不剥会把正确实现判成缺陷。
+ * 刻意不用"剥掉所有引用块"——正文里的 `> **公式已降级**：` 是程序写的
+ * 行内说明，它不含占位语，但也不该被误伤成"没有正文"。
+ */
+function stripUncertainCallout(markdown) {
+  return String(markdown || '')
+    .split('\n')
+    .reduce((acc, line) => {
+      const isCalloutTitle = /^>\s*\[!question\]-\s*待核实\s*$/.test(line);
+      const isCalloutBody = /^>/.test(line);
+      // 一旦进入 callout，连续以 `>` 开头的行都属其内容；遇到非 `>` 行就退出
+      if (isCalloutTitle) { acc.inCallout = true; return acc; }
+      if (acc.inCallout && isCalloutBody) return acc;
+      acc.inCallout = false;
+      acc.lines.push(line);
+      return acc;
+    }, { lines: [], inCallout: false })
+    .lines.join('\n');
+}
+
+/** 扫描正文占位语，返回命中列表（含 id 与原文片段）。 */
+function findPlaceholders(markdown) {
+  const body = stripUncertainCallout(markdown);
+  const hits = [];
+  for (const pattern of PLACEHOLDER_PATTERNS) {
+    pattern.re.lastIndex = 0;
+    let match;
+    while ((match = pattern.re.exec(body)) !== null) {
+      hits.push({ id: pattern.id, label: pattern.label, text: match[0].trim() });
+      if (match[0].length === 0) pattern.re.lastIndex += 1;
+    }
+  }
+  return hits;
 }
 
 /** 公式块统计：行内 $...$ 与独立 $$...$$ 分开数，用于检查"只有结论没有过程"。 */
@@ -244,6 +314,7 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
   const template = findTemplateFragments(text);
   const formulas = countFormulas(text);
   const pending = countPendingChecks(text);
+  const placeholders = findPlaceholders(text);
   const reasoning = findReasoningCues(text);
   const longest = longestParagraph(text);
 
@@ -293,6 +364,18 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
     });
   }
 
+  // 占位语零容忍：它是"模型把自己的工作状态写进知识段落"，
+  // 读者会误以为老师板书真的残缺。v2 方案 §10 的门槛是命中 0，
+  // 所以这里不给额度、不做密度判断——出现一处就是违规。
+  if (placeholders.length > 0) {
+    violations.push({
+      id: 'placeholder-text',
+      severity: 'major',
+      detail: `正文出现 ${placeholders.length} 处占位旁白（应改走 uncertainClaims）`,
+      samples: placeholders.slice(0, 5),
+    });
+  }
+
   const critical = violations.filter((v) => v.severity === 'critical');
   const major = violations.filter((v) => v.severity === 'major');
 
@@ -308,6 +391,8 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
       templateLabels: template.labels,
       formulas,
       pendingChecks: pending,
+      placeholderHits: placeholders.length,
+      placeholderSamples: placeholders.slice(0, 5),
       reasoning,
       longestParagraph: longest,
       dimensions: NOTE_QUALITY_DIMENSIONS,
@@ -375,10 +460,13 @@ module.exports = {
   OBSERVER_PATTERNS,
   META_NARRATION_PATTERNS,
   TEMPLATE_LABELS,
+  PLACEHOLDER_PATTERNS,
   scanPatterns,
   findObserverNarration,
   findMetaNarration,
   findTemplateFragments,
+  findPlaceholders,
+  stripUncertainCallout,
   countPendingChecks,
   countFormulas,
   findReasoningCues,

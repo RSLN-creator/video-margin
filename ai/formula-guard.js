@@ -15,13 +15,15 @@
  *   - 只检查"微分元"这一类最容易被补全、又最影响理解的东西（dz / dr / dφ / dS / dt / dx / dy）。
  *   - 某个微元出现在草稿里，但整段证据文本里一次都没出现过 → 判为无证据补全。
  *   - 微元跟着 \cdots 或省略号出现的不算（那是正确的留缺口写法）。
- *   - 不清洗正文，只报告；由调用方决定如何处置（降级为待核对 / 拒绝提交）。
+ *   - 不清洗正文，只报告；由调用方决定如何处置（降级为 \cdots + 待核实 / 拒绝提交）。
  *
  * 不可违反的约束：
  *   - 宁可漏报也不误报：证据里出现过一次的微元一律放行（包括出现在"不确定"表述里），
  *     因为此时无法区分"模型抄的证据"与"模型猜的"，误杀会丢掉真实内容。
  *   - 不依赖 Obsidian、网络、模型。
  */
+
+const { INLINE_CLAIM_ID_PREFIX } = require('../contracts');
 
 /**
  * 会被检查的微分元。
@@ -162,7 +164,7 @@ function checkDifferentialEvidence(draft, bundle) {
     missing,
     skipped: false,
     detail: missing.length
-      ? `草稿断言了证据中从未出现的微分元：${missing.join('、')}。这类符号不能靠学科常识补全，应写作 \\cdots 并列入待核对。`
+      ? `草稿断言了证据中从未出现的微分元：${missing.join('、')}。这类符号不能靠学科常识补全，应写作 \\cdots 并列入 uncertainClaims。`
       : '',
   };
 }
@@ -172,9 +174,14 @@ function checkDifferentialEvidence(draft, bundle) {
  *
  * 为什么需要：降级后如果只写 `\cdots`，用户看到的是"老师板书不清"，
  * 而实际是"模型写了一个证据里没有的符号、被我们替换了"。两者观感完全不同，
- * 而且前者会让用户以为板书真的残缺。Markdown 是权威数据，
- * 追溯信息必须落在 Markdown 里，而不是只存在任务账本的 uncertainClaims 字段
- * （那个字段目前没有任何渲染路径，等于写进了没人看的地方）。
+ * 而且前者会让用户以为板书真的残缺。
+ *
+ * 与"待核实"callout（note/markdown-assembler）的分工，两者**不重复**：
+ *   - callout 说的是"模型自己没把握、需要人回看"的疑点，来源是本段证据的语气不确定；
+ *   - 这里的行内引用块说的是"这段正文被程序改写过"，它必须紧贴被改的那一段，
+ *     留在原位而不是汇总到笔记末尾——汇总会让人对不上到底哪条公式被动过。
+ *   因此这里保留原位标记，同时把同一条记录也写进 uncertainClaims（结构化），
+ *   让程序侧同样能查；但不把它交给末尾 callout 渲染，避免同一件事出现两遍。
  */
 const GUARD_MARKER_OPEN = '<!-- vm-guard:';
 const GUARD_MARKER_CLOSE = '-->';
@@ -185,14 +192,32 @@ function guardMarker(missing) {
 }
 
 /**
- * 把无证据补全的片段降级：把可疑公式替换为保守写法，并追加待核对说明。
+ * 把一次降级写成契约要求的 uncertainClaims 元素。
+ *
+ * evidenceRefs 一律为**空数组**，这是有意的：本护栏判的是"整段可核对文本里
+ * 一次都没出现过这个微元"，属于否定性判断，没有任何一条证据 ID 能佐证它。
+ * 编一个 ID 会让人误以为"这条待核实有出处可查"，比留空更坏。
+ */
+function claimFromMissing(missing) {
+  const list = missing.join('、');
+  return {
+    id: `${INLINE_CLAIM_ID_PREFIX}guard-${missing.join('-')}`,
+    claim: `板书中的 ${list} 在证据里找不到，正文已按保守写法（\\cdots）保留缺口`,
+    evidenceRefs: [],
+    reason: `草稿断言了证据中从未出现的微分元：${list}`,
+    impact: '该处公式的完整形式未获证据支持，可能与老师实际板书不一致',
+    verificationHint: `回看本段画面，核对是否真的存在 ${list}`,
+  };
+}
+
+/**
+ * 把无证据补全的片段降级：把可疑公式替换为保守写法，并追加可追溯说明。
  *
  * 不删除正文其他内容——只动被判定为补全的那几个符号，避免误伤整段。
  *
  * 「可追踪」这一条要求两端都落到 Markdown：
  *   1. 原位留一条 HTML 注释，注明被替换掉的符号（预览不显示，但源文件可查）；
- *   2. 正文末尾追加一句中文说明，让用户直接读到"这里有问题、要核对什么"。
- * 只写 uncertainClaims 是不够的——那个字段不进入笔记。
+ *   2. 正文末尾追加一句中文说明，让用户直接读到"这里被程序改过、要核对什么"。
  *
  * 只替换公式区间（$...$ / $$...$$）内的符号：
  * 正文里的 `dz` 可能出现在"老师说的 dz 是指……"这种行文里，
@@ -221,15 +246,17 @@ function softenUnsupportedDifferentials(draft, { missing = [] } = {}) {
     return out;
   };
 
-  const note = `板书中的 ${missing.join('、')} 在证据里找不到，已按保守写法保留缺口，待核对。`;
+  // 措辞刻意不用模型侧口语（"板书不清""待核对"）：那两句是模型该用的说法，
+  // 混进程序写的块里会让人分不清"是模型没把握"还是"是我们改的"。
+  const note = `草稿里的 ${missing.join('、')} 在本段证据中找不到，已改为 \\cdots 保留缺口，请对照画面核对。`;
   const marker = guardMarker(missing);
 
   const original = String(draft.markdown || '');
   let body = soften(original);
   if (body !== original) {
-    // 正文里确实有被替换的符号：在正文末尾用引用块写清待核对项，
+    // 正文里确实有被替换的符号：在正文末尾用引用块写清改写原因，
     // 并在其前留一条注释标记，便于后续脚本或人工定位改动点。
-    body = `${body.trimEnd()}\n\n${marker}\n> 待核对：${note}`;
+    body = `${body.trimEnd()}\n\n${marker}\n> **公式已降级**：${note}`;
   }
 
   const next = {
@@ -242,9 +269,12 @@ function softenUnsupportedDifferentials(draft, { missing = [] } = {}) {
       formulas: draft.contextDelta.formulas.map((f) => ({ ...f, expression: softenRaw(f.expression) })),
     };
   }
+  // 结构化记账与正文里的行内说明并存，但同一件事不能渲染两遍：
+  // id 走 INLINE_CLAIM_ID_PREFIX，note/markdown-assembler 见到这个前缀就不再
+  // 放进末尾"待核实"callout（说明已经在正文原位了）。
   next.uncertainClaims = Array.isArray(draft.uncertainClaims)
-    ? draft.uncertainClaims.concat([note])
-    : [note];
+    ? draft.uncertainClaims.concat([claimFromMissing(missing)])
+    : [claimFromMissing(missing)];
   return { draft: next, softened: true };
 }
 
@@ -256,4 +286,5 @@ module.exports = {
   checkDifferentialEvidence,
   softenUnsupportedDifferentials,
   guardMarker,
+  claimFromMissing,
 };

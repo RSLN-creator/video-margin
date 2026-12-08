@@ -208,7 +208,13 @@ test('语音缺失原因必须进提示词，否则模型会拿截图编结论',
   const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
   assert.match(withGap, /本段语音证据缺失/);
   assert.match(withGap, /网络错误/);
-  assert.match(withGap, /待核对/, '缺语音时必须明确要求标待核对');
+  // 缺语音时的正确交代方式（F-01 改口径）：正文对认不全的符号留 \cdots 缺口，
+  // 需要人回看的疑点进 uncertainClaims。旧断言要求正文写"待核对"，
+  // 那正是本次要消灭的占位语，因此改判新行为，而不是删掉这条保护。
+  assert.match(withGap, /uncertainClaims/, '缺语音时必须指明待核实项的落点');
+  assert.match(withGap, /\\cdots/, '缺语音时必须要求用省略号原地留缺口');
+  assert.match(withGap, /不要按学科常识补全/, '缺语音时的防补造约束不能丢');
+  assert.ok(!/写成"（此处板书不清/.test(withGap), '不得再要求正文插占位语');
 
   const noGap = buildUserMessage({ sequence: '证据' });
   assert.ok(!noGap.includes('本段语音证据缺失'));

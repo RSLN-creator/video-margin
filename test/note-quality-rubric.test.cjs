@@ -257,3 +257,85 @@ test('请求体积可统计，用于判断是否挤压输出预算', () => {
   // 系统提示词恒定，是缓存命中的前提
   assert.equal(stats.systemChars, buildEvidenceMessages(GOLDEN_SAMPLES[1]).system.length);
 });
+
+/* ---------------- 正文占位语（F-01 的验收缺口） ---------------- */
+
+/*
+ * 缺陷背景：F-01 把占位语指令从提示词删掉、把 "待核对"/"板书不清" 从
+ * countPendingChecks 的 pattern 删掉——两处删除各自正确，合起来留下盲区：
+ * 正文再出现占位语时没有任何机器判据会报。v2 §10 的门槛是"命中 0"，
+ * 没有判据就守不住。这组用例守三件事：
+ *   1) 旧占位语必须被报成违规（不是只统计）；
+ *   2) 正确的 \cdots 留缺口与待核实 callout 不得被误伤；
+ *   3) 剥 callout 的边界要准，否则正确实现会被自己的出口判成缺陷。
+ */
+
+test('正文出现旧占位语必须报违规，而不是只计入指标', () => {
+  const text = '## 随堂笔记\n\n球对称电荷分布的电场沿径向。（此处板书不清，待核对）';
+  const result = evaluateNote(text);
+  const violation = result.violations.find((v) => v.id === 'placeholder-text');
+  assert.ok(violation, '必须报 placeholder-text');
+  assert.equal(violation.severity, 'major');
+  assert.ok(result.machine.placeholderHits >= 2, `应命中至少 2 处，实得 ${result.machine.placeholderHits}`);
+  // 必须给出可定位的原文，否则无法判断误伤
+  assert.ok(violation.samples.length > 0, '必须带原文样本');
+});
+
+test('占位语零容忍：一处也报，不给密度额度', () => {
+  const one = evaluateNote('## 随堂笔记\n\n电场沿径向，待核对。\n\n$E_r$ 的方向');
+  assert.ok(one.violations.some((v) => v.id === 'placeholder-text'), '单处占位语也必须报');
+});
+
+test('正确的 \cdots 留缺口不算占位语', () => {
+  const ok = '## 随堂笔记\n\n$\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,\\cdots$';
+  const result = evaluateNote(ok);
+  assert.equal(result.machine.placeholderHits, 0, '\\cdots 是正确的留缺口写法，不得报');
+  assert.equal(result.violations.some((v) => v.id === 'placeholder-text'), false);
+  assert.ok(result.machine.pendingChecks >= 1, '缺口符号仍要计入 pendingChecks（中性指标）');
+});
+
+test('待核实 callout 里的"待核实/核对"不得被判成占位语', () => {
+  // 这是最容易误伤的一处：callout 是 F-01 新增的正确出口，
+  // 它天然含"待核实""核对"等词。不剥掉它，正确实现会被自己的出口判死。
+  const withCallout = [
+    '## 随堂笔记',
+    '',
+    '球对称电荷分布的电场沿径向。',
+    '',
+    '> [!question]- 待核实',
+    '> - 积分上限看不清（影响：结论适用范围；核对：回看 13:48）',
+  ].join('\n');
+  const result = evaluateNote(withCallout);
+  assert.equal(result.machine.placeholderHits, 0,
+    `callout 内容不得计入占位语，实得 ${result.machine.placeholderHits} 处`);
+  assert.equal(result.violations.some((v) => v.id === 'placeholder-text'), false);
+});
+
+test('callout 之外的占位语仍要被抓到（剥 callout 不能变成全免）', () => {
+  const mixed = [
+    '## 随堂笔记',
+    '',
+    '电场沿径向（此处板书不清，待核对）。',
+    '',
+    '> [!question]- 待核实',
+    '> - 积分上限看不清',
+  ].join('\n');
+  const result = evaluateNote(mixed);
+  assert.ok(result.machine.placeholderHits >= 1, '正文里的占位语必须仍被报');
+  assert.ok(result.violations.some((v) => v.id === 'placeholder-text'));
+});
+
+test('公式降级的行内说明不得被误判为占位语', () => {
+  // 程序写的 `> **公式已降级**：` 说的是"我们改过"，不是"模型没把握"。
+  // 它不含占位词，但会经过同一个正文扫描，必须确认不误伤。
+  const guarded = [
+    '## 随堂笔记',
+    '',
+    '$\\oint \\vec{E}\\cdot d\\vec{S}=\\int E_r r\\,d\\varphi\\,\\cdots$',
+    '',
+    '<!-- vm-guard:dz-->',
+    '> **公式已降级**：草稿里的 dz 在本段证据中找不到，已改为 \\cdots 保留缺口，请对照画面核对。',
+  ].join('\n');
+  const result = evaluateNote(guarded);
+  assert.equal(result.machine.placeholderHits, 0, '行内降级说明不得被判成占位语');
+});

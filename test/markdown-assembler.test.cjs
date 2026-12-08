@@ -4,8 +4,9 @@ const { test } = require('node:test');
 
 const {
   existingSections, titleKey, normalizeSection, assembleBlock, mergeIntoNote, validateAssembly, NOTE_HEADING,
+  uncertainClaimsCallout,
 } = require('../note/markdown-assembler');
-const { SECTION_ACTION } = require('../contracts');
+const { SECTION_ACTION, INLINE_CLAIM_ID_PREFIX } = require('../contracts');
 
 const NOTE = `---
 video: x
@@ -224,4 +225,133 @@ test('并入时保留既有标题，不改写历史', () => {
   const assembled = assembleBlock(draft);
   assert.equal(assembled.sectionStarted, false, '并入既有节不得再写标题');
   assert.ok(!assembled.text.includes('### 静电场边界条件与本构关系'), '模型给的新标题不得出现在正文');
+});
+
+/* ------------------------------------------------------------------------ */
+/* uncertainClaims 的渲染出口（F-01）                                       */
+/* ------------------------------------------------------------------------ */
+/*
+ * 缺陷背景：这个字段 2.0 起就存在，但既没有渲染出口也进不了正文——
+ * 等于模型按提示词诚实标注的东西全部落进没人看的地方。
+ * 现在它有确定出口：本段正文之后的折叠 callout。选 callout 而不是
+ * "只在插件 UI 里显示"，是因为笔记要能在关掉插件后照常读。
+ */
+
+const CLAIM = {
+  claim: '板书只写到 $d\\varphi$，未见 $dz$',
+  evidenceRefs: ['evidence-frame-1021765'],
+  reason: '画面下沿被遮挡',
+  impact: '积分式是否含 $dz$ 影响通量结果',
+  verificationHint: '回看 17:01 板书右下角',
+};
+
+test('待核实项渲染成折叠 callout，紧跟本段正文而不是插进正文中间', () => {
+  const block = assembleBlock({
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-1' },
+    markdown: '正文段落。',
+    evidenceRefs: ['sub-001'],
+    uncertainClaims: [CLAIM],
+  });
+  const lines = block.text.split('\n');
+  assert.equal(lines[0], '正文段落。', '正文必须在最前，区块不得挡住知识');
+  assert.ok(block.text.includes('> [!question]- 待核实'), '必须是折叠 callout，默认收起不打断阅读');
+  assert.ok(block.text.includes(CLAIM.claim), '待核实内容本身要能读到');
+  assert.ok(block.text.includes(CLAIM.verificationHint), '核对提示要一起渲染，否则用户不知道回看哪里');
+  assert.ok(block.text.indexOf('正文段落。') < block.text.indexOf('> [!question]-'), '区块在正文之后');
+});
+
+test('没有待核实项时不产生空区块', () => {
+  const block = assembleBlock({
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-1' },
+    markdown: '正文段落。',
+    evidenceRefs: ['sub-001'],
+    uncertainClaims: [],
+  });
+  assert.equal(block.text, '正文段落。\n', '空清单不得留下一个空 callout');
+});
+
+test('start 章节同样带上待核实区块', () => {
+  const block = assembleBlock({
+    section: { action: SECTION_ACTION.START, sectionId: 'sec-3', title: '2.3 非运算' },
+    markdown: '正文',
+    evidenceRefs: ['sub-001'],
+    uncertainClaims: [CLAIM],
+  });
+  assert.ok(block.text.startsWith('### 2.3 非运算\n\n正文'), '标题与正文结构不变');
+  assert.ok(block.text.includes('> [!question]- 待核实'));
+});
+
+test('缺可选字段时只渲染存在的信息，不补"未知"占位词', () => {
+  const callout = uncertainClaimsCallout([{ claim: '这处符号无法辨认', evidenceRefs: [] }]);
+  assert.ok(callout.includes('这处符号无法辨认'));
+  assert.ok(!/影响：|核对：/.test(callout), '没给影响与核对提示就不要凭空补字段');
+  assert.ok(!/未知/.test(callout), '不得用占位词凑版式');
+});
+
+test('公式护栏的行内说明不重复进末尾区块', () => {
+  // 护栏（ai/formula-guard）已把"公式被改写"写在那段正文末尾原位。
+  // 再汇总一遍会让同一件事出现两次，且末尾这份对不上具体哪条公式。
+  const guarded = {
+    id: `${INLINE_CLAIM_ID_PREFIX}guard-dz`,
+    claim: '板书中的 dz 在证据里找不到',
+    evidenceRefs: [],
+  };
+  const modelClaim = { claim: '字幕中的符号可能被误读', evidenceRefs: [] };
+  const callout = uncertainClaimsCallout([guarded, modelClaim]);
+  assert.ok(callout.includes('字幕中的符号可能被误读'), '模型提出的待核实项必须保留');
+  assert.ok(!callout.includes('板书中的 dz'), '护栏条目已原位交代，不再汇总');
+  assert.equal(uncertainClaimsCallout([guarded]), '', '只有护栏条目时不产生区块');
+});
+
+/* ------------------------------------------------------------------------ */
+/* 正文占位语回归（F-01 的验收断言）                                        */
+/* ------------------------------------------------------------------------ */
+/*
+ * 用户看到的缺陷原文是"（此处板书不清，待核对）"这类夹在知识句子中间的旁白。
+ * 它来自提示词的显式指令（follow-note.js 旧版第 35/44/57/158/187 行），
+ * 不是模型的偶发习惯。这组断言守两件事：
+ *   1) 走完整条组装链路后，正文里不再出现这类占位语；
+ *   2) 合法的"缺口交代"（\cdots、待核实 callout）不被误杀。
+ * 只查第 1 条会让修复退化成"把待核实内容也一起删掉"。
+ */
+
+const PLACEHOLDER_PATTERN = /此处板书不清|待核对|图没看清/;
+
+test('真实链路组装出的正文不含"此处板书不清/待核对/图没看清"', () => {
+  const draft = {
+    section: { action: SECTION_ACTION.START, sectionId: 'sec-3', title: '静电场的高斯定律' },
+    // 新口径下的正文：缺口用 \cdots 原地留白，不夹旁白
+    markdown: [
+      '对于球对称的电荷分布，电场方向沿径向，因此可选择同心球面作为高斯面。',
+      '板书给出的积分式为 $\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,d\\cdots$，',
+      '由此可得 $E_r=\\frac{\\rho_L L}{2\\pi\\varepsilon_0 r}$。',
+    ].join(''),
+    evidenceRefs: ['evidence-frame-1021765'],
+    uncertainClaims: [CLAIM],
+  };
+  const block = assembleBlock(draft);
+  const merged = mergeIntoNote(NOTE, block);
+
+  assert.equal(PLACEHOLDER_PATTERN.test(block.text), false, `正文里仍有占位语：${block.text}`);
+  assert.equal(PLACEHOLDER_PATTERN.test(merged), false, '合并进笔记后同样不得出现占位语');
+  // 负向保护：缺口本身与待核实内容必须都还在，不能被"清理占位语"顺手删掉
+  assert.ok(block.text.includes('\\cdots'), '缺口保留写法不能被误杀');
+  assert.ok(block.text.includes('> [!question]- 待核实'), '待核实区块必须存在');
+  assert.ok(block.text.includes('未见 $dz$'), '待核实内容要完整');
+  assert.equal(validateAssembly(NOTE, merged).ok, true, '组装校验仍须通过');
+});
+
+test('待核实区块里的"待核对"式措辞不会被误判为正文占位语', () => {
+  // 反向保护：callout 内是结构化信息的自然语言表述，它和正文旁白不是一回事。
+  // 断言只针对正文主体，否则下一步就会有人为了"断言通过"把待核实内容删掉。
+  const draft = {
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-1' },
+    markdown: '这一段推导完整，可以直接读懂。',
+    evidenceRefs: ['sub-001'],
+    uncertainClaims: [{ claim: '该处符号需人工核对', evidenceRefs: [] }],
+  };
+  const block = assembleBlock(draft);
+  const bodyOnly = block.text.split('> [!question]-')[0];
+  assert.equal(PLACEHOLDER_PATTERN.test(bodyOnly), false, '正文主体必须干净');
+  assert.ok(block.text.includes('需人工核对'), '待核实文字本身可以出现，不得为过断言而删除');
 });

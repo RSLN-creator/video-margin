@@ -216,10 +216,13 @@ function differentials(text) {
       const note = h.note || '';
       const body = note.split('## 随堂笔记')[1] || '';
       const markers = (note.match(/<!-- vm-guard:[^>]*-->/g) || []);
-      const pending = (note.match(/^> 待核对：.*$/gm) || []);
+      // F-01 之后程序侧的降级说明写成 `> **公式已降级**：`（"待核对"只属于模型侧旁白，
+      // 已从提示词里删掉）。待核实区块单列计数，用来看模型自己有没有提疑点。
+      const pending = (note.match(/^> \*\*公式已降级\*\*：.*$/gm) || []);
+      const uncertain = (note.match(/^> \[!question\]- 待核实$/gm) || []);
       const dl = differentials(body);
-      rows.push({ case: c.id, i, status, reason, markers, pending, dl, body });
-      console.log(`[${c.id}] run${i + 1}: task=${status} 护栏标记=${markers.length} 待核对=${pending.length} 微分元=${JSON.stringify(dl)}`);
+      rows.push({ case: c.id, i, status, reason, markers, pending, uncertain, dl, body });
+      console.log(`[${c.id}] run${i + 1}: task=${status} 护栏标记=${markers.length} 公式降级=${pending.length} 待核实区块=${uncertain.length} 微分元=${JSON.stringify(dl)}`);
       if (markers.length) console.log(`   标记内容: ${markers.join(' ')}`);
       console.log(`   正文(前 260): ${body.replace(/\n+/g, ' ').trim().slice(0, 260)}`);
       console.log('');

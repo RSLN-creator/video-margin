@@ -495,6 +495,53 @@ function assertTransition(from, to) {
 /* ------------------------------------------------------------------ */
 
 /**
+ * 待核实项的 id 保留前缀：带此前缀的条目表示"说明已经写在正文原位"，
+ * 由渲染端跳过，避免同一件事在笔记里出现两遍。
+ *
+ * 当前唯一生产者是公式护栏（ai/formula-guard）：它把被改写的公式说明
+ * 紧贴在正文末尾，比汇总到"待核实"区块更能对上"哪条公式被动过"。
+ * 这条约定放在 contracts 而不是任一实现里，是因为两侧
+ * （ai/formula-guard 写、note/markdown-assembler 读）都必须认同同一串字符。
+ */
+const INLINE_CLAIM_ID_PREFIX = 'uc-inline-';
+
+/**
+ * 单条待核实项。
+ *
+ * 为什么必须是对象而不是一句话：一句话只能给人看，程序无法据它决定
+ * "这条要不要渲染、引用了哪条证据、缺的是哪一部分"。旧版只校验元素是数组，
+ * 于是这个字段既进不了正文也没有渲染出口，写进去等于扔进没人看的地方。
+ *
+ * 字段取舍：
+ *   - claim 必填：说不出"哪一处不确定"的条目没有核对价值。
+ *   - evidenceRefs 必填数组，但**允许为空**：公式护栏判的是"整段证据里一次都没出现"，
+ *     那是否定证据，没有任何一条证据 ID 能佐证它；编一个出来会让人误以为可回溯。
+ *     空数组是"明确声明无可引用证据"，与省略字段不同，所以字段本身仍要求存在。
+ *   - reason / impact / verificationHint 可选：只要给出就必须是非空字符串，
+ *     给出空串等于假装交代了原因。
+ *   - 未知字段忽略：与 validateNoteDraft 对 draft 其余字段的处理一致（不拒绝、不复制），
+ *     避免为将来加字段而制造一次全量不兼容。
+ */
+function validateUncertainClaim(item, field = 'uncertainClaims[0]', { allowedEvidenceIds = null } = {}) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    fail(field, `${field} 必须是对象（旧版纯字符串写法已不再接受）`);
+  }
+  requireNonEmptyString(item.claim, `${field}.claim`);
+  if (!Array.isArray(item.evidenceRefs)) {
+    fail(`${field}.evidenceRefs`, `${field}.evidenceRefs 必须是数组；没有可引用证据时写空数组`);
+  }
+  if (allowedEvidenceIds) {
+    for (const ref of item.evidenceRefs) {
+      if (!allowedEvidenceIds.has(ref)) fail(`${field}.evidenceRefs`, `引用了不存在的证据：${ref}`);
+    }
+  }
+  for (const key of ['id', 'reason', 'impact', 'verificationHint']) {
+    if (item[key] !== undefined && item[key] !== null) requireNonEmptyString(item[key], `${field}.${key}`);
+  }
+  return item;
+}
+
+/**
  * 模型返回的结构化草稿。正文仍然是自然 Markdown，
  * 但章节归属、证据引用与上下文增量必须结构化，否则无法本地校验。
  */
@@ -515,8 +562,13 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
       if (!allowedEvidenceIds.has(ref)) fail('evidenceRefs', `引用了不存在的证据：${ref}`);
     }
   }
-  if (draft.uncertainClaims !== undefined && !Array.isArray(draft.uncertainClaims)) {
-    fail('uncertainClaims', 'uncertainClaims 必须是数组');
+  if (draft.uncertainClaims !== undefined) {
+    if (!Array.isArray(draft.uncertainClaims)) {
+      fail('uncertainClaims', 'uncertainClaims 必须是数组');
+    }
+    draft.uncertainClaims.forEach((item, i) => {
+      validateUncertainClaim(item, `uncertainClaims[${i}]`, { allowedEvidenceIds });
+    });
   }
   if (draft.contextDelta !== undefined) {
     const d = draft.contextDelta;
@@ -764,6 +816,8 @@ module.exports = {
   canTransition,
   assertTransition,
   validateNoteDraft,
+  validateUncertainClaim,
+  INLINE_CLAIM_ID_PREFIX,
   createVisualRegion,
   validateVisualRegion,
   regionToPixels,

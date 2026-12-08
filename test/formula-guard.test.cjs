@@ -113,7 +113,7 @@ test('不误伤：普通单词里的字母不被当成微元', () => {
   assert.equal(countOccurrences('d z', 'dz'), 0, '带空格不算');
 });
 
-test('软化成 \\cdots 并写入待核对，不删除其他正文', () => {
+test('软化成 \\cdots 并写入待核实，不删除其他正文', () => {
   const d = draftOf(
     '老师先把高斯面选成圆柱面。板书写作 $\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$，结果 $\\rho_L L/\\varepsilon_0$。',
     ['\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz'],
@@ -122,28 +122,45 @@ test('软化成 \\cdots 并写入待核对，不删除其他正文', () => {
   const { draft, softened } = softenUnsupportedDifferentials(d, { missing: check.missing });
 
   assert.equal(softened, true);
-  // 追溯注释本身会写出被替换的符号名（dz），那是元数据、不是公式断言。
-  // 所以先去掉注释与待核对说明，再对"正文里的断言"做断言。
-  const claim = draft.markdown
-    .replace(/<!-- vm-guard:[^>]*-->/g, '')
-    .replace(/^> 待核对：.*$/gm, '');
+  // 追溯注释与降级说明本身会写出被替换的符号名（dz），那是元数据、不是公式断言。
+  // 所以先去掉注释与降级说明，再对"正文里的断言"做断言。
+  const claim = stripGuardMetadata(draft.markdown);
   assert.ok(!/\bdz\b/.test(claim), '正文里的 dz 必须被替换');
   assert.ok(claim.includes('\\cdots'), '替换为省略号，保留缺口');
   assert.ok(claim.includes('老师先把高斯面选成圆柱面'), '其他正文不能动');
   assert.equal(draft.contextDelta.formulas[0].expression.includes('dz'), false, '公式字段也要处理');
-  assert.ok(draft.uncertainClaims.some((c) => c.includes('dz')), '必须写进待核对清单');
+  // 契约升级（F-01）：待核实项从一句话变成结构化对象，撤销入口时程序才能判断
+  // "这条引用了哪条证据、该怎么核对"。这里同时锁住"没有可引用证据时不许编造"。
+  const item = draft.uncertainClaims.find((c) => String(c.claim || '').includes('dz'));
+  assert.ok(item, '必须写进待核实清单');
+  assert.equal(typeof item, 'object', '待核实项必须是对象，不能再是纯字符串');
+  assert.deepEqual(item.evidenceRefs, [], '否定性判断没有可引用的证据 ID，必须留空而不是编造');
+  assert.match(item.verificationHint, /dz/, '核对提示要指明要核对哪个符号');
 });
 
-test('降级必须可追溯：Markdown 里留下标记与待核对说明，而不只是内部字段', () => {
+test('降级必须可追溯：Markdown 里留下标记与可读说明，而不只是内部字段', () => {
   const d = draftOf('板书写作 $\\int E_r\\,d\\varphi\\,dz$。');
   const check = checkDifferentialEvidence(d, BUNDLE);
   const { draft } = softenUnsupportedDifferentials(d, { missing: check.missing });
 
-  // 只写 uncertainClaims 是不够的：那个字段不进入笔记，用户永远看不到。
+  // 只写 uncertainClaims 是不够的：笔记是权威数据，人在编辑器里要直接读到改动。
   assert.ok(/<!-- vm-guard:[^>]*dz[^>]*-->/.test(draft.markdown), '原位注释要标明被替换掉的符号');
-  assert.ok(runsOf(draft.markdown).some((l) => l.startsWith('> 待核对：')), '正文要有一句人能读到的待核对说明');
+  assert.ok(
+    runsOf(draft.markdown).some((l) => l.startsWith('> **公式已降级**：')),
+    '正文要有一句人能读到的降级说明',
+  );
   assert.ok(draft.markdown.includes('dz'), '标记里要能查到原始符号，便于回查');
 });
+
+/**
+ * 去掉公式护栏写进 Markdown 的两类元数据：原位 HTML 注释与末尾降级说明。
+ * 断言"正文里还有没有 dz"时必须先剥掉它们——它们本来就该写出符号名。
+ */
+function stripGuardMetadata(markdown) {
+  return String(markdown)
+    .replace(/<!-- vm-guard:[^>]*-->/g, '')
+    .replace(/^> \*\*公式已降级\*\*：.*$/gm, '');
+}
 
 /** 把正文拆成行，便于断言"某一行开头是……"，避免误命中注释内部。 */
 function runsOf(markdown) {
@@ -167,9 +184,7 @@ test('只替换公式区间，正文行文里的同样字母保持可读', () =>
   const d = draftOf('老师说的 dz 就是厚度微元：$\\int E_r\\,d\\varphi\\,dz$。');
   const check = checkDifferentialEvidence(d, BUNDLE);
   const { draft } = softenUnsupportedDifferentials(d, { missing: check.missing });
-  const claim = draft.markdown
-    .replace(/<!-- vm-guard:[^>]*-->/g, '')
-    .replace(/^> 待核对：.*$/gm, '');
+  const claim = stripGuardMetadata(draft.markdown);
   assert.ok(claim.includes('老师说的 dz 就是厚度微元'), '正文行文必须原样保留');
   assert.ok(/\$\\int E_r\\,d\\varphi\\,\\cdots\$/.test(claim), '公式内的 dz 才替换');
 });
@@ -194,4 +209,25 @@ test('没命中时原样返回，不改一个字', () => {
 test('stripEllipsisContexts 不会把正常的 d 一并吞掉', () => {
   assert.ok(stripEllipsisContexts('$d\\cdots$').includes('ELLIPSIS'));
   assert.equal(stripEllipsisContexts('$dx$'), '$dx$');
+});
+
+test('降级后的草稿必须能过契约校验（跨文件约定，不是各写各的）', () => {
+  // 契约在 F-01 里把 uncertainClaims 元素从"一句话"升级成对象。
+  // 护栏是这条字段的第二个生产者：它若继续 push 字符串，
+  // coordinator 里"降级后重新过 validateNoteDraft"这一步会直接 BLOCKED，
+  // 表现为"模型写出了公式，反而整段知识写不进去"——比不修更糟。
+  const { validateNoteDraft } = require('../contracts');
+  const d = draftOf('板书写作 $\\int E_r\\,d\\varphi\\,dz$。');
+  const check = checkDifferentialEvidence(d, BUNDLE);
+  const { draft } = softenUnsupportedDifferentials(d, { missing: check.missing });
+
+  assert.doesNotThrow(
+    () => validateNoteDraft(draft, { allowedEvidenceIds: new Set(['sub-001']) }),
+    '护栏产出的草稿必须通过同一份契约校验',
+  );
+  // 已有待核实项不能被覆盖，只能追加
+  const withExisting = { ...d, uncertainClaims: [{ claim: '先前的疑点', evidenceRefs: ['sub-001'] }] };
+  const guarded = softenUnsupportedDifferentials(withExisting, { missing: check.missing });
+  assert.equal(guarded.draft.uncertainClaims.length, 2, '护栏只能追加，不能丢掉模型自己写的待核实项');
+  assert.equal(guarded.draft.uncertainClaims[0].claim, '先前的疑点');
 });
