@@ -278,7 +278,7 @@ function makePlugin(overrides = {}, state = null) {
     usage: Object.create(null),
     sessions: new Map(),
     model: { key: () => 'sk-test' },
-    secrets: { encrypted: () => false, available: () => false },
+    secrets: { available: () => false },
     saveData: async (data) => { saved.push(data); },
     activeFollowCount: () => 0,
     stopAllFollows: () => 0,
@@ -291,13 +291,13 @@ function makePlugin(overrides = {}, state = null) {
 
 /** 真跑一遍 display()，返回设置项表与容器。 */
 function render(overrides) {
-  const { SettingTab, records, notices, obsidian, state } = loadSettingTab();
+  const { SettingTab, records, notices, obsidian, state, uninstall } = loadSettingTab();
   const { plugin, saved } = makePlugin(overrides, state);
   // VMSettingTab 的构造签名是 constructor(plugin)（它自己从 plugin 取 app，
   // 多传一个 app 会让 this.plugin 绑成 app —— 那正是第一次跑出来的真实崩溃。
   const tab = new SettingTab(plugin);
   tab.display();
-  return { tab, plugin, records, notices, saved, obsidian, container: tab.containerEl };
+  return { tab, plugin, records, notices, saved, obsidian, container: tab.containerEl, uninstall };
 }
 
 module.exports = { FakeEl, makeSettingRecorder, loadSettingTab, makePlugin, render, ROOT };
