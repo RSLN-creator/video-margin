@@ -245,7 +245,7 @@ test('HTML 注释中的层级 ID 会被清理，不能提前终止卡片元数�
     parentConceptId: 'parent-->1',
   }]);
   const file = buildCardsFile({ cards, deck: 'test' });
-  const comment = file.split('\\n').find((line) => line.includes('<!-- vm-card:'));
+  const comment = file.split('\n').find((line) => line.includes('<!-- vm-card:'));
   assert.ok(comment);
   assert.equal((comment.match(/-->/g) || []).length, 1, '只能在完整注释结尾出现一次闭合符');
   assert.match(comment, /sectionId:sec__dielectric/);
