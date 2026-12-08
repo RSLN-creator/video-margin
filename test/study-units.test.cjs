@@ -306,6 +306,96 @@ test('从 Markdown 重建时，为知识点保留所在章节，不用最后一�
 });
 
 
+test('课程章节与概念父子 ID 从已校验增量贯穿到复习单元', () => {
+  const { applyDelta } = require('../domain/course-context');
+  const context = emptyContext();
+  const applied = applyDelta(context, {
+    concepts: [
+      { name: '电介质', definitionSummary: '能够发生极化现象的物质介质', evidenceRefs: ['parent-evidence'] },
+      {
+        name: '极化强度',
+        definitionSummary: '单位体积内电偶极矩的矢量和',
+        parentConceptName: '电介质',
+        evidenceRefs: ['child-evidence'],
+      },
+    ],
+    formulas: [{
+      expression: 'P = p / V',
+      symbols: 'P 极化强度，p 电偶极矩，V 体积',
+      parentConceptName: '电介质',
+      evidenceRefs: ['formula-evidence'],
+    }],
+  }, {
+    segmentId: 'segment-hierarchy',
+    section: { action: 'start', sectionId: 'sec-course-dielectric', title: '电介质' },
+    sectionPath: ['电磁场与电磁波', '电介质'],
+    allowedEvidenceRefs: new Set(['parent-evidence', 'child-evidence', 'formula-evidence']),
+  });
+
+  assert.equal(applied.applied, true);
+  assert.ok(context.concepts.every((item) => item.sectionId === 'sec-course-dielectric'));
+  assert.ok(context.formulas.every((item) => item.sectionId === 'sec-course-dielectric'));
+  assert.equal(context.concepts[0].parentConceptId, '');
+  assert.equal(context.concepts[1].parentConceptId, 'concept-1');
+  assert.equal(context.formulas[0].parentConceptId, 'concept-1');
+
+  const units = toStudyUnits(context, { courseTitle: '电磁场与电磁波', courseId: 'course-1' });
+  const child = units.find((unit) => unit.name === '极化强度');
+  const formula = units.find((unit) => unit.kind === 'formula');
+  assert.equal(child.courseId, 'course-1');
+  assert.equal(child.sectionId, 'sec-course-dielectric');
+  assert.equal(child.conceptId, 'concept-2');
+  assert.equal(child.parentConceptId, 'concept-1');
+  assert.equal(child.unitId, 'concept-2');
+  assert.equal(formula.sectionId, 'sec-course-dielectric');
+  assert.equal(formula.parentConceptId, 'concept-1');
+  assert.equal(formula.unitId, 'formula-1');
+});
+
+test('父概念同名且不唯一时不猜测 parentConceptId', () => {
+  const context = emptyContext();
+  const { applyDelta } = require('../domain/course-context');
+  context.concepts.push(
+    { conceptId: 'parent-1', name: '介质', sectionPath: ['第一章'] },
+    { conceptId: 'parent-2', name: '介质', sectionPath: ['第二章'] },
+  );
+  applyDelta(context, {
+    concepts: [{
+      name: '极化强度',
+      definitionSummary: '单位体积内电偶极矩的矢量和',
+      parentConceptName: '介质',
+      evidenceRefs: ['child'],
+    }],
+  }, {
+    segmentId: 'segment-ambiguous-parent',
+    section: { action: 'start', sectionId: 'sec-current', title: '复习' },
+    sectionPath: ['复习'],
+    allowedEvidenceRefs: new Set(['child']),
+  });
+  const child = context.concepts.find((item) => item.name === '极化强度');
+  assert.equal(child.parentConceptName, '介质');
+  assert.equal(child.parentConceptId, '');
+});
+
+test('旧 Markdown 重建的章节 ID 由章节路径稳定生成', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const markdown = [
+    '## 随堂笔记',
+    '### 静电场',
+    '**电通量**是电场强度在某个面上的面积分。',
+    '',
+    '### 电介质',
+    '**极化强度**是单位体积内电偶极矩的矢量和。',
+  ].join('\\n');
+  const first = rebuildFromMarkdown(markdown);
+  const second = rebuildFromMarkdown(markdown);
+  const byName = (context, name) => context.concepts.find((item) => item.name === name);
+  assert.match(byName(first, '电通量').sectionId, /^sec-rebuilt-[a-f0-9]{12}$/);
+  assert.equal(byName(first, '电通量').sectionId, byName(second, '电通量').sectionId);
+  assert.equal(byName(first, '极化强度').sectionId, byName(second, '极化强度').sectionId);
+  assert.notEqual(byName(first, '电通量').sectionId, byName(first, '极化强度').sectionId);
+});
+
 test('复习单元保留原图、真实时间和课程来源 URL', () => {
   const context = emptyContext();
   context.concepts.push({
