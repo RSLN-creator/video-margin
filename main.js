@@ -29,7 +29,6 @@ const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/
 const captureBridge = require('./adapters/capture-bridge');
 const { JOB_STATUS } = require('./contracts');
 const subtitleVerify = require('./domain/subtitle-verify');
-const { createHash } = require('node:crypto');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
 
 /* ============================ 常量 ============================ */
