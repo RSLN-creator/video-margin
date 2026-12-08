@@ -97,8 +97,9 @@ function main(argv) {
       try {
         const raw = fs.readFileSync(path.resolve(exitCodeFile), 'utf8').trim();
         if (/^\d+$/.test(raw)) reportedExitCode = Number(raw);
-      } catch (_) {
-        // A command without an exit-code sidecar uses its actual process status.
+      } catch (error) {
+        // A command without a readable sidecar uses its actual process status.
+        process.stderr.write(`无法读取步骤退出码文件 ${exitCodeFile}：${error.message}\n`);
       }
     }
     record(reportDir, name, elapsedMs, reportedExitCode, signal, spawnError?.message || '');
