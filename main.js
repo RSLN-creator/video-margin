@@ -2159,10 +2159,7 @@ ${payload}`,
 
   async clearKey() {
     const result = await this.secrets.clear();
-    if (!result.ok) {
-      new Notice(`密钥库清除失败：${result.error}。请检查 Obsidian 密钥库后重试。`, 9000);
-      return result;
-    }
+    if (!result.ok) return result;
 
     // 仅在 SecretStorage 已成功删除，或旧版 data.json 回退已清空后，
     // 才删除明文副本并持久化。
