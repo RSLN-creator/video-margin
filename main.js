@@ -2211,23 +2211,50 @@ ${payload}`,
         new Notice(`有 ${units.length} 个知识单元，但都缺少足够内容出卡（没有定义/条件/步骤）`, 8000);
         return;
       }
-      const content = cards.buildCardsFile({ cards: built.cards, deck, courseTitle: file.basename, notePath: file.path, courseId, sourceUrl });
-      const check = cards.validateCards(content, built.cards.length);
-      if (!check.ok) {
-        // 校验失败说明卡片格式会让复习插件解析错（多出的 `?` 行会变成空卡）。
-        // 宁可写不出来，也不产出一个"看着有卡、实际错位"的文件。
-        throw new Error(`卡片格式校验未通过：${check.reasons.join('；')}`);
-      }
 
       const path = this.reviewCardsPath(file);
       const existing = this.app.vault.getAbstractFileByPath(path);
+      let preservedState = {
+        cards: built.cards,
+        preservedUnitIds: 0,
+        preservedScheduleCards: 0,
+        ambiguousMatches: 0,
+      };
+      const buildValidatedContent = (previousContent) => {
+        // Spaced Repetition stores SM-2/FSRS due state in <!--SR:!...--> comments.
+        // Vault.process supplies the latest on-disk content atomically, so a review
+        // performed while card generation is running is not silently overwritten.
+        preservedState = cards.preserveExistingCardState(built.cards, previousContent);
+        const nextContent = cards.buildCardsFile({
+          cards: preservedState.cards,
+          deck,
+          courseTitle: file.basename,
+          notePath: file.path,
+          courseId,
+          sourceUrl,
+        });
+        const check = cards.validateCards(nextContent, preservedState.cards.length);
+        if (!check.ok) {
+          // 校验失败说明卡片格式会让复习插件解析错（多出的 `?` 行会变成空卡）。
+          // 宁可写不出来，也不产出一个"看着有卡、实际错位"的文件。
+          throw new Error(`卡片格式校验未通过：${check.reasons.join('；')}`);
+        }
+        return nextContent;
+      };
+
       if (existing) {
-        await this.app.vault.process(existing, () => content);
+        await this.app.vault.process(existing, (previousContent) => buildValidatedContent(previousContent));
       } else {
-        await this.app.vault.create(path, content);
+        await this.app.vault.create(path, buildValidatedContent(''));
       }
 
-      const tail = built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张）` : '';
+      const preserved = preservedState.preservedScheduleCards > 0
+        ? `；保留 ${preservedState.preservedScheduleCards} 张卡的原复习排期`
+        : '';
+      const ambiguous = preservedState.ambiguousMatches > 0
+        ? `；${preservedState.ambiguousMatches} 张卡匹配有歧义，未强行复用旧排期`
+        : '';
+      const tail = (built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张）` : '') + preserved + ambiguous;
       new Notice(`已生成 ${built.cards.length} 张复习卡：${path}${tail}`, 8000);
       if (built.skipped.length) {
         console.warn('[video-margin] 跳过的复习单元', built.skipped.map((item) => item.reason));
