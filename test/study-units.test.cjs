@@ -299,7 +299,7 @@ test('从 Markdown 重建时，为知识点保留所在章节，不用最后一�
     '',
     '### 电介质',
     '**极化强度**是单位体积内电偶极矩的矢量和。',
-  ].join('\\n'));
+  ].join('\n'));
   const rows = Object.fromEntries(context.concepts.map((concept) => [concept.name, concept.sectionPath]));
   assert.deepEqual(rows['电通量'], ['静电场']);
   assert.deepEqual(rows['极化强度'], ['电介质']);
