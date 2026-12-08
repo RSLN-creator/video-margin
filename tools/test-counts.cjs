@@ -388,15 +388,26 @@ function checkSectionNumbering(text) {
   return violations;
 }
 
-/** 需要守门的文档：三份规范 + `docs/g0-*.md`（当前状态基线，不该给自己抄数字）。 */
+/**
+ * 需要守门的文档：三份规范 + `docs/` 下所有**当前状态类**文档
+ * （`g0-*` 基线、`g1-*` 交付记录等，带阶段前缀的都不该给自己抄数字）。
+ *
+ * 为什么从"只认 g0-"放宽到"认阶段前缀"：交付记录同样会写测试数，
+ * 只守 g0 等于让新写的记录立刻成为下一个漂移源。历史验收日志
+ * （`acceptance-log.md`、`p2-*.md` 等）明确排除——它们是当时的事实快照，
+ * 不随测试增长改写，改它们反而是篡改历史。
+ */
 function resolveDocFiles(root) {
   const fixed = ['README.md', 'ARCHITECTURE.md', 'ACCEPTANCE.md']
     .filter((name) => fs.existsSync(path.join(root, name)));
   const docsDir = path.join(root, 'docs');
-  const baselines = fs.existsSync(docsDir)
-    ? fs.readdirSync(docsDir).filter((name) => /^g0-.*\.md$/i.test(name)).map((name) => `docs/${name}`)
+  // 阶段前缀白名单：g0/g1/g2… 是"当前状态"类，p1/p2/q0/q3/s6 是历史阶段记录。
+  const current = fs.existsSync(docsDir)
+    ? fs.readdirSync(docsDir)
+      .filter((name) => /^g\d+-.*\.md$/i.test(name))
+      .map((name) => `docs/${name}`)
     : [];
-  return [...fixed, ...baselines];
+  return [...fixed, ...current];
 }
 
 /** 实测值的统一说法，违规消息里直接引用它，读者不用自己去翻汇总。 */
