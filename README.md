@@ -84,7 +84,7 @@ Obsidian 1.15.1 使用指定 B 站课程 `BV1mL4y1H7oc` 的 58.58–67.24 秒实
 
 ```powershell
 npm ci
-npm test          # 核心 831 项（逻辑 53 + Node 778）；以 node tools/test-counts.cjs 为准
+npm test          # 核心测试；项数与文件数以 node tools/test-counts.cjs 的实测输出为准
 npm run build
 ./package-release.ps1
 ```

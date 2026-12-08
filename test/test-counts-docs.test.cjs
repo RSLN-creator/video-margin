@@ -1,0 +1,188 @@
+'use strict';
+
+/**
+ * 文档口径门禁的回归测试。
+ *
+ * 这个模块是什么：验证 `tools/test-counts.cjs --check-docs` 真的能拦住漂移，
+ * 而不只是"脚本自己说自己能拦"。用真实的文件系统写临时文档根，
+ * 只覆盖门禁的用户可观察行为——退出码与报出的文件行号。
+ *
+ * 关键数据流：
+ *   临时目录（含 README/ARCHITECTURE/ACCEPTANCE + docs/g0-*.md）
+ *   → 子进程跑 `--check-docs --counts <固定值> --docs-root <临时目录>`
+ *   → 断言退出码与 stderr/stdout 里的定位信息。
+ *
+ * 不可违反的约束：
+ *   1. 绝不对真实仓库文档做写操作：改错再改回的做法在并发 CI 上会互相踩。
+ *   2. 被测对象是真实的 CLI（子进程），不是把函数 require 进来重算一遍——
+ *      后者证明不了"命令真的会退非 0"。
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { test } = require('node:test');
+
+const CLI = path.resolve(__dirname, '..', 'tools', 'test-counts.cjs');
+
+/** 固定计数，让断言不依赖本机真实测试项数。 */
+const COUNTS = '53,887,28,59';
+
+const CLEAN_POINTER = '项数以 `node tools/test-counts.cjs` 为准。';
+
+const CLEAN_DOC = `# 文档
+
+${CLEAN_POINTER}
+`;
+
+const CLEAN_ARCH = `# 架构
+
+## 1. 六层架构
+
+### 1.1 边界
+
+### 1.2 模块
+
+### 1.3 素材层
+
+### 1.4 存储归属
+
+### 1.4.1 提交认账
+
+### 1.5 资产身份
+
+测试口径以 \`node tools/test-counts.cjs\` 为准。
+`;
+
+function makeDocsRoot(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-docs-'));
+  for (const [name, content] of Object.entries(files)) {
+    const abs = path.join(root, name);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  }
+  return root;
+}
+
+/** 跑一次门禁；返回退出码与合并输出。不复用 shell，避免 Windows/Linux 差异。 */
+function runCheckDocs(root) {
+  try {
+    const stdout = execFileSync(process.execPath, [
+      CLI, '--check-docs', '--counts', COUNTS, '--docs-root', root,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return { code: 0, output: stdout };
+  } catch (error) {
+    return { code: error.status ?? 1, output: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+  }
+}
+
+test('文档只写取数指针时门禁通过', () => {
+  const root = makeDocsRoot({
+    'README.md': CLEAN_DOC,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 0, `应当通过，实际输出：\n${result.output}`);
+});
+
+test('手抄测试数导致退出码非 0，并指出文件与行号', () => {
+  const root = makeDocsRoot({
+    'README.md': `${CLEAN_POINTER}\n`,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': `# 验收\n\n**门槛**：\`npm run test:core\` 实测 831 项。\n\n${CLEAN_POINTER}\n`,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1, '手抄测试数必须让 CI 失败');
+  assert.match(result.output, /ACCEPTANCE\.md:3/, `未指出定位：\n${result.output}`);
+  assert.match(result.output, /831 项/, '未回显被拦下的原文');
+});
+
+test('手抄值恰好等于实测值也拦（碰巧正确是下一次漂移的起点）', () => {
+  const root = makeDocsRoot({
+    'README.md': `# README\n\n${CLEAN_POINTER}\n\n核心测试 940 项。\n`,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1, '等于实测值的手抄数同样必须被拦');
+  assert.match(result.output, /940 项/);
+});
+
+test('文档缺少取数指针时门禁失败', () => {
+  const root = makeDocsRoot({
+    'README.md': '# README\n\n没有任何取数说明。\n',
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /README\.md.*取数指针/, `未报指针缺失：\n${result.output}`);
+});
+
+test('ARCHITECTURE 的 1.x 编号乱序或重复时门禁失败', () => {
+  const broken = CLEAN_ARCH
+    .replace('### 1.3 素材层', '### 1.4 素材层')
+    .replace('### 1.4 存储归属', '### 1.3 存储归属');
+  const root = makeDocsRoot({
+    'README.md': CLEAN_DOC,
+    'ARCHITECTURE.md': broken,
+    'ACCEPTANCE.md': CLEAN_DOC,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /ARCHITECTURE\.md:\d+ .*编号/, `未报编号问题：\n${result.output}`);
+});
+
+test('带日期的脚本输出快照不算手抄', () => {
+  const root = makeDocsRoot({
+    'README.md': `${CLEAN_POINTER}\n`,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': `# 验收\n\n2026-12-08T06:38:48Z 的实测快照：\n\n\`\`\`\nnpm run test:core 合计  940 项\n\`\`\`\n\n${CLEAN_POINTER}\n`,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 0, `历史快照不该被判违规：\n${result.output}`);
+});
+
+test('docs/g0-*.md 基线文档也在扫描范围内', () => {
+  const root = makeDocsRoot({
+    'README.md': CLEAN_DOC,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+    'docs/g0-baseline.md': `# 基线\n\n核心 940 项（没有指针）。\n`,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /docs\/g0-baseline\.md/, `未扫描 g0 基线文档：\n${result.output}`);
+});
+
+test('不带 --check-docs 时的输出形状保持不变', () => {
+  // 用固定的测量结果渲染，不跑真实测试：形状断言不该顺带跑一遍 940 项。
+  const { formatSummary } = require('../tools/test-counts.cjs');
+  const text = formatSummary({
+    generatedAt: '2026-12-08T00:00:00.000Z',
+    logic: { tests: 53, pass: 53, fail: 0 },
+    node: { tests: 887, pass: 887, fail: 0 },
+    coreTotal: 940,
+    future: { tests: 28, pass: 28, fail: 0 },
+    fileCounts: { inScripts: 59, onDisk: 59, consistent: true, missing: [], phantom: [] },
+    ok: true,
+    failures: [],
+  });
+  assert.equal(text, [
+    '取数时刻：2026-12-08T00:00:00.000Z',
+    '',
+    '逻辑测试（test/logic.test.cjs）  53 项  通过 53  失败 0',
+    'Node 测试（node --test）         887 项  通过 887  失败 0',
+    '─────────────────────────────────────────────',
+    'npm run test:core 合计           940 项',
+    'npm run test:future              28 项  通过 28  失败 0',
+    '',
+    '测试文件：脚本引用 59 个 / 磁盘 59 个  ✅ 一致',
+    '',
+    '✅ 全部通过，口径自洽',
+    '',
+  ].join('\n'));
+});

@@ -13,23 +13,26 @@
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
 | 架构契约 | ✅ 已落地 | `contracts.js` + `ARCHITECTURE.md` |
-| 领域层（时间轴/完成策略/上下文） | ✅ 已落地并测试 | `test/domain.test.cjs` 18 项 |
-| 任务持久化（JobStore） | ✅ 已落地并测试 | `test/job-store.test.cjs` 16 项 |
-| 附件存储（AssetStore） | ✅ 已落地并测试 | `test/asset-store.test.cjs` 7 项 |
-| AI 管道（证据/解析/重试） | ✅ 已落地并测试 | `test/ai-pipeline.test.cjs` 25 项 |
-| 笔记组装（章节连续性） | ✅ 已落地并测试 | `test/markdown-assembler.test.cjs` 21 项 |
+| 领域层（时间轴/完成策略/上下文） | ✅ 已落地并测试 | `test/domain.test.cjs` |
+| 任务持久化（JobStore） | ✅ 已落地并测试 | `test/job-store.test.cjs` |
+| 附件存储（AssetStore） | ✅ 已落地并测试 | `test/asset-store.test.cjs` |
+| AI 管道（证据/解析/重试） | ✅ 已落地并测试 | `test/ai-pipeline.test.cjs` |
+| 笔记组装（章节连续性） | ✅ 已落地并测试 | `test/markdown-assembler.test.cjs` |
 | 安全整理 | ✅ 已落地并测试 | `test/organize.test.cjs`（future） |
 | 复习卡 | ✅ 已落地并测试 | `test/cards.test.cjs`（future） |
-| 应用协调器（PipelineCoordinator） | ✅ 已落地、已接线、已实机 | `test/integration.test.cjs` 30 项 + 真实笔记 |
+| 应用协调器（PipelineCoordinator） | ✅ 已落地、已接线、已实机 | `test/integration.test.cjs` + 真实笔记 |
 | 状态出口（StudySessionState） | ✅ 已落地并测试 | 同上 |
 | 2.0 链路装配 | ✅ 已接线、已实机 | `adapters/obsidian-pipeline.js`，真实库产出两篇笔记 |
-| AI 写作身份（Q1） | ✅ 已实现、已测试；❌ 未实机复验 | `ai/prompts/follow-note.js` v3.0.0 + 25 项判据测试 |
+| AI 写作身份（Q1） | ✅ 已实现、已测试；❌ 未实机复验 | `ai/prompts/follow-note.js` v3.0.0 + 判据测试 |
 | Golden Set | 🟡 已建立 24 条；❌ 真实模型对照未跑 | `ai/golden-set.js`、`tools/golden-set-report.cjs` |
 | 视频视觉智能提取（Q2） | 🟡 已实现、已测试；❌ 未接线 | `ai/visual-*.js`、`application/visual-asset-coordinator.js` |
 | 互联网图片补充（Q3） | 🟡 已实现、已测试；❌ Provider 未接入真实服务 | `domain/image-license.js`、`adapters/image-*.js` |
 | 图文统一写入（Q4） | 🟡 部分接线 | 见 `docs/q4-visual-integration.md` |
 | UI 层（分屏/自动滚动/玻璃） | ❌ 未按新规范重做 | 现有工具栏仍由 `main.js` 承担 |
-| 故障注入测试 | ✅ 已落地 | `test/p1a-crash.test.cjs` 9 项、`test/e3-recovery.test.cjs` 9 项 |
+| 故障注入测试 | ✅ 已落地 | `test/p1a-crash.test.cjs`、`test/e3-recovery.test.cjs` |
+
+**本表不写每个文件的用例数**：那些数字会随测试增长漂移，手抄过一次就让三份文档同时少算一整组。
+各文件的真实项数以 `node tools/test-counts.cjs` 的实测输出为准，`--json` 模式可取机器可读结果。
 
 **说明**：2.0 已是唯一产品链路，`main.js` 通过 `adapters/obsidian-pipeline.js` 装配。
 "已实现 / 已测试 / 已接线 / 已实机 / 已验收"五档必须分开看——
@@ -54,22 +57,24 @@
 | Cards | 两类卡、数量由单元决定、SR 格式 | `test/cards.test.cjs`（`npm run test:future`） |
 | 应用协调器 | 完整链路、幂等、并发编辑拦截、状态出口、证据恢复、调度、取消 | `test/integration.test.cjs` |
 
-**门槛**：`npm run test:core` 退出码 0。2026-12-08 实测 **831 项**：
-- 逻辑 53（`test/logic.test.cjs` 内部断言）
-- Node 778（`node --test` 48 个文件求和）
+**门槛**：`npm run test:core` 退出码 0。核心项数是两段之和：`test/logic.test.cjs`
+的内部断言，加上 `node --test` 各文件求和。**两段必须分开取数**，因为前者不在后者的汇总里。
 
 **唯一取数口径是脚本，不是手抄：**
 
 ```powershell
-node tools/test-counts.cjs
+node tools/test-counts.cjs              # 打印总览（项数 + 测试文件数一致性）
+node tools/test-counts.cjs --json       # 机器可读
+node tools/test-counts.cjs --check-docs # 连文档口径一起校验（CI 用这个）
 ```
 
-它按 `package.json` 的真实 script 拆分执行、分别取数再加总。
+它按 `package.json` 的真实 script 拆分执行、分别取数再加总，并在文档里出现
+手抄测试数或 ARCHITECTURE 子节编号乱序时退出非 0。
 本文件先前写过 209 / 333 / 343 三个互相矛盾的值，根因就是手抄时
 漏掉了 `logic.test.cjs` 那 53 条（`npm run test:core | Select-String "ℹ tests"`
-拿不到它的格式）。**不要引用本文的旧值，跑脚本。**
+拿不到它的格式）。**不要引用本文的旧值，跑脚本；本文也不再写具体数字。**
 
-`organize` 与 `cards` 共 28 项用 `npm run test:future` 单独跑，**不计入核心发布门槛**，CI 里也一样（`continue-on-error`）——它们不阻塞跟随功能。
+`organize` 与 `cards` 属于 `npm run test:future`，单独跑、**不计入核心发布门槛**，CI 里也一样（`continue-on-error`）——它们不阻塞跟随功能。两边各多少项同样以 `node tools/test-counts.cjs` 的实测输出为准。
 
 ### 1.2 第二层：故障恢复测试（✅ P0.6 已完成，待实机）
 
@@ -108,7 +113,8 @@ node tools/test-counts.cjs
 
 ### 1.2.1 P1-A 崩溃注入（真实文件系统）
 
-`test/p1a-crash.test.cjs`，9 项，全部跑在 `os.tmpdir()` 下的真实目录，用真实 `fs` +
+`test/p1a-crash.test.cjs` 覆盖下列场景（项数以 `node tools/test-counts.cjs` 实测为准），
+全部跑在 `os.tmpdir()` 下的真实目录，用真实 `fs` +
 真实 `JobStore`/`AssetStore`/`PipelineCoordinator`，不是内存 Mock：
 
 | # | 场景 | 关键断言 |
@@ -197,8 +203,8 @@ test/golden/expected/
 | --- | --- | --- |
 | P0 架构契约 | 核心测试全绿；三份规范文档落盘 | ✅ |
 | P0.5 应用协调层 | 完整链路集成测试通过；数据边界修正 | ✅ |
-| P0.6 核心可靠性 | 八项故障恢复场景通过；截断不假成功；无空 catch 闸门带自测 | ✅ 单元/集成层 |
-| P1 持久化与跟随可靠性 | 故障注入 7 项全过；**真实接线**后无静默丢段 | 🟡 P1-A 完成（真实 fs 9 项）；P1-B 隔离库实机加载通过；P1-C 装配层已接（默认关） |
+| P0.6 核心可靠性 | 八类故障恢复场景通过；截断不假成功；无空 catch 闸门带自测 | ✅ 单元/集成层 |
+| P1 持久化与跟随可靠性 | 七类故障注入场景全过；**真实接线**后无静默丢段 | 🟡 P1-A 完成（真实 fs 崩溃注入）；P1-B 隔离库实机加载通过；P1-C 装配层已接（默认关） |
 | P2 笔记质量 | 重复章节 ≤1/篇；例题保留率 ≥90%；60 秒满讲不截断；关键板书截图实际嵌入 | ❌ |
 | P3 工作台 UI | 布局稳定后播放器矩形位移 0；自动滚动不抢焦点；明暗×三档×285px 对照 | ❌ |
 | P4 课程完成 | 拖到结尾不误判完成；用户 frontmatter 字段 100% 保留 | ❌ |
