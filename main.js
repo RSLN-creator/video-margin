@@ -2252,7 +2252,7 @@ ${payload}`,
         ? `；保留 ${preservedState.preservedScheduleCards} 张卡的原复习排期`
         : '';
       const ambiguous = preservedState.ambiguousMatches > 0
-        ? `；${preservedState.ambiguousMatches} 张卡匹配有歧义，未强行复用旧排期`
+        ? `；${preservedState.ambiguousMatches} 个知识单元匹配有歧义，未强行复用旧排期`
         : '';
       const tail = (built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张）` : '') + preserved + ambiguous;
       new Notice(`已生成 ${built.cards.length} 张复习卡：${path}${tail}`, 8000);
