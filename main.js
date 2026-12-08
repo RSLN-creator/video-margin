@@ -1241,7 +1241,12 @@ class VideoMarginPlugin extends Plugin {
     const bar = s.bar;
     if (!bar) return;
     if (s.statusEl) {
-      s.statusEl.textContent = s.label || (s.enabled ? '跟随中' : '未开启');
+      const statusText = String(s.label || (s.enabled ? '跟随中' : '未开启'));
+      s.statusEl.textContent = statusText;
+      // CSS may ellipsize the visible label in a narrow pane; keep the full
+      // dynamic status available to pointer users and assistive technology.
+      s.statusEl.title = statusText;
+      s.statusEl.setAttribute('aria-label', statusText);
     }
     if (s.subEl) {
       const bits = [];
@@ -1252,7 +1257,12 @@ class VideoMarginPlugin extends Plugin {
       if (Number.isFinite(queued) && queued > 0) bits.push(`待整理 ${queued} 段`);
       // 采集侧背压是唯一会让画质降级的情况，必须单独说出，不能混进"待整理"。
       if (Number.isFinite(s.pendingSegments) && s.pendingSegments > 0) bits.push(`采集中断 ${s.pendingSegments} 段`);
-      s.subEl.textContent = bits.join(' · ');
+      const subText = bits.join(' · ');
+      s.subEl.textContent = subText;
+      // The secondary line is also ellipsized by CSS, so expose its full text.
+      s.subEl.title = subText;
+      if (subText) s.subEl.setAttribute('aria-label', subText);
+      else s.subEl.removeAttribute('aria-label');
     }
   }
 
