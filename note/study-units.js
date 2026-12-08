@@ -83,6 +83,10 @@ function conceptUnit(concept, options = {}) {
     sectionPath: Array.isArray(concept.sectionPath) ? concept.sectionPath.slice() : (concept.sectionTitle ? [concept.sectionTitle] : []),
     parentConceptName: String(concept.parentConceptName || concept.parentName || '').trim(),
     imagePath: String(concept.imagePath || '').trim(),
+    imagePaths: Array.isArray(concept.imagePaths) ? concept.imagePaths.filter(Boolean).slice() : (concept.imagePath ? [concept.imagePath] : []),
+    courseId: String(options.courseId || '').trim(),
+    sourceUrl: String(options.sourceUrl || '').trim(),
+    lastSeenMs: Number.isInteger(concept.lastSeenMs) ? concept.lastSeenMs : null,
     unitId: String(concept.conceptId || '').trim(),
     atMs: Number.isInteger(concept.firstSeenMs) ? concept.firstSeenMs : null,
   };
@@ -127,6 +131,10 @@ function formulaUnit(formula, options = {}) {
     sectionPath: Array.isArray(formula.sectionPath) ? formula.sectionPath.slice() : (formula.sectionTitle ? [formula.sectionTitle] : []),
     parentConceptName: String(formula.parentConceptName || formula.parentName || '').trim(),
     imagePath: String(formula.imagePath || '').trim(),
+    imagePaths: Array.isArray(formula.imagePaths) ? formula.imagePaths.filter(Boolean).slice() : (formula.imagePath ? [formula.imagePath] : []),
+    courseId: String(options.courseId || '').trim(),
+    sourceUrl: String(options.sourceUrl || '').trim(),
+    lastSeenMs: Number.isInteger(formula.lastSeenMs) ? formula.lastSeenMs : null,
     unitId: String(formula.formulaId || '').trim(),
     atMs: Number.isInteger(formula.firstSeenMs) ? formula.firstSeenMs : null,
   };
@@ -148,6 +156,10 @@ function exampleUnit(example, options = {}) {
     sectionPath: Array.isArray(example.sectionPath) ? example.sectionPath.slice() : (example.sectionTitle ? [example.sectionTitle] : []),
     parentConceptName: String(example.parentConceptName || example.parentName || '').trim(),
     imagePath: String(example.imagePath || '').trim(),
+    imagePaths: Array.isArray(example.imagePaths) ? example.imagePaths.filter(Boolean).slice() : (example.imagePath ? [example.imagePath] : []),
+    courseId: String(options.courseId || '').trim(),
+    sourceUrl: String(options.sourceUrl || '').trim(),
+    lastSeenMs: Number.isInteger(example.lastSeenMs) ? example.lastSeenMs : null,
     unitId: String(example.exampleId || '').trim(),
     atMs: Number.isInteger(example.firstSeenMs) ? example.firstSeenMs : null,
   };
@@ -181,7 +193,11 @@ function toStudyUnits(context, options = {}) {
     units.push(unit);
   };
 
-  const metadata = { courseTitle: String(options.courseTitle || '').trim() };
+  const metadata = {
+    courseTitle: String(options.courseTitle || '').trim(),
+    courseId: String(options.courseId || '').trim(),
+    sourceUrl: String(options.sourceUrl || '').trim(),
+  };
   for (const concept of Array.isArray(context.concepts) ? context.concepts : []) push(conceptUnit(concept, metadata), CONCEPT_KIND);
   for (const formula of Array.isArray(context.formulas) ? context.formulas : []) push(formulaUnit(formula, metadata), FORMULA_KIND);
   for (const example of Array.isArray(context.examples) ? context.examples : []) push(exampleUnit(example, metadata), EXAMPLE_KIND);
