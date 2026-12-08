@@ -113,3 +113,54 @@ test('复习卡由宿主命令触发，不进提交链', () => {
   assert.equal(/study-units|note\/cards/.test(coordinator), false,
     'coordinator 不得生成复习卡：自动链路每 45 秒重写一次卡组会打断复习进度');
 });
+
+/* ------------------------------------------------------------------ */
+/* 主入口按职责收敛（Issue #19）：结构本身成为守门项                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 为什么要断言"文件里不该有什么"，而不是只断言"模块存在"：
+ * 拆分最常见的退化不是删掉模块，而是**把逻辑又写回宿主**。
+ * 一旦回去，main.js 会重新变成什么都做的巨型文件，而所有行为测试仍然全绿——
+ * 因为它们测的是功能，不测归属。这组断言就是归属的守门项。
+ */
+
+test('宿主入口不再承载设置页、预览与适配器实现', () => {
+  const main = codeOnly(read('main.js'));
+  for (const [pattern, what] of [
+    [/class VMSettingTab\b/, '设置页 UI 必须在 ui/settings-tab.js'],
+    [/class NotePreview\b/, '笔记预览 Modal 必须在 ui/note-preview.js'],
+    [/class MediaAdapter\b/, '媒体适配器必须在 adapters/obsidian-media.js'],
+    [/class ModelAdapter\b/, '模型适配器必须在 adapters/obsidian-model.js'],
+    [/class Secrets\b/, '密钥库适配器必须在 adapters/obsidian-secrets.js'],
+    [/class CaptureAdapter\b/, '取帧适配器必须在 adapters/obsidian-capture.js'],
+  ]) {
+    assert.equal(pattern.test(main), false, what);
+  }
+});
+
+test('设置默认值与提示词只有一份权威定义', () => {
+  const main = codeOnly(read('main.js'));
+  const schema = codeOnly(read('ui/settings-schema.js'));
+  // 出厂默认只能定义一次；宿主只允许引用
+  assert.match(schema, /^const DEFAULTS = \{/m, 'DEFAULTS 必须定义在 ui/settings-schema.js');
+  assert.equal(/^const DEFAULTS\s*=/m.test(main), false, '宿主不得再定义一份 DEFAULTS');
+  assert.equal(/^const DEFAULT_PROMPT\s*=/m.test(main), false, '宿主不得再定义一份出厂提示词');
+  assert.match(main, /require\('\.\/ui\/settings-schema'\)/, '宿主必须从 schema 模块引用');
+});
+
+test('新拆出的模块不反向依赖宿主入口（避免循环 require）', () => {
+  for (const rel of [
+    'ui/settings-tab.js',
+    'ui/settings-schema.js',
+    'ui/note-preview.js',
+    'adapters/obsidian-media.js',
+    'adapters/obsidian-capture.js',
+    'adapters/obsidian-secrets.js',
+    'adapters/obsidian-model.js',
+  ]) {
+    const code = codeOnly(read(rel));
+    assert.equal(/require\('\.\.\/main\.js'\)/.test(code), false,
+      `${rel} 不得 require 宿主入口：那会形成循环依赖，构建时才会炸`);
+  }
+});

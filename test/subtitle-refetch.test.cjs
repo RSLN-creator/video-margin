@@ -19,6 +19,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
 
 test('存在补取字幕的入口，并且在处理片段前被 await', () => {
   assert.ok(/ensureSubtitles\s*\(/.test(mainSrc), 'main.js 必须有 ensureSubtitles');
@@ -45,9 +46,7 @@ test('补取有节流：不能每个采样 tick 都打接口', () => {
   assert.ok(m, '必须存在最小间隔判断');
   const ms = Number(m[1]);
   assert.ok(ms >= 10000, `间隔应 >= 10s，实得 ${ms}ms`);
-});
-
-test('补取只在"当前没有字幕"时发生，不覆盖已有字幕', () => {
+});test('补取只在"当前没有字幕"时发生，不覆盖已有字幕', () => {
   const fnIdx = mainSrc.indexOf('async ensureSubtitles(');
   assert.ok(fnIdx > 0);
   const body = mainSrc.slice(fnIdx, fnIdx + 900);
@@ -110,11 +109,9 @@ test('allMediaViews 缺失时不得抛错，但调用方必须能察觉"找不�
   const media = { identity: () => 'x', meta: () => ({}) };
   assert.equal(findViewByBinding(media, { key: 'x' }), null, '缺方法时返回 null 而不是抛错');
   // 因此必须有更硬的保障：media 上必须真的定义了这个方法。
-  const mainSource = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-  const adapterIdx = mainSource.indexOf('class MediaAdapter');
-  const nextClassIdx = mainSource.indexOf('class ModelAdapter');
-  assert.ok(adapterIdx > 0 && nextClassIdx > adapterIdx, '必须能定位 MediaAdapter 类体');
-  const adapterBody = mainSource.slice(adapterIdx, nextClassIdx);
+  const adapterIdx = mediaSrc.indexOf('class MediaAdapter');
+  assert.ok(adapterIdx > 0, '必须能定位 MediaAdapter 类体（adapters/obsidian-media.js）');
+  const adapterBody = mediaSrc.slice(adapterIdx);
   assert.ok(/\ballMediaViews\s*\(/.test(adapterBody),
     'MediaAdapter 必须自己实现 allMediaViews：调用方写的是 this.media.allMediaViews()');
 });

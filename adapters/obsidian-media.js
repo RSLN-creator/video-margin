@@ -1,0 +1,717 @@
+'use strict';
+
+/*
+ * Obsidian 媒体视图适配器：从播放器视图读时间轴、标题、来源、身份与字幕。
+ *
+ * 关键数据流：视图 DOM/webview → meta() → identity()/noteKey() → 笔记路径；
+ * 字幕走 B 站接口并以 domain/subtitle-verify 校验归属。
+ *
+ * 不可违反的约束：
+ *   - 拿不到就返回空/0，绝不编造时长或标题；
+ *   - 分P身份不稳定时宁可少记一拍，也不把证据写进错的分P（PART_STABLE_WAIT_MS）；
+ *   - 只读视图，不写笔记、不改账本。
+ */
+
+const L = require('../logic');
+const subtitleVerify = require('../domain/subtitle-verify');
+
+/**
+ * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。
+ *
+ * 实测跳集窗口约 1.5 秒（视频先换、页面状态后跟）。采样间隔 500ms，
+ * 若这一拍正好落在窗口里，等一小会儿通常就能拿到一致的身份。
+ * 等不到也不算失败——由调用方按"身份不可信"处理，宁可少记一拍，
+ * 也不要把证据写进错的分P。
+ *
+ * 取值 1200ms：小于采样间隔的 2.5 倍，不会把采样拖到下一拍；
+ * 同时足以跨过大部分窗口。
+ */
+const PART_STABLE_WAIT_MS = 1200;
+
+class MediaAdapter {
+  constructor(plugin) {
+    this.plugin = plugin;
+  }
+
+  isMediaView(view) {
+    if (!view) return false;
+    const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
+    // mx-url / mx-file：MX 媒体笔记视图（带 file，可写笔记）
+    // webviewer：Obsidian 内建网页浏览器（有 url，需另建笔记）
+    if (type === VIEW_TYPE || type === 'mx-url' || type === 'mx-file') return true;
+    if (type === 'webviewer') {
+      const guest = view.containerEl?.querySelector('webview');
+      return Boolean(guest && this.plugin.playerCapture.trustedGuest(guest));
+    }
+    const root = view.containerEl;
+    return Boolean(root?.querySelector?.('video'));
+  }
+
+  /**
+   * 扫描工作区里所有媒体视图（不只活动 leaf）。
+   *
+   * 这个方法的归属很重要：它必须挂在 MediaAdapter 上。
+   *
+   * 曾经只在 Plugin 上实现，而真正需要它的调用方是
+   * `viewOfBinding()`（字幕补取要按 binding 找到承载它的视图），
+   * 那里写的是 `this.media.allMediaViews()`。结果 `this.media` 上没有这个方法，
+   * 可选链让调用静默退化成空数组——补取永远找不到视图，
+   * 字幕就一直取不到，而界面上只表现为"今天没字幕"。
+   *
+   * 唯一的权威实现在这里；Plugin 侧只做转发，避免两套逻辑漂移。
+   */
+  allMediaViews() {
+    const out = [];
+    const workspace = this.plugin?.app?.workspace;
+    if (!workspace) return out;
+    for (const type of [VIEW_TYPE, 'mx-url', 'mx-file', 'webviewer']) {
+      let leaves = [];
+      try {
+        leaves = workspace.getLeavesOfType(type) || [];
+      } catch (error) {
+        // 未知视图类型只影响这一种类型，不影响其它类型：跳过它并记下原因，
+        // 否则"某个视图永远找不到"会表现为神秘的漏采集。
+        this.viewScanWarnings ||= [];
+        this.viewScanWarnings.push({ type, message: error?.message || String(error) });
+      }
+      for (const leaf of leaves) {
+        const v = leaf && leaf.view;
+        if (v && this.isMediaView(v) && !out.includes(v)) out.push(v);
+      }
+    }
+    // 兜底：直接扫描 DOM，覆盖上面没枚举到的自定义视图。
+    // 这里只在有 video 元素时才认，避免把普通笔记面板算成媒体视图。
+    const doc = this.plugin?.app?.workspace?.containerEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    doc?.querySelectorAll?.('.workspace-leaf-content')?.forEach?.((el) => {
+      if (!el.querySelector('video')) return;
+      const leaf = workspace.getLeafById?.(el.dataset.id) || null;
+      const v = el.__vmView || (leaf && leaf.view);
+      if (v && !out.includes(v)) out.push(v);
+    });
+    return out;
+  }
+
+  /**
+   * 刷新"正在播放的分P"缓存。
+   *
+   * 为什么必须有这一步：`meta()` 是同步的，而读 cid 需要 executeJavaScript（异步）。
+   * 所以用「异步刷新缓存 + 同步读缓存」的分工：follow 在每次采样前调本方法，
+   * `meta()` 只读缓存。这样既不改动 meta() 的同步契约，又能拿到真实分P。
+   *
+   * 缓存按 webview 元素存，跳集后内容自然被覆盖，不需要显式失效。
+   */
+  async refreshPlayedPart(view) {
+    const webview = view?.containerEl?.querySelector?.('webview');
+    if (!webview) return null;
+    this.biliPlayedCidCache ||= new WeakMap();
+
+    let info = await this.biliPlayedCid(view);
+    // 身份不稳定（页面状态与实际播放内容对不上）时，先短暂等待再重读。
+    // 跳集窗口实测约 1.5 秒，而采样间隔 500ms——等一会儿通常就稳定了，
+    // 这比"用滞后身份记下这一拍"安全得多。
+    const deadline = Date.now() + PART_STABLE_WAIT_MS;
+    while (info && info.stale && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const next = await this.biliPlayedCid(view);
+      if (next) info = next;
+    }
+
+    if (info) this.biliPlayedCidCache.set(webview, info);
+    else this.biliPlayedCidCache.delete(webview);
+    return info;
+  }
+
+  /**
+   * 当前真实播放的分P（B 站）。
+   *
+   * 为什么不能只信 URL：B 站是 SPA，自动跳集/点下一集时，
+   * 视频先换、URL 后换。实测时序（100ms 采样）：
+   *
+   *   dt=1248ms  hrefP=7  stateP=7  cid=旧   duration 已是新分P的 1486s
+   *   dt=1633ms  hrefP=8  stateP=8  cid=新
+   *
+   * 也就是有约 **1.5 秒窗口**：画面和时长已经是 P8，URL 还写着 p=7。
+   * 插件若在这段时间采样，就会把 P8 的画面/字幕记到 P7 的身份下——
+   * 这正是"P4 自动跳 P5、笔记仍绑 P4"的真实机制。
+   *
+   * 因此身份必须由**媒体本身**证明：B 站每个分P有唯一 cid，
+   * 播放器页面里的 `__INITIAL_STATE__.cid`、分P列表的 `data-cid` 都能读到。
+   * URL 只用来在拿不到 cid 时兜底。
+   *
+   * @returns {Promise<{cid:number, part:number|null}|null>} 取不到返回 null（调用方按"无法核对"处理）
+   */
+  async biliPlayedCid(view) {
+    const webview = view?.containerEl?.querySelector?.('webview');
+    if (!webview) return null;
+    try {
+      const raw = await webview.executeJavaScript(`(function(){
+        var out = { cid: 0, part: null, hrefP: null, stale: false, why: '' };
+        try { out.hrefP = Number(new URL(location.href).searchParams.get('p')) || null; } catch (e) { out.hrefP = null; out.hrefError = String((e && e.message) || e); }
+        var st = window.__INITIAL_STATE__ || {};
+        var v = document.querySelector('video');
+
+        // 自洽判定：state.p 声称在放第几集，但 video.duration 与那一集的时长对不上
+        // → 说明页面状态还没跟上实际播放内容（跳集窗口）。此时身份不可信。
+        //
+        // 这条判据只用页面自己给出的数据（pages[].duration 与 video.duration），
+        // 不依赖外部接口、也不靠"猜"，因此跳集与正常播放都能用。
+        if (st.p !== undefined && st.videoData && st.videoData.pages && v && v.duration > 0) {
+          var cur = null;
+          for (var i = 0; i < st.videoData.pages.length; i++) {
+            if (st.videoData.pages[i].page === st.p) { cur = st.videoData.pages[i]; break; }
+          }
+          if (cur && cur.duration > 0) {
+            var gap = Math.abs(Math.round(v.duration) - cur.duration);
+            // 容差 2 秒：同一分P的 duration 在不同清晰度下可能有毫秒级差异，
+            // 但不同分P的时长差距远大于它（实测 P7=2832 / P8=1486 / P10=1700）。
+            if (gap > 2) { out.stale = true; out.why = 'duration-mismatch:' + Math.round(v.duration) + 'vs' + cur.duration; }
+          }
+        }
+
+        // 1) 播放器自己的状态
+        if (st.cid) { out.cid = Number(st.cid); if (st.p !== undefined) out.part = Number(st.p); return JSON.stringify(out); }
+        // 2) 播放器全局对象（部分版本暴露）
+        var idx = NaN;
+        try {
+          if (window.player && typeof window.player.getCurrentPlayIndex === 'function') {
+            idx = Number(window.player.getCurrentPlayIndex());
+            if (Number.isFinite(idx)) out.part = idx + 1;
+          }
+        } catch (e) { out.playerError = String((e && e.message) || e); }
+        // 3) 分P列表里当前高亮项带 data-cid
+        var act = document.querySelector('[class*="video-pod__item"].active[data-cid], [class*="active"][data-cid]');
+        if (act) { var c = Number(act.getAttribute('data-cid')); if (c) { out.cid = c; return JSON.stringify(out); } }
+        return JSON.stringify(out);
+      })()`);
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const cid = Number(data?.cid) || 0;
+      const part = Number.isFinite(Number(data?.part)) && Number(data.part) > 0 ? Number(data.part) : null;
+      if (!cid) return null;
+      return {
+        cid,
+        part,
+        hrefP: Number(data?.hrefP) || null,
+        stale: Boolean(data?.stale),
+        staleWhy: String(data?.why || ''),
+      };
+    } catch (_) {
+      // 取不到就返回 null：调用方必须按"无法核对"处理，不能猜。
+      return null;
+    }
+  }
+
+  meta(view) {
+    // 没有视图就没有元信息。返回空对象而不是抛错：调用方（命令面板、脚本）
+    // 未必有媒体视图，让它们拿到 `{ title:'', video:'' }` 再自己判断，
+    // 比抛 `Cannot read properties of null` 更容易处理，也不会中断整条链路。
+    if (!view) return { title: '', video: '', duration: 0 };
+    const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
+    const isWebviewer = type === 'webviewer' || type === VIEW_TYPE;
+    const mediaFile = view.mediaFile || (type === 'mx-file' && view.file);
+    if (mediaFile?.extension && mediaFile.extension !== 'md') {
+      return { title: mediaFile.basename, video: `vault:${mediaFile.path}`, duration: 0 };
+    }
+    // webviewer 的 view.file 可能指向当前打开的 Markdown 笔记（例如右侧的 2.2），
+    // 不能拿它的 frontmatter 当视频来源；只有 mx-url / mx-file 才信 view.file。
+    const file = !isWebviewer && ['mx-file', 'mx-url'].includes(type) ? view.file || null : null;
+    const fm = file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
+    const wv = view.containerEl && view.containerEl.querySelector('webview');
+
+    // 来源 URL：frontmatter → 当前 webview URL → 旧 src 属性
+    let src = isWebviewer ? '' : fm.video || fm.media || fm.src || '';
+    if (wv) {
+      // B 站是 SPA：从合集点进下一集时，webview 的 src 属性仍是旧地址，
+      // getURL() 才是当前真实页面。用旧 src 会把新视频写进上一集的笔记。
+      try {
+        if (typeof wv.getURL === 'function') src = wv.getURL() || src;
+      } catch (error) {
+        // getURL 在导航中途可能抛错；此时退回 src 属性，但留下原因，
+        // 否则"身份取错"会表现得像"标题莫名变了"。
+        this.metaWarnings ||= [];
+        this.metaWarnings.push({ field: 'url', message: error?.message || String(error) });
+      }
+      if (!src) src = wv.getAttribute('src') || wv.src || '';
+    }
+    if (!src && typeof view.url === 'string') src = view.url;
+
+    // B 站：URL 可能比播放器滞后约 1.5 秒（自动跳集时先换视频、后换 URL）。
+    // 这里用"正在播放的 cid"校正分P号，避免把新分P的内容记到旧分P身份下。
+    //
+    // 只在 URL 的 p 与真实 cid 明显不一致时才改写；两者一致（绝大多数情况）
+    // 不做任何事，因此对正常播放零影响。
+    let playedCid = null;
+    let partUnstable = false;
+    if (wv && /bilibili\.com/.test(src)) {
+      playedCid = this.biliPlayedCidCache?.get(wv) ?? null;
+      // 同步路径不能 await；读取交给 refreshPlayedPart()，
+      // 由 follow 在每次采样前刷新（见 FollowSession.onBeforeSample）。
+      // 这里只用已有缓存，拿不到就保持原样——绝不在同步处猜。
+      if (playedCid?.part && playedCid.hrefP && playedCid.part !== playedCid.hrefP) {
+        try {
+          const u = new URL(src);
+          u.searchParams.set('p', String(playedCid.part));
+          src = u.href;
+        } catch (error) {
+          // URL 不合法时保持原样：改写身份必须基于可解析的地址，
+          // 拼接一个坏 URL 比"这一拍没校正"危险得多。原因仍要留下。
+          this.metaWarnings ||= [];
+          this.metaWarnings.push({ field: 'part-rewrite', message: error?.message || String(error) });
+        }
+      }
+      // 身份不稳定（页面状态与实际播放内容对不上）时标记出来，
+      // 由调用方决定是否用这份证据——而不是让一份可疑身份悄悄写进笔记。
+      partUnstable = Boolean(playedCid?.stale);
+    }
+
+    // 标题：webview 自己的 document.title 最准；view.title 在分栏时会被旁边的笔记带偏
+    let title = isWebviewer ? '' : fm.title || '';
+    if (!title && wv && typeof wv.getTitle === 'function') {
+      try {
+        title = wv.getTitle() || '';
+      } catch (error) {
+        // 标题读不到就继续走后面的来源；留痕是为了区分
+        // "这个视频没有标题" 和 "读取本身失败"。
+        this.metaWarnings ||= [];
+        this.metaWarnings.push({ field: 'title', message: error?.message || String(error) });
+      }
+    }
+    if (!title && view.title) title = typeof view.title === 'string' ? view.title : '';
+    if (!title && file) title = file.basename;
+    if (!title) title = L.cleanSourceUrl(src) || '未命名视频';
+    // document.title 带站点后缀：..._哔哩哔哩_bilibili
+    title = String(title)
+      .replace(/[_|]\s*哔哩哔哩.*$/i, '')
+      .replace(/\s*-\s*bilibili.*$/i, '')
+      .trim();
+
+    return {
+      file,
+      title: String(title).slice(0, 200),
+      video: L.cleanSourceUrl(src),
+      uid: fm['mx-uid'] || '',
+      duration: Number(fm.duration) || 0,
+      // 供上层判断"此刻的分P身份是否可信"。undefined 表示不适用（非 B 站/无缓存）。
+      partUnstable: partUnstable || undefined,
+    };
+  }
+
+  identity(meta) {
+    const key = L.videoKey(meta.video);
+    if (meta.video?.startsWith('vault:')) return meta.video;
+    return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
+  }
+
+  /**
+   * 笔记身份：决定"哪一段内容进哪一篇笔记"，与"是哪个视频"分开。
+   *
+   * per-part 时等于视频身份（每集一篇）；per-course 时抹掉分P（同课一篇）。
+   *
+   * 为什么必须分开：noteBindings 是按笔记身份存的。若沿用视频身份，
+   * per-course 模式下 P1 写入总笔记后，P2 会因为查不到自己的绑定而再建一篇，
+   * 于是"一个课程一篇"的规则在第二集就失效了——而且失败得很安静，
+   * 用户只会看到一门课又多了几个文件。
+   */
+  noteKey(meta) {
+    const key = this.identity(meta);
+    if (!key) return '';
+    return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE ? L.courseGroupKey(key) : key;
+  }
+
+  /** 当前设置下的笔记命名规则（单一来源：默认值与设置页都读这里）。 */
+  noteNameOptions() {
+    return {
+      template: this.plugin.settings.noteNameTemplate || '',
+      grouping: this.plugin.settings.noteGrouping || L.NOTE_GROUPING.PER_PART,
+    };
+  }
+
+  /**
+   * 找到（或按规则创建）这个视频该写的笔记。
+   *
+   * `meta` 缺省时从 `view` 推断；但**两者都没有时必须安全返回 null**，
+   * 不能让默认参数在 `view === null` 时去调 `this.meta(null)`——
+   * 那会在真机上抛 `Cannot read properties of null (reading 'getViewType')`。
+   * 命令面板、批量脚本、复习卡这类调用方未必有媒体视图。
+   *
+   * @param {object|null} view 媒体视图；可以没有，此时必须显式传 meta
+   * @param {{choose?:boolean, meta?:object, force?:boolean}} [options]
+   */
+  async noteFileFor(view, { choose = false, meta = null, force = false } = {}) {
+    const resolved = meta || (view ? this.meta(view) : null);
+    if (!resolved) return null;
+    // 身份分两层：视频身份（identify/去重）与笔记身份（绑定/命名）。
+    // per-course 模式下两者不同，见 noteKey 的注释。
+    const videoKey = this.identity(resolved);
+    if (!videoKey) return null;
+    const key = this.noteKey(resolved);
+    meta = resolved;
+    const app = this.plugin.app;
+    const bindings = this.plugin.settings.noteBindings;
+    const hasExplicit = Object.hasOwn(bindings, key);
+    const explicit = hasExplicit && app.vault.getFileByPath(bindings[key] || '');
+    if (!force && explicit?.extension === 'md') return explicit;
+    if (!choose && (hasExplicit || force)) return null;
+    this.noteBindings ||= new Map();
+    const bound = this.noteBindings.get(key);
+    if (!force && !hasExplicit && bound && app.vault.getFileByPath(bound.path) === bound) return bound;
+    const files = app.vault.getMarkdownFiles();
+    // 候选按**笔记身份**匹配：per-course 下同课的其他分P笔记也算候选，
+    // 否则用户在 P3 手工创建的总笔记永远无法被 P4 认领。
+    const sameAsNote = (raw) => this.noteKey({ video: raw }) === key;
+    const exact = files.filter((file) => {
+      const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+      return sameAsNote(fm?.video || fm?.media || fm?.src);
+    });
+    let file = !force && !hasExplicit && exact.length === 1 ? exact[0] : null;
+    // 除"有多篇候选"以外，**命名冲突**也要问：同目录已有同名文件时，
+    // 静默加 (2) 会造出一篇看起来一样、实际内容分裂的笔记。
+    const wouldCollide = !file && !exact.length && this.notePathCollision(meta);
+    const select = choose && (force || hasExplicit
+      || (!file && (exact.length || !this.plugin.settings.autoCreateNotes || wouldCollide)));
+    if (select) {
+      file = await this.pickNote(force || hasExplicit || !exact.length ? files : exact);
+      if (file === undefined || this.identity(this.meta(view)) !== videoKey) return null;
+      if (file && app.vault.getFileByPath(file.path) !== file) throw new Error('所选笔记已移走或删除');
+    }
+    if (!file && !choose) return null;
+    if (!file || select) {
+      file ??= await this.createMediaNote(meta, key);
+      if (this.identity(this.meta(view)) !== videoKey && select) return null;
+      const saved = this.plugin.settings.noteBindings;
+      const previous = Object.getOwnPropertyDescriptor(saved, key);
+      Object.defineProperty(saved, key, { value: file.path, configurable: true, enumerable: true, writable: true });
+      try { await this.plugin.saveData(this.plugin.settings); }
+      catch (error) {
+        if (previous) Object.defineProperty(saved, key, previous);
+        else delete saved[key];
+        throw error;
+      }
+    }
+    this.noteBindings.set(key, file);
+    return file;
+  }
+
+  /** 按当前命名规则算出这篇笔记**应当**落在哪个路径（不含冲突序号）。 */
+  noteTargetPath(meta) {
+    const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
+    // 命名要用**视频身份**（保留 `#pN`），而不是 noteKey。
+    //
+    // 真机踩到的坑：noteKey 在 per-course 下会抹掉分P（因为绑定要用同一个身份），
+    // 而 noteNameFor 判断"这是不是多分P课程的一个分P"恰好需要那个 `#pN`。
+    // 传 noteKey 会让 per-course 分支永远不执行，两种归属算出同一个文件名。
+    // 绑定仍用 noteKey，只有命名看视频身份——两者职责不同，不能混用。
+    return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
+  }
+
+  /**
+   * 目标路径是否已被**别的课程**占用。
+   *
+   * 为什么不把"已被同一课程的另一分P占用"算成撞名：
+   * B 站同一门课的分集标题常常一样（P3、P4 都叫"第三章 恒定电流"），
+   * 于是 P4 的目标路径必然被 P3 占着。若把它当成撞名，用户每切换一集都会被弹窗问
+   * "要写进哪篇" —— 那不是谨慎，是把命名规则的缺口推给用户。
+   *
+   * 真正需要问用户的是"这个名字属于另一门课"：那才会写坏别人的笔记。
+   * 同一课程的分集由 createMediaNote 里的 P 号补位处理，不需要打扰用户。
+   */
+  notePathCollision(meta) {
+    try {
+      const path = `${this.noteTargetPath(meta)}.md`;
+      const occupied = this.plugin.app.vault.getAbstractFileByPath(path);
+      if (!occupied) return false;
+      // 占用者就是本课程（含其它分P）的笔记 → 不算撞名，交给分集命名处理
+      const fm = this.plugin.app.metadataCache.getFileCache(occupied)?.frontmatter || {};
+      const occupiedVideo = fm.video || fm.media || fm.src;
+      if (!occupiedVideo) return true;   // 不知道是谁的，保守地算撞名
+      return L.courseGroupKey(this.identity({ video: occupiedVideo }))
+        !== L.courseGroupKey(this.identity(meta));
+    } catch (_) {
+      // 目录配置非法不是这里的责任：交给 createMediaNote 报明确错误。
+      return false;
+    }
+  }
+
+  pickNote(files) {
+    const app = this.plugin.app;
+    return new Promise((resolve) => {
+      let settled = false;
+      class NotePicker extends FuzzySuggestModal {
+        getItems() { return [null, ...files]; }
+        getItemText(file) { return file?.path || '新建随堂笔记'; }
+        onChooseItem(file) { settled = true; resolve(file); }
+        onClose() { super.onClose(); setTimeout(() => { if (!settled) resolve(undefined); }, 0); }
+      }
+      const picker = new NotePicker(app);
+      picker.setPlaceholder('选择随堂笔记或新建');
+      picker.open();
+    });
+  }
+
+  async createMediaNote(meta, key) {
+    const { vault } = this.plugin.app;
+    const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
+    // 命名走 logic.notePathFor 这一处规则：默认值与设置页预览都读它，
+    // 不在本文件再写一遍字符清洗，否则"预览显示的名字"和"实际建出的文件"会漂移。
+    //
+    // key 参数是**笔记身份**（per-course 下已抹掉分P），只用于 frontmatter 记录；
+    // 命名必须用视频身份，否则 per-course 无法识别"这是多分P课程的一员"。
+    const base = L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
+    const prefix = folder ? `${folder}/` : '';
+    // 同一门课的分集标题常常一样（P3、P4 都叫"第三章 恒定电流"）：
+    // 撞名时补 P 号，而不是静默加 (2)——后者用户分不清哪篇是哪一集。
+    // 只在真的撞名时才补，既有笔记的文件名不受影响。
+    const resolvedBase = L.disambiguatePartName(
+      base,
+      this.identity(meta),
+      (p) => Boolean(vault.getAbstractFileByPath(p)),
+    );
+    const name = resolvedBase.slice(prefix.length);
+    let suffix = 1;
+    let path = `${resolvedBase}.md`;
+    while (vault.getAbstractFileByPath(path)) path = `${prefix}${name} (${++suffix}).md`;
+    let directory = '';
+    for (const part of folder.split('/').filter(Boolean)) {
+      directory = directory ? `${directory}/${part}` : part;
+      if (vault.getFolderByPath(directory)) continue;
+      try { await vault.createFolder(directory); }
+      catch (error) { if (!vault.getFolderByPath(directory)) throw error; }
+    }
+    // frontmatter 同时记视频身份（精确到分P）与笔记身份（可能跨分P）：
+    // 前者用于"这段是哪一集"，后者用于"应该写进哪一篇"。
+    return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(this.identity(meta))}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
+  }
+
+  /**
+   * B 站字幕。
+   *
+   * B 站播放器不用原生 <track>，字幕由它自己的图层渲染，所以读 `video.textTracks`
+   * 永远是空的 —— 之前的「本段无字幕」就是这么来的。正确来源是
+   * `x/player/v2` 的 `subtitle.subtitles[].subtitle_url`，再用会话 cookie 取 JSON。
+   * 走 webview 的 session.fetch，cookie 与用户实际登录态一致；未登录时接口返回空，
+   * 这时只能如实说“未取到”，不能冒充“没有字幕”。
+   */
+  async fetchJson(wc, url, webview) {
+    if (wc?.session?.fetch) {
+      try {
+        let timer;
+        try {
+          const request = wc.session.fetch(url, { credentials: 'include' }).then((res) => res.ok ? res.json() : null);
+          const data = await Promise.race([request, new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); })]);
+          if (data) return data;
+        } finally { clearTimeout(timer); }
+      } catch (error) {
+        // 会话内 fetch 失败（未登录、跨域、接口临时错误）不是终局：
+        // 记下原因后继续用 webview 内的 fetch 兜底。吞掉它会让"取不到字幕"
+        // 完全无从排查，而字幕缺失在界面上只表现为"今天没字幕"。
+        this.fetchErrors ||= [];
+        this.fetchErrors.push({ path: 'session', url, message: error?.message || String(error) });
+      }
+    }
+    try {
+      if (webview) return await webview.executeJavaScript(
+        `fetch(${JSON.stringify(url)},{credentials:'include',signal:AbortSignal.timeout(5000)}).then(r=>r.ok?r.json():null)`,
+      );
+    } catch (error) {
+      this.fetchErrors ||= [];
+      this.fetchErrors.push({ path: 'webview', url, message: error?.message || String(error) });
+    }
+    return null;
+  }
+
+  async biliParams(view, meta = this.meta(view)) {
+    const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta.video || '')?.[1];
+    if (!bvid) return null;
+    const part = Number(new URL(meta.video).searchParams.get('p')) || 1;
+    const wc = this.plugin.capture.webContentsFor(view);
+    const webview = view.containerEl.querySelector('webview');
+    const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
+    if (info?.code !== 0 || info.data?.bvid !== bvid) return null;
+    const page = info.data.pages?.find((item) => Number(item.page) === part);
+    const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
+    return cid ? { bvid, part, cid, wc, webview } : null;
+  }
+
+  /**
+   * 当前视频的总时长（秒）。用于核对字幕跨度是否属于这个视频。
+   *
+   * 两个来源：库内播放器的 <video> 在视图 DOM 里；B 站在 webview 内部，外层查不到，
+   * 此时问接口要该分 P 的 duration。都取不到时返回 0，
+   * 调用方必须把 0 当作"无法核对"而不是"不匹配"。
+   */
+  async videoDurationSeconds(view, meta) {
+    try {
+      const el = view?.containerEl?.querySelector?.('video');
+      const local = Number(el?.duration);
+      if (Number.isFinite(local) && local > 0) return local;
+    } catch (error) {
+      // 本地 <video> 不存在或还没加载元数据：这不是错误，但不能让异常
+      // 把整条逻辑打断——继续走接口取时长。记一行原因便于真机排查。
+      this.durationFallbacks ||= [];
+      this.durationFallbacks.push(error?.message || String(error));
+    }
+    try {
+      const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
+      const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
+      if (!bvid) return 0;
+      const wc = this.plugin?.capture?.webContentsFor?.(view);
+      const webview = view?.containerEl?.querySelector?.('webview');
+      const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
+      const page = info?.data?.pages?.find((x) => Number(x.page) === part);
+      const d = Number(page?.duration);
+      return Number.isFinite(d) && d > 0 ? d : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  async biliSubtitle(view, meta = this.meta(view)) {
+    const key = this.identity(meta);
+    const status = (value) => Object.assign([], { status: value });
+    if (!key.startsWith('bilibili:')) return status('empty');
+    this.subtitleRequests ||= new Map();
+    const cached = this.subtitleRequests.get(key);
+    if (cached && Date.now() < cached.until) return cached.promise;
+    const entry = { until: Date.now() + 15000 };
+    entry.promise = (async () => {
+      const info = await this.biliParams(view, meta);
+      if (!info) return status('error');
+      const { bvid, cid, wc, webview } = info;
+      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+      if (result?.code !== 0) return status('error');
+      const tracks = result.data?.subtitle?.subtitles || [];
+      const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
+      if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
+      // 防串集：URL 明确带了 cid 就必须与所选分 P 一致，不一致直接拒绝。
+      // B 站 AI 字幕（aisubtitle.hdslb.com）的路径与参数都不带 cid，
+      // 这属于"无法核对"而不是"核对不一致"——若按错处理，所有 AI 字幕都取不到，
+      // 课程会静默变成无字幕，笔记质量随之下降。
+      const trackCid = Number(url.searchParams.get('cid'));
+      if (trackCid && trackCid !== cid) return status('error');
+      if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
+      const body = await this.fetchJson(wc, url.href, webview);
+      if (!Array.isArray(body?.body)) return status('error');
+      const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
+        .filter((cue) => Number.isFinite(cue.start) && cue.text);
+      if (!cues.length) return status('empty');
+      // 内容核验：B 站字幕 CDN 真机实测会返回**别的视频**的字幕。
+      // 10 次采样里只有 2–3 次是正确内容，其余是"离谱投稿第七集""最近一周的行情"
+      // "作为科学界小有分量的奖项"等完全无关的东西。
+      // 这类错误 URL 里的 cid 查不出来（同一 auth_key 会命中错误内容），
+      // 但可以按时长 + 标题共现两个维度拦住。宁可判为无字幕，
+      // 也不能把别人的话写进用户的课程笔记。
+      // 取不到标题/时长时属于"无法核对"，放行而不是误杀。
+      const durationSeconds = await this.videoDurationSeconds(view, meta);
+      const verifyCues = (list) => subtitleVerify.subtitleBelongsToVideo(list, {
+        title: meta?.title || '',
+        durationSeconds,
+      });
+      let verdict = verifyCues(cues);
+      if (!verdict.ok) {
+        // 错取或无 URL 都要重取：真机 8 次采样里只有 1 次拿到正确字幕
+        // （2 次是别人视频的内容、5 次根本没给 URL），只试一次等于永远拿不到。
+        // 每次重取都要重新要 player/v2，才能拿到新的 auth_key。
+        // 直接放弃会把"偶发串台"变成"永久无字幕"，用户会觉得插件坏了。
+        // 但也不能无限重试——最多 4 次，之后老实报 error 让上层降级为无字幕。
+        for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
+          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+          const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
+            || (again?.data?.subtitle?.subtitles || [])[0];
+          if (!trackAgain?.subtitle_url) continue;
+          const retryBody = await this.fetchJson(wc, new URL(trackAgain.subtitle_url, 'https://www.bilibili.com').href, webview);
+          const retryCues = (retryBody?.body || [])
+            .map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
+            .filter((cue) => Number.isFinite(cue.start) && cue.text);
+          if (!retryCues.length) continue;
+          const retryVerdict = verifyCues(retryCues);
+          if (retryVerdict.ok) {
+            entry.until = Date.now() + 10 * 60 * 1000;
+            return retryCues;
+          }
+          verdict = retryVerdict;
+        }
+        // 多次都不像本课程：明确报错，让上层降级为无字幕而不是写入错内容
+        return status('error');
+      }
+      entry.until = Date.now() + 10 * 60 * 1000;
+      return cues;
+    })().catch(() => status('error'));
+    this.subtitleRequests.set(key, entry);
+    if (this.subtitleRequests.size > 32) this.subtitleRequests.delete(this.subtitleRequests.keys().next().value);
+    return entry.promise;
+  }
+
+
+  /** B 站按分集取字幕。其他播放器可读取自身 DOM 或媒体轨。 */
+  async cues(view, meta = this.meta(view)) {
+    const root = view.containerEl;
+    const out = [];
+
+    // Generic tracks cannot prove which Bilibili episode supplied the cues.
+    const key = this.identity(meta);
+    const bili = await this.biliSubtitle(view, meta);
+    if (key !== this.identity(this.meta(view))) return Object.assign([], { status: 'empty' });
+    if (key.startsWith('bilibili:') || bili.length) return bili;
+
+    if (root) {
+      root.querySelectorAll('[data-part="cue"][data-start]').forEach((el) => {
+        const st = Number(el.getAttribute('data-start'));
+        const tx = (el.textContent || '').trim();
+        if (Number.isFinite(st) && tx) out.push({ start: st, text: tx });
+      });
+      if (out.length) return out.length ? out : bili;
+
+      for (const el of root.querySelectorAll('track[kind="subtitles"],track[kind="captions"]')) {
+        const tr = el.track;
+        if (!tr) continue;
+        try {
+          if (tr.mode === 'disabled') tr.mode = 'hidden';
+          const cs = tr.cues;
+          if (!cs) continue;
+          for (let i = 0; i < cs.length; i += 1) {
+            if (cs[i] && cs[i].text) out.push({ start: cs[i].startTime, end: cs[i].endTime, text: String(cs[i].text).replace(/<[^>]+>/g, '') });
+          }
+        } catch (error) {
+          // 字幕轨读取失败是"这段没有字幕"的一种情形，不是崩溃点：
+          // 记下原因后继续走下一个来源，否则整段会静默退化成纯截图。
+          this.cueErrors ||= [];
+          this.cueErrors.push({ source: 'track', message: error?.message || String(error) });
+        }
+        if (out.length) return out.length ? out : bili;
+      }
+    }
+
+    // Read native text tracks for other webview-backed players.
+    const remote = this.plugin.capture.remote;
+    if (remote) {
+      const wc = this.plugin.capture.webContentsFor(view);
+      if (wc) {
+        try {
+          const arr = await wc.executeJavaScript(`(function(){
+            var v=document.querySelector('video'); if(!v) return [];
+            var res=[];
+            for(var i=0;i<v.textTracks.length;i++){
+              var t=v.textTracks[i];
+              if(!t.cues) continue;
+              for(var j=0;j<t.cues.length;j++){ res.push({start:t.cues[j].startTime,end:t.cues[j].endTime,text:t.cues[j].text.replace(/<[^>]+>/g,'')}) }
+            }
+            return res;
+          })()`);
+          if (Array.isArray(arr)) {
+            arr.forEach((c) => {
+              if (Number.isFinite(c.start) && c.text) out.push({ start: c.start, text: c.text });
+            });
+          }
+        } catch (error) {
+          // guest 注入失败（页面已跳转、webContents 已销毁）时如实留痕，
+          // 不把"没取到字幕"伪装成"这个视频没有字幕"。
+          this.cueErrors ||= [];
+          this.cueErrors.push({ source: 'guest', message: error?.message || String(error) });
+        }
+      }
+    }
+    return out.length ? out : bili;
+  }
+}
+
+module.exports = { MediaAdapter };

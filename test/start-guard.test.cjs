@@ -27,6 +27,9 @@ const { videoKey } = require('../logic');
 
 const ROOT = path.resolve(__dirname, '..');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+// 媒体身份适配器已按职责迁到 adapters/obsidian-media.js，断言要跟着代码走，
+// 否则测试会因为"文件变短"而假检修过（这正是 #19 要收的测试债）。
+const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
 
 /** 取出某个类体的源码区间（用于确认方法归属）。 */
 function classBody(name) {
@@ -34,6 +37,14 @@ function classBody(name) {
   if (start < 0) throw new Error(`找不到 class ${name}`);
   const next = mainSrc.indexOf('\nclass ', start + 10);
   return mainSrc.slice(start, next < 0 ? mainSrc.length : next);
+}
+
+/** 适配器模块里的类体。 */
+function adapterClassBody(name) {
+  const start = mediaSrc.indexOf(`class ${name}`);
+  if (start < 0) throw new Error(`找不到 class ${name}（adapters/obsidian-media.js）`);
+  const next = mediaSrc.indexOf('\nclass ', start + 10);
+  return mediaSrc.slice(start, next < 0 ? mediaSrc.length : next);
 }
 
 /* ------------------------------------------------------------------ */
@@ -66,7 +77,7 @@ test('预判失败时的 catch 必须留下痕迹，不能完全静默', () => {
 
 test('MediaAdapter 侧仍使用 this.plugin（那是它真正的宿主引用）', () => {
   // 对照：适配器层的 this.plugin 是合法的，不能因为修上面那条就把这里也改掉
-  const body = classBody('MediaAdapter');
+  const body = adapterClassBody('MediaAdapter');
   assert.ok(/this\.plugin\.app/.test(body), 'MediaAdapter 应当继续用 this.plugin.app');
 });
 
@@ -129,7 +140,7 @@ test('cid 校正只在两边都有且不一致时生效，其余一律保持原�
 });
 
 test('真实播放分P优先取 __INITIAL_STATE__.cid，且不用 duration 反推分P编号', () => {
-  const body = classBody('MediaAdapter');
+  const body = adapterClassBody('MediaAdapter');
   const idx = body.indexOf('async biliPlayedCid(view)');
   assert.ok(idx > 0, 'biliPlayedCid 在适配器层');
   const fn = body.slice(idx, idx + 2600);
@@ -145,7 +156,7 @@ test('真实播放分P优先取 __INITIAL_STATE__.cid，且不用 duration 反�
 });
 
 test('duration 只能用于自洽核对（发现滞后），不能用于决定身份', () => {
-  const body = classBody('MediaAdapter');
+  const body = adapterClassBody('MediaAdapter');
   const idx = body.indexOf('async biliPlayedCid(view)');
   const fn = body.slice(idx, idx + 2600);
   // 自洽核对：state.p 声明的页时长 vs 实际 video.duration 不符 → 标记 stale
@@ -156,7 +167,7 @@ test('duration 只能用于自洽核对（发现滞后），不能用于决定�
 });
 
 test('身份不稳定时 refreshPlayedPart 会等它稳定，而不是立刻返回旧身份', () => {
-  const body = classBody('MediaAdapter');
+  const body = adapterClassBody('MediaAdapter');
   const idx = body.indexOf('async refreshPlayedPart(view)');
   assert.ok(idx > 0);
   const fn = body.slice(idx, idx + 1200);
@@ -176,3 +187,4 @@ test('FollowSession 在身份不可信时跳过采样，不写下可疑归属', 
   assert.ok(guardIdx > 0 && snapIdx > guardIdx,
     '身份检查必须在抓图之前，否则图已经落盘了才放弃');
 });
+

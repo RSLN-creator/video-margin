@@ -26,6 +26,8 @@ const { FollowSession } = require('../follow');
 const { videoKey } = require('../logic');
 
 const ROOT = path.resolve(__dirname, '..');
+// 采样前刷新与 cid 读取的实现在适配器模块里；采样钩子的接线在宿主入口。
+const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 
 /* ------------------------------------------------------------------ */
@@ -92,9 +94,9 @@ test('拿不到 cid 或分P号时不猜，保持 URL 原样', () => {
 /* ------------------------------------------------------------------ */
 
 test('采样前钩子存在，且它是真正的刷新入口', () => {
-  assert.ok(/onBeforeSample/.test(mainSrc), 'main.js 必须把刷新接到 onBeforeSample');
-  assert.ok(/refreshPlayedPart/.test(mainSrc), '必须有 refreshPlayedPart');
-  assert.ok(/biliPlayedCid/.test(mainSrc), '必须有读取真实 cid 的实现');
+  assert.ok(/onBeforeSample/.test(mainSrc), '宿主必须把刷新接到 onBeforeSample');
+  assert.ok(/refreshPlayedPart/.test(mediaSrc), '媒体适配器必须有 refreshPlayedPart');
+  assert.ok(/biliPlayedCid/.test(mediaSrc), '媒体适配器必须有读取真实 cid 的实现');
 });
 
 test('FollowSession 在 identify 之前 await 采样前钩子', async () => {

@@ -1,13 +1,11 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { runInNewContext } = require('node:vm');
-const { join } = require('node:path');
-const root = join(__dirname, '..');
-const sandbox={URL,URLSearchParams,module:{exports:{}},require(id){if(id==='obsidian')return Object.fromEntries(['Plugin','PluginSettingTab','Modal'].map(k=>[k,class{}]));if(id==='./player')return{VIEW_TYPE:'video-margin-player'};return require(id.startsWith('./')?join(root,id):id)}};
-runInNewContext(readFileSync(join(root,'main.js'),'utf8')+'\nmodule.exports=MediaAdapter;',sandbox);
-const MediaAdapter=sandbox.module.exports;
+const { installObsidianStub } = require('./helpers/obsidian-stub.cjs');
+
+// 媒体适配器已按职责独立成模块，直接加载它，不再把 main.js 丢进 vm 再抠出类。
+installObsidianStub();
+const { MediaAdapter } = require('../adapters/obsidian-media.js');
 test('B站缺少选定分P的cid时拒绝查询字幕接口', async () => {
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
   const requested = [];

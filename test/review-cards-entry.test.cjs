@@ -19,10 +19,9 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
-const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+const { installObsidianStub, purgeRepoModules } = require('./helpers/obsidian-stub.cjs');
 
 /** 笔记正文：包含概念、公式、例题，让重建索引有东西可取。 */
 const NOTE_BODY = [
@@ -95,70 +94,27 @@ function makeVault(files) {
   return { vault, store, created, processed };
 }
 
-/** 在 vm 里加载 main.js 的插件类，并注入假 Obsidian。 */
+/**
+ * 加载真实的插件类与媒体适配器，并注入假 Obsidian。
+ *
+ * 旧写法是把整份 main.js 丢进 vm 当脚本跑。按职责拆分后那样做就不再成立：
+ * 拆分后的模块各自 require 自己的依赖，vm 里的假 require 只能覆盖一层，
+ * 而且会绕过模块缓存，测出来的东西和真实加载路径不一致。
+ * 这里改为真实 require + obsidian 替身（test/helpers/obsidian-stub.cjs）。
+ */
 function loadPlugin({ notes = {} } = {}) {
   const notices = [];
   const { vault, store, created, processed } = makeVault(notes);
 
-  const obsidian = {
-    Plugin: class Plugin {
-      constructor() { this.app = {}; }
-      registerView() {}
-      registerEvent() {}
-      registerInterval() {}
-      register() {}
-      addSettingTab() {}
-      addCommand() {}
-      registerObsidianProtocolHandler() {}
-    },
-    PluginSettingTab: class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin = plugin; } },
-    Setting: class Setting {},
+  const uninstall = installObsidianStub({
     Notice: class Notice { constructor(message) { notices.push(String(message)); } },
-    MarkdownView: class MarkdownView {},
-    MarkdownRenderer: { render: async () => {} },
-    Modal: class Modal {},
-    Component: class Component { registerDomEvent() {} register() {} load() {} unload() {} },
-    FuzzySuggestModal: class FuzzySuggestModal {},
-  };
+    __notices: () => notices,
+  });
+  purgeRepoModules(ROOT);
 
-  const sandbox = {
-    console, Buffer, URL, URLSearchParams, AbortController, AbortSignal,
-    setTimeout, clearTimeout, setInterval, clearInterval, TextEncoder, TextDecoder, process,
-    document: {
-      querySelectorAll: () => [], querySelector: () => null,
-      createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {} }),
-      body: { classList: { add() {}, remove() {} } }, activeElement: null,
-      addEventListener() {}, removeEventListener() {},
-    },
-    window: {
-      setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
-      addEventListener() {}, removeEventListener() {},
-      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-      navigator: { clipboard: { writeText: async () => {} } },
-    },
-    navigator: { clipboard: { writeText: async () => {} } },
-    module: { exports: {} },
-    require(id) {
-      if (id === 'obsidian') return obsidian;
-      if (id === 'electron' || id === '@electron/remote') return {};
-      if (id === './player') return { VIEW_TYPE: 'video-margin-player' };
-      if (id.startsWith('./')) {
-        const target = path.join(ROOT, id.slice(2));
-        return require(target.endsWith('.js') ? target : `${target}.js`);
-      }
-      return require(id);
-    },
-  };
-  sandbox.globalThis = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(
-    `${MAIN_SOURCE}\n;globalThis.__VMPlugin = VideoMarginPlugin;globalThis.__VMMediaAdapter = MediaAdapter;`,
-    sandbox,
-    { filename: 'main.js' },
-  );
+  const PluginClass = require(path.join(ROOT, 'main.js'));
+  const { MediaAdapter } = require(path.join(ROOT, 'adapters', 'obsidian-media.js'));
 
-  const PluginClass = sandbox.__VMPlugin;
   const plugin = new PluginClass();
   plugin.app = {
     vault,
@@ -166,7 +122,7 @@ function loadPlugin({ notes = {} } = {}) {
       getLeavesOfType: () => [],
       getLeaf: () => ({ openFile: async (file) => { plugin.__opened = file.path; } }),
       on: () => ({}),
-      containerEl: { ownerDocument: sandbox.document },
+      containerEl: { ownerDocument: { querySelectorAll: () => [] } },
       activeLeaf: null,
     },
     metadataCache: {
@@ -187,7 +143,8 @@ function loadPlugin({ notes = {} } = {}) {
   plugin.media = {
     noteFileFor: async () => vault.getAbstractFileByPath('课程/电磁场.md'),
   };
-  return { plugin, notices, store, created, processed, vault, sandbox };
+  return { plugin, notices, store, created, processed, vault, uninstall, MediaAdapter };
+
 }
 
 test('能生成复习卡命令，且卡片落在笔记同目录', async () => {
@@ -381,8 +338,8 @@ test('没有视图也没有 meta 时 noteFileFor 安全返回 null（真机崩�
  */
 function realMediaAdapter({ notes = {} } = {}) {
   const loaded = loadPlugin({ notes });
-  const Adapter = loaded.sandbox?.__VMMediaAdapter;
-  if (typeof Adapter !== 'function') throw new Error('沙箱没有暴露 MediaAdapter');
+  const Adapter = loaded.MediaAdapter;
+  if (typeof Adapter !== 'function') throw new Error('未能加载 MediaAdapter');
   const plugin = { app: loaded.plugin.app, settings: loaded.plugin.settings };
   return new Adapter(plugin);
 }

@@ -86,5 +86,7 @@ test('正式库授权边界在收口后仍然存在', () => {
   // 收口只改变"链路数量"，不改变"能不能写正式库"这条安全边界
   const pipeline = fs.readFileSync(path.join(__dirname, '..', 'adapters', 'obsidian-pipeline.js'), 'utf8');
   assert.match(pipeline, /pipeline2AllowRealVault/, '正式库仍需显式授权');
-  assert.match(codeOnly(MAIN), /pipeline2AllowRealVault/, '设置项必须仍在');
+  // 授权开关的 UI 在设置页模块里（Issue #19 起与插件壳分离），断言要跟着代码走。
+  const settingsTab = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings-tab.js'), 'utf8');
+  assert.match(settingsTab, /pipeline2AllowRealVault/, '设置项必须仍在');
 });

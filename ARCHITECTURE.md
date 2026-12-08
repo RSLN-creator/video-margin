@@ -126,7 +126,44 @@
 **两个仍未接线的能力**（外部图画与真实搜索服务）是有意留的：它们需要用户先决定
 用哪家图源与谁的密钥，属产品决策。
 
-待建：`ui/` 的工具栏与玻璃渲染器仍由 `main.js` 承担（`ui/settings-pipeline.js` 是 `ui/` 的首个模块，只放纯视图模型）。
+### 1.3.1 主入口按职责收敛（Issue #19，2026-12-08）
+
+`main.js` 从 4094 行降到约 2370 行，方法数不变但归属变了：**只留下装配、生命周期、
+会话编排与跟随调度**。搬出去的四类职责各自有独立模块与独立测试入口。
+
+| 从 `main.js` 迁出 | 现在的位置 | 行数 | 归属理由 |
+| --- | --- | --- | --- |
+| `VMSettingTab`（设置页 DOM 装配） | `ui/settings-tab.js` | ~660 | 纯呈现层，与采集/生成/账本无关 |
+| `NotePreview`（笔记预览 Modal） | `ui/note-preview.js` | ~45 | 只读展示组件 |
+| `DEFAULTS`、出厂提示词、下拉选项常量、`customPromptFrom` | `ui/settings-schema.js` | ~180 | **唯一配置来源**，装配层与设置页共用 |
+| `CaptureAdapter` | `adapters/obsidian-capture.js` | ~53 | 宿主接口（webContents 取帧） |
+| `MediaAdapter` | `adapters/obsidian-media.js` | ~720 | 宿主接口（视图→元信息/字幕） |
+| `Secrets` | `adapters/obsidian-secrets.js` | ~95 | 宿主接口（密钥库） |
+| `ModelAdapter` | `adapters/obsidian-model.js` | ~150 | 宿主接口（DeepSeek 请求） |
+
+**为什么工具栏仍留在 `main.js`**：它直接读写 `this.sessions`、`this.settings`、
+`this.start/stop/paint`，一次性搬走会形成"UI 调用回宿主"的双向依赖，收益是行数、
+代价是高频路径（跟随启动/工具栏布局/玻璃渲染）多一层间接。按
+`IMPLEMENTATION_RULES.md` §1.2「不以重构为目的重构」，这一项**故意不做**，
+等真机回归手段到位再评估。
+
+**三个随收敛一起修掉的真缺陷**（都是"藏在 main.js 里没人扫到"的类型）：
+
+1. `adapters/obsidian-media.js` 的 6 处空 catch 在搬进 `adapters/` 后被
+   `check:catch` 闸门抓到。原来的扫描范围不含 `main.js`，所以它们长期存在。
+   现在改为写入 `fetchErrors`/`cueErrors`/`metaWarnings` 等诊断数组：字幕、时长、
+   标题、身份改写失败都留下可查原因，不再静默退化成"今天没字幕"。
+2. `Secrets.clear()` 吞掉删除异常。密钥库里删不掉时旧密钥仍会被读到，
+   属于安全边界上的沉默失败；现在返回 `{ok,error}` 并由宿主弹提示。
+3. 测试里"读 `main.js` 源码切片"的断言（`visual-settings`、`single-pipeline`、
+   `start-guard`、`part-identity`、`subtitle-refetch`）会随文件拆分静默失效。
+   全部改为 **require 真实模块**或读真实模块文件，并新增
+   `test/helpers/obsidian-stub.cjs` 让真实模块能在 Node 里加载。
+
+新增守门项在 `test/architecture-owners.test.cjs`：宿主不得再定义设置页/预览/适配器类、
+不得再定义第二份 `DEFAULTS`、拆出的模块不得反向 require 宿主入口。
+
+待建：工具栏与玻璃渲染器仍由 `main.js` 承担（理由见上）。
 
 > **运行链路的真实状态（F-06 更新）**
 >

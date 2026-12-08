@@ -96,11 +96,11 @@ test('联网搜图未开时状态行不得说成已开启', () => {
 });
 
 test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', () => {
-  // 从 main.js 读取真实 DEFAULTS，而不是在测试里复述一份可能漂移的值。
-  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-  const defaults = src.slice(src.indexOf('const DEFAULTS = {'), src.indexOf('const API_BASE'));
+  // 直接读真实 DEFAULTS 模块，而不是在测试里复述一份可能漂移的值，
+  // 也不是按源码切片去找它——切片在文件拆分后会静默失效（Issue #19）。
+  const { DEFAULTS } = require('../ui/settings-schema');
   for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
-    assert.match(defaults, new RegExp(`${field}:\\s*false`), `${field} 默认必须是 false`);
+    assert.equal(DEFAULTS[field], false, `${field} 默认必须是 false`);
   }
 });
 

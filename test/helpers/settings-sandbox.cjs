@@ -1,20 +1,24 @@
 'use strict';
 
 /**
- * 设置页沙箱：在 vm 里把 `main.js` 真跑一遍，取出 `VMSettingTab`。
+ * 设置页沙箱：真实加载 `ui/settings-tab.js` 与 `main.js`，取出设置页与插件类。
  *
  * 为什么需要它（不是"为了复用而抽"）：
  *   断言"设置页里有某个开关"不能用 grep 源码。字符串在、控件没挂上，是这个项目
  *   已经踩过的坑（`allMediaViews()` 被错挂、正则测试一直绿）。唯一可信的判据是
  *   **真跑 `display()`，再看渲染出来的控件表**。
  *
- * 这里只提供两件事：一个够用的假 DOM + 一个能把 main.js 载入 vm 的加载器。
+ * 加载方式（Issue #19 后）：模块按职责拆开后，把整份 main.js 丢进 vm 已经不可行——
+ *   设置页在 `ui/settings-tab.js`，插件壳在 `main.js`，两者各自 require 自己的依赖。
+ *   这里改为真实 `require` 并安装 `obsidian` 替身（test/helpers/obsidian-stub.cjs），
+ *   于是测试加载的就是生产加载路径本身。
+ *
  * 假 DOM 只实现 Obsidian 设置页真正用到的 API；漏方法会立刻抛错，不会静默放过。
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { installObsidianStub, purgeRepoModules } = require('./obsidian-stub.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
@@ -194,10 +198,11 @@ function makeSettingRecorder(records, state) {
 }
 
 /**
- * 把 main.js 当脚本跑进 vm 上下文，再取出设置页类与插件类。
+ * 加载设置页类与插件类。
  *
- * 为什么整份加载而不是切片：`display()` 用到 L / PRICING_URL / MODELS 等十余个
- * 模块级绑定，切片重建就得手工补齐依赖，补错会得到假绿。
+ * 为什么两个类一起返回：设置页的 `display()` 会读 `plugin.settings`、
+ * 会调 `plugin.saveData`，而这些成员的定义在插件壳里。分开加载会让测试
+ * 自己再造一份"看起来一样"的替身，那正是假绿的来源。
  */
 function loadSettingTab() {
   const records = [];
@@ -208,96 +213,19 @@ function loadSettingTab() {
    */
   const state = { lastRead: null, pendingControl: null };
 
-  const obsidian = {
-    Plugin: class Plugin {},
-    PluginSettingTab: class PluginSettingTab {
-      constructor(app, plugin) {
-        this.app = app;
-        this.plugin = plugin;
-        this.containerEl = new FakeEl('div');
-      }
-    },
-    Setting: null, // 在 contexts 之后注入：它闭包捕获 records
+  const Setting = makeSettingRecorder(records, state);
+  const uninstall = installObsidianStub({
+    Setting,
     Notice: class Notice { constructor(message) { notices.push(String(message)); } },
-    MarkdownView: class MarkdownView {},
-    MarkdownRenderer: { render: async () => {} },
-    Modal: class Modal {},
-    Component: class Component {
-      registerDomEvent() {}
-      register() {}
-      load() {}
-      unload() {}
-    },
-    FuzzySuggestModal: class FuzzySuggestModal {},
-  };
+    __notices: () => notices,
+  });
+  purgeRepoModules(ROOT);
 
-  const sandbox = {
-    // Obsidian 的 main.js 同时跑 Node 与浏览器全局，两套都要给
-    console,
-    Buffer,
-    URL,
-    URLSearchParams,
-    AbortController,
-    AbortSignal,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    TextEncoder,
-    TextDecoder,
-    process,
-    document: {
-      querySelectorAll: () => [],
-      querySelector: () => null,
-      createElement: () => new FakeEl(),
-      body: { classList: { add() {}, remove() {} } },
-      activeElement: null,
-      addEventListener() {},
-      removeEventListener() {},
-    },
-    window: {
-      setInterval: () => 0,
-      clearInterval: () => {},
-      setTimeout: () => 0,
-      clearTimeout: () => {},
-      addEventListener() {},
-      removeEventListener() {},
-      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-      navigator: { clipboard: { writeText: async () => {} } },
-    },
-    navigator: { clipboard: { writeText: async () => {} } },
-    module: { exports: {} },
-    require(id) {
-      if (id === 'obsidian') return obsidian;
-      if (id === 'electron' || id === '@electron/remote') return {};
-      // player.js 是唯一在模块顶层 require('obsidian') 的本地模块（它要继承 ItemView），
-      // 而设置页完全用不到播放器。按最小替身给它，避免把整条 Electron 视图链拖进测试。
-      if (id === './player') return { VIEW_TYPE: 'video-margin-player' };
-      if (id === './views/home-view') return { HOME_VIEW_TYPE: 'video-margin-home', VideoMarginHomeView: class VideoMarginHomeView {} };
-      if (id.startsWith('./')) {
-        const rel = id.slice(2);
-        const target = path.join(ROOT, rel);
-        return require(target.endsWith('.js') ? target : `${target}.js`);
-      }
-      return require(id);
-    },
-  };
-  sandbox.globalThis = sandbox;
-  vm.createContext(sandbox);
+  const PluginClass = require(path.join(ROOT, 'main.js'));
+  const { VMSettingTab: SettingTab } = require(path.join(ROOT, 'ui', 'settings-tab.js'));
 
-  obsidian.Setting = makeSettingRecorder(records, state);
-
-  // 末尾导出两个类：main.js 默认导出插件类，设置页类不在 module.exports 上
-  vm.runInContext(
-    `${MAIN_SOURCE}\n;globalThis.__VMSettingTab = VMSettingTab;globalThis.__VMPlugin = VideoMarginPlugin;`,
-    sandbox,
-    { filename: 'main.js' },
-  );
-
-  const SettingTab = sandbox.__VMSettingTab;
-  if (typeof SettingTab !== 'function') throw new Error('main.js 里没有 VMSettingTab');
-  return { SettingTab, PluginClass: sandbox.__VMPlugin, records, notices, obsidian, state };
+  if (typeof SettingTab !== 'function') throw new Error('ui/settings-tab.js 里没有 VMSettingTab');
+  return { SettingTab, PluginClass, records, notices, state, uninstall, obsidian: null, sandbox: null };
 }
 
 /** 造一个够 display() 跑完的插件替身。 */
