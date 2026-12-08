@@ -583,6 +583,10 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
   // 课程覆盖索引：判"这段课程是否已经写过"，与任务幂等是两件事
   const coverage = obsidianCoverageStore(app, stateDir);
 
+  // 联网搜图（Q3）：未启用时返回 null，桥走"只裁视频图"分支。
+  // 必须在视觉桥之前创建：桥要把它作为外部补充来源注入。
+  const externalImages = createExternalImageRuntime({ settings, getModel, assetStore, onState: null });
+
   const coordinator = new PipelineCoordinator({
     jobStore,
     assetStore,
@@ -624,9 +628,10 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
       decodeFrame: canvasFrameDecoder(),
       decodeCrop: canvasCropDecoder(),
       encodeImage: (input) => canvasImageEncoder(input),
+      externalImages,
     }),
-    // 联网搜图（Q3）：未启用时返回 null，coordinator 走"无外部补充"分支。
-    externalImages: createExternalImageRuntime({ settings, getModel, assetStore, onState: null }),
+    // 外部图片协调器本身也挂在 coordinator 上，供诊断与后续直接调用
+    externalImages,
     onState: (snapshot) => {
       // 状态出口只有一个：coordinator 的快照推给 StudySessionState，UI 再订阅它。
       // update() 对未知分组会抛错，这里只写 pipeline 这一组。

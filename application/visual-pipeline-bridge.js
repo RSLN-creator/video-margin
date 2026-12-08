@@ -51,7 +51,7 @@ const VISUAL_OUTCOME = Object.freeze({
 class VisualPipelineBridge {
   constructor({
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
-    budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null,
+    budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null, externalImages = null,
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -73,6 +73,18 @@ class VisualPipelineBridge {
      */
     this.layoutExtractor = typeof layoutExtractor === 'function' ? layoutExtractor : null;
     /**
+     * 外部图片协调器（Q3）。给了就在"视频裁切拿不到图"时补一张外部图；
+     * 不给就只走视频裁切，行为与未接入 Q3 前一致。
+     *
+     * 为什么外部补充放在这里、而不是另开一条写作管线：
+     *   两种图的**产物形态完全相同**（都是已落盘的 visualAsset），
+     *   差别只在 provenance 与 license。让它们都经 embedVisuals 进正文，
+     *   就只需要维护一个插入规则；分开写两套必然漂移。
+     */
+    this.externalImages = externalImages && typeof externalImages.resolve === 'function'
+      ? externalImages
+      : null;
+    /**
      * 配图尝试上限。产品要求：一个知识点试 N 次还拿不到图，就不再试，
      * 转为简洁文字讲解——而不是无限重试或留一个空洞。
      * 计数按知识点跨片段共享，避免"换一段就重置"。
@@ -84,11 +96,17 @@ class VisualPipelineBridge {
 
   /** 是否具备处理能力。缺协调器就整体跳过，而不是抛错让提交失败。 */
   get enabled() {
-    return Boolean(this.visualCoordinator
+    // 只要有任一来源可用就能工作：
+    //   - 有视频协调器 → 能裁截图；
+    //   - 有外部协调器 → 能搜外部图。
+    // 上一版要求必须有视频协调器，于是"只开了联网搜图"的配置会被判成
+    // 整个视觉层不可用——用户开了开关却一张图也拿不到。
+    const videoReady = Boolean(this.visualCoordinator
       && typeof this.visualCoordinator.plan === 'function'
       && typeof this.visualCoordinator.materialize === 'function');
+    const externalReady = Boolean(this.externalImages);
+    return videoReady || externalReady;
   }
-
   /**
    * 主入口：给草稿补上图片。
    *
@@ -144,29 +162,59 @@ class VisualPipelineBridge {
 
     let assets = [];
     let planInfo = null;
-    try {
-      // 先提版面，再规划：顺序不能反。
-      // 规划器需要每帧的 textBlocks/figureBlocks/exclusions 才能产出候选；
-      // 直接调 plan() 会让它认为"所有帧都缺版面线索"并全部跳过，
-      // 表面上是"这段没有值得裁的内容"，实际是一帧都没分析过。
-      const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
-      planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
-      planInfo.layoutNotes = notes;
-      assets = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
-    } catch (error) {
-      // 视觉整段失败：正文照原样提交，但必须留痕并标缺图
-      this.report(error);
-      return this.recordFailureOrFallback(draft, topicKey, {
-        requests: requests.length,
-        reason: `视觉处理失败：${error?.message ?? error}`,
-        planned: planInfo?.planned?.length ?? 0,
-      });
+    let external = null;
+    // 视频裁切是可选的：只开了联网搜图时 coordinafor 为 null。
+    // 这里必须显式判空——上一版直接调 `this.visualCoordinator.plan`，
+    // 于是"只开联网搜图"的配置会在第一行就抛 TypeError，
+    // 被 catch 成"视觉处理失败"，用户看到的是一张图也拿不到。
+    const videoReady = Boolean(this.visualCoordinator
+      && typeof this.visualCoordinator.plan === 'function'
+      && typeof this.visualCoordinator.materialize === 'function');
+    if (videoReady) {
+      try {
+        // 先提版面，再规划：顺序不能反。
+        // 规划器需要每帧的 textBlocks/figureBlocks/exclusions 才能产出候选；
+        // 直接调 plan() 会让它认为"所有帧都缺版面线索"并全部跳过，
+        // 表面上是"这段没有值得裁的内容"，实际是一帧都没分析过。
+        const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
+        planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
+        planInfo.layoutNotes = notes;
+        assets = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
+      } catch (error) {
+        // 视觉整段失败：正文照原样提交，但必须留痕并标缺图
+        this.report(error);
+        this.lastError = error?.message ?? String(error);
+        planInfo = null;
+      }
+    }
+
+    // 视频裁切没拿到图时补一张外部图。
+    //
+    // 为什么在这里补、而不是另开一条写作路径：
+    //   两种图产物形态相同（都是已落盘的 visualAsset），差别只在 provenance
+    //   与 license。让它们都经 embedVisuals 进正文，只需维护一套插入规则。
+    // 先视频、后外部是刻意的优先序：现场截图是**本课证据**，
+    // 外部图是**补充材料**，能用前者就不该用后者。
+    if (!assets.length && this.externalImages && !signal?.aborted) {
+      external = await this.resolveExternal(draft, requests, { courseKey, signal });
+      if (external.ok && external.assets.length) assets = external.assets;
     }
 
     if (!assets.length) {
+      // 视频路线失败、外部也没补上时，把两边的真实原因都带上：
+      // 只说"没有产出任何可用的图片资产"，排查时分不清是版面提不出来、
+      // 还是裁不出来、还是外部搜不到。
+      const parts = [];
+      if (videoReady) {
+        parts.push(planInfo
+          ? `视频裁切未产出图片（计划 ${planInfo.planned?.length ?? 0} 帧，跳过原因：${(planInfo.layoutNotes || []).slice(0, 2).join('；') || '无' }）`
+          : `视频裁切阶段失败（视觉处理失败）：${this.lastError || '未知原因'}`);
+      }
+      if (external) parts.push(`外部补充：${external.reason || '未产出'}`);
+      if (!this.externalImages) parts.push('未接入外部图片补充');
       return this.recordFailureOrFallback(draft, topicKey, {
         requests: requests.length,
-        reason: '没有产出任何可用的图片资产',
+        reason: parts.length ? parts.join('；') : '没有产出任何可用的图片资产',
         planned: planInfo?.planned?.length ?? 0,
       });
     }
@@ -345,6 +393,45 @@ class VisualPipelineBridge {
       // 读不到帧不是"这一帧没有板书"，必须留痕让人能查
       this.report(error);
       return null;
+    }
+  }
+
+  /**
+   * 视频裁切拿不到图时，按模型给的视觉需求去联网补一张。
+   *
+   * 检索词只从**模型已经写出的需求**里取（alt / relatedTopic / purpose），
+   * 不让本层自己发挥：本层没有课程上下文，自己编关键词只会搜到无关图片。
+   * 拿不到检索词就直接放弃，不猜。
+   *
+   * @returns {Promise<{ok:boolean, assets:Array, reason?:string}>}
+   */
+  async resolveExternal(draft, requests, { courseKey, signal } = {}) {
+    const first = (requests || []).find((request) => request && typeof request === 'object');
+    const query = String(first?.relatedTopic || first?.purpose || first?.alt || '').trim();
+    if (!query) {
+      return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词' };
+    }
+    if (!courseKey) {
+      return { ok: false, assets: [], reason: '缺少课程资产身份，无法确定图片落盘目录' };
+    }
+    const topicKey = this.topicKeyOf(null, draft, requests);
+    try {
+      const result = await this.externalImages.resolve({
+        courseKey,
+        topicKey,
+        // 主题键里带有 `topic:` / `evidence:` 前缀，检索时去掉，只用可读主题
+        query,
+        kind: first?.kind ?? undefined,
+        signal,
+      });
+      if (!result || result.ok !== true) {
+        return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产' };
+      }
+      return { ok: true, assets: Array.isArray(result.assets) ? result.assets : [] };
+    } catch (error) {
+      // 联网是本层的可选能力，失败不能拖垮提交；但必须留痕
+      this.report(error);
+      return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}` };
     }
   }
 

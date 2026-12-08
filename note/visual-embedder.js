@@ -160,8 +160,12 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       continue;
     }
     const caption = String(item.request?.alt || asset.alt || '').trim();
-    // 图注单独一行斜体：Obsidian 里紧跟 embed 之后，读起来像教材插图说明
-    const block = caption ? `${embed}\n*${caption}*` : embed;
+    // 图注按来源分流：
+    //   截图 —— 一句斜体说明即可，溯源靠嵌入路径与视频时间戳；
+    //   外部图 —— 必须带来源页/作者/许可，否则读者无法核实、作者无法履行署名。
+    const block = asset.source === VISUAL_SOURCE.EXTERNAL
+      ? `${embed}\n${externalCaptionBlock(asset, caption)}`
+      : (caption ? `${embed}\n*${caption}*` : embed);
 
     text = appendParagraph(text, block);
     if (asset.assetId) already.add(asset.assetId);
@@ -228,6 +232,49 @@ function existingAssetIdsIn(markdown) {
 }
 
 /**
+ * 外部图片图注的 Markdown 形态。
+ *
+ * 排版取舍：第一行（标题）用斜体，来源与许可用引用块。
+ * 为什么把许可放进引用块——它是有约束力的义务说明（"需署名""禁止演绎"），
+ * 与普通图注在视觉上必须区分开，否则读者会当成装饰性说明略过。
+ */
+function externalCaptionBlock(asset, caption = '') {
+  const provenance = asset?.provenance || {};
+  const license = asset?.license || {};
+  const lines = [];
+
+  const title = String(caption || asset?.alt || '').trim();
+  if (title) lines.push(`*${title}*`);
+
+  const sourceBits = [];
+  if (provenance.pageUrl) sourceBits.push(`来源：${provenance.pageUrl}`);
+  if (provenance.author) sourceBits.push(`作者：${provenance.author}`);
+  if (sourceBits.length) lines.push(`> ${sourceBits.join('　')}`);
+
+  const licenseBits = [];
+  if (license.normalized) licenseBits.push(`许可：${license.normalized}`);
+  else if (license.status) licenseBits.push(`许可：${license.status}`);
+  else licenseBits.push('许可：未提供');
+  if (license.licenseVersion) licenseBits.push(`v${license.licenseVersion}`);
+  if (license.licenseUrl) licenseBits.push(license.licenseUrl);
+
+  // 许可未知（个人学习自用档放行）时必须留待核实标记：
+  // 哪天用户想把笔记分享出去，一眼能看出哪些图需要先确认许可。
+  if (!license.status || license.status === 'unknown') licenseBits.push('许可待核实');
+
+  if (license.conditions) {
+    const duties = [];
+    if (license.conditions.requiresAttribution) duties.push('需署名');
+    if (license.conditions.allowModify === false) duties.push('禁止演绎（不得裁剪或加标注）');
+    if (license.conditions.allowCommercial === false) duties.push('仅限非商业');
+    if (license.conditions.shareAlike) duties.push('衍生作品须沿用同一许可');
+    if (duties.length) licenseBits.push(duties.join('、'));
+  }
+  lines.push(`> ${licenseBits.join('　')}`);
+  return lines.join('\n');
+}
+
+/**
  * 一站式：把草稿的 visualRequests + 已落盘资产 变成可交给组装器的正文。
  *
  * 不动 draft 的其他字段：section / evidenceRefs / contextDelta 原样透传，
@@ -239,9 +286,14 @@ async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '
     return { draft, inserted: [], skipped: [], unmatched: [], pendingNote: '' };
   }
 
-  // 只接受视频裁切来源。外部图片走另一条链路（Q3），不在这里混入——
-  // 混入会让"这张图哪来的"变成不可判定。
-  const usable = assets.filter((a) => a && a.source === VISUAL_SOURCE.VIDEO_CROP);
+  // 两类来源都要收：视频裁切（VIDEO_CROP）与外部图片（EXTERNAL）。
+  //
+  // 上一版只收 VIDEO_CROP，理由是"混进来会让来源不可判定"。那个担心是对的，
+  // 但解法不该是把外部图片挡在正文之外——它会让"搜到了、下载了、落盘了、
+  // 却永远进不了笔记"。正确的解法在这里：**按来源分别生成图注**，
+  // 截图带时间戳溯源，外部图带来源页/作者/许可，两者都能判定来源。
+  const usable = (Array.isArray(assets) ? assets : [])
+    .filter((a) => a && (a.source === VISUAL_SOURCE.VIDEO_CROP || a.source === VISUAL_SOURCE.EXTERNAL));
   const { matched, unmatched } = resolveRequests(requests, usable);
 
   const existingIds = existingAssetIdsIn(existingMarkdown);
@@ -278,4 +330,5 @@ module.exports = {
   skippedVisualNote,
   existingAssetIdsIn,
   embedVisuals,
+  externalCaptionBlock,
 };

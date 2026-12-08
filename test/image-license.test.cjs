@@ -18,6 +18,8 @@ const {
   classifyLicense,
   isUsableForNote,
   normalizeForMatch,
+  checkUsage,
+  parseLicenseVersion,
 } = require('../domain/image-license');
 
 const statusOf = (licenseName, extra = {}) => classifyLicense({ licenseName, ...extra }).status;
@@ -180,6 +182,86 @@ test('isUsableForNote 可直接接受状态字符串，非法状态按不可用�
   assert.equal(isUsableForNote(LICENSE_STATUS.UNKNOWN).ok, false);
   assert.equal(isUsableForNote('whatever').ok, false);
   assert.equal(isUsableForNote(undefined).ok, false);
+});
+
+/* ---------------- 结构化许可条件（第一轮审查 P2：不能只留一个 status） ---------------- */
+
+test('分类结果带结构化条件，不再是"一个 status 解释全部"', () => {
+  const by = classifyLicense({ licenseName: 'CC BY 4.0' });
+  assert.deepEqual(by.conditions, {
+    allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: false,
+  });
+  assert.equal(by.licenseVersion, '4.0', '版本号必须解析出来，3.0 与 4.0 的条款不同');
+
+  const nc = classifyLicense({ licenseName: 'CC BY-NC 4.0' });
+  assert.equal(nc.conditions.allowCommercial, false, 'NC 必须体现为非商业限制');
+
+  const nd = classifyLicense({ licenseName: 'CC BY-ND 4.0' });
+  assert.equal(nd.conditions.allowModify, false, 'ND 必须体现为禁止演绎');
+
+  const sa = classifyLicense({ licenseName: 'CC BY-SA 4.0' });
+  assert.equal(sa.conditions.shareAlike, true, 'SA 必须体现为相同方式共享');
+});
+
+test('BY-ND / NC-SA / NC-ND / GFDL 四者的条件互不相同（上一版把它们压成同一个 permissive）', () => {
+  const shape = (name) => classifyLicense({ licenseName: name }).conditions;
+  const byNd = shape('CC BY-ND 4.0');
+  const ncSa = shape('CC BY-NC-SA 4.0');
+  const ncNd = shape('CC BY-NC-ND 4.0');
+  const gfdl = shape('GFDL 1.3');
+
+  assert.notDeepEqual(byNd, ncSa, 'BY-ND 与 NC-SA 的限制不是一回事');
+  assert.notDeepEqual(ncSa, ncNd);
+  assert.notDeepEqual(gfdl, byNd);
+
+  // 具体差异必须落在正确字段上
+  assert.equal(byNd.allowModify, false);
+  assert.equal(byNd.allowCommercial, true);
+  assert.equal(ncSa.allowCommercial, false);
+  assert.equal(ncSa.shareAlike, true);
+  assert.equal(ncNd.allowModify, false);
+  assert.equal(ncNd.allowCommercial, false);
+  assert.equal(gfdl.shareAlike, true);
+});
+
+test('checkUsage：禁止演绎的图不得改动后使用（裁剪加标注就是改编）', () => {
+  const nd = classifyLicense({ licenseName: 'CC BY-ND 4.0' }).conditions;
+  const modified = checkUsage(nd, { personalStudy: true, modified: true });
+  assert.equal(modified.ok, false);
+  assert.match(modified.reason, /禁止演绎|ND/);
+
+  // 原样使用时允许，但仍要署名
+  const asIs = checkUsage(nd, { personalStudy: true, modified: false });
+  assert.equal(asIs.ok, true);
+  assert.ok(asIs.warnings.some((w) => /署名/.test(w)));
+});
+
+test('checkUsage：相同方式共享必须作为警告交给用户，不能自动决定', () => {
+  const sa = classifyLicense({ licenseName: 'CC BY-SA 4.0' }).conditions;
+  const verdict = checkUsage(sa, { personalStudy: true });
+  assert.equal(verdict.ok, true);
+  assert.ok(verdict.warnings.some((w) => /相同方式共享|整篇笔记/.test(w)),
+    'copyleft 会传染到整篇笔记，必须显式告诉用户');
+});
+
+test('checkUsage：非商业许可在"非个人学习"用途下拒绝', () => {
+  const nc = classifyLicense({ licenseName: 'CC BY-NC 4.0' }).conditions;
+  assert.equal(checkUsage(nc, { personalStudy: false }).ok, false);
+  assert.equal(checkUsage(nc, { personalStudy: true }).ok, true);
+});
+
+test('未知许可的条件是最严格的一档（默认拒绝）', () => {
+  const unknown = classifyLicense({}).conditions;
+  assert.equal(unknown.allowCommercial, false);
+  assert.equal(unknown.allowModify, false);
+  assert.equal(unknown.requiresAttribution, true);
+  assert.equal(unknown.shareAlike, false);
+});
+
+test('解析不出许可时 conditions 仍然存在（调用方不必处理 undefined）', () => {
+  assert.ok(classifyLicense({}).conditions);
+  assert.ok(classifyLicense({ licenseName: '完全没听过的东西' }).conditions);
+  assert.equal(checkUsage(null).ok, false, '条件缺失必须按不可用处处理');
 });
 
 test('署名信息进入说明，缺失时明确写出未提供', () => {

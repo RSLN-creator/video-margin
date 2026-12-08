@@ -303,6 +303,10 @@ function classifyLicense(input = {}) {
       status: LICENSE_STATUS.UNKNOWN,
       normalized: NORMALIZED.UNKNOWN,
       requiresAttribution: false,
+      conditions: CONDITIONS_BY_NORMALIZED[NORMALIZED.UNKNOWN],
+      licenseVersion: '',
+      licenseUrl,
+      evidence: '未识别',
       note: missing
         ? `许可：未提供（页面${pageUrl ? `：${pageUrl}` : ''}未给出许可信息），需人工确认后才能使用`
         : `许可：未识别（原文「${licenseName || licenseUrl}」），需人工确认后才能使用`,
@@ -310,10 +314,16 @@ function classifyLicense(input = {}) {
   }
 
   const status = STATUS_BY_NORMALIZED[found.normalized] || LICENSE_STATUS.UNKNOWN;
+  const conditions = CONDITIONS_BY_NORMALIZED[found.normalized] || CONDITIONS_BY_NORMALIZED[NORMALIZED.UNKNOWN];
   return Object.freeze({
     status,
     normalized: found.normalized,
     requiresAttribution: ATTRIBUTION_REQUIRED.has(found.normalized),
+    // 结构化条件：调用方按"这次要怎么用"自行判定，不再只能看一个 status
+    conditions,
+    licenseVersion: parseLicenseVersion(licenseName) || parseLicenseVersion(licenseUrl),
+    licenseUrl,
+    evidence: found.evidence,
     note: buildNote(found.normalized, extra),
   });
 }
@@ -371,11 +381,129 @@ function isUsableForNote(license, { personalStudy = false } = {}) {
   return { ok: false, reason: `许可状态非法：${String(status)}，按不可用处理`, requiresAttribution: false };
 }
 
+/**
+ * 每个许可变体的**结构化条件**。
+ *
+ * 为什么必须拆开而不是只留一个 status（这是一次真实修复）：
+ *   上一版把 CC BY-ND、CC BY-NC-SA、CC BY-NC-ND、GFDL 一律归进 `permissive`，
+ *   然后用一句"教育用途、非商业使用"统一解释。这不是同一件事：
+ *     - BY-ND 禁止传播**改编作品**——裁剪、加标注、拼图都算改编；
+ *     - NC 限制**商业使用**——但"个人学习"不等于"永远不分享"；
+ *     - SA / GFDL 有**许可传递**义务——衍生作品必须沿用同一许可，
+ *       这条会传染到用户**整篇笔记**，不是一句署名提醒能覆盖的。
+ *   把这些压成一个布尔值，等于让调用方无法在插入图片时做出正确处置。
+ *
+ * 字段含义（与 Creative Commons 官方条款一一对应）：
+ *   allowCommercial  是否允许商业使用
+ *   allowModify      是否允许创作改编作品（false = 只能原样使用）
+ *   requiresAttribution 是否必须署名
+ *   shareAlike       衍生作品是否必须沿用同一许可（会传染到整篇笔记）
+ *   licenseVersion   从许可文本里解析出的版本号（可能为空）
+ *   licenseUrl       许可原文地址（可能为空）
+ */
+const CONDITIONS_BY_NORMALIZED = Object.freeze({
+  [NORMALIZED.PUBLIC_DOMAIN]: Object.freeze({
+    allowCommercial: true, allowModify: true, requiresAttribution: false, shareAlike: false,
+  }),
+  [NORMALIZED.CC0]: Object.freeze({
+    allowCommercial: true, allowModify: true, requiresAttribution: false, shareAlike: false,
+  }),
+  [NORMALIZED.CC_BY]: Object.freeze({
+    allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: false,
+  }),
+  [NORMALIZED.CC_BY_SA]: Object.freeze({
+    allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true,
+  }),
+  // ND：可以原样转载，但不得发布改编作品
+  [NORMALIZED.CC_BY_ND]: Object.freeze({
+    allowCommercial: true, allowModify: false, requiresAttribution: true, shareAlike: false,
+  }),
+  [NORMALIZED.CC_BY_NC]: Object.freeze({
+    allowCommercial: false, allowModify: true, requiresAttribution: true, shareAlike: false,
+  }),
+  [NORMALIZED.CC_BY_NC_SA]: Object.freeze({
+    allowCommercial: false, allowModify: true, requiresAttribution: true, shareAlike: true,
+  }),
+  [NORMALIZED.CC_BY_NC_ND]: Object.freeze({
+    allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false,
+  }),
+  // GFDL：允许商业使用，但有强 copyleft（整篇文档都要按 GFDL 发布）
+  [NORMALIZED.GFDL]: Object.freeze({
+    allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true,
+  }),
+  [NORMALIZED.FAIR_USE]: Object.freeze({
+    allowCommercial: false, allowModify: false, requiresAttribution: false, shareAlike: false,
+  }),
+  [NORMALIZED.ALL_RIGHTS_RESERVED]: Object.freeze({
+    allowCommercial: false, allowModify: false, requiresAttribution: false, shareAlike: false,
+  }),
+  [NORMALIZED.COPYRIGHT_ONLY]: Object.freeze({
+    allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false,
+  }),
+  [NORMALIZED.UNKNOWN]: Object.freeze({
+    allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false,
+  }),
+});
+
+/**
+ * 从许可文本里取版本号。
+ *
+ * 为什么要单独存：CC 3.0 与 4.0 在署名方式和数据库权利上不同，
+ * 只写"CC BY-NC-SA"无法确定适用哪一版条款。
+ */
+function parseLicenseVersion(text) {
+  const match = /\b([1-4])\.(\d)\b/.exec(String(text || ''));
+  return match ? `${match[1]}.${match[2]}` : '';
+}
+
+/**
+ * 许可条件 + 本次用途 → 能不能用。
+ *
+ * 与 `isUsableForNote` 的区别：这里把"个人学习自用"当成**具体用途**来判，
+ * 而不是笼统放宽。三个约束分开处理，因为它们的违规后果不同：
+ *   - 商业使用：个人笔记不涉及，允许；
+ *   - 改编：笔记里的裁剪、加图注、拼图**都是改编**。不许改编的图只能原样插入；
+ *   - 相同方式共享：会传染到整篇笔记，必须作为警告交给用户，不能自动决定。
+ *
+ * @param {object} conditions CONDITIONS_BY_NORMALIZED 的一项
+ * @param {object} [usage]
+ * @param {boolean} [usage.personalStudy] 个人学习自用
+ * @param {boolean} [usage.modified] 是否会改动原图（裁剪/标注/拼接）
+ * @returns {{ok:boolean, reason:string, warnings:string[]}}
+ */
+function checkUsage(conditions, { personalStudy = false, modified = false } = {}) {
+  const warnings = [];
+  if (!conditions) return { ok: false, reason: '许可条件缺失，按不可用处理', warnings };
+
+  if (modified && !conditions.allowModify) {
+    // ND 是最容易被忽略的一条：把图裁一裁、加个箭头，就已经是改编作品了
+    return {
+      ok: false,
+      reason: '该许可禁止演绎（ND），裁剪、加标注或拼接都算改编作品，不能改动后写入笔记',
+      warnings,
+    };
+  }
+  if (!personalStudy && !conditions.allowCommercial) {
+    return { ok: false, reason: '该许可仅允许非商业使用，当前用途不是个人学习自用', warnings };
+  }
+  if (conditions.requiresAttribution) {
+    warnings.push('必须保留署名与许可说明');
+  }
+  if (conditions.shareAlike) {
+    // 传染性义务不能悄悄替用户决定：整篇笔记的许可会被影响
+    warnings.push('该许可要求衍生作品沿用同一许可（相同方式共享），会影响到整篇笔记的发布方式');
+  }
+  return { ok: true, reason: warnings.length ? warnings.join('；') : '许可条件允许本次使用', warnings };
+}
+
 module.exports = {
   LICENSE_STATUS,
   NORMALIZED,
   ATTRIBUTION_REQUIRED,
+  CONDITIONS_BY_NORMALIZED,
   normalizeForMatch,
+  parseLicenseVersion,
   classifyLicense,
   isUsableForNote,
+  checkUsage,
 };

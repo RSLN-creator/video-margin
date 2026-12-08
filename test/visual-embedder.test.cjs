@@ -18,6 +18,7 @@ const {
   pendingVisualNote,
   existingAssetIdsIn,
   embedVisuals,
+  externalCaptionBlock,
 } = require('../note/visual-embedder');
 
 const { validateAssembly, mergeIntoNote } = require('../note/markdown-assembler');
@@ -228,4 +229,122 @@ test('没有视觉需求时正文一字不改', async () => {
   assert.equal(result.draft.markdown, '正文原文。');
   assert.equal(result.inserted.length, 0);
   assert.equal(result.pendingNote, '');
+});
+
+/* ---------------- 外部图片进正文（Q3 链路闭合） ---------------- */
+
+function externalAsset(overrides = {}) {
+  return {
+    visualId: 'ext:abcdef0123456789',
+    source: 'external',
+    assetId: 'sha256-cccccccccccccccc',
+    path: 'Video Notes/_assets/BV1xx/sha256-cccccccccccccccc.png',
+    sha256: 'c'.repeat(64),
+    bytes: 1024,
+    kind: 'circuit',
+    evidenceId: null,
+    atMs: null,
+    alt: 'PN 结示意图',
+    provenance: {
+      pageUrl: 'https://example.org/pn-junction',
+      imageUrl: 'https://cdn.example.org/pn.png',
+      author: '张三',
+      provider: 'deepseek-text-search',
+    },
+    license: {
+      status: 'open',
+      normalized: 'cc-by',
+      licenseVersion: '4.0',
+      licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
+      conditions: {
+        allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: false,
+      },
+    },
+    ...overrides,
+  };
+}
+
+test('外部图片能进正文（上一版只收 VIDEO_CROP，搜到也用不上）', async () => {
+  const draft = {
+    section: { action: 'continue', sectionId: 's' },
+    markdown: 'PN 结加正向电压时导通。',
+    evidenceRefs: [],
+    visualRequests: [{ relatedTopic: 'PN 结示意图', alt: 'PN 结示意图' }],
+  };
+  const result = await embedVisuals(draft, [externalAsset()], { exists: async () => true });
+
+  assert.ok(result.draft.markdown.includes('![['), '外部图片必须写进正文');
+  assert.equal(result.inserted.length, 1);
+  assert.equal(result.inserted[0].path, 'Video Notes/_assets/BV1xx/sha256-cccccccccccccccc.png');
+});
+
+test('外部图片的图注带来源页、作者与许可（否则无法核实也无法署名）', async () => {
+  const draft = {
+    section: { action: 'continue', sectionId: 's' },
+    markdown: '正文。',
+    evidenceRefs: [],
+    visualRequests: [{ relatedTopic: 'PN 结示意图', alt: 'PN 结示意图' }],
+  };
+  const result = await embedVisuals(draft, [externalAsset()], { exists: async () => true });
+  const md = result.draft.markdown;
+
+  assert.match(md, /来源：https:\/\/example\.org\/pn-junction/, '必须带来源页');
+  assert.match(md, /作者：张三/, '必须带作者');
+  assert.match(md, /cc-by/, '必须带许可标识');
+  assert.match(md, /需署名/, '结构化条件里的义务必须写出来');
+});
+
+test('许可未知时正文里留"许可待核实"标记', async () => {
+  const assetUnknown = externalAsset({
+    license: {
+      status: 'unknown',
+      normalized: 'unknown',
+      conditions: { allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false },
+    },
+  });
+  const draft = {
+    section: { action: 'continue', sectionId: 's' },
+    markdown: '正文。',
+    evidenceRefs: [],
+    visualRequests: [{ relatedTopic: 'PN 结示意图' }],
+  };
+  const result = await embedVisuals(draft, [assetUnknown], { exists: async () => true });
+  assert.match(result.draft.markdown, /许可待核实/);
+});
+
+test('禁止演绎的许可会写进图注（裁剪加标注就是改编）', () => {
+  const caption = externalCaptionBlock(externalAsset({
+    license: {
+      status: 'permissive',
+      normalized: 'cc-by-nd',
+      licenseVersion: '4.0',
+      conditions: { allowCommercial: true, allowModify: false, requiresAttribution: true, shareAlike: false },
+    },
+  }), '示意图');
+  assert.match(caption, /禁止演绎/);
+});
+
+test('相同方式共享的许可会写进图注（会传染整篇笔记）', () => {
+  const caption = externalCaptionBlock(externalAsset({
+    license: {
+      status: 'open',
+      normalized: 'cc-by-sa',
+      conditions: { allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true },
+    },
+  }), '示意图');
+  assert.match(caption, /沿用同一许可/);
+});
+
+test('截图来源不受外部图注影响（两种来源各自保留溯源方式）', async () => {
+  const draft = {
+    section: { action: 'continue', sectionId: 's' },
+    markdown: '正文。',
+    evidenceRefs: [],
+    visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'], alt: '板书' }],
+  };
+  const result = await embedVisuals(draft, [asset()], { exists: async () => true });
+  const md = result.draft.markdown;
+  assert.ok(md.includes('![['));
+  assert.match(md, /\*板书\*/, '截图仍用斜体单行图注');
+  assert.equal(/来源：https/.test(md), false, '截图不该出现外部来源行');
 });
