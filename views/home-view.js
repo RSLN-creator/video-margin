@@ -4,6 +4,7 @@ const { ItemView, setIcon } = require('obsidian');
 const {
   getQuickActionStates,
   homeStatusViewModel,
+  latestWriteViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
   isMarkdownVaultChange,
@@ -46,7 +47,7 @@ class VideoMarginHomeView extends ItemView {
     this.contentEl.removeClass('vm-home');
   }
 
-  // Resolve every quick action against the host at render/click time; unavailable core commands stay hidden.
+  // Resolve every quick action against the host at render/click time; unavailable core commands remain visible but disabled.
   runCommand(id) {
     const command = this.app.commands?.findCommand?.(id);
     if (!command) return false;
@@ -116,6 +117,33 @@ class VideoMarginHomeView extends ItemView {
       text: model.queueText,
     });
     queue.setAttribute('aria-live', 'polite');
+
+    const recentWrite = this.pipelineStatusEl.createDiv({ cls: 'vm-home-recent' });
+    const latest = latestWriteViewModel({
+      pipelineLink: this.plugin.pipelineLink,
+      pipelineSnapshot: snapshot,
+    });
+    if (latest.kind === 'ready') {
+      const file = this.app.vault.getAbstractFileByPath(latest.targetPath);
+      if (file?.extension === 'md') {
+        const button = recentWrite.createEl('button', { attr: { type: 'button' } });
+        button.createSpan({ cls: 'vm-home-recent-name', text: '最近写入：' + (file.basename || latest.noteName) });
+        if (latest.relativeText) {
+          button.createSpan({ cls: 'vm-home-recent-time', text: latest.relativeText });
+        }
+        button.addEventListener('click', () => {
+          const leaf = this.app.workspace.getLeaf(false);
+          void leaf.openFile(file);
+        });
+      } else {
+        recentWrite.createDiv({
+          cls: 'vm-home-empty',
+          text: '最近写入：' + latest.noteName + ' · 文件当前不可用',
+        });
+      }
+    } else {
+      recentWrite.createDiv({ cls: 'vm-home-empty', text: latest.text });
+    }
   }
 
   renderRecentCourses() {
