@@ -31,10 +31,33 @@ const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
  * 同时足以跨过大部分窗口。
  */
 const PART_STABLE_WAIT_MS = 1200;
+const MAX_DIAGNOSTIC_ITEMS = 50;
+const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
+  'fetchErrors',
+  'cueErrors',
+  'metaWarnings',
+  'viewScanWarnings',
+  'durationFallbacks',
+]);
 
 class MediaAdapter {
   constructor(plugin) {
     this.plugin = plugin;
+  }
+
+  recordDiagnostic(bucket, detail) {
+    const entries = this[bucket] || (this[bucket] = []);
+    entries.push({ at: new Date().toISOString(), ...detail });
+    if (entries.length > MAX_DIAGNOSTIC_ITEMS) {
+      entries.splice(0, entries.length - MAX_DIAGNOSTIC_ITEMS);
+    }
+  }
+
+  diagnostics() {
+    return Object.fromEntries(MEDIA_DIAGNOSTIC_BUCKETS.map((bucket) => [
+      bucket,
+      [...(this[bucket] || [])],
+    ]));
   }
 
   isMediaView(view) {
@@ -75,8 +98,7 @@ class MediaAdapter {
       } catch (error) {
         // 未知视图类型只影响这一种类型，不影响其它类型：跳过它并记下原因，
         // 否则"某个视图永远找不到"会表现为神秘的漏采集。
-        this.viewScanWarnings ||= [];
-        this.viewScanWarnings.push({ type, message: error?.message || String(error) });
+        this.recordDiagnostic('viewScanWarnings', { type, message: error?.message || String(error) });
       }
       for (const leaf of leaves) {
         const v = leaf && leaf.view;
@@ -231,8 +253,7 @@ class MediaAdapter {
       } catch (error) {
         // getURL 在导航中途可能抛错；此时退回 src 属性，但留下原因，
         // 否则"身份取错"会表现得像"标题莫名变了"。
-        this.metaWarnings ||= [];
-        this.metaWarnings.push({ field: 'url', message: error?.message || String(error) });
+        this.recordDiagnostic('metaWarnings', { field: 'url', message: error?.message || String(error) });
       }
       if (!src) src = wv.getAttribute('src') || wv.src || '';
     }
@@ -258,8 +279,7 @@ class MediaAdapter {
         } catch (error) {
           // URL 不合法时保持原样：改写身份必须基于可解析的地址，
           // 拼接一个坏 URL 比"这一拍没校正"危险得多。原因仍要留下。
-          this.metaWarnings ||= [];
-          this.metaWarnings.push({ field: 'part-rewrite', message: error?.message || String(error) });
+          this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', message: error?.message || String(error) });
         }
       }
       // 身份不稳定（页面状态与实际播放内容对不上）时标记出来，
@@ -275,8 +295,7 @@ class MediaAdapter {
       } catch (error) {
         // 标题读不到就继续走后面的来源；留痕是为了区分
         // "这个视频没有标题" 和 "读取本身失败"。
-        this.metaWarnings ||= [];
-        this.metaWarnings.push({ field: 'title', message: error?.message || String(error) });
+        this.recordDiagnostic('metaWarnings', { field: 'title', message: error?.message || String(error) });
       }
     }
     if (!title && view.title) title = typeof view.title === 'string' ? view.title : '';
@@ -507,8 +526,7 @@ class MediaAdapter {
         // 会话内 fetch 失败（未登录、跨域、接口临时错误）不是终局：
         // 记下原因后继续用 webview 内的 fetch 兜底。吞掉它会让"取不到字幕"
         // 完全无从排查，而字幕缺失在界面上只表现为"今天没字幕"。
-        this.fetchErrors ||= [];
-        this.fetchErrors.push({ path: 'session', url, message: error?.message || String(error) });
+        this.recordDiagnostic('fetchErrors', { path: 'session', url, message: error?.message || String(error) });
       }
     }
     try {
@@ -516,8 +534,7 @@ class MediaAdapter {
         `fetch(${JSON.stringify(url)},{credentials:'include',signal:AbortSignal.timeout(5000)}).then(r=>r.ok?r.json():null)`,
       );
     } catch (error) {
-      this.fetchErrors ||= [];
-      this.fetchErrors.push({ path: 'webview', url, message: error?.message || String(error) });
+      this.recordDiagnostic('fetchErrors', { path: 'webview', url, message: error?.message || String(error) });
     }
     return null;
   }
@@ -550,8 +567,7 @@ class MediaAdapter {
     } catch (error) {
       // 本地 <video> 不存在或还没加载元数据：这不是错误，但不能让异常
       // 把整条逻辑打断——继续走接口取时长。记一行原因便于真机排查。
-      this.durationFallbacks ||= [];
-      this.durationFallbacks.push(error?.message || String(error));
+      this.recordDiagnostic('durationFallbacks', { message: error?.message || String(error) });
     }
     try {
       const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
@@ -678,8 +694,7 @@ class MediaAdapter {
         } catch (error) {
           // 字幕轨读取失败是"这段没有字幕"的一种情形，不是崩溃点：
           // 记下原因后继续走下一个来源，否则整段会静默退化成纯截图。
-          this.cueErrors ||= [];
-          this.cueErrors.push({ source: 'track', message: error?.message || String(error) });
+          this.recordDiagnostic('cueErrors', { source: 'track', message: error?.message || String(error) });
         }
         if (out.length) return out.length ? out : bili;
       }
@@ -709,8 +724,7 @@ class MediaAdapter {
         } catch (error) {
           // guest 注入失败（页面已跳转、webContents 已销毁）时如实留痕，
           // 不把"没取到字幕"伪装成"这个视频没有字幕"。
-          this.cueErrors ||= [];
-          this.cueErrors.push({ source: 'guest', message: error?.message || String(error) });
+          this.recordDiagnostic('cueErrors', { source: 'guest', message: error?.message || String(error) });
         }
       }
     }
