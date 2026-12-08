@@ -114,7 +114,7 @@ function runScript(name) {
 /** 从 `node --test` 输出里取 tests/pass/fail。 */
 function parseNodeTest(stdout) {
   const pick = (label) => {
-    const match = new RegExp(`ℹ\\s*${label}\\s+(\\d+)`).exec(stdout);
+    const match = new RegExp(`ℹ\s*${label}\s+(\d+)`).exec(stdout);
     return match ? Number(match[1]) : null;
   };
   return { tests: pick('tests'), pass: pick('pass'), fail: pick('fail') };
@@ -131,12 +131,12 @@ function readTestReports(reportDir) {
   const readLog = (name) => fs.readFileSync(path.join(dir, name), 'utf8');
   const readExit = (name) => {
     const raw = fs.readFileSync(path.join(dir, name), 'utf8').trim();
-    if (!/^\\d+$/.test(raw)) throw new Error(`测试报告退出码无效：${name}`);
+    if (!/^\d+$/.test(raw)) throw new Error(`测试报告退出码无效：${name}`);
     return Number(raw);
   };
   const coreOutput = readLog('core.log');
   const futureOutput = readLog('future.log');
-  const logicMatch = /(\\d+)\\s+passed,\\s+(\\d+)\\s+failed,\\s+(\\d+)\\s+total/.exec(coreOutput);
+  const logicMatch = /(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+total/.exec(coreOutput);
   const logic = logicMatch
     ? { tests: Number(logicMatch[3]), pass: Number(logicMatch[1]), fail: Number(logicMatch[2]) }
     : { tests: null, pass: null, fail: null };
@@ -147,8 +147,8 @@ function readTestReports(reportDir) {
   const coreScript = readScript('test:core');
   const futureScript = readScript('test:future');
   const listed = new Set([
-    ...[...coreScript.matchAll(/test\\/[\\w-]+\\.test\\.cjs/g)].map((m) => m[0]),
-    ...[...futureScript.matchAll(/test\\/[\\w-]+\\.test\\.cjs/g)].map((m) => m[0]),
+    ...[...coreScript.matchAll(/test\/[\w-]+\.test\.cjs/g)].map((m) => m[0]),
+    ...[...futureScript.matchAll(/test\/[\w-]+\.test\.cjs/g)].map((m) => m[0]),
   ]);
   const onDisk = fs.readdirSync(path.join(ROOT, 'test'))
     .filter((name) => name.endsWith('.test.cjs'))
