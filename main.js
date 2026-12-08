@@ -1529,6 +1529,7 @@ class VideoMarginPlugin extends Plugin {
 
   onunload() {
     this.unloading = true;
+    this.app.workspace.detachLeavesOfType(HOME_VIEW_TYPE);
     // 2.0：先中断在途请求并释放，任务保留在账本里等下次启动恢复
     if (this.pipeline2) {
       this.pipeline2.dispose();
