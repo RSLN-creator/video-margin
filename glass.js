@@ -1,7 +1,7 @@
 'use strict';
 
-// A bounded edge profile keeps the live video center transparent while allowing
-// the sampled compositor surface to bend at the glass boundary.
+// A small, bounded edge band is sampled and displaced. The live center remains
+// transparent, so the video is never replaced by a frozen screenshot.
 function glassRefractionProfile(width, height) {
   const w = Number(width), h = Number(height);
   if (!Number.isFinite(w) || !Number.isFinite(h) || w < 4 || h < 4) {
@@ -9,39 +9,88 @@ function glassRefractionProfile(width, height) {
   }
   const shortest = Math.min(w, h);
   return {
-    band: Math.max(1, Math.min(18, Math.round(shortest * 0.045))),
-    maxShift: Math.max(1, Math.min(8, Math.round(shortest * 0.02))),
+    band: Math.max(1, Math.min(18, Math.round(shortest * 0.18))),
+    maxShift: Math.max(1, Math.min(8, Math.round(shortest * 0.11))),
   };
 }
 
-// Electron guests are separate compositor surfaces. Sample only the region
-// beneath the glass; the center remains live and transparent.
+/**
+ * Refract only the rim of a sampled surface. The inner area is left transparent
+ * so the Electron guest keeps compositing live video beneath the overlay.
+ */
+function refractRimPixels(source, width, height, profile = glassRefractionProfile(width, height)) {
+  const w = Math.floor(Number(width)), h = Math.floor(Number(height));
+  if (!source || !Number.isInteger(w) || !Number.isInteger(h) || w < 4 || h < 4
+    || source.length !== w * h * 4 || !profile?.band || !profile?.maxShift) {
+    return new Uint8ClampedArray(0);
+  }
+  const output = new Uint8ClampedArray(source.length);
+  const band = Math.max(1, Math.min(Math.floor(profile.band), Math.floor(Math.min(w, h) / 3)));
+  const maxShift = Math.max(1, Math.min(8, Math.floor(profile.maxShift)));
+  const clamp = (value, max) => Math.max(0, Math.min(max - 1, value));
+
+  for (let y = 0; y < h; y += 1) {
+    const top = y;
+    const bottom = h - 1 - y;
+    const verticalDistance = Math.min(top, bottom);
+    const verticalStrength = verticalDistance < band ? 1 - verticalDistance / band : 0;
+    for (let x = 0; x < w; x += 1) {
+      const left = x;
+      const right = w - 1 - x;
+      const horizontalDistance = Math.min(left, right);
+      const horizontalStrength = horizontalDistance < band ? 1 - horizontalDistance / band : 0;
+      const strength = Math.max(verticalStrength, horizontalStrength);
+      if (strength <= 0) continue;
+
+      const shiftX = horizontalStrength
+        ? Math.round(maxShift * horizontalStrength * horizontalStrength) * (left <= right ? 1 : -1)
+        : 0;
+      const shiftY = verticalStrength
+        ? Math.round(maxShift * verticalStrength * verticalStrength) * (top <= bottom ? 1 : -1)
+        : 0;
+      const sx = clamp(x + shiftX, w);
+      const sy = clamp(y + shiftY, h);
+      const sourceIndex = (sy * w + sx) * 4;
+      const targetIndex = (y * w + x) * 4;
+
+      // Tiny one-pixel channel separation at the outermost rim gives a restrained
+      // chromatic edge without tinting the live center or the text/buttons.
+      const fringe = strength > 0.82 ? 1 : 0;
+      const redIndex = (sy * w + clamp(sx + fringe, w)) * 4;
+      const blueIndex = (sy * w + clamp(sx - fringe, w)) * 4;
+      output[targetIndex] = source[redIndex];
+      output[targetIndex + 1] = source[sourceIndex + 1];
+      output[targetIndex + 2] = source[blueIndex + 2];
+      output[targetIndex + 3] = Math.round(224 * (0.42 + 0.58 * strength));
+    }
+  }
+  return output;
+}
+
+// Electron guests are separate compositor surfaces. Capture only the patch
+// beneath the glass, then map that sample into a transparent edge-only canvas.
 async function paintGuestEdges(warp, guest, contents, isCurrent) {
   if (!contents || !warp.isConnected) return false;
-  const rectBefore = warp.getBoundingClientRect();
+  const before = warp.getBoundingClientRect();
   const guestRect = guest.getBoundingClientRect();
-  const width = Math.round(rectBefore.width), height = Math.round(rectBefore.height);
-  const x = Math.round(rectBefore.left - guestRect.left);
-  const y = Math.round(rectBefore.top - guestRect.top);
+  const width = Math.round(before.width), height = Math.round(before.height);
+  const x = Math.round(before.left - guestRect.left);
+  const y = Math.round(before.top - guestRect.top);
   if (width < 4 || height < 4 || x < 0 || y < 0
     || x + width > guest.clientWidth || y + height > guest.clientHeight) return false;
 
   const profile = glassRefractionProfile(width, height);
-  if (!profile.band || !profile.maxShift) return false;
-
   const image = await contents.capturePage({ x, y, width, height });
   if (image.isEmpty() || !warp.isConnected || !isCurrent()) return false;
 
-  const rectAfterCapture = warp.getBoundingClientRect();
-  if (Math.abs(rectAfterCapture.x - rectBefore.x) > 2
-    || Math.abs(rectAfterCapture.y - rectBefore.y) > 2
-    || Math.abs(rectAfterCapture.width - rectBefore.width) > 2
-    || Math.abs(rectAfterCapture.height - rectBefore.height) > 2) return false;
+  const after = warp.getBoundingClientRect();
+  if (Math.abs(after.x - before.x) > 2 || Math.abs(after.y - before.y) > 2
+    || Math.abs(after.width - before.width) > 2 || Math.abs(after.height - before.height) > 2) return false;
 
   const doc = warp.ownerDocument;
-  const view = doc.defaultView;
-  if (!view?.Image) return false;
-  const bitmap = new view.Image();
+  const ImageCtor = doc.defaultView?.Image;
+  if (!ImageCtor) return false;
+  const bitmap = new ImageCtor();
   bitmap.src = image.toDataURL();
   await bitmap.decode();
   if (!warp.isConnected || !isCurrent()) return false;
@@ -50,62 +99,21 @@ async function paintGuestEdges(warp, guest, contents, isCurrent) {
   if (!canvas) canvas = warp.appendChild(doc.createElement('canvas'));
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return false;
 
-  // The old image must not survive in pixels that this frame no longer paints.
+  // Clear old samples first; otherwise newly transparent center pixels can show
+  // stale displaced strips after the underlying video/scroll position changes.
   ctx.clearRect(0, 0, width, height);
-  const sourceWidth = bitmap.naturalWidth;
-  const sourceHeight = bitmap.naturalHeight;
-  if (!sourceWidth || !sourceHeight) return false;
-  const dx = sourceWidth / width;
-  const dy = sourceHeight / height;
-  const band = Math.min(profile.band, Math.floor(width / 3), Math.floor(height / 3));
-  const maxShift = profile.maxShift;
-
-  // Non-linear displacement is strongest at the rim and eases to zero inward.
-  // Separate top/bottom and left/right curves preserve the transparent center.
-  for (let d = 0; d < band; d += 1) {
-    const t = 1 - d / Math.max(1, band);
-    const shift = Math.round(maxShift * t * t);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 0.28 + 0.72 * t;
-    ctx.drawImage(bitmap, 0, (d + shift) * dy, sourceWidth, dy, 0, d, width, 1);
-    ctx.drawImage(bitmap, 0, (height - 1 - d - shift) * dy, sourceWidth, dy, 0, height - 1 - d, width, 1);
-    ctx.drawImage(bitmap, (d + shift) * dx, 0, dx, sourceHeight, d, 0, 1, height);
-    ctx.drawImage(bitmap, (width - 1 - d - shift) * dx, 0, dx, sourceHeight, width - 1 - d, 0, 1, height);
-
-    // A restrained one-pixel color fringe at the extreme rim suggests glass
-    // dispersion without painting or freezing the video area underneath.
-    if (d < 2 && width > 8 && height > 8) {
-      ctx.globalAlpha = 0.10 * t;
-      ctx.drawImage(bitmap, (d + shift + 1) * dx, 0, dx, sourceHeight, d, 0, 1, height);
-      ctx.drawImage(bitmap, (width - 1 - d - shift - 1) * dx, 0, dx, sourceHeight, width - 1 - d, 0, 1, height);
-    }
-  }
-
-  // Specular edge highlights add a light-facing rim; CSS provides the tint,
-  // while this sampled gradient tracks the actual page brightness underneath.
-  ctx.globalCompositeOperation = 'screen';
-  ctx.globalAlpha = 0.22;
-  const topGlow = ctx.createLinearGradient(0, 0, 0, Math.max(1, band));
-  topGlow.addColorStop(0, 'rgba(255,255,255,0.88)');
-  topGlow.addColorStop(0.55, 'rgba(255,255,255,0.18)');
-  topGlow.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = topGlow;
-  ctx.fillRect(0, 0, width, band);
-
-  const bottomGlow = ctx.createLinearGradient(0, height - band, 0, height);
-  bottomGlow.addColorStop(0, 'rgba(255,255,255,0)');
-  bottomGlow.addColorStop(0.55, 'rgba(255,255,255,0.12)');
-  bottomGlow.addColorStop(1, 'rgba(255,255,255,0.52)');
-  ctx.fillStyle = bottomGlow;
-  ctx.fillRect(0, height - band, width, band);
-
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  const sample = ctx.getImageData(0, 0, width, height);
+  const rim = refractRimPixels(sample.data, width, height, profile);
+  if (!rim.length) return false;
+  sample.data.set(rim);
+  ctx.clearRect(0, 0, width, height);
+  ctx.putImageData(sample, 0, 0);
   bitmap.src = '';
   return true;
 }
 
-module.exports = { glassRefractionProfile, paintGuestEdges };
+module.exports = { glassRefractionProfile, refractRimPixels, paintGuestEdges };
