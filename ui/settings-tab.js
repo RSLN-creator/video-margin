@@ -128,6 +128,7 @@ class VMSettingTab extends PluginSettingTab {
       keyBox.empty();
       const cur = this.plugin.model.key();
       const available = this.plugin.secrets.available();
+      const encrypted = this.plugin.secrets.encrypted();
       const storageKind = this.plugin.secrets.storageKind();
 
       const line = keyBox.createDiv({ cls: 'vm-key-line' });
@@ -135,16 +136,21 @@ class VMSettingTab extends PluginSettingTab {
         line.createSpan({ cls: 'vm-key-dot vm-key-ok' });
         line.createSpan({ text: '已保存 · ' });
         line.createSpan({ cls: 'vm-key-mask', text: L.maskKey(cur) });
-        line.createSpan({
-          cls: 'vm-key-where',
-          text: storageKind === 'secret-storage' ? '已存入 Obsidian SecretStorage' : 'data.json 明文保存',
-        });
+        const location = storageKind === 'secret-storage'
+          ? (encrypted ? 'Obsidian SecretStorage（系统加密可用）' : 'Obsidian SecretStorage（系统加密不可用/未确认）')
+          : 'data.json 明文保存';
+        line.createSpan({ cls: 'vm-key-where', text: location });
       } else {
         line.createSpan({ cls: 'vm-key-dot vm-key-bad' });
         line.createSpan({ text: '未配置 —— 没有密钥无法生成笔记' });
       }
 
-      if (!available || (cur && storageKind !== 'secret-storage')) {
+      if (cur && storageKind === 'secret-storage' && !encrypted) {
+        keyBox.createDiv({
+          cls: 'vm-key-warn',
+          text: 'SecretStorage 可用，但当前系统未确认提供静态加密；请确认本机密钥库后端。',
+        });
+      } else if (cur && storageKind === 'settings') {
         keyBox.createDiv({
           cls: 'vm-key-warn',
           text: available
@@ -204,13 +210,11 @@ class VMSettingTab extends PluginSettingTab {
           async () => {
             const result = await this.plugin.clearKey();
             if (result.ok) {
-              new Notice(result.storage === 'secret-storage'
-                ? '密钥值已清空；SecretStorage 中保留空白条目'
-                : '密钥已清除');
+              new Notice('密钥已清除');
+              renderKey();
             } else {
               new Notice(`清除失败：${result.error}`, 9000);
             }
-            renderKey();
           },
           'vm-btn-danger',
         );
