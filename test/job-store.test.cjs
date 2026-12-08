@@ -59,6 +59,47 @@ test('任务落盘后可重新载入，重复 enqueue 幂等', async () => {
   assert.equal(all[0].status, JOB_STATUS.CAPTURED);
 });
 
+test('summary 只暴露最新已提交目标与时间，并在同一次读取中返回队列计数', async () => {
+  const fs = memoryFs();
+  const store = new JobStore(fs);
+  await store.enqueue(makeJob('job-old', { targetPath: '课程/旧课.md', startMs: 0, nowMs: 0 }));
+  await store.enqueue(makeJob('job-new', { targetPath: '课程/新课.md', startMs: 45000, nowMs: 0 }));
+  await store.enqueue(makeJob('job-pending', { targetPath: '课程/待处理.md', startMs: 90000, nowMs: 0 }));
+
+  const commit = async (jobId, baseMs) => {
+    const steps = [
+      JOB_STATUS.PERSISTED,
+      JOB_STATUS.QUEUED,
+      JOB_STATUS.GENERATING,
+      JOB_STATUS.GENERATED,
+      JOB_STATUS.COMMITTING,
+      JOB_STATUS.COMMITTED,
+    ];
+    for (let index = 0; index < steps.length; index += 1) {
+      await store.transition(jobId, steps[index], { updatedAtMs: baseMs + index + 1 });
+    }
+  };
+  await commit('job-old', 100);
+  await commit('job-new', 200);
+
+  const summary = await store.summary();
+  assert.deepEqual(summary.counts, {
+    total: 3, pending: 1, blocked: 0, cancelled: 0, failed: 0, committed: 2,
+  });
+  assert.deepEqual(summary.latestCommitted, {
+    targetPath: '课程/新课.md',
+    updatedAtMs: 206,
+  });
+  assert.deepEqual(Object.keys(summary.latestCommitted).sort(), ['targetPath', 'updatedAtMs']);
+});
+
+test('空账本的 summary 明确返回 null 最近写入', async () => {
+  const store = new JobStore(memoryFs());
+  const summary = await store.summary();
+  assert.equal(summary.latestCommitted, null);
+  assert.equal(summary.counts.total, 0);
+});
+
 test('状态机迁移写入后被持久化，非法迁移抛错', async () => {
   const fs = memoryFs();
   const store = new JobStore(fs);
