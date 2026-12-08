@@ -262,3 +262,42 @@ test('每个需要落笔的状态都强制目标路径，停靠态不强制', ()
   // blocked 是停靠态同样不强制，但它另有必填项：必须能解释为什么卡住
   assert.doesNotThrow(() => C.validateJob({ ...job, status: C.JOB_STATUS.BLOCKED, blockReason: C.BLOCK_REASON.TRUNCATED }));
 });
+
+
+test('visualRequests 校验来源类型、单段数量与证据白名单', () => {
+  const base = {
+    section: { action: 'continue', sectionId: 'sec-visual' },
+    markdown: '本段说明介质结构。',
+    evidenceRefs: ['sub-001'],
+  };
+  const allowed = new Set(['sub-001', 'evidence-frame-120000']);
+  assert.doesNotThrow(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{
+      kind: 'external',
+      relatedTopic: '介质极化',
+      sourceEvidenceRefs: ['sub-001'],
+      alt: '介质结构图',
+    }],
+  }, { allowedEvidenceIds: allowed }));
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'web-search', relatedTopic: '介质极化' }],
+  }, { allowedEvidenceIds: allowed }), /kind 必须是 video_crop 或 external/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'video_crop', sourceEvidenceRefs: ['unknown-frame'] }],
+  }, { allowedEvidenceIds: allowed }), /引用了不存在的证据/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'external' }, { kind: 'video_crop' }],
+  }, { allowedEvidenceIds: allowed }), /每段最多只能请求一张图/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: 'external',
+  }, { allowedEvidenceIds: allowed }), /visualRequests 必须是数组/);
+});
