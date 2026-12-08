@@ -334,12 +334,12 @@ function cardStateFingerprint(record) {
     record.unitKind,
     record.kind,
     String(record.front || '').trim(),
-  ].join('\\u0000');
+  ].join('\u0000');
 }
 
 function parseExistingGeneratedCards(markdown) {
   const text = String(markdown || '');
-  const markers = [...text.matchAll(/<!-- vm-card:[^\\r\\n]*-->/g)];
+  const markers = [...text.matchAll(/<!-- vm-card:[^\r\n]*-->/g)];
   const records = [];
 
   for (let index = 0; index < markers.length; index += 1) {
@@ -348,19 +348,19 @@ function parseExistingGeneratedCards(markdown) {
     const blockStart = marker.index + comment.length;
     const blockEnd = index + 1 < markers.length ? markers[index + 1].index : text.length;
     const body = text.slice(blockStart, blockEnd);
-    const lines = body.split(/\\r?\\n/);
+    const lines = body.split(/\r?\n/);
     const ownerIndex = lines.findIndex((line) => /^\\s*\\*\\*/.test(line));
     if (ownerIndex < 0) continue;
 
     const ownerLine = lines[ownerIndex].trim();
-    const kindMatch = ownerLine.match(/·\\s*(concept|formula|example|contrast)\\s*\\*\\*$/);
+    const kindMatch = ownerLine.match(/·\s*(concept|formula|example|contrast)\s*\*\*$/);
     const unitKind = kindMatch ? kindMatch[1] : '';
     const cardKind = readCardCommentField(comment, 'kind');
     if (!unitKind || !['recall', 'output'].includes(cardKind)) continue;
 
     const sectionId = readCardCommentField(comment, 'sectionId');
     const precedingText = text.slice(0, marker.index);
-    const headings = [...precedingText.matchAll(/^##\\s+(.+)$/gm)];
+    const headings = [...precedingText.matchAll(/^##\s+(.+)$/gm)];
     const sectionLabel = headings.length ? headings[headings.length - 1][1].trim() : '';
     const sectionKey = cardSectionIdentity(sectionId, sectionLabel);
 
@@ -375,10 +375,10 @@ function parseExistingGeneratedCards(markdown) {
         break;
       }
     }
-    const front = lines.slice(frontStart, separatorIndex).join('\\n').trim();
+    const front = lines.slice(frontStart, separatorIndex).join('\n').trim();
     if (!front) continue;
 
-    const scheduleComments = [...body.matchAll(/<!--SR:![^\\r\\n]*?-->/g)].map((match) => match[0]);
+    const scheduleComments = [...body.matchAll(/<!--SR:![^\r\n]*?-->/g)].map((match) => match[0]);
     const stableCardId = readCardCommentField(comment, 'id');
     const unitId = readCardCommentField(comment, 'unitId')
       || legacyUnitIdFromCardId(stableCardId, unitKind, readCardCommentField(comment, 'conceptId'));
