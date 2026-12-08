@@ -138,6 +138,25 @@ class PipelineCoordinator {
     for (const key of required) {
       if (!deps || !deps[key]) throw new Error(`PipelineCoordinator 缺少依赖：${key}`);
     }
+    /**
+     * 引用白名单过滤器是**必需依赖**，与上面九个同级。
+     *
+     * 为什么不能可选（S6-C 修复）：上一版缺它时 sanitizeDraftEmbeds 直接返回原草稿，
+     * 于是"没注入过滤器"等价于"嵌入完全不校验"，而且是静默的——
+     * 生产装配碰巧总会传入，这个放行分支就永远不会暴露，直到某次重构漏传。
+     * 安全闸门不允许有"依赖缺失时默认放行"的降级路径。
+     *
+     * 校验放在构造函数而不是首次提交：装配错误要在插件加载时立刻炸出来，
+     * 而不是等到用户点了跟随、模型答完、才在提交路径上悄悄放行一次。
+     */
+    if (!deps.embedSanitizer || typeof deps.embedSanitizer.sanitizeEmbeds !== 'function') {
+      throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer（引用白名单过滤，不可省略）');
+    }
+    if (typeof deps.embedSanitizer.stripEmbeds !== 'function') {
+      // stripEmbeds 是过滤异常时的兜底剥离能力。缺它时"过滤器抛错"就只剩
+      // "原样放行"或"丢弃正文"两个坏结局，所以同样按缺依赖处理。
+      throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer.stripEmbeds（过滤异常时的兜底剥离）');
+    }
     Object.assign(this, deps);
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
@@ -895,7 +914,12 @@ class PipelineCoordinator {
    */
   async sanitizeDraftEmbeds(draft) {
     const sanitizer = this.embedSanitizer;
-    if (!sanitizer || typeof sanitizer.sanitizeEmbeds !== 'function') return draft;
+    // 走到这里说明依赖在构造时校验过、但运行时被换掉了。
+    // 抛错而不是返回 draft：放行未校验的嵌入比中止这一段更危险，
+    // 而调用方的 catch 会把本条任务判成可重试失败，正文不会写坏。
+    if (!sanitizer || typeof sanitizer.sanitizeEmbeds !== 'function' || typeof sanitizer.stripEmbeds !== 'function') {
+      throw new Error('引用白名单过滤器不可用（embedSanitizer/stripEmbeds 缺失），拒绝提交未校验的嵌入');
+    }
     const markdown = String(draft?.markdown ?? '');
     // 过滤器若提供了统一判据就用它的，避免本文件另写一份正则而漂移
     const hasEmbeds = typeof sanitizer.hasEmbedSyntax === 'function'
@@ -917,20 +941,11 @@ class PipelineCoordinator {
       }
       return { ...draft, markdown: result.markdown };
     } catch (error) {
-      // 过滤器自身出错：正文保留，嵌入剥离。理由见函数头注释与 stripEmbeds 的说明：
+      // 过滤器自身出错：正文保留，嵌入剥离。理由见函数头注释：
       // 原样放行等于把未经校验的越界引用写进用户笔记，整段丢弃则让知识不可逆消失，
       // 两者都不能选，所以退到"宁可少一张图，也必须留下正文"这一档，并明确留痕。
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
-      if (typeof sanitizer.stripEmbeds !== 'function') {
-        // 拿不到兜底剥离能力时，只能报出去让上层知道这一段的嵌入没被校验过。
-        // 不静默放行：诊断里必须能看到这条失败。
-        const notice = new Error('嵌入过滤器故障且无兜底剥离能力，本段嵌入未经校验');
-        notice.cause = error;
-        this.stateErrors.push(notice);
-        if (this.stateErrors.length > 20) this.stateErrors.shift();
-        return draft;
-      }
       const stripped = sanitizer.stripEmbeds(markdown);
       for (const item of stripped.removed) {
         this.embedViolations.push(item);

@@ -12,6 +12,7 @@ const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
+const embedSanitizer = require('../note/embed-sanitizer');
 const { JOB_STATUS, BLOCK_REASON, createMediaFingerprint } = require('../contracts');
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -88,6 +89,8 @@ function makeHarness({ model = null, storage = null, noteReads = null } = {}) {
     retry: retryLib,
     prompt: promptLib,
     sleep: async () => {},
+    // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
+    embedSanitizer,
   });
 
   return {

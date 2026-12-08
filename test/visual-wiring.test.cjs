@@ -81,7 +81,11 @@ function baseJob(overrides = {}) {
   };
 }
 
-function makeCoordinator({ jobStore, notes, visualBridge = null }) {
+function makeCoordinator({
+  jobStore, notes, visualBridge = null,
+  embedSanitizer = require('../note/embed-sanitizer'),
+  assetStore = { has: async () => true },
+}) {
   return new PipelineCoordinator({
     jobStore,
     model: { name: 'fake', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
@@ -92,6 +96,13 @@ function makeCoordinator({ jobStore, notes, visualBridge = null }) {
     parser: parserLib,
     retry: retryLib,
     prompt: promptLib,
+    // 真实生产装配总会传过滤器（S6-C 起为必需依赖），这里默认也传真的，
+    // 让"装配形态"与生产一致；要测缺依赖的场景单独构造。
+    embedSanitizer,
+    // 过滤器要证明"资产真实存在"才会放行嵌入，生产装配一定提供 assetStore。
+    // 不提供时图片会被正确移除——那是过滤器的本职，不是缺陷。
+    assetStore,
+    assetPrefix: 'Video Notes/_assets',
     visualBridge,
   });
 }
@@ -314,21 +325,33 @@ test('指向不存在资产的引用被移除（不留坏链接）', async () =>
   assert.ok(coordinator.embedViolations.some((v) => /资产不存在/.test(v.reason)));
 });
 
-test('未装配 sanitizer 时行为与原来一致（不强制）', async () => {
-  const holder = { text: BEFORE };
-  const store = memoryJobStore();
-  const job = baseJob();
-  store.jobs.set(job.jobId, job);
-  const coordinator = makeCoordinator({ jobStore: store, notes: memoryNotes(BEFORE, holder) });
+test('未装配 sanitizer 时构造直接拒绝，而不是静默放行嵌入（S6-C）', () => {
+  // 上一版这里返回原草稿：缺过滤器 == 嵌入完全不校验，而且是静默的。
+  // 安全闸门不允许"依赖缺失时默认放行"，所以现在装配阶段就抛。
+  assert.throws(
+    () => makeCoordinator({
+      jobStore: memoryJobStore(),
+      notes: memoryNotes(BEFORE, { text: BEFORE }),
+      embedSanitizer: null,
+    }),
+    /缺少依赖：embedSanitizer/,
+  );
+});
 
-  const draft = {
-    section: { action: 'continue', sectionId: 'sec-1' },
-    markdown: '正文。',
-    evidenceRefs: [],
-  };
-  const result = await coordinator.commitDraft(job, draft, { rawSnapshot: BEFORE });
-  assert.equal(result.ok, true);
-  assert.ok(holder.text.includes('正文。'));
+test('只给 sanitizeEmbeds、没有 stripEmbeds 也拒绝装配（兜底能力不可选）', () => {
+  // 缺 stripEmbeds 时"过滤器抛错"只剩两个坏结局：放行原文，或丢弃正文。
+  // 两个都不能选，所以在装配阶段就按缺依赖处理。
+  const store = memoryJobStore();
+  assert.throws(
+    () => new PipelineCoordinator({
+      jobStore: store,
+      model: { name: 'fake', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
+      assembler, context: contextLib, notes: memoryNotes(BEFORE, { text: BEFORE }),
+      evidence: evidenceLib, parser: parserLib, retry: retryLib, prompt: promptLib,
+      embedSanitizer: { sanitizeEmbeds: async (md) => ({ markdown: md, removed: [] }) },
+    }),
+    /缺少依赖：embedSanitizer\.stripEmbeds/,
+  );
 });
 
 test('诊断信息必须有出口，不能只写不读', async () => {
@@ -363,12 +386,18 @@ test('诊断只给数量与摘要，不返回完整 Error 对象', async () => {
   const job = baseJob();
   store.jobs.set(job.jobId, job);
   const broken = { sanitizeEmbeds: async () => { throw new Error('过滤器坏了'); } };
+  // 缺 stripEmbeds 时装配就被拒绝，所以这里给一个**调用时才崩**的完整形态：
+  // 装配校验必须只看结构完整，不能因为实现坏了就拒绝启动。
+  const brokenWithStrip = {
+    sanitizeEmbeds: broken.sanitizeEmbeds,
+    stripEmbeds: require('../note/embed-sanitizer').stripEmbeds,
+  };
   const coordinator = new PipelineCoordinator({
     jobStore: store,
     model: { name: 'fake', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
     assembler, context: contextLib, notes: memoryNotes(BEFORE, holder),
     evidence: evidenceLib, parser: parserLib, retry: retryLib, prompt: promptLib,
-    embedSanitizer: broken,
+    embedSanitizer: brokenWithStrip,
     assetStore: { has: async () => true },
     assetPrefix: 'Video Notes/_assets',
   });
@@ -392,12 +421,16 @@ test('sanitizer 自身抛错时保留原文，不丢知识', async () => {
   const job = baseJob();
   store.jobs.set(job.jobId, job);
   const broken = { sanitizeEmbeds: async () => { throw new Error('过滤器坏了'); } };
+  const brokenWithStrip = {
+    sanitizeEmbeds: broken.sanitizeEmbeds,
+    stripEmbeds: require('../note/embed-sanitizer').stripEmbeds,
+  };
   const coordinator = new PipelineCoordinator({
     jobStore: store,
     model: { name: 'fake', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
     assembler, context: contextLib, notes: memoryNotes(BEFORE, holder),
     evidence: evidenceLib, parser: parserLib, retry: retryLib, prompt: promptLib,
-    embedSanitizer: broken,
+    embedSanitizer: brokenWithStrip,
     // 必须给 assetStore：没有它时 sanitizeDraftEmbeds 会因为无法证明存在性而走不进过滤，
     // 测不到"抛错留痕"这条路径。
     assetStore: { has: async () => true },

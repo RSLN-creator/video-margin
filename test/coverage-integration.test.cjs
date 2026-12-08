@@ -27,6 +27,7 @@ const { JobStore } = require('../infrastructure/job-store');
 const { AssetStore } = require('../infrastructure/asset-store');
 const { createCoverageStore } = require('../infrastructure/coverage-store');
 const assembler = require('../note/markdown-assembler');
+const embedSanitizer = require('../note/embed-sanitizer');
 const contextLib = require('../domain/course-context');
 const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
@@ -73,6 +74,8 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     parser: parserLib, retry: retryLib, prompt: promptLib,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
+    // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
+    embedSanitizer,
   });
 
   return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); } };
