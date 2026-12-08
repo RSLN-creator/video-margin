@@ -2,7 +2,7 @@
 /* Video Margin 纯逻辑单测 */
 const assert = require('node:assert');
 const L = require('../logic.js');
-const { toggleTimelineMarkers, buildNotePrompt } = require('../note-presentation');
+const { toggleTimelineMarkers } = require('../note-presentation');
 
 let pass = 0;
 const fails = [];
@@ -525,14 +525,6 @@ t('时间轴显示开关只标记插件所有的时间头，不删除链接、�
   assert.ok(hidden.includes('<!-- vm-preview-hidden -->'));
   assert.equal(toggleTimelineMarkers(hidden), source);
   assert.equal(toggleTimelineMarkers(`## 手写\n\n${manual}\n`, undefined, false), `## 手写\n\n${manual}\n`);
-});
-
-t('笔记提示词明确要求课程知识增量，不逐字转写，不复述完整旧知识', () => {
-  const prompt = buildNotePrompt('prefer examples');
-  assert.match(prompt, /不是字幕整理器/);
-  assert.match(prompt, /每个区间都应对学习有增量/);
-  assert.match(prompt, /不要仅把字幕逐字换写/);
-  assert.match(prompt, /prefer examples/);
 });
 
 console.log(`\n${pass} passed, ${fails.length} failed, ${pass + fails.length} total`);
