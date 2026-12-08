@@ -27,6 +27,7 @@
  */
 
 const { UNIT_KIND } = require('../note/cards');
+const { createHash } = require('node:crypto');
 
 const FORMULA_KIND = 'formula';
 const CONCEPT_KIND = 'concept';
@@ -34,6 +35,32 @@ const EXAMPLE_KIND = 'example';
 
 /** 概念名归一化：与 course-context 的去重口径一致（去空白、小写）。 */
 const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
+
+function stableId(prefix, parts) {
+  const digest = createHash('sha256').update(parts.map((part) => String(part || '')).join('\u0000')).digest('hex').slice(0, 16);
+  return prefix + '-' + digest;
+}
+
+function sectionIdFor(entity, courseId, sectionPath) {
+  const existing = String(entity.sectionId || '').trim();
+  if (existing) return existing;
+  if (!sectionPath.length) return '';
+  return stableId('sec', [courseId, sectionPath.map(keyOf).join('/')]);
+}
+
+function uniqueParentConceptId(parentConceptName, concepts, ownConceptId = '') {
+  const key = keyOf(parentConceptName);
+  if (!key) return '';
+  const matches = (Array.isArray(concepts) ? concepts : []).filter((concept) => keyOf(concept.name) === key
+    && String(concept.conceptId || '') !== String(ownConceptId || ''));
+  return matches.length === 1 ? String(matches[0].conceptId || '') : '';
+}
+
+function unitIdFor(prefix, sourceId, courseId, sectionPath, name) {
+  const existing = String(sourceId || '').trim();
+  if (existing) return existing;
+  return stableId(prefix, [courseId, sectionPath.map(keyOf).join('/'), keyOf(name)]);
+}
 
 /**
  * 概念 → 记忆/输出单元。
@@ -72,6 +99,9 @@ function conceptUnit(concept, options = {}) {
   // 动作句不是定义：`把 R 和 R' 表示出来`、`令 …`、`代入 …` 是解题步骤，
   // 回答"XX 是什么"会得到一句操作指令。真实笔记里「余弦定理」就落在这里。
   if (definition && /^(?:把|将|令|代入|利用|根据|通过|借助)/.test(definition)) return null;
+  const courseId = String(options.courseId || '').trim();
+  const sectionPath = Array.isArray(concept.sectionPath) ? concept.sectionPath.slice() : (concept.sectionTitle ? [concept.sectionTitle] : []);
+  const conceptId = unitIdFor('concept', concept.conceptId, courseId, sectionPath, name);
   return {
     kind: UNIT_KIND.CONCEPT,
     name,
@@ -80,14 +110,17 @@ function conceptUnit(concept, options = {}) {
     relations: String(concept.relations || '').trim(),
     derivation: String(concept.derivation || '').trim(),
     courseTitle: String(options.courseTitle || '').trim(),
-    sectionPath: Array.isArray(concept.sectionPath) ? concept.sectionPath.slice() : (concept.sectionTitle ? [concept.sectionTitle] : []),
+    sectionPath,
+    sectionId: sectionIdFor(concept, courseId, sectionPath),
+    conceptId,
     parentConceptName: String(concept.parentConceptName || concept.parentName || '').trim(),
+    parentConceptId: String(concept.parentConceptId || '').trim(),
     imagePath: String(concept.imagePath || '').trim(),
     imagePaths: Array.isArray(concept.imagePaths) ? concept.imagePaths.filter(Boolean).slice() : (concept.imagePath ? [concept.imagePath] : []),
-    courseId: String(options.courseId || '').trim(),
+    courseId,
     sourceUrl: String(options.sourceUrl || '').trim(),
     lastSeenMs: Number.isInteger(concept.lastSeenMs) ? concept.lastSeenMs : null,
-    unitId: String(concept.conceptId || '').trim(),
+    unitId: conceptId,
     atMs: Number.isInteger(concept.firstSeenMs) ? concept.firstSeenMs : null,
   };
 }
@@ -119,6 +152,9 @@ function formulaUnit(formula, options = {}) {
   if (!symbols && !conditions && !derivation) return null;
   // 公式的"名字"就是表达式本身：它是唯一的稳定标识，
   // 用一句自然语言标题会让同一公式在不同片段被当成两张卡。
+  const courseId = String(options.courseId || '').trim();
+  const sectionPath = Array.isArray(formula.sectionPath) ? formula.sectionPath.slice() : (formula.sectionTitle ? [formula.sectionTitle] : []);
+  const formulaId = unitIdFor('formula', formula.formulaId, courseId, sectionPath, expression);
   return {
     kind: UNIT_KIND.FORMULA,
     name: expression,
@@ -128,14 +164,17 @@ function formulaUnit(formula, options = {}) {
     symbols,
     answerNote: symbols ? `物理量：${symbols}` : '',
     courseTitle: String(options.courseTitle || '').trim(),
-    sectionPath: Array.isArray(formula.sectionPath) ? formula.sectionPath.slice() : (formula.sectionTitle ? [formula.sectionTitle] : []),
+    sectionPath,
+    sectionId: sectionIdFor(formula, courseId, sectionPath),
+    conceptId: '',
     parentConceptName: String(formula.parentConceptName || formula.parentName || '').trim(),
+    parentConceptId: String(formula.parentConceptId || '').trim(),
     imagePath: String(formula.imagePath || '').trim(),
     imagePaths: Array.isArray(formula.imagePaths) ? formula.imagePaths.filter(Boolean).slice() : (formula.imagePath ? [formula.imagePath] : []),
-    courseId: String(options.courseId || '').trim(),
+    courseId,
     sourceUrl: String(options.sourceUrl || '').trim(),
     lastSeenMs: Number.isInteger(formula.lastSeenMs) ? formula.lastSeenMs : null,
-    unitId: String(formula.formulaId || '').trim(),
+    unitId: formulaId,
     atMs: Number.isInteger(formula.firstSeenMs) ? formula.firstSeenMs : null,
   };
 }
@@ -145,6 +184,9 @@ function exampleUnit(example, options = {}) {
   const question = String(example.questionSummary || '').trim();
   const steps = String(example.currentStep || example.steps || '').trim();
   if (!question || !steps || /^(?:待补充|尚未开始|未讲解|无|暂无)$/i.test(steps)) return null;
+  const courseId = String(options.courseId || '').trim();
+  const sectionPath = Array.isArray(example.sectionPath) ? example.sectionPath.slice() : (example.sectionTitle ? [example.sectionTitle] : []);
+  const exampleId = unitIdFor('example', example.exampleId, courseId, sectionPath, question);
   return {
     kind: UNIT_KIND.EXAMPLE,
     name: question.slice(0, 60),
@@ -153,14 +195,17 @@ function exampleUnit(example, options = {}) {
     status: example.status === 'completed' ? 'completed' : 'open',
     answerNote: example.status === 'completed' ? '' : '课堂记录尚未覆盖完整推导；以上只表示已记录的步骤，不代表完整解答。',
     courseTitle: String(options.courseTitle || '').trim(),
-    sectionPath: Array.isArray(example.sectionPath) ? example.sectionPath.slice() : (example.sectionTitle ? [example.sectionTitle] : []),
+    sectionPath,
+    sectionId: sectionIdFor(example, courseId, sectionPath),
+    conceptId: '',
     parentConceptName: String(example.parentConceptName || example.parentName || '').trim(),
+    parentConceptId: String(example.parentConceptId || '').trim(),
     imagePath: String(example.imagePath || '').trim(),
     imagePaths: Array.isArray(example.imagePaths) ? example.imagePaths.filter(Boolean).slice() : (example.imagePath ? [example.imagePath] : []),
-    courseId: String(options.courseId || '').trim(),
+    courseId,
     sourceUrl: String(options.sourceUrl || '').trim(),
     lastSeenMs: Number.isInteger(example.lastSeenMs) ? example.lastSeenMs : null,
-    unitId: String(example.exampleId || '').trim(),
+    unitId: exampleId,
     atMs: Number.isInteger(example.firstSeenMs) ? example.firstSeenMs : null,
   };
 }
@@ -201,6 +246,14 @@ function toStudyUnits(context, options = {}) {
   for (const concept of Array.isArray(context.concepts) ? context.concepts : []) push(conceptUnit(concept, metadata), CONCEPT_KIND);
   for (const formula of Array.isArray(context.formulas) ? context.formulas : []) push(formulaUnit(formula, metadata), FORMULA_KIND);
   for (const example of Array.isArray(context.examples) ? context.examples : []) push(exampleUnit(example, metadata), EXAMPLE_KIND);
+
+  // Older saved contexts may not yet carry parentConceptId. Resolve only an unambiguous
+  // explicit parentConceptName; same-name concepts in multiple chapters remain unlinked.
+  for (const unit of units) {
+    if (!unit.parentConceptId) {
+      unit.parentConceptId = uniqueParentConceptId(unit.parentConceptName, context.concepts, unit.conceptId);
+    }
+  }
 
   const max = Number.isInteger(options.maxUnits) && options.maxUnits > 0 ? options.maxUnits : 0;
   if (max && units.length > max) {
