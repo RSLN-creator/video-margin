@@ -348,7 +348,7 @@ test('Markdown formulas restore only explicit symbols and conditions and become 
   const built = cards.renderCards([formula], { deck: '电磁场', courseTitle: '电磁场' });
   const recall = built.cards.find((card) => card.kind === 'recall');
   assert.ok(recall, '应生成公式记忆卡');
-  assert.match(recall.front, /物理含义/);
+  assert.match(recall.front, /各项的含义.*什么条件下成立/);
   assert.match(recall.back, /E 表示电场强度/);
   assert.match(recall.back, /适用条件：静电场中/);
 });
