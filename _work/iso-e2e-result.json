@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T13:00:21.481Z",
+  "at": "2026-12-08T13:50:48.593Z",
   "results": [
     {
       "name": "插件已加载",
@@ -19,7 +19,7 @@
     {
       "name": "视觉四个字段在真实设置里存在（不是 undefined）",
       "ok": true,
-      "detail": "{\"visualAssets\":true,\"imageSearchText\":false,\"imageSearchByImage\":false,\"imageSearchPersonalStudy\":false,\"noteGrouping\":\"per-part\",\"noteNameTemplate\":\"\",\"autoCreateNotes\":false,\"noteFolder\":\"Video Notes\"}"
+      "detail": "{\"visualAssets\":true,\"imageSearchText\":false,\"imageSearchByImage\":false,\"imageSearchPersonalStudy\":false,\"noteGrouping\":\"per-part\",\"noteNameTemplate\":\"\",\"autoCreateNotes\":true,\"noteFolder\":\"Video Notes\"}"
     },
     {
       "name": "命名与归属字段在真实设置里存在",
@@ -99,7 +99,7 @@
       "imageSearchPersonalStudy": false,
       "noteGrouping": "per-part",
       "noteNameTemplate": "",
-      "autoCreateNotes": false,
+      "autoCreateNotes": true,
       "noteFolder": "Video Notes"
     },
     "note": {
