@@ -549,27 +549,131 @@ function sectionPathAt(text, position) {
   }
   return stack.map((item) => item.title);
 }
+
+function sourceMsAt(text, position) {
+  const before = String(text || '').slice(0, Math.max(0, position));
+  const matches = [...before.matchAll(/^\s{0,3}[-*+]\s+\*\*(\d{1,3}:\d{2}(?::\d{2})?)\*\*[^\n]*(?:[?&]t=(\d+))?/gm)];
+  const found = matches[matches.length - 1];
+  if (!found) return null;
+  if (found[2] !== undefined) {
+    const seconds = Number(found[2]);
+    return Number.isFinite(seconds) ? seconds * 1000 : null;
+  }
+  const parts = found[1].split(':').map(Number);
+  const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+  return Number.isFinite(seconds) ? seconds * 1000 : null;
+}
+
+function imagePathsIn(text) {
+  const paths = [];
+  const pattern = /!\[\[([^\]]+)\]\]/g;
+  let match;
+  while ((match = pattern.exec(String(text || ''))) !== null) {
+    const candidate = String(match[1]).split('|')[0].trim().replace(/\\/g, '/');
+    if (!candidate || candidate.startsWith('/') || candidate.split('/').some((part) => part === '..')
+      || !/\.(?:png|jpe?g|webp)$/i.test(candidate)) continue;
+    if (!paths.includes(candidate)) paths.push(candidate);
+  }
+  return paths;
+}
+
+function paragraphAround(text, position) {
+  const source = String(text || '');
+  const left = source.lastIndexOf('\n\n', Math.max(0, position - 1));
+  const right = source.indexOf('\n\n', position);
+  return source.slice(left < 0 ? 0 : left + 2, right < 0 ? source.length : right);
+}
+
+function cleanExampleText(text) {
+  return String(text || '').split('\n')
+    .filter((line) => !/^\s*[-*+]\s+\*\*\d{1,3}:\d{2}(?::\d{2})?\*\*/.test(line))
+    .filter((line) => !/^\s*<!--/.test(line) && !/!\[\[/.test(line))
+    .map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.、)）]\s*)/, '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+/** Recover only example headings that contain distinct question material and recorded solution steps. */
+function rebuildExamples(text, context) {
+  const headings = /^\s{0,3}(#{3,5})\s+(.+?)\s*$/gm;
+  const found = [];
+  let match;
+  while ((match = headings.exec(text)) !== null) {
+    const title = match[2].trim().replace(/\s+#+\s*$/, '');
+    if (!/^(?:例题|例|练习题|习题)\s*[\d一二三四五六七八九十百]*(?:[：:、.．-].*)?$/u.test(title)) continue;
+    found.push({ depth: match[1].length, title, start: match.index, bodyStart: headings.lastIndex });
+  }
+  for (const item of found) {
+    if (context.examples.length >= DEFAULT_LIMITS.examples) break;
+    let end = text.length;
+    const nextHeading = /^\s{0,3}(#{1,5})\s+/gm;
+    nextHeading.lastIndex = item.bodyStart;
+    let headingMatch;
+    while ((headingMatch = nextHeading.exec(text)) !== null) {
+      if (headingMatch[1].length <= item.depth) {
+        end = headingMatch.index;
+        break;
+      }
+    }
+    const body = text.slice(item.bodyStart, end);
+    const cleaned = cleanExampleText(body);
+    const paragraphs = cleaned.split(/\n\s*\n/).map((value) => value.trim()).filter(Boolean);
+    if (!paragraphs.length) continue;
+    let questionSummary = paragraphs[0].replace(/^(?:题目|问题|已知)\s*[：:]\s*/, '').trim();
+    let steps = paragraphs.slice(1).join('\n\n').trim();
+    if (!steps) {
+      const labeled = /(?:解题步骤|求解过程|解答步骤|解题思路|分析与求解|解答|解)\s*[：:]\s*([\s\S]+)/.exec(questionSummary);
+      if (labeled && labeled[1].trim().length >= 8) {
+        steps = labeled[1].trim();
+        questionSummary = questionSummary.slice(0, labeled.index).trim();
+      }
+    }
+    if (!questionSummary || questionSummary.length < 6) continue;
+    const headingName = item.title.replace(/^(?:例题|例|练习题|习题)\s*/, '').replace(/^[：:、.．-]+/, '').trim();
+    const name = headingName && !/^\d+$/.test(headingName) ? headingName : questionSummary.slice(0, 60);
+    const sectionPath = sectionPathAt(text, item.start);
+    const atMs = sourceMsAt(text, item.start);
+    context.examples.push({
+      exampleId: 'example-rebuilt-' + (context.examples.length + 1),
+      name,
+      questionSummary,
+      currentStep: steps,
+      status: 'open',
+      sectionPath,
+      sectionTitle: sectionPath[sectionPath.length - 1] || '',
+      evidenceRefs: [],
+      imagePaths: imagePathsIn(body),
+      firstSeen: 'rebuilt',
+      lastSeen: 'rebuilt',
+      firstSeenMs: atMs,
+      lastSeenMs: atMs,
+    });
+  }
+}
+
 function rebuildFromMarkdown(markdown) {
   const context = emptyContext();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
-  const heading = /^#{2,4}\s+(.+)$/;
+  const heading = /^\s{0,3}(#{2,4})\s+(.+)$/;
   for (const line of lines) {
     const match = heading.exec(line);
     if (!match) continue;
-    const title = match[1].trim();
-    if (!title || title === '随堂笔记') continue;
+    const title = match[2].trim();
+    if (!title || title === '随堂笔记' || /课程基本信息|课程信息/.test(title)) continue;
     context.currentSectionTitle = title;
     context.currentSectionId = `sec-rebuilt-${context.recentSegments.length + 1}`;
+    context.currentSectionPath = sectionPathAt(text, text.indexOf(line));
   }
 
   // 独立公式块：$$ ... $$。取块内容本身，不做数学化简。
-  const formulas = new Set();
+  const formulas = new Map();
   const blockMath = /\$\$\s*\n?([\s\S]*?)\n?\s*\$\$/g;
   let mathMatch;
   while ((mathMatch = blockMath.exec(text)) !== null) {
     const expression = mathMatch[1].replace(/\s+/g, ' ').trim();
-    if (expression) formulas.add(expression);
+    if (expression && !formulas.has(expression)) formulas.set(expression, mathMatch.index);
   }
 
   // 术语必须在"剥掉公式与行内代码"的副本里找：行内公式里的 `**`、
@@ -605,6 +709,8 @@ function rebuildFromMarkdown(markdown) {
     let definitionText = '';
     let conditions = '';
     let sectionPath = [];
+    let firstSeenMs = null;
+    let imagePaths = [];
     for (const from of positions) {
       // 定义必须从**原文**取（公式要保留）；只有术语名从遮罩副本里取。
       const definition = definitionFor(text, from);
@@ -621,6 +727,8 @@ function rebuildFromMarkdown(markdown) {
       definitionText = candidateDefinition;
       conditions = conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '';
       sectionPath = sectionPathAt(text, from);
+      firstSeenMs = sourceMsAt(text, from);
+      imagePaths = imagePathsIn(paragraphAround(text, from));
       break;
     }
     seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
@@ -633,14 +741,18 @@ function rebuildFromMarkdown(markdown) {
       sectionPath,
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
+      imagePaths,
       firstSeen: 'rebuilt',
       lastSeen: 'rebuilt',
+      firstSeenMs,
+      lastSeenMs: firstSeenMs,
     });
   }
 
-  for (const expression of formulas) {
+  for (const [expression, position] of formulas) {
     if (context.formulas.length >= DEFAULT_LIMITS.formulas) break;
-    const sectionPath = sectionPathAt(text, text.indexOf(expression));
+    const sectionPath = sectionPathAt(text, position);
+    const firstSeenMs = sourceMsAt(text, position);
     context.formulas.push({
       formulaId: `formula-${context.formulas.length + 1}`,
       expression: expression.slice(0, 200),
@@ -649,10 +761,14 @@ function rebuildFromMarkdown(markdown) {
       sectionPath,
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
+      imagePaths: imagePathsIn(paragraphAround(text, position)),
       firstSeen: 'rebuilt',
+      firstSeenMs,
+      lastSeenMs: firstSeenMs,
     });
   }
 
+  rebuildExamples(text, context);
   return context;
 }
 
