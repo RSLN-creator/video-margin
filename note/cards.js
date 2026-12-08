@@ -31,7 +31,7 @@ const UNIT_KIND = Object.freeze({
 function deservesOutputCard(unit) {
   if (!unit) return false;
   if (unit.kind === UNIT_KIND.FORMULA) return Boolean(unit.conditions || unit.derivation);
-  if (unit.kind === UNIT_KIND.EXAMPLE) return true;
+  if (unit.kind === UNIT_KIND.EXAMPLE) return Boolean(String(unit.steps || unit.derivation || '').trim()) && unit.status !== 'open';
   if (unit.kind === UNIT_KIND.CONCEPT) return Boolean(unit.conditions || unit.relations || unit.derivation);
   return false;
 }
@@ -96,6 +96,17 @@ function renderCards(units, options = {}) {
   for (const unit of kept) {
     const name = String(unit?.name || unit?.expression || unit?.question || '').trim();
     if (!name) { skipped.push({ unit, reason: 'NO_NAME' }); continue; }
+    if (unit.kind === UNIT_KIND.EXAMPLE && !String(unit.steps || unit.derivation || '').trim()) {
+      skipped.push({ unit, reason: 'EXAMPLE_WITHOUT_CLASSROOM_STEPS' });
+      continue;
+    }
+    const metadata = {
+      courseTitle: String(unit.courseTitle || options.courseTitle || '').trim(),
+      sectionPath: Array.isArray(unit.sectionPath) ? unit.sectionPath.filter(Boolean) : [],
+      parentConceptName: String(unit.parentConceptName || '').trim(),
+      sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+      imagePath: String(unit.imagePath || '').trim(),
+    };
 
     // 记忆卡：每个单元一张
     const recallFront = sanitizeCardText(unit.recallQuestion || questionFor(unit));
@@ -106,7 +117,7 @@ function renderCards(units, options = {}) {
         unitKind: unit.kind,
         front: recallFront,
         back: recallBack,
-        sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+        ...metadata,
       });
     } else {
       skipped.push({ unit, reason: 'EMPTY_RECALL_CARD' });
@@ -122,7 +133,7 @@ function renderCards(units, options = {}) {
           unitKind: unit.kind,
           front: outputFront,
           back: outputBack,
-          sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+          ...metadata,
         });
       }
     }
@@ -153,15 +164,20 @@ function questionFor(unit) {
       : `写出 ${unit.expression} 并说明它用在什么场合。`;
   }
   if (unit.kind === UNIT_KIND.EXAMPLE) {
-    return `这道例题${unit.name ? `（${unit.name}）` : ''}的已知条件与求解思路是什么？${unit.question || ''}`.trim();
+    const material = String(unit.question || unit.name || '').trim();
+    return `题目材料：${material}\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。`;
   }
-  if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？`;
-  return `${unit.name} 是什么？`;
+  if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
+  const scope = [unit.courseTitle, ...(Array.isArray(unit.sectionPath) ? unit.sectionPath : []), unit.parentConceptName]
+    .map((part) => String(part || '').trim()).filter(Boolean).join(' / ');
+  const context = scope ? `在「${scope}」这一课程层级中，` : '在本课程中，';
+  const detail = unit.conditions ? '定义、物理意义及成立条件' : '准确的定义与物理意义';
+  return `${context}知识点「${unit.name}」的${detail}是什么？请给出课堂记录支持的具体表述。`;
 }
 
 function answerFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
-    return [unit.question ? `题目：${unit.question}` : '', unit.steps ? `步骤：${unit.steps}` : '', unit.answerNote || '']
+    return [unit.steps ? `课堂记录的解题过程：${unit.steps}` : '', unit.derivation || '', unit.answerNote || '']
       .filter(Boolean).join('\n\n');
   }
   const parts = [unit.definition, unit.expression, unit.answerNote].filter(Boolean);
@@ -171,7 +187,8 @@ function answerFor(unit) {
 function outputQuestionFor(unit) {
   if (unit.kind === UNIT_KIND.FORMULA) return `请推导或解释 ${unit.expression} 的成立过程，并说明适用条件。`;
   if (unit.kind === UNIT_KIND.EXAMPLE) {
-    return `不看笔记，独立重做这道例题${unit.name ? `（${unit.name}）` : ''}，写出关键步骤。${unit.question || ''}`.trim();
+    const material = String(unit.question || unit.name || '').trim();
+    return `题目材料：${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
   }
   return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
 }
@@ -191,12 +208,22 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null }) {
   const lines = [deckTag, ''];
   if (courseTitle) lines.push(`# ${courseTitle} · 复习卡`, '');
   if (notePath) lines.push(`> 来源笔记：[[${notePath}]]`, '');
-  lines.push(`共 ${cards.length} 张。记忆卡按 Spaced Repetition 排期；输出卡请打开插件复习面板完成。`, '');
+  lines.push(`共 ${cards.length} 张。卡片按课程章节组织；记忆卡由 Spaced Repetition 排期，输出卡请在复习面板中完成。`, '');
 
+  let previousSection = '';
   for (const [index, card] of cards.entries()) {
+    const sectionPath = Array.isArray(card.sectionPath) ? card.sectionPath.filter(Boolean) : [];
+    const sectionLabel = sectionPath.length ? sectionPath.join(' / ') : '待归类';
+    if (sectionLabel !== previousSection) {
+      lines.push(`## ${sectionLabel}`, '');
+      previousSection = sectionLabel;
+    }
     const label = card.kind === 'output' ? '输出' : '记忆';
-    lines.push(`<!-- vm-card:${index + 1} kind:${card.kind} -->`);
-    lines.push(`**${label} · ${card.unitKind}**`);
+    const owner = [card.courseTitle || courseTitle, sectionLabel, card.parentConceptName].filter(Boolean).join(' · ');
+    const timestamp = Number.isInteger(card.sourceMs) && card.sourceMs >= 0 ? ` atMs:${card.sourceMs}` : '';
+    lines.push(`<!-- vm-card:${index + 1} kind:${card.kind}${timestamp} -->`);
+    lines.push(`**${owner || '未标记课程'} · ${label} · ${card.unitKind}**`);
+    if (card.imagePath) lines.push(`![[${card.imagePath}]]`);
     lines.push('');
     lines.push(card.front);
     lines.push('?');
