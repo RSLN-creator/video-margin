@@ -237,6 +237,76 @@ test('互斥：pipeline2 关闭时不装配，采集只能落到旧链路', () =
   assert.equal(off.coordinator, undefined, '未启用时不得给出 coordinator，否则会双写');
 });
 
+/* ------------------------------------------------------------------ */
+/* 真实装配层：createPipeline2 造出来的桥必须真的带着两个来源            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 这一组是 S6-A 的直接验收。
+ *
+ * 前面的 pipeline-assembly 只看 createVisualBridge 这一个函数；
+ * 真正出事的地方是 createPipeline2 里那段装配代码——它把 externalImages
+ * 传给了桥，而桥的签名不接。所以这里必须走**完整装配链**，
+ * 然后从 coordinator 上取回桥实例检查，而不是重新 new 一个。
+ */
+
+function pipelineWith(settings) {
+  const app = makeApp();
+  const result = createPipeline2({
+    app,
+    settings: { pipeline2: true, ...settings },
+    getModel: () => fakeModel(),
+  });
+  assert.equal(result.enabled, true, `装配必须成功（settings=${JSON.stringify(settings)}）`);
+  return { result, app };
+}
+
+test('只开视频视觉：coordinator 上的视觉桥存在且走视频路线', () => {
+  const { result } = pipelineWith({ visualAssets: true });
+  const bridge = result.coordinator.visualBridge;
+  assert.ok(bridge, '装配层必须把桥挂到 coordinator 上');
+  assert.ok(bridge.visualCoordinator, '视频协调器必须被创建');
+  assert.equal(bridge.externalImages, null, '未开搜图时外部来源为空');
+  assert.equal(bridge.enabled, true);
+  result.dispose();
+});
+
+test('只开联网搜图：桥必须真的拿到外部协调器（S6-A 断点）', () => {
+  // 上一版：调用方传了 externalImages，但 createVisualBridge 的签名没接，
+  // 于是 bridge.externalImages 恒为 null，Q3 在运行时完全不通。
+  const { result } = pipelineWith({ imageSearchText: true });
+  const bridge = result.coordinator.visualBridge;
+  assert.ok(bridge, '只开搜图也必须造出桥，否则开关打开却没有效果');
+  assert.ok(bridge.externalImages, '外部协调器必须真的注入到桥实例上');
+  assert.equal(typeof bridge.externalImages.resolve, 'function');
+  assert.equal(bridge.enabled, true, '只有外部来源时也必须算可用');
+  assert.equal(bridge.visualCoordinator, null, '没开视频视觉就不创建视频协调器');
+  result.dispose();
+});
+
+test('两者都开：视频与外部两个来源同时到位', () => {
+  const { result } = pipelineWith({ visualAssets: true, imageSearchText: true });
+  const bridge = result.coordinator.visualBridge;
+  assert.ok(bridge.visualCoordinator, '视频路线在位');
+  assert.ok(bridge.externalImages, '外部路线在位');
+  result.dispose();
+});
+
+test('两个开关都关：不造桥，提交路径行为与未引入视觉时一致', () => {
+  const { result } = pipelineWith({});
+  assert.equal(result.coordinator.visualBridge ?? null, null);
+  result.dispose();
+});
+
+test('装配出的 coordinator 带有必需的安全过滤器（S6-C）', () => {
+  // 过滤器是必需依赖：装配层漏传会在 createPipeline2 里直接抛，
+  // 而不是等到提交路径静默放行一次。
+  const { result } = pipelineWith({});
+  assert.equal(typeof result.coordinator.embedSanitizer.sanitizeEmbeds, 'function');
+  assert.equal(typeof result.coordinator.embedSanitizer.stripEmbeds, 'function');
+  result.dispose();
+});
+
 test('互斥：同一段在 2.0 里重复投递只产生一个任务（旧链路不会被触发）', async () => {
   const app = makeApp();
   const result = createPipeline2({

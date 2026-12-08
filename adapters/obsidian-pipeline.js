@@ -60,13 +60,18 @@ const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest(
 /**
  * 创建视觉素材桥。
  *
- * 只有**整条能力都就绪**时才返回 bridge，否则返回 null。
+ * 桥同时承载**两个可独立启用的来源**：
+ *   1. 视频裁切（`settings.visualAssets`）——现场帧 → 版面分析 → 裁剪成图；
+ *   2. 外部搜图（`settings.imageSearchText` / `imageSearchByImage`）——提供方检索 → 下载落盘。
+ * 两者都关时不装配（返回 null，行为与未引入本能力前完全一致）；
+ * **任一开启就要装配**，因为桥自身已按来源分别判断可用性
+ * （`VisualPipelineBridge.enabled` 是 videoReady || externalReady）。
  *
- * 为什么坚持"全有或全无"：视觉链路需要两个宿主侧组件——
- * 版面线索提取器（帧像素 → 文本块/图形块/播放器 UI 遮挡区）
- * 与裁剪器（归一化区域 → 图片字节）。
- * 若硬接一个缺件版本，`enabled` 会是 true 但每次 materialize 都失败，
- * 于是**每一段笔记都多出一行"待补充图示"**——那比不接更糟，因为它污染正文。
+ * 这条判据曾经写错过（S6-A 修复）：上一版只认 `settings.visualAssets`，
+ * 于是"只开联网搜图、不裁视频"的配置在装配层就被拦掉，
+ * 而桥里那条 externalReady 分支永远走不到——开关打开却一张图也拿不到。
+ * 冗余的开关注入（createExternalImageRuntime 也读了同一组开关）不是巧合，
+ * 而是这两处必须保持同一判据：装配层决定"要不要造桥"，桥决定"用哪条来源"。
  *
  * 为什么适配器在这里创建、而不是从 settings 读函数（第一轮审查 P1 之问题 B）：
  *   设置对象必须可序列化（要写进 data.json）。把 `visualLayoutExtractor`
@@ -83,40 +88,57 @@ const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest(
  * @param {(input:object) => Promise<Uint8ClampedArray>} [deps.decodeFrame] 平台解码能力
  * @param {(input:object) => Promise<object>} [deps.decodeCrop] 平台解码+裁剪能力
  * @param {(input:object) => Promise<Buffer>} [deps.encodeImage] 平台编码能力
+ * @param {object|null} [deps.externalImages] 外部图片协调器（已由 createExternalImageRuntime 造好）
  * @returns {VisualPipelineBridge|null}
  */
 function createVisualBridge({
   settings, getModel, assetStore, onState = null,
   decodeFrame = null, decodeCrop = null, encodeImage = null,
+  externalImages = null,
 } = {}) {
-  if (settings?.visualAssets !== true) return null;
-
-  // 裁剪器：有平台解码能力就用它（能解 JPEG/WebP），否则退回内置 PNG 实现。
-  // 两种都不可用（例如既没有 canvas 又遇到 JPEG 帧）时，裁剪会明确报
-  // UNSUPPORTED_FORMAT，而不是静默返回原图。
-  const cropper = frameCropperLib.createFrameCropper({ decodeCrop, encode: encodeImage });
+  const videoEnabled = settings?.visualAssets === true;
+  // 外部来源是否启用：与 createExternalImageRuntime 同一组开关，任一跳也算开
+  const externalEnabled = settings?.imageSearchText === true || settings?.imageSearchByImage === true;
+  if (!videoEnabled && !externalEnabled) return null;
 
   /**
-   * 版面提取器：注入平台的帧解码能力。
+   * 视频裁切组件**只在真的开了视频视觉时创建**。
    *
-   * 没有解码能力时**仍然返回提取函数**，但每次调用都会返回
-   * `{ok:false, code:'NO_DECODER'}`。这比"直接不创建"更好：
-   * 桥能启动，失败原因会经 onError 上报到诊断，用户看到的是
-   * "这一帧无法分析版面"而不是"视觉功能没有生效"这种无从下手的状态。
+   * 为什么不做成"总是创建、用到再说"：裁剪器与版面提取器会持有平台解码能力
+   * （canvas / createImageBitmap），在没有对应能力的宿主上是纯负担；
+   * 更重要的是"只开搜图"的配置不该因为视频侧的缺件而在诊断里报错，
+   * 那会让用户以为搜图失败是视频功能引起的。
    */
-  const layoutExtractor = async ({ buffer, mime }) => {
-    const gridWidth = Number(settings?.visualGridWidth ?? frameLayoutLib.DEFAULT_GRID_WIDTH);
-    return frameLayoutLib.extractLayout({ buffer, mime, gridWidth, decode: decodeFrame });
-  };
+  let visualCoordinator = null;
+  let layoutExtractor = null;
+  if (videoEnabled) {
+    // 裁剪器：有平台解码能力就用它（能解 JPEG/WebP），否则退回内置 PNG 实现。
+    // 两种都不可用（例如既没有 canvas 又遇到 JPEG 帧）时，裁剪会明确报
+    // UNSUPPORTED_FORMAT，而不是静默返回原图。
+    const cropper = frameCropperLib.createFrameCropper({ decodeCrop, encode: encodeImage });
 
-  const visualCoordinator = new visualCoordinatorLib.VisualAssetCoordinator({
-    assetStore,
-    planner: visualPlanner,
-    completeness: visualCompleteness,
-    cropper,
-    onState,
-    onError: typeof onState === 'function' ? null : null,
-  });
+    /**
+     * 版面提取器：注入平台的帧解码能力。
+     *
+     * 没有解码能力时**仍然返回提取函数**，但每次调用都会返回
+     * `{ok:false, code:'NO_DECODER'}`。这比"直接不创建"更好：
+     * 桥能启动，失败原因会经 onError 上报到诊断，用户看到的是
+     * "这一帧无法分析版面"而不是"视觉功能没有生效"这种无从下手的状态。
+     */
+    layoutExtractor = async ({ buffer, mime }) => {
+      const gridWidth = Number(settings?.visualGridWidth ?? frameLayoutLib.DEFAULT_GRID_WIDTH);
+      return frameLayoutLib.extractLayout({ buffer, mime, gridWidth, decode: decodeFrame });
+    };
+
+    visualCoordinator = new visualCoordinatorLib.VisualAssetCoordinator({
+      assetStore,
+      planner: visualPlanner,
+      completeness: visualCompleteness,
+      cropper,
+      onState,
+      onError: typeof onState === 'function' ? null : null,
+    });
+  }
 
   return new VisualPipelineBridge({
     visualCoordinator,
@@ -126,8 +148,13 @@ function createVisualBridge({
     // 版面提取器交给桥：它负责"先取版面、再规划"这一顺序，
     // 协调器只吃纯数据（见 VisualAssetCoordinator.plan 的 layouts 参数）。
     layoutExtractor,
-    // 配图尝试上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
+    // 配置上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
     maxAttemptsPerTopic: Number(settings?.visualMaxAttempts ?? 3),
+    // 外部来源。这一行曾经缺失（S6-A 修复）：调用方传了、函数签名没接、
+    // 于是 new VisualPipelineBridge 拿到的永远是 null，
+    // 桥内部的 externalReady 判定恒为 false——Q3 的整条链路在运行时是断的。
+    // 单测直接 new VisualPipelineBridge 传参，正好绕过了这个接缝。
+    externalImages,
   });
 }
 

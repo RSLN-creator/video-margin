@@ -69,8 +69,73 @@ test('配图尝试上限可由设置覆盖，非法值回落到默认', () => {
   assert.equal(make('abc').budget.maxAttempts, 3);
 });
 
-/* ---------------- 外部图片运行时 ---------------- */
+/* ---------------- 两个来源的启用条件必须分开（S6-A） ---------------- */
 
+/**
+ * 这一组盯的是 S6-A 那个真实缺陷：`createVisualBridge` 的签名里没有
+ * `externalImages`，调用方传进来就被丢掉，`VisualPipelineBridge` 拿到的永远是
+ * null，于是桥的 externalReady 恒为 false —— Q3 在运行时整条断开。
+ *
+ * 为什么之前的 20 个单测没发现：它们直接 `new VisualPipelineBridge({...})`，
+ * 绕过装配层，证明的只是"桥内部逻辑对"，不是"Obsidian 运行时真的注入了"。
+ * 所以这里必须**经过 createVisualBridge**，并且断言注入后的实际效果。
+ */
+
+function externalStub() {
+  return {
+    async resolve() { return { ok: true, assets: [] }; },
+    async resolveByImage() { return { ok: true, assets: [] }; },
+    stats: () => ({ accepted: 0, denied: 0 }),
+  };
+}
+
+test('只开视频视觉：桥装配成功，外部来源为空（不误报缺件）', () => {
+  const bridge = createVisualBridge(deps({ visualAssets: true }));
+  assert.ok(bridge);
+  assert.equal(bridge.enabled, true, '视频路线可用');
+  assert.equal(bridge.visualCoordinator !== null, true);
+  assert.equal(bridge.externalImages, null, '没开搜图就不该有外部协调器');
+});
+
+test('只开外部搜图：不裁视频也要装配成功（上一版在这里返回 null）', () => {
+  // 上一版 `if (settings?.visualAssets !== true) return null;` 会把它整个拦掉，
+  // 用户打开搜索开关却一张图也拿不到。
+  const external = externalStub();
+  const bridge = createVisualBridge({ ...deps({ imageSearchText: true }), externalImages: external });
+  assert.ok(bridge, '只开搜图必须能装配');
+  assert.equal(bridge.enabled, true, '外部来源可用就要算 enabled');
+  assert.equal(bridge.visualCoordinator, null, '没开视频视觉就不创建视频协调器');
+  assert.equal(bridge.externalImages, external, '注入的外部协调器必须真的落到桥实例上');
+});
+
+test('只开以图搜图也算启用（与文字搜图是同一判据）', () => {
+  const bridge = createVisualBridge({ ...deps({ imageSearchByImage: true }), externalImages: externalStub() });
+  assert.ok(bridge);
+  assert.equal(bridge.enabled, true);
+});
+
+test('只开外部搜图且未传入协调器时仍然装配，但 enabled 为 false 且原因可查', () => {
+  // 结构上"桥该不该造"与"此刻有没有可用来源"是两件事。
+  // 装配层按开关造桥，桥自己按依赖判可用性——两层都判，任一层判错都能被这条抓住。
+  const bridge = createVisualBridge({ ...deps({ imageSearchText: true }), externalImages: null });
+  assert.ok(bridge, '开了开关就要造桥，不能悄悄不生效');
+  assert.equal(bridge.enabled, false, '没有可用来源时必须如实说不可用');
+});
+
+test('两者都开：视频优先，外部是补充（顺序由桥决定，装配层只保证都给到）', () => {
+  const external = externalStub();
+  const bridge = createVisualBridge({ ...deps({ visualAssets: true, imageSearchText: true }), externalImages: external });
+  assert.ok(bridge);
+  assert.ok(bridge.visualCoordinator, '视频路线必须装配');
+  assert.equal(bridge.externalImages, external, '外部路线必须同时注入');
+});
+
+test('两个开关都关时不装配（默认关闭是硬保证）', () => {
+  assert.equal(createVisualBridge(deps({})), null);
+  assert.equal(createVisualBridge(deps({ visualAssets: false, imageSearchText: false, imageSearchByImage: false })), null);
+});
+
+/* ---------------- 外部图片运行时 ---------------- */
 test('未开启任何联网搜图时返回 null', () => {
   assert.equal(createExternalImageRuntime(deps({})), null);
   assert.equal(createExternalImageRuntime(deps({ imageSearchText: false, imageSearchByImage: false })), null);
