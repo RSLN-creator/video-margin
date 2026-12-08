@@ -637,6 +637,51 @@ function paragraphAround(text, position) {
   return source.slice(left < 0 ? 0 : left + 2, right < 0 ? source.length : right);
 }
 
+/**
+ * Restore formula metadata only from explicit labels in the immediately adjacent
+ * Markdown paragraphs. Never infer symbols, conditions or a derivation from the
+ * formula's shape: a guessed answer is worse than a missing card.
+ */
+function formulaMetadataAround(text, start, end) {
+  const source = String(text || '');
+  const leftBreak = source.lastIndexOf('\n\n', Math.max(0, start - 1));
+  const blockStart = leftBreak < 0 ? 0 : leftBreak + 2;
+  const rightBreak = source.indexOf('\n\n', end);
+  const blockEnd = rightBreak < 0 ? source.length : rightBreak;
+
+  const previousEnd = Math.max(0, blockStart - 2);
+  const previousBreak = source.lastIndexOf('\n\n', Math.max(0, previousEnd - 1));
+  const previous = blockStart > 0
+    ? source.slice(previousBreak < 0 ? 0 : previousBreak + 2, previousEnd)
+    : '';
+  const nextStart = blockEnd < source.length ? blockEnd + 2 : source.length;
+  const nextBreak = source.indexOf('\n\n', nextStart);
+  const next = nextStart < source.length
+    ? source.slice(nextStart, nextBreak < 0 ? source.length : nextBreak)
+    : '';
+  const candidates = [previous, source.slice(blockStart, blockEnd), next];
+
+  const patterns = {
+    symbols: /^\s*(?:[-*+]\s*)?(?:\*\*)?(?:符号说明|符号含义|各符号含义|变量说明|物理量含义)(?:\*\*)?\s*[：:]\s*(.+?)\s*$/u,
+    conditions: /^\s*(?:[-*+]\s*)?(?:\*\*)?(?:适用条件|成立条件|使用条件)(?:\*\*)?\s*[：:]\s*(.+?)\s*$/u,
+    derivation: /^\s*(?:[-*+]\s*)?(?:\*\*)?(?:推导过程|推导步骤|证明过程|证明步骤)(?:\*\*)?\s*[：:]\s*(.+?)\s*$/u,
+  };
+  const result = { symbols: '', conditions: '', derivation: '' };
+  for (const paragraph of candidates) {
+    for (const line of paragraph.split('\n')) {
+      for (const [field, pattern] of Object.entries(patterns)) {
+        if (result[field]) continue;
+        const match = pattern.exec(line);
+        if (match?.[1]) {
+          const value = match[1].trim().replace(/[。；;]\s*$/, '');
+          result[field] = value.slice(0, field === 'derivation' ? 800 : 240);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 function cleanExampleText(text) {
   return String(text || '').split('\n')
     .filter((line) => !/^\s*[-*+]\s+\*\*\d{1,3}:\d{2}(?::\d{2})?\*\*/.test(line))
@@ -729,7 +774,19 @@ function rebuildFromMarkdown(markdown) {
   let mathMatch;
   while ((mathMatch = blockMath.exec(text)) !== null) {
     const expression = mathMatch[1].replace(/\s+/g, ' ').trim();
-    if (expression && !formulas.has(expression)) formulas.set(expression, mathMatch.index);
+    if (!expression) continue;
+    // The same expression may be taught in different chapters; keep one record
+    // per section, matching applyDelta/toStudyUnits dedupe semantics.
+    const sectionPath = sectionPathAt(text, mathMatch.index);
+    const key = expression + '\u0000' + sectionPath.map(keyOf).join('/');
+    if (!formulas.has(key)) {
+      formulas.set(key, {
+        expression,
+        position: mathMatch.index,
+        end: blockMath.lastIndex,
+        sectionPath,
+      });
+    }
   }
 
   // 术语必须在"剥掉公式与行内代码"的副本里找：行内公式里的 `**`、
@@ -807,15 +864,16 @@ function rebuildFromMarkdown(markdown) {
     });
   }
 
-  for (const [expression, position] of formulas) {
+  for (const { expression, position, end, sectionPath } of formulas.values()) {
     if (context.formulas.length >= DEFAULT_LIMITS.formulas) break;
-    const sectionPath = sectionPathAt(text, position);
     const firstSeenMs = sourceMsAt(text, position);
+    const metadata = formulaMetadataAround(text, position, end);
     context.formulas.push({
       formulaId: `formula-${context.formulas.length + 1}`,
       expression: expression.slice(0, 200),
-      conditions: '',
-      symbols: '',
+      conditions: metadata.conditions,
+      symbols: metadata.symbols,
+      derivation: metadata.derivation,
       sectionPath,
       sectionId: rebuiltSectionId(sectionPath),
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
