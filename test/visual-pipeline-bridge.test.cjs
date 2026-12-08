@@ -362,7 +362,7 @@ test('external 请求只走联网外部图，不裁剪现场帧', async () => {
       retrievedAt: '2026-12-08T00:00:00.000Z',
     },
     license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
-    alt: '介质极化结构示意图',
+    alt: 'Dielectric polarization schematic',
   });
   const externalCalls = [];
   const bridge = new VisualPipelineBridge({
@@ -394,6 +394,7 @@ test('external 请求只走联网外部图，不裁剪现场帧', async () => {
   assert.equal(externalCalls.length, 1);
   assert.equal(externalCalls[0].kind, 'external');
   assert.equal(externalCalls[0].query, '介质极化');
+  assert.equal(externalCalls[0].limit, 1, '一条视觉请求只下载一张图');
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
   assert.match(result.draft.markdown, /![[/);
   assert.equal(result.draft.visualAssets[0].source, 'external');
