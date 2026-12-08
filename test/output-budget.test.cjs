@@ -98,7 +98,7 @@ test('全仓受控源码里 max_tokens 数字字面量只出现在配置工厂�
       if (!/\.(c?js)$/.test(entry.name)) continue;
       if (abs.endsWith(path.join('ai', 'model-request-config.js'))) continue;
       const text = fs.readFileSync(abs, 'utf8');
-      for (const match of text.matchAll(/max_tokens\s*:\s*(\d+)/g)) {
+      for (const match of text.matchAll(/(?:max_tokens|maxTokens)\s*:\s*(\d+)/g)) {
         const line = text.slice(0, match.index).split('\n').length;
         offenders.push(`${path.relative(ROOT, abs)}:${line} → ${match[0]}`);
       }
