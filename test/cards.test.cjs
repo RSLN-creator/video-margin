@@ -414,7 +414,10 @@ test('legacy schedule migration refuses ambiguous duplicate matches and changed 
   const first = buildCardsFile({
     cards: oldBase.map((card) => ({ ...card, scheduleComments: ['<!--SR:!2026-12-12,4,250-->'] })),
     deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
-  }).replace(/ sourceUnitId:[^\s]+/g, '');
+  })
+    .replace(/ sourceUnitId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ conceptId:[^\s]+/g, '');
   const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
 
   const ambiguous = preserveExistingCardState(current, first + '\n' + duplicated);
