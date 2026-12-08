@@ -234,3 +234,37 @@ function findButton(container, text) {
   assert.ok(button, `找不到按钮：${text}`);
   return button;
 }
+
+
+test('设置页使用主题按钮导航，并提供用户要求的核心分区', () => {
+  const { container } = render();
+  const nav = container.findAll((el) => el.hasClass('vm-settings-nav'))[0];
+  assert.ok(nav, '必须有主题导航栏');
+  const buttons = nav.findAll((el) => el.tagName === 'BUTTON');
+  assert.ok(buttons.length >= 8, '常规、笔记、复习、视觉、采集、AI、隐私、高级、诊断均应可导航');
+  assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
+    '每个主题按钮必须绑定真实的定位动作');
+  assert.ok(buttons.some((button) => button.text === '常规'));
+  assert.ok(buttons.some((button) => button.text === '课程笔记'));
+  assert.ok(buttons.some((button) => button.text === '复习'));
+  assert.ok(buttons.some((button) => button.text === '视觉笔记'));
+  assert.ok(buttons.some((button) => button.text === '隐私与高级'));
+  assert.ok(buttons.some((button) => button.text === '诊断'));
+});
+
+
+test('设置主题是真正的独立面板：切换后只显示所选主题', () => {
+  const { container } = render();
+  const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  assert.ok(tabs.length >= 8);
+  assert.equal(panels.length, tabs.length, '每个导航主题都必须有独立内容面板');
+  assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1,
+    '首次进入只显示一个主题面板');
+  const reviewTab = tabs.find((tab) => tab.text === '复习');
+  assert.ok(reviewTab);
+  reviewTab.onclick();
+  assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1);
+  assert.equal(panels[tabs.indexOf(reviewTab)].style.display, '');
+  assert.equal(panels.some((panel, index) => index !== tabs.indexOf(reviewTab) && panel.style.display !== 'none'), false);
+});

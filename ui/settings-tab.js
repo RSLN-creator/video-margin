@@ -33,28 +33,54 @@ class VMSettingTab extends PluginSettingTab {
     el.empty();
     el.addClass('vm-settings');
     el.createEl('h2', { text: 'Video Margin' });
+    el.createEl('p', { cls: 'vm-settings-lead', text: '把采集、课程笔记、视觉、复习与 AI 服务集中管理。常用设置在前，高级参数按需展开。' });
     el.createEl('p', {
       cls: 'setting-item-description',
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
     });
 
-    // 导航只定位到当前设置页内的分区，不复制设置状态，也不创建第二套配置入口。
-    const settingsNav = el.createDiv({ cls: 'vm-settings-nav' });
+    // 每个主题对应独立面板；切换时隐藏其它面板，不让设置页变成无尽长滚动。
+    const settingsNav = el.createDiv({ cls: 'vm-settings-nav', attr: { role: 'tablist', 'aria-label': '设置主题' } });
     let sectionContainer = el;
+    const settingsPanels = [];
+    const settingsTabs = [];
     const section = (id, title, advanced = false) => {
+      const panel = el.createDiv({ cls: 'vm-settings-panel' });
+      panel.id = `vm-settings-panel-${id}`;
+      const displayTitle = title;
+      let target;
       if (advanced) {
-        const details = el.createEl('details', { cls: 'vm-settings-advanced' });
-        details.id = `vm-settings-${id}`;
-        details.createEl('summary', { text: title });
-        settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
-        sectionContainer = details;
-        return details;
+        target = panel.createEl('details', { cls: 'vm-settings-advanced' });
+        target.id = `vm-settings-${id}`;
+        target.createEl('summary', { text: title });
+        sectionContainer = target;
+      } else {
+        target = panel.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
+        target.id = `vm-settings-${id}`;
+        sectionContainer = panel;
       }
-      sectionContainer = el;
-      const heading = el.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
-      heading.id = `vm-settings-${id}`;
-      settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
-      return heading;
+      const first = settingsPanels.length === 0;
+      panel.style.display = first ? '' : 'none';
+      const tab = settingsNav.createEl('button', {
+        text: displayTitle,
+        cls: `vm-settings-nav-link${first ? ' is-active' : ''}`,
+        attr: { type: 'button', role: 'tab', 'aria-controls': panel.id, 'aria-selected': first ? 'true' : 'false' },
+      });
+      tab.type = 'button';
+      tab.onclick = () => {
+        settingsPanels.forEach((item) => { item.style.display = item === panel ? '' : 'none'; });
+        settingsTabs.forEach((item) => {
+          if (typeof item.removeClass === 'function') item.removeClass('is-active');
+          else item.classes?.delete('is-active');
+          item.setAttribute?.('aria-selected', 'false');
+        });
+        tab.addClass?.('is-active');
+        tab.setAttribute?.('aria-selected', 'true');
+        if (advanced) target.open = true;
+      };
+      settingsPanels.push(panel);
+      settingsTabs.push(tab);
+      return target;
     };
 
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
@@ -68,9 +94,9 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    section('pipeline', linkView.heading);
+    section('pipeline', '常规');
 
-    const linkBox = el.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
+    const linkBox = sectionContainer.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
     linkBox.createDiv({ cls: 'vm-link-label', text: linkView.statusLabel });
     const linkLine = linkBox.createDiv({ cls: 'vm-link-line' });
     linkLine.createSpan({ cls: 'vm-link-dot' });
@@ -94,7 +120,8 @@ class VMSettingTab extends PluginSettingTab {
       };
     }
 
-    new Setting(el)
+    section('privacy', '隐私与高级');
+    new Setting(sectionContainer)
       .setName('正式库名称')
       .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝自动写入。')
       .addText((text) => text
@@ -105,7 +132,7 @@ class VMSettingTab extends PluginSettingTab {
           await this.plugin.saveData(this.plugin.settings);
         }));
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('允许在正式库自动写入')
       // 授权只在装配时读取，所以必须说清生效时机：否则用户打开开关、
       // 发现跟随还是不写笔记，会以为开关坏了。
@@ -123,7 +150,7 @@ class VMSettingTab extends PluginSettingTab {
     /* ---- 密钥：只显示状态，不显示明文 ---- */
     section('ai', 'AI 服务');
 
-    const keyBox = el.createDiv({ cls: 'vm-keybox' });
+    const keyBox = sectionContainer.createDiv({ cls: 'vm-keybox' });
     const renderKey = () => {
       keyBox.empty();
       const cur = this.plugin.model.key();
@@ -210,12 +237,13 @@ class VMSettingTab extends PluginSettingTab {
     };
     renderKey();
 
-    el.createEl('p', {
+    sectionContainer.createEl('p', {
       cls: 'setting-item-description',
       text: '连接 DeepSeek 官方 API。视觉、语音识别和朗读共用同一密钥，密钥由 Obsidian Secret Storage 管理。',
     });
 
-    const usage = new Setting(el).setName('本次运行费用估算（USD）');
+    section('diagnostics', '诊断');
+    const usage = new Setting(sectionContainer).setName('本次运行费用估算（USD）');
     const host = usage.descEl.createDiv();
     const rows = [
       ['hit', '模型输入 · 缓存命中'], ['miss', '模型输入 · 缓存未命中'], ['output', '模型输出'],
@@ -237,19 +265,19 @@ class VMSettingTab extends PluginSettingTab {
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
     section('notes', '课程笔记');
-    new Setting(el).setName('自动创建笔记')
+    new Setting(sectionContainer).setName('自动创建笔记')
       .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
         + '同一个视频出现多篇候选、或目标文件名已被别的文件占用时，仍会问你。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCreateNotes).onChange(async (value) => {
         this.plugin.settings.autoCreateNotes = value;
         await this.plugin.saveData(this.plugin.settings);
       }));
-    new Setting(el).setName('关联每日笔记').setDesc('每次开始跟随后，在首次写入课程笔记时，为今天的每日笔记添加一条课程链接。')
+    new Setting(sectionContainer).setName('关联每日笔记').setDesc('每次开始跟随后，在首次写入课程笔记时，为今天的每日笔记添加一条课程链接。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.linkDailyNotes).onChange(async (value) => {
         this.plugin.settings.linkDailyNotes = value;
         await this.plugin.saveData(this.plugin.settings);
       }));
-    const folder = new Setting(el).setName('笔记目录').setDesc('使用库内相对路径。留空会在库根目录创建。');
+    const folder = new Setting(sectionContainer).setName('笔记目录').setDesc('使用库内相对路径。留空会在库根目录创建。');
     folder.addText((input) => {
       input.setValue(this.plugin.settings.noteFolder);
       folder.addButton((button) => button.setButtonText('保存目录').onClick(async () => {
@@ -270,7 +298,7 @@ class VMSettingTab extends PluginSettingTab {
      * 如果只显示"已保存"，他会以为规则生效了，实际得到的是按标题兜底的名字。
      * 预览用同一函数（logic.notePathFor）算给用户看，规则只有一处实现。
      */
-    const namePreview = el.createDiv({ cls: 'setting-item-description' });
+    const namePreview = sectionContainer.createDiv({ cls: 'setting-item-description' });
     const renderNamePreview = () => {
       const options = { template: this.plugin.settings.noteNameTemplate || '', grouping: this.plugin.settings.noteGrouping };
       const sample = { key: 'bilibili:BV1xx411c7mD#p3', title: '3. 高斯定理与电通量' };
@@ -278,7 +306,7 @@ class VMSettingTab extends PluginSettingTab {
       namePreview.setText(`示例：${samplePath}.md`);
     };
 
-    const nameTemplate = new Setting(el).setName('文件名模板')
+    const nameTemplate = new Setting(sectionContainer).setName('文件名模板')
       .setDesc('可留空（用视频标题）。可用占位符：{{title}} 视频标题、{{part}} 分P（如 P3）、{{course}} 课程号。');
     nameTemplate.addText((input) => {
       input.setPlaceholder('如 {{title}}');
@@ -322,7 +350,7 @@ class VMSettingTab extends PluginSettingTab {
      */
     section('review', '复习');
 
-    const reviewStatus = el.createDiv({ cls: 'setting-item-description' });
+    const reviewStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
     /**
      * 探测当前复习插件的调度算法（只读）。
      *
@@ -370,18 +398,18 @@ class VMSettingTab extends PluginSettingTab {
     };
     renderReviewStatus();
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('复习卡存放位置')
       .setDesc('与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——'
         + 'Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。')
       .addButton((button) => button.setButtonText('刷新状态').onClick(() => renderReviewStatus()));
 
-    new Setting(el).setName('生成本课程的复习卡')
+    new Setting(sectionContainer).setName('生成本课程的复习卡')
       .setDesc('按上面两个命令面板项操作（「生成本课程的复习卡」/「打开本课程的复习卡」）。'
         + '卡片只从笔记里已写入的概念、公式、例题生成；提取不到可靠定义时宁可不生成，'
         + '也不产出答非所问的卡。');
 
-    new Setting(el).setName('多 P 课程的笔记归属')
+    new Setting(sectionContainer).setName('多 P 课程的笔记归属')
       .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
         + '改动只影响之后新建的笔记，已绑定关系不会被改写。')
       .addDropdown((dropdown) => {
@@ -401,7 +429,7 @@ class VMSettingTab extends PluginSettingTab {
     // 目录或模板改动后预览要跟着变（目录那条保存按钮已改过 settings，这里补一次刷新）。
     folder.addButton((button) => button.setButtonText('刷新预览').onClick(() => renderNamePreview()));
 
-    const timestamp = new Setting(el).setName('时间插入模板').setDesc('以 **{{time}}** 开头，可插入 {{url}} 和 {{seconds}}。');
+    const timestamp = new Setting(sectionContainer).setName('时间插入模板').setDesc('以 **{{time}}** 开头，可插入 {{url}} 和 {{seconds}}。');
     timestamp.addText((input) => {
       input.setValue(this.plugin.settings.timestampTemplate);
       timestamp.addButton((button) => button.setButtonText('保存').onClick(async () => {
@@ -429,7 +457,7 @@ class VMSettingTab extends PluginSettingTab {
     section('visual', '视觉笔记');
 
     /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
-    const visualStatus = el.createDiv({ cls: 'setting-item-description' });
+    const visualStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
     const renderVisualStatus = () => {
       const bits = [];
       bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
@@ -439,7 +467,7 @@ class VMSettingTab extends PluginSettingTab {
       visualStatus.setText(bits.join(' · '));
     };
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('保存视频板书与例题截图')
       .setDesc('从跟随中的画面里裁出板书、板图、例题区域并嵌入笔记。图裁不出来时正文照常写入，'
         + '只在段末标「待补充图示」——不会因为配图失败而丢掉这一段的笔记。')
@@ -452,7 +480,7 @@ class VMSettingTab extends PluginSettingTab {
         if (value) new Notice('已开启本地裁图。重载插件后生效（设置页顶部有重载按钮的命令面板项）。', 8000);
       }));
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('联网补充参考图（按次计费）')
       .setDesc('本地截图不足时，用文字检索公开图片补进笔记。会调用付费接口，且每张图都带来源与许可标记；'
         + '许可未知的图默认不采用。不确定就先关着——本地裁图不额外计费。')
@@ -462,7 +490,7 @@ class VMSettingTab extends PluginSettingTab {
         renderVisualStatus();
       }));
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('允许用画面去搜图')
       .setDesc('把当前画面作为检索条件找同类图。按 token 计费但通常比文字检索便宜；同样需要真实网络与许可校验。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchByImage).onChange(async (value) => {
@@ -471,7 +499,7 @@ class VMSettingTab extends PluginSettingTab {
         renderVisualStatus();
       }));
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('个人学习：允许来源不明的图')
       .setDesc('打开后，许可未知的外部图片也会写入笔记，但强制带上来源链接与「许可待核实」标记。'
         + '仅用于个人复习；对外分享或发表时请关掉。')
@@ -484,7 +512,7 @@ class VMSettingTab extends PluginSettingTab {
 
     section('capture', '采集与播放');
 
-    new Setting(el).setName('缺字幕时用语音补充')
+    new Setting(sectionContainer).setName('缺字幕时用语音补充')
       .setDesc('只在当前片段没有字幕时，将目标视频末尾约 15 秒发送给 DeepSeek ASR。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.asrFallback).onChange(async (value) => {
         this.plugin.settings.asrFallback = value;
@@ -492,7 +520,7 @@ class VMSettingTab extends PluginSettingTab {
         await this.plugin.saveData(this.plugin.settings);
       }));
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('发送图片')
       .setDesc('关闭后只用字幕或已启用的语音转写生成。')
       .addToggle((t) =>
