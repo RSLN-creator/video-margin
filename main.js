@@ -15,7 +15,7 @@
  */
 
 const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, MarkdownRenderer, Modal, Component, FuzzySuggestModal } = require('obsidian');
-const { toggleTimelineMarkers, buildNotePrompt } = require('./note-presentation');
+const { toggleTimelineMarkers } = require('./note-presentation');
 
 const L = require('./logic');
 const { paintGuestEdges } = require('./glass');
@@ -961,57 +961,6 @@ class ModelAdapter {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * 生成一段笔记。
-   * @param {{frames:Array, subtitle:string, from:number, at:number, context:string, title:string}} p
-   */
-  async generate(p) {
-    this.requireKey();
-    const s = this.plugin.settings;
-    const frames = noteInput(p, s);
-
-    const text = L.buildNoteEvidenceText(p, frames.length);
-
-    const content = [{ type: 'text', text }];
-    for (const frame of frames) {
-      content.push({ type: 'image_url', image_url: { url: frame.dataUrl, detail: s.detail } });
-    }
-
-    const body = {
-      model: s.model,
-      messages: [
-        // 系统提示词恒定 → 命中磁盘上下文缓存
-        { role: 'system', content: buildNotePrompt(s.prompt === DEFAULT_PROMPT ? '' : s.prompt) },
-        { role: 'user', content },
-      ],
-      max_tokens: 1200,
-      stream: false,
-    };
-
-    // 思考模式：none 表示关闭
-    if (s.effort === 'none') body.thinking = { type: 'disabled' };
-    else {
-      body.thinking = { type: 'enabled' };
-      body.reasoning_effort = s.effort;
-    }
-    if (s.effort === 'none') body.temperature = 0.3; // 关闭思考时才允许温度
-
-    let data = await this.post('/chat/completions', body, 90000, p.signal);
-    if (s.effort !== 'none' && this.incompleteNote(data)) {
-      // Reasoning can consume the entire completion allowance before Markdown starts.
-      const retry = { ...body, thinking: { type: 'disabled' } };
-      delete retry.reasoning_effort;
-      data = await this.post('/chat/completions', retry, 90000, p.signal);
-    }
-    if (this.incompleteNote(data)) throw new Error('模型未返回完整笔记');
-    return L.normalizeNoteMath(L.sanitizeModelText(data.choices[0].message.content));
-  }
-
-  incompleteNote(data) {
-    const choice = data?.choices?.[0];
-    return !choice?.message?.content?.trim() || choice.finish_reason === 'length';
   }
 
   async asr(wavBlob, signal) {
