@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { PlaybackCheckpointStore } = require('../infrastructure/playback-checkpoint-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
@@ -120,6 +121,9 @@ function makeHomeTestElement(tag = 'div', options = {}) {
     empty() { this.text = ''; this.children = []; },
     setAttribute(name, value) { this.attrs[name] = String(value); },
     addEventListener(name, callback) { this.listeners[name] = callback; },
+    removeEventListener(name, callback) { if (this.listeners[name] === callback) delete this.listeners[name]; },
+    addClass() { return this; },
+    removeClass() { return this; },
     createEl(childTag, childOptions = {}) {
       const child = makeHomeTestElement(childTag, childOptions);
       this.children.push(child);
@@ -449,6 +453,212 @@ test('Bilibili URL canonicalization accepts normal BV links and rejects non-Bili
     );
     assert.equal(biliURL('https://b23.tv/AbC123x?share_source=copy_web'), 'https://b23.tv/AbC123x');
     assert.equal(biliURL('https://b23.tv/'), '');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+
+test('playback checkpoint store validates paths and serializes saves without losing the latest position', async () => {
+  let raw = null;
+  const writes = [];
+  const store = new PlaybackCheckpointStore({
+    read: async () => raw,
+    write: async (text) => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      writes.push(text);
+      raw = text;
+    },
+  });
+  assert.equal(await store.load(), null);
+  const first = { path: '课程/电磁场.mp4', positionMs: 12000, durationMs: 600000, updatedAtMs: 100 };
+  const second = { path: '课程/电磁场.mp4', positionMs: 24000, durationMs: 600000, updatedAtMs: 200 };
+  await Promise.all([store.save(first), store.save(second)]);
+  assert.deepEqual(await store.load(), second);
+  assert.equal(writes.length, 2);
+  assert.throws(() => store.save({ ...second, path: '../outside.mp4' }), /无效的 Vault 路径/);
+  assert.equal(writes.length, 2, 'invalid paths must never reach disk');
+  await store.clear();
+  assert.equal(await store.load(), null);
+  assert.equal(writes.length, 3);
+});
+
+test('playback checkpoint store refuses unknown versions and damaged JSON without overwriting them', async () => {
+  for (const raw of ['{broken json', JSON.stringify({ schemaVersion: 99, checkpoint: null })]) {
+    let writes = 0;
+    const store = new PlaybackCheckpointStore({ read: async () => raw, write: async () => { writes += 1; } });
+    await assert.rejects(store.load(), /损坏|不支持/);
+    assert.equal(writes, 0);
+  }
+});
+
+test('Home resume view model distinguishes empty, missing, and genuinely restorable local videos', () => {
+  const empty = playbackResumeViewModel();
+  assert.equal(empty.kind, 'empty');
+  assert.match(empty.text, /Bilibili \/ Web Viewer/);
+  const missing = playbackResumeViewModel({
+    checkpoint: { path: '课程/已移动.mp4', positionMs: 1000, updatedAtMs: Date.now() },
+    fileAvailable: false,
+  });
+  assert.equal(missing.kind, 'missing');
+  assert.match(missing.text, /已移动\.mp4/);
+  const ready = playbackResumeViewModel({
+    checkpoint: { path: '课程/电磁场.mp4', positionMs: 3723000, updatedAtMs: Date.now() },
+    fileAvailable: true,
+  });
+  assert.equal(ready.kind, 'ready');
+  assert.equal(ready.noteName, '电磁场.mp4');
+  assert.equal(ready.positionText, '1:02:03');
+  assert.equal(formatPlaybackPosition(45000), '0:45');
+});
+
+test('Home exposes a continue button only for an existing local video checkpoint', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const file = { path: '课程/电磁场.mp4', extension: 'mp4', basename: '电磁场' };
+    let resumeCalls = 0;
+    const view = Object.create(VideoMarginHomeView.prototype);
+    Object.assign(view, {
+      resumePlaybackEl: makeHomeTestElement(),
+      plugin: {
+        playbackCheckpoint: { path: file.path, positionMs: 125000, updatedAtMs: Date.now() },
+        playbackCheckpointError: null,
+        resumeLastPlayback: async () => { resumeCalls += 1; },
+      },
+      app: { vault: { getAbstractFileByPath: () => file } },
+    });
+    view.renderResumePlayback();
+    const button = findHomeElements(view.resumePlaybackEl, (item) => item.tagName === 'BUTTON')[0];
+    assert.ok(button);
+    assert.match(button.children[0].text, /继续播放：电磁场/);
+    assert.match(button.children[1].text, /2:05/);
+    button.listeners.click();
+    assert.equal(resumeCalls, 1);
+    view.plugin.playbackCheckpoint = { path: '课程/缺失.mp4', positionMs: 1000, updatedAtMs: Date.now() };
+    view.app.vault.getAbstractFileByPath = () => null;
+    view.renderResumePlayback();
+    assert.equal(findHomeElements(view.resumePlaybackEl, (item) => item.tagName === 'BUTTON').length, 0);
+    assert.match(view.resumePlaybackEl.children[0].text, /当前不可用/);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('local PlayerView persists paused position and clears the checkpoint after playback ends', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const file = { path: '课程/电磁场.mp4', extension: 'mp4', basename: '电磁场' };
+    const saved = [];
+    let cleared = 0;
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      contentEl: makeHomeTestElement(),
+      source: { kind: 'file', path: file.path },
+      app: { vault: { getFileByPath: () => file, getAbstractFileByPath: () => file, getResourcePath: () => 'app://local-video' } },
+      plugin: {
+        savePlaybackCheckpoint: async (checkpoint) => { saved.push(checkpoint); },
+        clearPlaybackCheckpoint: async () => { cleared += 1; },
+      },
+    });
+    view.renderPlayer();
+    const video = findHomeElements(view.contentEl, (item) => item.tagName === 'VIDEO')[0];
+    assert.ok(video);
+    video.currentTime = 19.876;
+    video.duration = 300;
+    await view.persistPlaybackCheckpoint(true);
+    assert.equal(saved.length, 1);
+    assert.deepEqual(saved[0], {
+      path: file.path, positionMs: 19876, durationMs: 300000, updatedAtMs: saved[0].updatedAtMs,
+    });
+    await view.persistPlaybackCheckpoint(true);
+    assert.equal(saved.length, 1, 'repeated pause at the same position must not cause duplicate writes');
+    await view.onPlaybackEnded();
+    assert.equal(cleared, 1);
+    video.currentTime = 35;
+    await view.persistPlaybackCheckpoint(true);
+    assert.equal(saved.length, 1, 'ended media must not recreate a stale resume point');
+    await view.onClose();
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('pausing a local video at zero seconds replaces an older resume position', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const file = { path: '课程/电磁场.mp4', extension: 'mp4' };
+    const saved = [];
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      contentEl: makeHomeTestElement(),
+      source: { kind: 'file', path: file.path },
+      app: { vault: { getFileByPath: () => file, getAbstractFileByPath: () => file, getResourcePath: () => 'app://local-video' } },
+      plugin: { savePlaybackCheckpoint: async (checkpoint) => { saved.push(checkpoint); } },
+      lastPlaybackSaved: { positionMs: 180000, updatedAtMs: 0 },
+    });
+    view.renderPlayer();
+    const video = findHomeElements(view.contentEl, (item) => item.tagName === 'VIDEO')[0];
+    video.currentTime = 0;
+    video.duration = 300;
+    await view.persistPlaybackCheckpoint(true);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].positionMs, 0);
+    await view.onClose();
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('local PlayerView clamps a restored position to the media duration', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const file = { path: '课程/电磁场.mp4', extension: 'mp4' };
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      contentEl: makeHomeTestElement(),
+      source: { kind: 'file', path: file.path, position: 500 },
+      app: { vault: { getFileByPath: () => file, getAbstractFileByPath: () => file, getResourcePath: () => 'app://local-video' } },
+      plugin: {},
+    });
+    view.renderPlayer();
+    const video = findHomeElements(view.contentEl, (item) => item.tagName === 'VIDEO')[0];
+    video.duration = 120;
+    video.listeners.loadedmetadata();
+    assert.equal(video.currentTime, 120);
+    view.detachVideoListeners();
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+
+test('ending a local video still clears the previous checkpoint after the final save fails', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const errors = [];
+    let cleared = 0;
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      playbackEnded: false,
+      pendingPlaybackCheckpoint: { path: '课程/电磁场.mp4', positionMs: 40000, durationMs: 300000, updatedAtMs: 1 },
+      lastPlaybackSaved: { positionMs: 30000, updatedAtMs: 0 },
+      playbackCheckpointDrain: Promise.reject(new Error('disk write failed')),
+      plugin: {
+        clearPlaybackCheckpoint: async () => { cleared += 1; },
+        reportPlaybackCheckpointError: (error) => { errors.push(error.message); },
+      },
+    });
+    await view.onPlaybackEnded();
+    assert.equal(cleared, 1);
+    assert.equal(view.playbackEnded, true);
+    assert.equal(view.lastPlaybackSaved, null);
+    assert.equal(view.pendingPlaybackCheckpoint, null);
+    assert.deepEqual(errors, ['disk write failed']);
   } finally {
     loaded.uninstall();
   }

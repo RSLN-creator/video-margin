@@ -27,7 +27,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
 | `review-cards-entry.test.cjs` | 生成/打开复习卡命令真的可用，卡不进正文，无内容不产空文件 |
-| `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程按是否已有卡片提供生成/打开复习入口，未就绪/空队列如实呈现 |
+| `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程提供生成/打开复习入口；本地视频恢复点经版本/路径校验，暂停保存、结束清除，缺失文件不显示假入口 |
 | `secrets-adapter.test.cjs` | SecretStorage get/set/delete 回读、旧版明文回退与设置页清除失败反馈 |
 | `media-diagnostics.test.cjs` | MediaAdapter 诊断记录按类别限额并可由 debugDump 导出 |
 | `visual-settings.test.cjs` | 视觉设置真实渲染/写入；外部搜图只报告配置开关、明确 Provider 未联调并提示重载 |
@@ -75,7 +75,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 
 | 缺口 | 需要的环境 | 对应 issue |
 | --- | --- | --- |
-| 首次安装 / 无笔记 / 多候选 / B 站多P / 库内视频完整流程 | 真实 Obsidian Electron | #15 |
+| 首次安装 / 无笔记 / 多候选 / B 站多P / 库内视频完整流程；本地恢复点须在重启后真实恢复，Bilibili Web Viewer 进度当前不支持 | 真实 Obsidian Electron | #15 / #21 |
 | 真实课程帧视觉样本（≥20）+ 题干图形人工确认（≥5） | 真实视频帧 + 人工判读 | #17 |
 | 真实复习插件（Spaced Repetition / FSRS）评分循环 | 真机 + 已装复习插件 | #16 |
 | Electron RSS / heap / ArrayBuffer 曲线 | 真机进程 | #18 |

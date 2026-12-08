@@ -69,11 +69,23 @@ function biliURL(input) {
 }
 
 class PlayerView extends ItemView {
+  constructor(leaf, plugin = null) {
+    super(leaf);
+    this.plugin = plugin;
+    this.videoElement = null;
+    this.playbackHandlers = null;
+    this.lastPlaybackSaved = null;
+    this.pendingPlaybackCheckpoint = null;
+    this.playbackCheckpointDrain = null;
+    this.playbackEnded = false;
+  }
+
   getViewType() { return VIEW_TYPE; }
   getDisplayText() { return this.mediaFile?.basename || 'Video Margin'; }
   getIcon() { return 'video'; }
 
   async setState(state, result) {
+    await this.persistPlaybackCheckpoint(true).catch((error) => this.reportPlaybackCheckpointError(error));
     await super.setState(state, result);
     this.source = state?.source || null;
     this.renderPlayer();
@@ -83,9 +95,103 @@ class PlayerView extends ItemView {
 
   async onOpen() { this.renderPlayer(); }
 
-  async onClose() { this.contentEl.empty(); }
+  async onClose() {
+    await this.persistPlaybackCheckpoint(true).catch((error) => this.reportPlaybackCheckpointError(error));
+    await this.playbackCheckpointDrain?.catch((error) => this.reportPlaybackCheckpointError(error));
+    this.detachVideoListeners();
+    this.contentEl.empty();
+  }
+
+  detachVideoListeners() {
+    if (this.videoElement && this.playbackHandlers) {
+      for (const [event, handler] of Object.entries(this.playbackHandlers)) {
+        this.videoElement.removeEventListener?.(event, handler);
+      }
+    }
+    this.videoElement = null;
+    this.playbackHandlers = null;
+  }
+
+  reportPlaybackCheckpointError(error) {
+    if (typeof this.plugin?.reportPlaybackCheckpointError === 'function') {
+      this.plugin.reportPlaybackCheckpointError(error);
+    } else {
+      console.warn('[video-margin] 最近播放进度保存失败', error);
+    }
+  }
+
+  async persistPlaybackCheckpoint(force = false) {
+    const video = this.videoElement;
+    const file = this.mediaFile;
+    if (this.playbackEnded || !video || !isVideoFile(file)
+      || typeof this.plugin?.savePlaybackCheckpoint !== 'function') return false;
+
+    const currentTime = Number(video.currentTime);
+    if (!Number.isFinite(currentTime) || currentTime < 0) return false;
+    const now = Date.now();
+    const checkpoint = {
+      path: file.path,
+      positionMs: Math.max(0, Math.floor(currentTime * 1000)),
+      durationMs: Number.isFinite(Number(video.duration)) && Number(video.duration) > 0
+        ? Math.floor(Number(video.duration) * 1000)
+        : 0,
+      updatedAtMs: now,
+    };
+    const reference = this.pendingPlaybackCheckpoint || this.lastPlaybackSaved;
+    const hasUndrainedCheckpoint = Boolean(this.pendingPlaybackCheckpoint && !this.playbackCheckpointDrain);
+    if (reference && !hasUndrainedCheckpoint) {
+      const distance = Math.abs(checkpoint.positionMs - reference.positionMs);
+      const age = Math.max(0, now - reference.updatedAtMs);
+      if ((!force && distance < 10000 && age < 15000)
+        || (distance === 0 && age < 1500)) {
+        return this.playbackCheckpointDrain || false;
+      }
+    }
+
+    this.pendingPlaybackCheckpoint = checkpoint;
+    if (!this.playbackCheckpointDrain) {
+      this.playbackCheckpointDrain = (async () => {
+        while (this.pendingPlaybackCheckpoint) {
+          const next = this.pendingPlaybackCheckpoint;
+          this.pendingPlaybackCheckpoint = null;
+          try {
+            await this.plugin.savePlaybackCheckpoint(next);
+            this.lastPlaybackSaved = { positionMs: next.positionMs, updatedAtMs: next.updatedAtMs };
+          } catch (error) {
+            this.pendingPlaybackCheckpoint = next;
+            throw error;
+          }
+        }
+      })().finally(() => {
+        this.playbackCheckpointDrain = null;
+      });
+    }
+    return this.playbackCheckpointDrain;
+  }
+
+  async onPlaybackEnded() {
+    this.playbackEnded = true;
+    let failure = null;
+    try {
+      await this.playbackCheckpointDrain;
+    } catch (error) {
+      failure = error;
+    }
+    // An ended video must not leave an old resume point behind merely because
+    // the final position write failed; the clear is an independent best effort.
+    try {
+      await this.plugin?.clearPlaybackCheckpoint?.();
+      this.lastPlaybackSaved = null;
+      this.pendingPlaybackCheckpoint = null;
+    } catch (error) {
+      failure ||= error;
+    }
+    if (failure) this.reportPlaybackCheckpointError(failure);
+  }
 
   renderPlayer() {
+    this.detachVideoListeners();
+    this.playbackEnded = false;
     this.contentEl.empty();
     this.contentEl.addClass('vm-player');
     const body = this.contentEl.createDiv({ cls: 'vm-player-body' });
@@ -96,11 +202,25 @@ class PlayerView extends ItemView {
         this.mediaFile = file;
         const video = body.createEl('video', { attr: { controls: '', playsinline: '', preload: 'metadata' } });
         video.crossOrigin = 'anonymous';
+        this.videoElement = video;
+        this.playbackHandlers = {
+          timeupdate: () => {
+            void this.persistPlaybackCheckpoint(false).catch((error) => this.reportPlaybackCheckpointError(error));
+          },
+          pause: () => {
+            void this.persistPlaybackCheckpoint(true).catch((error) => this.reportPlaybackCheckpointError(error));
+          },
+          ended: () => { void this.onPlaybackEnded(); },
+        };
+        for (const [event, handler] of Object.entries(this.playbackHandlers)) video.addEventListener(event, handler);
         if (Number.isFinite(this.source.position) && this.source.position > 0) {
           const position = this.source.position;
-          video.addEventListener('loadedmetadata', () => {
-            video.currentTime = Math.min(position, video.duration || position);
-          }, { once: true });
+          const restorePosition = () => {
+            const duration = Number(video.duration);
+            video.currentTime = Number.isFinite(duration) && duration > 0 ? Math.min(position, duration) : position;
+          };
+          video.addEventListener('loadedmetadata', restorePosition, { once: true });
+          this.playbackHandlers.loadedmetadata = restorePosition;
         }
         video.src = this.app.vault.getResourcePath(file);
         return;

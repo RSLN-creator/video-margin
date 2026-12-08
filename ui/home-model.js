@@ -103,6 +103,39 @@ function latestWriteViewModel({ pipelineLink = null, pipelineSnapshot = null } =
   };
 }
 
+function formatPlaybackPosition(positionMs) {
+  const totalSeconds = Math.floor(Math.max(0, Number(positionMs) || 0) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value) => String(value).padStart(2, '0');
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+}
+
+function playbackResumeViewModel({ checkpoint = null, fileAvailable = false, error = null } = {}) {
+  if (!checkpoint) {
+    if (error) return { kind: 'unavailable', text: `最近播放记录暂不可用：${String(error.message || error)}` };
+    return {
+      kind: 'empty',
+      text: '播放库内本地视频后，可在这里继续上次进度；Bilibili / Web Viewer 的播放进度暂不支持恢复。',
+    };
+  }
+  const targetPath = String(checkpoint.path || '').trim();
+  const noteName = targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath;
+  if (!fileAvailable) {
+    return { kind: 'missing', text: `上次播放的本地视频当前不可用：${noteName}`, noteName };
+  }
+  return {
+    kind: 'ready',
+    targetPath,
+    noteName,
+    positionText: formatPlaybackPosition(checkpoint.positionMs),
+    updatedText: Number.isSafeInteger(checkpoint.updatedAtMs)
+      ? relativeTime(checkpoint.updatedAtMs)
+      : '',
+  };
+}
+
 function isMarkdownVaultChange(file, oldPath = '') {
   return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
@@ -121,6 +154,8 @@ module.exports = {
   HOME_ACTIONS,
   homeStatusViewModel,
   latestWriteViewModel,
+  playbackResumeViewModel,
+  formatPlaybackPosition,
   getQuickActionStates,
   getRecentCourseFiles,
   chooseHomeLeaf,

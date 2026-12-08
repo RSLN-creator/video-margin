@@ -1,10 +1,12 @@
 'use strict';
 
 const { ItemView, setIcon } = require('obsidian');
+const { isVideoFile } = require('../player');
 const {
   getQuickActionStates,
   homeStatusViewModel,
   latestWriteViewModel,
+  playbackResumeViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
   isMarkdownVaultChange,
@@ -28,6 +30,9 @@ class VideoMarginHomeView extends ItemView {
     if (state?.subscribe) {
       this.unsubscribePipeline = state.subscribe((snapshot) => this.renderPipelineStatus(snapshot));
     }
+    this.unsubscribePlaybackCheckpoint = this.plugin.subscribePlaybackCheckpoint?.(
+      () => this.renderResumePlayback(),
+    );
     const refreshRecentForMarkdown = (file, oldPath) => {
       if (isMarkdownVaultChange(file, oldPath)) {
         this.renderRecent();
@@ -43,6 +48,8 @@ class VideoMarginHomeView extends ItemView {
   async onClose() {
     this.unsubscribePipeline?.();
     this.unsubscribePipeline = null;
+    this.unsubscribePlaybackCheckpoint?.();
+    this.unsubscribePlaybackCheckpoint = null;
     this.contentEl.empty();
     this.contentEl.removeClass('vm-home');
   }
@@ -90,6 +97,11 @@ class VideoMarginHomeView extends ItemView {
     courses.createEl('h3', { text: '最近课程' });
     this.recentCoursesEl = courses.createDiv({ cls: 'vm-home-recent' });
     this.renderRecentCourses();
+
+    const playback = root.createDiv({ cls: 'vm-home-section' });
+    playback.createEl('h3', { text: '继续播放' });
+    this.resumePlaybackEl = playback.createDiv({ cls: 'vm-home-recent' });
+    this.renderResumePlayback();
 
     const recent = root.createDiv({ cls: 'vm-home-section' });
     recent.createEl('h3', { text: '最近更新的笔记' });
@@ -144,6 +156,34 @@ class VideoMarginHomeView extends ItemView {
     } else {
       recentWrite.createDiv({ cls: 'vm-home-empty', text: latest.text });
     }
+  }
+
+  renderResumePlayback() {
+    if (!this.resumePlaybackEl?.isConnected) return;
+    this.resumePlaybackEl.empty();
+    const checkpoint = this.plugin.playbackCheckpoint;
+    const file = checkpoint
+      ? this.app.vault.getAbstractFileByPath(checkpoint.path)
+      : null;
+    const model = playbackResumeViewModel({
+      checkpoint,
+      fileAvailable: isVideoFile(file),
+      error: this.plugin.playbackCheckpointError,
+    });
+    if (model.kind === 'ready') {
+      const button = this.resumePlaybackEl.createEl('button', { attr: { type: 'button' } });
+      button.title = `${file.path} · ${model.positionText}`;
+      button.createSpan({ cls: 'vm-home-recent-name', text: `继续播放：${file.basename || model.noteName}` });
+      const detail = model.updatedText
+        ? `${model.positionText} · ${model.updatedText}`
+        : model.positionText;
+      button.createSpan({ cls: 'vm-home-recent-time', text: detail });
+      button.addEventListener('click', () => {
+        void this.plugin.resumeLastPlayback();
+      });
+      return;
+    }
+    this.resumePlaybackEl.createDiv({ cls: 'vm-home-empty', text: model.text });
   }
 
   renderRecentCourses() {
