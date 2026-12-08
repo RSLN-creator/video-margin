@@ -127,7 +127,7 @@ class PlayerView extends ItemView {
       || typeof this.plugin?.savePlaybackCheckpoint !== 'function') return false;
 
     const currentTime = Number(video.currentTime);
-    if (!Number.isFinite(currentTime) || currentTime <= 0) return false;
+    if (!Number.isFinite(currentTime) || currentTime < 0) return false;
     const now = Date.now();
     const checkpoint = {
       path: file.path,
