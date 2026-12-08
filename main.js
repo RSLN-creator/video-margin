@@ -3698,6 +3698,82 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
 
+    /* ---- 复习卡（Issue #16） ---- */
+
+    /**
+     * 复习卡这一区只放"卡片怎么生成"，**不放调度算法开关**。
+     *
+     * 为什么：调度归外部复习插件（Spaced Repetition 的 SM-2 / FSRS 由用户自己在
+     * 插件设置里选）。Video Margin 只产出卡片，不维护遗忘曲线、排期或复习数据库。
+     * 在这里加一个"启用 FSRS"的开关会变成两个调度器抢同一份卡片。
+     *
+     * 但**必须把实际状态说出来**（issue #16 的明确要求）：
+     * 用户最容易被误导的就是"我生成了卡，所以我在用 FSRS"——
+     * 实测 SR 1.15.4 的默认算法是 SM-2-OSR，FSRS 要先在它自己的设置里手动打开。
+     * 所以这里只读地显示"装了哪个复习插件、它现在用什么算法"，
+     * 读不到就如实说读不到，绝不默认写"FSRS 已启用"。
+     */
+    el.createEl('h3', { text: '复习卡' });
+
+    const reviewStatus = el.createDiv({ cls: 'setting-item-description' });
+    /**
+     * 探测当前复习插件的调度算法（只读）。
+     *
+     * SR 1.15.4 的真实结构：`inst._dataManager._osrCore.settings.algorithm`
+     * 取值形如 `SM-2-OSR` 或 `FSRS`；FSRS 相关参数在 `fsrs*` 字段里。
+     * 这一层是**别人的内部结构**，所以探测必须容错：
+     * 拿不到就说"未检测到"，不能猜、更不能默认填 FSRS。
+     */
+    const detectScheduler = () => {
+      const candidates = [
+        { id: 'obsidian-spaced-repetition', label: 'Spaced Repetition' },
+        { id: 'obsidian-fsrs', label: 'FSRS for Obsidian' },
+      ];
+      for (const c of candidates) {
+        const inst = this.app.plugins?.plugins?.[c.id];
+        if (!inst) continue;
+        const settings = inst?._dataManager?._osrCore?.settings
+          || inst?._dataManager?.settingsManager?.settings
+          || inst?.settings
+          || null;
+        const algorithm = settings?.algorithm ?? settings?.schedulingAlgorithm ?? null;
+        if (algorithm) return { plugin: c.label, algorithm: String(algorithm) };
+        // 装上了但读不到算法字段：如实说，不猜
+        return { plugin: c.label, algorithm: null };
+      }
+      return null;
+    };
+    const renderReviewStatus = () => {
+      const found = detectScheduler();
+      if (!found) {
+        reviewStatus.setText('未检测到复习插件。卡片会生成为独立文件（#flashcards 格式），'
+          + '装好 Spaced Repetition 或 FSRS for Obsidian 后即可开始复习。');
+        return;
+      }
+      if (!found.algorithm) {
+        reviewStatus.setText(`已检测到 ${found.plugin}，但读不到它的调度算法设置。`
+          + '请在该插件自己的设置里确认用的是 SM-2 还是 FSRS。');
+        return;
+      }
+      const isFsrs = /fsrs/i.test(found.algorithm);
+      reviewStatus.setText(`复习插件：${found.plugin} · 当前调度算法：${found.algorithm}`
+        + (isFsrs
+          ? '。复习卡按 FSRS 排期。'
+          : '。这是 SM-2 系算法，不是 FSRS——如需 FSRS 请在该插件设置里切换。'));
+    };
+    renderReviewStatus();
+
+    new Setting(el)
+      .setName('复习卡存放位置')
+      .setDesc('与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——'
+        + 'Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。')
+      .addButton((button) => button.setButtonText('刷新状态').onClick(() => renderReviewStatus()));
+
+    new Setting(el).setName('生成本课程的复习卡')
+      .setDesc('按上面两个命令面板项操作（「生成本课程的复习卡」/「打开本课程的复习卡」）。'
+        + '卡片只从笔记里已写入的概念、公式、例题生成；提取不到可靠定义时宁可不生成，'
+        + '也不产出答非所问的卡。');
+
     new Setting(el).setName('多 P 课程的笔记归属')
       .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
         + '改动只影响之后新建的笔记，已绑定关系不会被改写。')

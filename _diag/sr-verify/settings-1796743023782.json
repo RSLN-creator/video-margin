@@ -1,0 +1,38 @@
+{
+  "at": "2026-12-08T15:17:03.782Z",
+  "truth": {
+    "installed": true,
+    "algorithm": "SM-2-OSR"
+  },
+  "shown": {
+    "textLen": 2314,
+    "section": "复习卡复习插件：Spaced Repetition · 当前调度算法：SM-2-OSR。这是 SM-2 系算法，不是 FSRS——如需 FSRS 请在该插件设置里切换。复习卡存放位置与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。刷新状态生成本课程的复习卡按上面两个命令面板项操作（「生成本课程的复习卡」/「打开本课程的复习卡」）。卡片只从笔记里已写入的概念、公式、例题生成；提取不到可靠定义时宁可不生成，也不产出答非所问的卡。"
+  },
+  "results": [
+    {
+      "name": "真机上确实装了 SR 且读到算法",
+      "ok": true,
+      "detail": "algorithm=SM-2-OSR"
+    },
+    {
+      "name": "设置页有「复习卡」区块",
+      "ok": true,
+      "detail": "len=259"
+    },
+    {
+      "name": "显示出真实算法名（与 SR 设置一致）",
+      "ok": true,
+      "detail": "期望含 SM-2-OSR；实际：复习卡复习插件：Spaced Repetition · 当前调度算法：SM-2-OSR。这是 SM-2 系算法，不是 FSRS——如需 FSRS 请在该插件设置里切换。复习卡存放位置与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。"
+    },
+    {
+      "name": "SM-2 状态下明确说不是 FSRS",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "不谎称 FSRS 已启用",
+      "ok": true,
+      "detail": "ok"
+    }
+  ]
+}

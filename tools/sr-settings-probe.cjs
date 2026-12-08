@@ -1,0 +1,83 @@
+'use strict';
+
+/**
+ * 真机验证：设置页「复习卡」区块是否如实显示当前调度器（Issue #16）。
+ *
+ * 单测用假插件替身验证了逻辑；这里验的是**真机上真的读到了 SR 的设置**，
+ * 并且显示的是 `SM-2-OSR` 而不是被默认成 FSRS。
+ *
+ * 做法：渲染完整设置页到临时容器，抓出「复习卡」区块的文本。
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { listTargets, connect } = require('./cdp-real-course.cjs');
+
+const OUT_DIR = path.join(__dirname, '..', '_diag', 'sr-verify');
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+(async () => {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
+  const cdp = await connect(page.webSocketDebuggerUrl);
+
+  /* 1. 真机上 SR 的真实算法（作为对照基准） */
+  const truth = await cdp.evaluate(`(() => {
+    const inst = app.plugins.plugins['obsidian-spaced-repetition'];
+    const s = inst?._dataManager?._osrCore?.settings;
+    return { installed: Boolean(inst), algorithm: s?.algorithm ?? null };
+  })()`);
+  check('真机上确实装了 SR 且读到算法', Boolean(truth?.algorithm), `algorithm=${truth?.algorithm}`);
+
+  /* 2. 渲染设置页，抓「复习卡」区块文本 */
+  const shown = await cdp.evaluate(`(async () => {
+    // Obsidian 的设置页类是 main.js 里的局部类，拿不到构造器；
+    // 改用插件自己的 setting tab 实例（已随 load 注册）。
+    const p = app.plugins.plugins['video-margin'];
+    const tab = p.app.setting?.pluginTabs?.find((t) => t.plugin === p);
+    if (!tab) return { error: '找不到设置页实例' };
+    // 用一个临时容器跑 display()，避免污染用户当前设置页
+    const host = document.createElement('div');
+    host.className = 'vertical-tab-content';
+    tab.containerEl = host;
+    try { tab.display(); } catch (e) { return { error: 'display 抛错：' + String(e && e.message ? e.message : e) }; }
+    const text = (host.innerText || '').trim();
+    // 找到「复习卡」之后的那一段（到「多 P 课程的笔记归属」之前）
+    const i = text.indexOf('复习卡');
+    const j = text.indexOf('多 P 课程');
+    const section = i >= 0 ? text.slice(i, j > i ? j : i + 500) : '';
+    return { textLen: text.length, section: section.slice(0, 600) };
+  })()`);
+
+  console.log('');
+  console.log('设置页「复习卡」区块：');
+  console.log((shown?.section || shown?.error || '(空)').replace(/\n+/g, '\n'));
+
+  const section = String(shown?.section || '');
+  check('设置页有「复习卡」区块', section.length > 0, `len=${section.length}`);
+  check('显示出真实算法名（与 SR 设置一致）',
+    Boolean(truth?.algorithm) && section.includes(truth.algorithm),
+    `期望含 ${truth?.algorithm}；实际：${section.replace(/\s+/g, ' ').slice(0, 160)}`);
+  check('SM-2 状态下明确说不是 FSRS',
+    section.includes('不是 FSRS'),
+    section.includes('不是 FSRS') ? 'ok' : '未看到"不是 FSRS"');
+  check('不谎称 FSRS 已启用',
+    !/FSRS 已启用/.test(section) && !/按 FSRS 排期/.test(section),
+    /FSRS 已启用|按 FSRS 排期/.test(section) ? '出现了不该有的措辞' : 'ok');
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('');
+  console.log(`=== 结果：${results.length - failed.length}/${results.length} 通过 ===`);
+  const outPath = path.join(OUT_DIR, `settings-${Date.now()}.json`);
+  fs.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), truth, shown, results }, null, 2));
+  console.log(`明细：${outPath}`);
+
+  cdp.close();
+  if (failed.length) process.exitCode = 1;
+})().catch((e) => { console.error(String(e && e.stack ? e.stack : e)); process.exitCode = 1; });
