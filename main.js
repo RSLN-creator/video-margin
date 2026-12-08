@@ -3471,7 +3471,17 @@ class VMSettingTab extends PluginSettingTab {
 
     // 导航只定位到当前设置页内的分区，不复制设置状态，也不创建第二套配置入口。
     const settingsNav = el.createDiv({ cls: 'vm-settings-nav' });
-    const section = (id, title) => {
+    let sectionContainer = el;
+    const section = (id, title, advanced = false) => {
+      if (advanced) {
+        const details = el.createEl('details', { cls: 'vm-settings-advanced' });
+        details.id = `vm-settings-${id}`;
+        details.createEl('summary', { text: title });
+        settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
+        sectionContainer = details;
+        return details;
+      }
+      sectionContainer = el;
       const heading = el.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
       heading.id = `vm-settings-${id}`;
       settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
@@ -3924,9 +3934,9 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 模型 ---- */
-    section('model', '模型');
+    section('model', '模型（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('模型')
       .setDesc('只有 deepseek-flash 支持视觉；Pro 不支持图片。')
       .addDropdown((d) => {
@@ -3937,7 +3947,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('视觉精度 detail')
       .setDesc('官方取值：low（缩到 512×512）/ high / original / auto。')
       .addDropdown((d) => {
@@ -3948,7 +3958,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
       .setDesc('官方取值：none（关闭）/ low / high / max。关闭最快，max 最准也最贵。')
       .addDropdown((d) => {
@@ -3960,9 +3970,9 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 上下文 ---- */
-    section('context', '上下文');
+    section('context', '上下文（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('回传上文条目数')
       .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）。')
       .addSlider((s) =>
@@ -3972,7 +3982,7 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('读取字幕')
       .setDesc('优先读取 B 站字幕，也支持播放器已加载的字幕轨。')
       .addToggle((t) =>
@@ -3983,9 +3993,9 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 其它 ---- */
-    section('other', '其他');
+    section('other', '其他（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('写完朗读')
       .setDesc('用 DeepSeek TTS 念这一条要点。')
       .addToggle((t) =>
@@ -4003,7 +4013,7 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
-    section('preferences', '写作偏好');
+    section('preferences', '写作偏好（高级）', true);
 
     /**
      * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
@@ -4015,7 +4025,7 @@ class VMSettingTab extends PluginSettingTab {
      *
      * 只读：它由输入框推导，不是第二个编辑入口。两处都能写必然漂移。
      */
-    const previewBox = el.createDiv({ cls: 'vm-preference-preview' });
+    const previewBox = sectionContainer.createDiv({ cls: 'vm-preference-preview' });
 
     const renderPreview = () => {
       previewBox.empty();
@@ -4050,7 +4060,7 @@ class VMSettingTab extends PluginSettingTab {
       pre.setText(section);
     };
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('提示词')
       .setDesc('决定笔记结构与公式/表格格式。改动会作为"用户写作偏好"注入 2.0 生产请求；'
         + '它低于产品硬约束（证据边界、禁止补造、公式证据标准），冲突时以硬约束为准。')
@@ -4067,7 +4077,7 @@ class VMSettingTab extends PluginSettingTab {
 
     renderPreview();
 
-    el.createEl('p', {
+    sectionContainer.createEl('p', {
       cls: 'setting-item-description',
       text: '用法：在 MX 里打开视频 → 底部胶囊点开关 → 播放。「整理本篇」不会自动跑，只在点按钮时执行。',
     });
