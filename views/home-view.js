@@ -27,6 +27,7 @@ class VideoMarginHomeView extends ItemView {
     this.contentEl.empty();
   }
 
+  // Resolve every quick action against the host at render/click time; unavailable core commands stay hidden.
   runCommand(id) {
     const command = this.app.commands?.findCommand?.(id);
     if (!command) return false;
