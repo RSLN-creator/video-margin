@@ -167,11 +167,18 @@ function renderCards(units, options = {}) {
 function questionFor(unit) {
   if (unit.kind === UNIT_KIND.FORMULA) {
     const hasSymbols = Boolean(String(unit.symbols || unit.answerNote || '').trim());
-    if (hasSymbols) return `${unit.expression} 中各项的含义是什么？`;
-    // 没有符号说明：问"适用条件/用途"，答案有内容且与问题不同向
-    return unit.conditions
-      ? `${unit.expression} 在什么条件下成立？`
-      : `写出 ${unit.expression} 并说明它用在什么场合。`;
+    const hasConditions = Boolean(String(unit.conditions || '').trim());
+    const hasDerivation = Boolean(String(unit.derivation || '').trim());
+    if (hasSymbols && hasConditions) {
+      return `${unit.expression} 中各项的含义是什么？它在什么条件下成立？`;
+    }
+    if (hasSymbols) return `${unit.expression} 中各项的物理含义是什么？`;
+    if (hasConditions && hasDerivation) {
+      return `${unit.expression} 的适用条件与推导要点是什么？`;
+    }
+    if (hasConditions) return `${unit.expression} 在什么条件下成立？`;
+    if (hasDerivation) return `请说明 ${unit.expression} 的推导思路与关键步骤。`;
+    return `写出 ${unit.expression} 并说明它用在什么场合。`;
   }
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
@@ -193,6 +200,14 @@ function answerFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     return [unit.steps ? `课堂记录的解题过程：${unit.steps}` : '', unit.derivation || '', unit.answerNote || '']
       .filter(Boolean).join('\n\n');
+  }
+  if (unit.kind === UNIT_KIND.FORMULA) {
+    return [
+      unit.expression,
+      unit.symbols ? `物理量说明：${unit.symbols}` : '',
+      unit.conditions ? `适用条件：${unit.conditions}` : '',
+      unit.derivation ? `推导过程：${unit.derivation}` : '',
+    ].filter(Boolean).join('\n\n');
   }
   const parts = [unit.definition, unit.expression, unit.answerNote].filter(Boolean);
   return parts.join('\n\n') || unit.summary || '';
