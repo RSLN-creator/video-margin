@@ -7,6 +7,10 @@ const { loadSettingTab, render } = require('./helpers/settings-sandbox.cjs');
 
 const SECRET_ID = 'video-margin-api-key';
 
+function treeText(node) {
+  return [node.text || '', ...(node.children || []).map(treeText)].join(' ');
+}
+
 function makeStore(initial = '', { encrypted = true } = {}) {
   const values = new Map(initial ? [[SECRET_ID, initial]] : []);
   const writes = [];
@@ -223,8 +227,8 @@ test('settings distinguishes encrypted SecretStorage from unavailable system enc
     },
   });
   try {
-    const encryptedText = encrypted.container.textContent;
-    const unencryptedText = unencrypted.container.textContent;
+    const encryptedText = treeText(encrypted.container);
+    const unencryptedText = treeText(unencrypted.container);
     assert.match(encryptedText, /SecretStorage（系统加密可用）/);
     assert.doesNotMatch(encryptedText, /明文保存于 data\.json/);
     assert.match(unencryptedText, /SecretStorage（系统加密不可用\/未确认）/);
@@ -234,4 +238,33 @@ test('settings distinguishes encrypted SecretStorage from unavailable system enc
     encrypted.uninstall();
     unencrypted.uninstall();
   }
+});
+
+test('settings clear button shows success only after confirmed deletion', async () => {
+  const rendered = render({
+    plugin: {
+      model: { key: () => 'sk-existing-value' },
+      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
+      clearKey: async () => ({ ok: true, storage: 'secret-storage' }),
+    },
+  });
+  try {
+    const clear = rendered.container.findAll((el) => el.tagName === 'BUTTON' && el.text === '清除')[0];
+    await clear.onclick({ preventDefault() {} });
+    assert.ok(rendered.notices.some((notice) => notice === '密钥已清除'));
+  } finally {
+    rendered.uninstall();
+  }
+});
+
+test('SecretStorage without runtime deleteSecret reports an explicit unsupported operation', async () => {
+  const store = {
+    getSecret: () => 'sk-existing-value',
+    setSecret: () => {},
+    isEncryptionAvailable: () => true,
+  };
+  const secrets = new Secrets({ app: { secretStorage: store }, settings: {} });
+  const result = await secrets.clear();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /没有提供 deleteSecret/);
 });
