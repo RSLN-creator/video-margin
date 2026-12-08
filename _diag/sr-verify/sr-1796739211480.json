@@ -1,0 +1,63 @@
+{
+  "at": "2026-12-08T14:13:31.480Z",
+  "pluginState": {
+    "manifestVersion": "1.15.4",
+    "loaded": true,
+    "hasStore": false,
+    "hasParser": false,
+    "hasReviewQueue": false,
+    "storeMethods": []
+  },
+  "generated": {
+    "created": true,
+    "cardsPath": "课程/__sr_verify_结构化 · 复习卡.md",
+    "bytes": 534,
+    "writtenCards": 4,
+    "separators": 4,
+    "deckLine": "#flashcards/__sr_verify_结构化"
+  },
+  "srParsed": {
+    "steps": [
+      "没有找到公开的 sync 入口"
+    ],
+    "hasDeckTree": false,
+    "collected": 0,
+    "sample": [],
+    "fromOurFile": 0
+  },
+  "directParse": {
+    "error": "SR 没有暴露 parser"
+  },
+  "results": [
+    {
+      "name": "Spaced Repetition 插件已加载",
+      "ok": true,
+      "detail": "version=1.15.4"
+    },
+    {
+      "name": "插件内部解析能力可用（store / parser）",
+      "ok": false,
+      "detail": "{\"store\":false,\"parser\":false}"
+    },
+    {
+      "name": "Video Margin 生成了复习卡文件",
+      "ok": true,
+      "detail": "课程/__sr_verify_结构化 · 复习卡.md"
+    },
+    {
+      "name": "写入的卡数与分隔符一致",
+      "ok": true,
+      "detail": "cards=4 seps=4 deck=#flashcards/__sr_verify_结构化"
+    },
+    {
+      "name": "SR 的 deck 树可用",
+      "ok": false,
+      "detail": "hasDeckTree=false"
+    },
+    {
+      "name": "SR 解析出的卡数 = 我们写入的卡数",
+      "ok": false,
+      "detail": "SR=undefined 写入=4"
+    }
+  ]
+}
