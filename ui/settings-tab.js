@@ -156,25 +156,33 @@ class VMSettingTab extends PluginSettingTab {
       const cur = this.plugin.model.key();
       const encrypted = this.plugin.secrets.encrypted();
       const available = this.plugin.secrets.available();
+      const storageKind = this.plugin.secrets.storageKind();
 
       const line = keyBox.createDiv({ cls: 'vm-key-line' });
       if (cur) {
         line.createSpan({ cls: 'vm-key-dot vm-key-ok' });
         line.createSpan({ text: '已保存 · ' });
         line.createSpan({ cls: 'vm-key-mask', text: L.maskKey(cur) });
-        line.createSpan({
-          cls: 'vm-key-where',
-          text: available && encrypted ? '已存入系统密钥库（加密）' : '明文保存于 data.json',
-        });
+        const location = storageKind === 'secret-storage'
+          ? (encrypted ? 'Obsidian SecretStorage（系统加密可用）' : 'Obsidian SecretStorage（系统加密不可用/未确认）')
+          : 'data.json 明文保存';
+        line.createSpan({ cls: 'vm-key-where', text: location });
       } else {
         line.createSpan({ cls: 'vm-key-dot vm-key-bad' });
         line.createSpan({ text: '未配置 —— 没有密钥无法生成笔记' });
       }
 
-      if (available && !encrypted) {
+      if (cur && storageKind === 'secret-storage' && !encrypted) {
         keyBox.createDiv({
           cls: 'vm-key-warn',
-          text: '本机未提供加密密钥库，密钥以明文保存于 data.json。请自行确认备份与同步范围。',
+          text: 'SecretStorage 可用，但当前系统未确认提供静态加密；请确认本机密钥库后端。',
+        });
+      } else if (cur && storageKind === 'settings') {
+        keyBox.createDiv({
+          cls: 'vm-key-warn',
+          text: available
+            ? '当前密钥仍来自 data.json（明文）。SecretStorage 未能完成迁移，请检查密钥库后重试保存。'
+            : '当前 Obsidian 未提供 SecretStorage，密钥将以明文保存在 data.json。请自行确认备份与同步范围。',
         });
       }
 
@@ -227,9 +235,13 @@ class VMSettingTab extends PluginSettingTab {
         mkBtn(
           '清除',
           async () => {
-            await this.plugin.clearKey();
-            new Notice('密钥已清除');
-            renderKey();
+            const result = await this.plugin.clearKey();
+            if (result.ok) {
+              new Notice('密钥已清除');
+              renderKey();
+            } else {
+              new Notice(`清除失败：${result.error}`, 9000);
+            }
           },
           'vm-btn-danger',
         );
