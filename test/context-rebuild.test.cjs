@@ -253,7 +253,7 @@ test('从例题小节恢复题干、解题步骤、章节路径、原图和时�
     '  ![[Video Notes/_assets/BV1xx/question.png]]',
     '  #### 后续知识',
     '  **电通量**是电场强度在某个面上的面积分。',
-  ].join('\\n');
+  ].join('\n'));
   const context = rebuildFromMarkdown(note);
   assert.equal(context.examples.length, 1);
   const example = context.examples[0];
