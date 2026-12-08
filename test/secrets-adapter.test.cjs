@@ -133,7 +133,7 @@ test('settings clear button shows failure without claiming the key was cleared',
   const rendered = render({
     plugin: {
       model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true },
+      secrets: { available: () => true, storageKind: () => 'secret-storage' },
       clearKey: async () => ({ ok: false, error: 'keychain unavailable' }),
     },
   });
@@ -153,7 +153,7 @@ test('settings clear button describes a blank SecretStorage entry accurately', a
   const rendered = render({
     plugin: {
       model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true },
+      secrets: { available: () => true, storageKind: () => 'secret-storage' },
       clearKey: async () => ({ ok: true, storage: 'secret-storage' }),
     },
   });
