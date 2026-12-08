@@ -30,6 +30,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `secrets-adapter.test.cjs` | SecretStorage get/set/delete 回读、旧版明文回退与设置页清除失败反馈 |
 | `media-diagnostics.test.cjs` | MediaAdapter 诊断记录按类别限额并可由 debugDump 导出 |
 | `visual-settings.test.cjs` | 视觉开关真的在设置页、真的写设置、说明不撒谎 |
+| `visual-pipeline-bridge.test.cjs` / `contracts.test.cjs` | `video_crop` 与 `external` 依照模型来源意图分流并校验证据引用 |
 | `settings-pipeline.test.cjs` | 设置页不再提供"关掉链路"的开关，状态只读且如实 |
 | `audio-pipeline` / `capture-audio` / `audio-evidence` | 语音证据从采集到转写，失败降级不丢段 |
 
