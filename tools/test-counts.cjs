@@ -114,7 +114,7 @@ function runScript(name) {
 /** 从 `node --test` 输出里取 tests/pass/fail。 */
 function parseNodeTest(stdout) {
   const pick = (label) => {
-    const match = new RegExp(`ℹ\s*${label}\s+(\d+)`).exec(stdout);
+    const match = new RegExp(`ℹ\\s*${label}\\s+(\\d+)`).exec(stdout);
     return match ? Number(match[1]) : null;
   };
   return { tests: pick('tests'), pass: pick('pass'), fail: pick('fail') };
