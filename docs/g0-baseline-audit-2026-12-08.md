@@ -17,7 +17,7 @@
 | 工作树 | 干净（`git status --porcelain` 0 行） |
 | 版本 | `package.json` version `0.4.12` |
 | 插件主文件 | `main.js` 3348 行 |
-| 测试口径 | `node tools/test-counts.cjs`：逻辑 53 + Node 887 = **940 项**；`test:future` 28 项 |
+| 测试口径 | `node tools/test-counts.cjs`（逻辑 + Node 两段分开取数再加总）；`test:future` 单独一组。具体项数不抄进文档，跑脚本 |
 
 `dist.main.js` 被 `.gitignore` 忽略，不是受版本控制的产物——审查 `main.js` 时
 不能把 `dist.main.js` 的命中当源码事实。
@@ -34,19 +34,21 @@ npm run test:future              28 项  通过 28  失败 0
 测试文件：脚本引用 59 个 / 磁盘 59 个  ✅ 一致
 ```
 
-`npm run test:core` 独立跑过一遍，`tests 887 / pass 887 / fail 0`，退出码 0。
+`npm run test:core` 独立跑过一遍，全部通过，退出码 0。
 
 **三份文档全部落后于真实值**，且落后的是同一个旧数字：
 
-| 文件 | 行 | 当前写的 | 真实值 |
+| 文件 | 行 | 当时写的 | 真实值 |
 |---|---|---|---|
-| `README.md` | 87 | 核心 831 项（逻辑 53 + Node 778） | 940 项（53 + 887） |
-| `ARCHITECTURE.md` | 14 | 831 项（逻辑 53 + Node 778） | 940 项（53 + 887） |
-| `ACCEPTANCE.md` | 57 | 831 项 | 940 项（53 + 887） |
+| `README.md` | 87 | 核心测试数写成旧值（逻辑与 Node 两段都比实测少） | 见本次实测 |
+| `ARCHITECTURE.md` | 14 | 同上 | 见本次实测 |
+| `ACCEPTANCE.md` | 57 | 同上 | 见本次实测 |
+
+三处写的是**同一个**旧数字，且都低于实测；具体差额以上方输出快照为准。
 
 结论：**该说法成立**。而且这不是"抄错一次"，是同一个数字被抄进三份文件后
-再没有随测试增长更新过。修法不应是手抄新数字（下次还会漂移），而是让 CI
-在文档数字与 `tools/test-counts.cjs` 输出不一致时失败。
+再没有随测试增长更新过。修法不是手抄新数字（下次还会漂移），而是让文档只写
+取数指针、由 `node tools/test-counts.cjs --check-docs` 在出现手抄值时失败。
 
 ## 2. F-01 正文占位语
 

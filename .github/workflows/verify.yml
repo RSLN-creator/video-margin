@@ -60,6 +60,13 @@ jobs:
         # 而手抄过一次就漏过 53 项（logic.test.cjs 不在 node --test 的汇总里）。
         run: node tools/test-counts.cjs
 
+      - name: Docs test-counts gate
+        # --check-docs 在上面同一份实测值之上再校验文档：
+        # 不许出现手抄测试数（哪怕当下数值恰好正确——那就是下一次漂移的起点），
+        # 每份被扫文档必须留下取数指针，ARCHITECTURE.md 的 1.x 编号必须单调不重复。
+        # 规则自带正反样本自测；自定义样本见 test/test-counts-docs.test.cjs。
+        run: node tools/test-counts.cjs --check-docs
+
       - name: Future feature tests
         # 单独跑，失败不阻塞核心门槛；保留可见性以便及时发现回归。
         continue-on-error: true
