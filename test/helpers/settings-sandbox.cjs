@@ -278,7 +278,7 @@ function makePlugin(overrides = {}, state = null) {
     usage: Object.create(null),
     sessions: new Map(),
     model: { key: () => 'sk-test' },
-    secrets: { available: () => false },
+    secrets: { available: () => false, storageKind: () => 'settings' },
     saveData: async (data) => { saved.push(data); },
     activeFollowCount: () => 0,
     stopAllFollows: () => 0,
