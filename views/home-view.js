@@ -62,6 +62,8 @@ class VideoMarginHomeView extends ItemView {
       ['file-explorer:new-file', 'file-plus', '新建笔记', '使用 Obsidian 原生命令'],
       ['canvas:new-file', 'layout-dashboard', '新建白板', '使用 Obsidian Canvas'],
       ['bases:create-new-base', 'database', '新建数据库', '若当前 Obsidian 版本提供 Bases 命令'],
+      ['app:open-file', 'folder-open', '打开文件', '使用 Obsidian 原生文件打开器'],
+      ['webviewer:open', 'globe', '网页浏览器', '若当前版本提供 Web viewer 命令'],
       ['video-margin:open-player', 'play-square', '打开媒体', '选择本地或网页视频'],
     ];
     let available = 0;
