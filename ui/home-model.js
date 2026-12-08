@@ -81,6 +81,28 @@ function homeStatusViewModel({ activeFollowCount = 0, pipelineLink = null, pipel
   };
 }
 
+function latestWriteViewModel({ pipelineLink = null, pipelineSnapshot = null } = {}, now = Date.now()) {
+  if (pipelineLink?.kind !== 'ready') {
+    return { kind: 'unavailable', text: 'Pipeline 未就绪，暂时无法确认最近写入' };
+  }
+  const pipeline = pipelineSnapshot?.pipeline;
+  if (!pipeline) return { kind: 'loading', text: '正在读取最近写入状态…' };
+  const latest = pipeline.latestCommitted;
+  const targetPath = String(latest?.targetPath || '').trim();
+  if (!targetPath) return { kind: 'empty', text: '暂无已提交写入记录' };
+  const noteName = targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath;
+  const updatedAtMs = Number.isInteger(latest.updatedAtMs) && latest.updatedAtMs >= 0
+    ? latest.updatedAtMs
+    : null;
+  return {
+    kind: 'ready',
+    targetPath,
+    noteName,
+    updatedAtMs,
+    relativeText: updatedAtMs === null ? '' : relativeTime(updatedAtMs, now),
+  };
+}
+
 function isMarkdownVaultChange(file, oldPath = '') {
   return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
@@ -98,6 +120,7 @@ function relativeTime(timestamp, now = Date.now()) {
 module.exports = {
   HOME_ACTIONS,
   homeStatusViewModel,
+  latestWriteViewModel,
   getQuickActionStates,
   getRecentCourseFiles,
   chooseHomeLeaf,
