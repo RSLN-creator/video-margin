@@ -2259,6 +2259,7 @@ ${payload}`,
       }
       out.noteHeading = this.settings.noteHeading;
       out.promptHead = String(this.settings.prompt || '').slice(0, 60);
+      out.mediaDiagnostics = this.media.diagnostics();
     } catch (e) {
       out.error = String(e && e.stack ? e.stack : e);
     }
