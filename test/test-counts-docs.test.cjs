@@ -228,10 +228,10 @@ test('CI report reader parses the single execution and keeps future failures non
     'ℹ tests 887',
     'ℹ pass 887',
     'ℹ fail 0',
-  ].join('\\n'));
-  fs.writeFileSync(path.join(dir, 'future.log'), 'ℹ tests 28\\nℹ pass 26\\nℹ fail 2\\n');
-  fs.writeFileSync(path.join(dir, 'core.exit'), '0\\n');
-  fs.writeFileSync(path.join(dir, 'future.exit'), '1\\n');
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'future.log'), 'ℹ tests 28\nℹ pass 26\nℹ fail 2\n');
+  fs.writeFileSync(path.join(dir, 'core.exit'), '0\n');
+  fs.writeFileSync(path.join(dir, 'future.exit'), '1\n');
   const result = readTestReports(dir);
   assert.equal(result.logic.tests, 53);
   assert.equal(result.node.tests, 887);
