@@ -47,7 +47,7 @@ class VMSettingTab extends PluginSettingTab {
     const section = (id, title, advanced = false) => {
       const panel = el.createDiv({ cls: 'vm-settings-panel' });
       panel.id = `vm-settings-panel-${id}`;
-      const displayTitle = advanced ? title.replace(/（高级）|\\(高级\\)/g, '') : title;
+      const displayTitle = title;
       let target;
       if (advanced) {
         target = panel.createEl('details', { cls: 'vm-settings-advanced' });
