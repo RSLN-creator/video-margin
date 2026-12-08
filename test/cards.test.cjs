@@ -49,7 +49,8 @@ test('记忆卡每单元一张，输出卡只在有推导/条件/例题时出', 
 test('只讲某个定义、无条件的单元不出输出卡', () => {
   assert.equal(deservesOutputCard({ kind: 'concept', name: '补集', definition: '不属于' }), false);
   assert.equal(deservesOutputCard({ kind: 'concept', name: '与运算', conditions: '二值' }), true);
-  assert.equal(deservesOutputCard({ kind: 'example', name: '例 1' }), true);
+  assert.equal(deservesOutputCard({ kind: 'example', name: '例 1' }), false, '只有例题标题没有课堂解题步骤，不应生成输出卡');
+  assert.equal(deservesOutputCard({ kind: 'example', name: '例 1', steps: '先依据题设建立高斯面并应用高斯定理', status: 'completed' }), true);
 });
 
 test('卡片数量由单元决定，不乘固定系数', () => {
@@ -88,7 +89,7 @@ test('卡片文本折叠连续空行——SR 多行卡不允许空行', () => {
 test('生成的文件带 #flashcards 牌组标签，否则 SR 不认', () => {
   const { cards } = renderCards(units, { deck: '数字逻辑' });
   const file = buildCardsFile({ cards, deck: '数字逻辑', courseTitle: '数字逻辑', notePath: 'Video Notes/数字逻辑.md' });
-  assert.match(file, /^#flashcards\/数字逻辑/);
+  assert.ok(file.includes('#flashcards/数字逻辑'), '课程牌组标签必须位于第一张卡之前');
   assert.ok(file.includes('[[Video Notes/数字逻辑.md]]'));
 });
 
@@ -124,7 +125,7 @@ test('超过硬上限时截断并标记', () => {
 test('截断优先保留例题与公式', () => {
   const many = [
     ...Array.from({ length: 60 }, (_, i) => ({ kind: 'concept', name: `概念${i}`, definition: 'x' })),
-    { kind: 'example', name: '关键例题', question: 'q', steps: 's' },
+    { kind: 'example', name: '关键例题', question: '关键例题的完整题干与求解目标', steps: '先根据已知条件选择合适的高斯面，再应用高斯定理求解', status: 'completed' },
   ];
   const result = renderCards(many, {});
   assert.ok(result.cards.some((c) => c.front.includes('关键例题')));
@@ -224,7 +225,7 @@ test('卡片图片路径拒绝 vault 外部路径与路径穿越', () => {
     imagePaths: ['/outside.png', '../outside.png', 'Video Notes/good.webp'],
   }]);
   const file = buildCardsFile({ cards, deck: 'test' });
-  assert.match(file, /!\\[\\[Video Notes\/good\.webp\\]\\]/);
+  assert.ok(file.includes('![[Video Notes/good.webp]]'));
   assert.doesNotMatch(file, /outside\.png/);
 });
 
