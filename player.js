@@ -1,7 +1,10 @@
 'use strict';
 const { ItemView, Modal, Notice, Setting } = require('obsidian');
+const { PLAYER_VIEW_TYPE } = require('./contracts');
 
-const VIEW_TYPE = 'video-margin-player';
+// 视图类型标识的唯一属主是 contracts.js（本文件要 require('obsidian')，
+// 而识别媒体视图的适配器不依赖 Obsidian，不能反过来 require 这里）。
+const VIEW_TYPE = PLAYER_VIEW_TYPE;
 const VIDEO_EXTENSIONS = /^(mp4|webm|ogv|mov|m4v|mkv)$/i;
 
 function isVideoFile(file) { return VIDEO_EXTENSIONS.test(file?.extension || ''); }

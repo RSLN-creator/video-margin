@@ -17,6 +17,16 @@
 
 const SCHEMA_VERSION = 2;
 
+/*
+ * 插件自建播放器视图的类型标识。
+ *
+ * 归属在契约层而不是 player.js：识别"什么算媒体视图"的适配器不依赖 Obsidian，
+ * 而 player.js 在模块顶层就 require('obsidian')。把字符串留在 player.js 会逼着
+ * 适配器去 require 它，纯 Node 环境直接崩（拆分时真机与 Node 各撞了一次）。
+ * 现在 player.js 与适配器都从这里取，只有一处定义。
+ */
+const PLAYER_VIEW_TYPE = 'video-margin-player';
+
 /**
  * 持久化任务状态机。
  *
@@ -780,6 +790,7 @@ function ownerKindInvalid(kind) {
 
 module.exports = {
   SCHEMA_VERSION,
+  PLAYER_VIEW_TYPE,
   JOB_STATUS,
   BLOCK_REASON,
   JOB_TRANSITIONS,

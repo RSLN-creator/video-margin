@@ -14,6 +14,10 @@
 
 const L = require('../logic');
 const subtitleVerify = require('../domain/subtitle-verify');
+// 插件自建播放器视图的类型标识。本适配器要在"哪些视图算媒体视图"里用到它，
+// 所以从契约层取（contracts 不依赖 Obsidian，可被纯 Node 加载），
+// 不能从 player.js 取：那个文件在顶层 require('obsidian')。
+const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
 
 /**
  * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。

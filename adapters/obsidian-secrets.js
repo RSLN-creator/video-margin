@@ -14,6 +14,9 @@
 
 const L = require('../logic');
 
+/** 密钥库里本插件的条目名。改名等于让所有用户的密钥"消失"，因此只有这一处定义。 */
+const SECRET_ID = 'video-margin-api-key';
+
 class Secrets {
   constructor(plugin) {
     this.plugin = plugin;
