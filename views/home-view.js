@@ -3,8 +3,6 @@
 const { ItemView, setIcon } = require('obsidian');
 const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 
-const HOME_VIEW_TYPE = 'video-margin-home';
-
 class VideoMarginHomeView extends ItemView {
   constructor(leaf, plugin, viewType) {
     super(leaf);
@@ -105,4 +103,4 @@ class VideoMarginHomeView extends ItemView {
   }
 }
 
-module.exports = { HOME_VIEW_TYPE, VideoMarginHomeView, getRecentMarkdownFiles, relativeTime };
+module.exports = { VideoMarginHomeView, getRecentMarkdownFiles, relativeTime };
