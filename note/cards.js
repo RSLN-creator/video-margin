@@ -103,6 +103,9 @@ function renderCards(units, options = {}) {
     const metadata = {
       courseTitle: String(unit.courseTitle || options.courseTitle || '').trim(),
       sectionPath: Array.isArray(unit.sectionPath) ? unit.sectionPath.filter(Boolean) : [],
+      sectionId: String(unit.sectionId || '').trim(),
+      conceptId: String(unit.conceptId || '').trim(),
+      parentConceptId: String(unit.parentConceptId || '').trim(),
       parentConceptName: String(unit.parentConceptName || '').trim(),
       sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
       lastSeenMs: Number.isInteger(unit.lastSeenMs) ? unit.lastSeenMs : null,
@@ -275,6 +278,15 @@ function deckTagForSection(deck, sectionPath) {
   return courseTag + ' #flashcards/' + [root, ...parts].join('/');
 }
 
+/** Values embedded in HTML comments must not be able to terminate the comment. */
+function safeCardIdentifier(value) {
+  return String(value || '').trim()
+    .replace(/\s+/g, '_')
+    .replace(/--+/g, '_')
+    .replace(/[^A-Za-z0-9_.:#-]/g, '_')
+    .slice(0, 100);
+}
+
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
   const lines = [];
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
@@ -296,8 +308,13 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     const label = card.kind === 'output' ? '输出' : '记忆';
     const owner = [card.courseTitle || courseTitle, sectionLabel, card.parentConceptName].filter(Boolean).join(' · ');
     const timestamp = Number.isInteger(card.sourceMs) && card.sourceMs >= 0 ? ' atMs:' + card.sourceMs : '';
-    const stableId = [card.courseId || courseId, card.unitId || ('unit-' + index), card.kind].filter(Boolean).join(':');
-    lines.push('<!-- vm-card:' + (index + 1) + ' id:' + stableId + ' kind:' + card.kind + timestamp + ' -->');
+    const stableId = safeCardIdentifier([card.courseId || courseId, card.unitId || ('unit-' + index), card.kind].filter(Boolean).join(':'));
+    const hierarchy = [
+      card.sectionId ? 'sectionId:' + safeCardIdentifier(card.sectionId) : '',
+      card.conceptId ? 'conceptId:' + safeCardIdentifier(card.conceptId) : '',
+      card.parentConceptId ? 'parentConceptId:' + safeCardIdentifier(card.parentConceptId) : '',
+    ].filter(Boolean).join(' ');
+    lines.push('<!-- vm-card:' + (index + 1) + ' id:' + stableId + ' kind:' + card.kind + timestamp + (hierarchy ? ' ' + hierarchy : '') + ' -->');
     lines.push('**' + (owner || '未标记课程') + ' · ' + label + ' · ' + card.unitKind + '**');
     for (const path of safeCardImagePaths(card)) lines.push('![[' + path + ']]');
     const replay = timestampUrlForCard(card.sourceUrl || sourceUrl, card.sourceMs);

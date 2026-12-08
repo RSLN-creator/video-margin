@@ -17,6 +17,7 @@
  */
 
 const { requireNonEmptyString } = require('../contracts');
+const { createHash } = require('node:crypto');
 
 /** 每类条目的字符预算，防止索引无限膨胀。 */
 const DEFAULT_LIMITS = Object.freeze({
@@ -50,6 +51,37 @@ function emptyContext() {
 
 const keyOf = (name) => String(name || '').replace(/\s+/g, '').toLowerCase();
 
+/** Stable section ID for Markdown-rebuilt records; empty paths remain unclassified. */
+function rebuiltSectionId(sectionPath) {
+  const parts = Array.isArray(sectionPath) ? sectionPath.map((part) => String(part || '').trim()).filter(Boolean) : [];
+  if (!parts.length) return '';
+  const digest = createHash('sha256').update(parts.map(keyOf).join('/')).digest('hex').slice(0, 12);
+  return 'sec-rebuilt-' + digest;
+}
+
+/**
+ * Resolve only explicit parent names that identify exactly one concept in this course.
+ * Duplicate names across chapters remain unlinked rather than guessing the intended parent.
+ */
+function resolveParentConceptIds(context) {
+  const concepts = Array.isArray(context?.concepts) ? context.concepts : [];
+  const dependents = [
+    ...concepts,
+    ...(Array.isArray(context?.formulas) ? context.formulas : []),
+    ...(Array.isArray(context?.examples) ? context.examples : []),
+  ];
+  for (const item of dependents) {
+    const parentName = keyOf(item.parentConceptName);
+    if (!parentName || parentName === keyOf(item.name || '')) {
+      item.parentConceptId = '';
+      continue;
+    }
+    const matches = concepts.filter((concept) => keyOf(concept.name) === parentName
+      && concept.conceptId !== item.conceptId);
+    item.parentConceptId = matches.length === 1 ? String(matches[0].conceptId || '') : '';
+  }
+}
+
 function mergeUnitMetadata(found, delta, segmentId) {
   const refs = Array.isArray(delta.evidenceRefs) ? delta.evidenceRefs : [];
   found.evidenceRefs = [...new Set([...(found.evidenceRefs || []), ...refs])];
@@ -59,6 +91,7 @@ function mergeUnitMetadata(found, delta, segmentId) {
     found.lastSeenMs = Math.max(Number(found.lastSeenMs) || 0, delta.atMs);
   }
   if (Array.isArray(delta.sectionPath) && delta.sectionPath.length) found.sectionPath = delta.sectionPath.slice();
+  if (delta.sectionId) found.sectionId = String(delta.sectionId).trim();
   if (delta.parentConceptName) found.parentConceptName = String(delta.parentConceptName).trim();
   const images = Array.isArray(delta.imagePaths) ? delta.imagePaths : (delta.imagePath ? [delta.imagePath] : []);
   found.imagePaths = [...new Set([...(found.imagePaths || []), ...images.filter(Boolean)])];
@@ -84,7 +117,9 @@ function upsertConcept(context, delta, segmentId) {
     definitionSummary: String(delta.definitionSummary || '').trim().slice(0, 200),
     conditions: String(delta.conditions || '').trim().slice(0, 200),
     sectionPath: sectionPath.slice(),
+    sectionId: String(delta.sectionId || '').trim(),
     parentConceptName: String(delta.parentConceptName || '').trim(),
+    parentConceptId: '',
     evidenceRefs: [...(delta.evidenceRefs || [])],
     imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
@@ -119,7 +154,9 @@ function upsertFormula(context, delta, segmentId) {
     conditions: String(delta.conditions || '').trim().slice(0, 240),
     symbols: String(delta.symbols || '').trim().slice(0, 200),
     sectionPath: sectionPath.slice(),
+    sectionId: String(delta.sectionId || '').trim(),
     parentConceptName: String(delta.parentConceptName || '').trim(),
+    parentConceptId: '',
     evidenceRefs: [...(delta.evidenceRefs || [])],
     imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
@@ -155,7 +192,9 @@ function upsertExample(context, delta, segmentId) {
     currentStep: String(delta.currentStep || '').trim().slice(0, 800),
     status: delta.status === 'completed' ? 'completed' : 'open',
     sectionPath: sectionPath.slice(),
+    sectionId: String(delta.sectionId || '').trim(),
     parentConceptName: String(delta.parentConceptName || '').trim(),
+    parentConceptId: '',
     evidenceRefs: [...(delta.evidenceRefs || [])],
     imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
@@ -197,6 +236,7 @@ function applyDelta(context, delta, options = {}) {
   const sectionPath = Array.isArray(options.sectionPath) && options.sectionPath.length
     ? options.sectionPath.filter(Boolean)
     : context.currentSectionPath.slice();
+  const activeSectionId = String(section?.sectionId || context.currentSectionId || '').trim();
 
   const timestampFor = (entry) => {
     const times = (Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : [])
@@ -225,6 +265,7 @@ function applyDelta(context, delta, options = {}) {
     return {
       ...entry,
       sectionPath: sectionPath.slice(),
+      sectionId: activeSectionId,
       parentConceptName: parent && knownConcepts.has(keyOf(parent)) && keyOf(parent) !== keyOf(entry.name || '') ? parent : '',
       atMs: timestampFor(entry),
       imagePaths: imagesFor(entry),
@@ -267,6 +308,8 @@ function applyDelta(context, delta, options = {}) {
     const id = upsertExample(context, decorate(safe), segmentId);
     if (id) ids.examples.push(id);
   }
+
+  resolveParentConceptIds(context);
 
   if (section && section.sectionId) {
     if (section.action === 'start') {
@@ -643,6 +686,7 @@ function rebuildExamples(text, context) {
     const headingName = item.title.replace(/^(?:例题|例|练习题|习题)\s*/, '').replace(/^[：:、.．-]+/, '').trim();
     const name = headingName && !/^\d+$/.test(headingName) ? headingName : questionSummary.slice(0, 60);
     const sectionPath = sectionPathAt(text, item.start);
+    const sectionId = rebuiltSectionId(sectionPath);
     const atMs = sourceMsAt(text, item.start);
     context.examples.push({
       exampleId: 'example-rebuilt-' + (context.examples.length + 1),
@@ -651,7 +695,9 @@ function rebuildExamples(text, context) {
       currentStep: steps,
       status: 'open',
       sectionPath,
+      sectionId,
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
+      parentConceptId: '',
       evidenceRefs: [],
       imagePaths: imagePathsIn(body),
       firstSeen: 'rebuilt',
@@ -673,8 +719,8 @@ function rebuildFromMarkdown(markdown) {
     const title = match[2].trim();
     if (!title || title === '随堂笔记' || /课程基本信息|课程信息/.test(title)) continue;
     context.currentSectionTitle = title;
-    context.currentSectionId = `sec-rebuilt-${context.recentSegments.length + 1}`;
     context.currentSectionPath = sectionPathAt(text, text.indexOf(line));
+    context.currentSectionId = rebuiltSectionId(context.currentSectionPath) || null;
   }
 
   // 独立公式块：$$ ... $$。取块内容本身，不做数学化简。
@@ -749,7 +795,9 @@ function rebuildFromMarkdown(markdown) {
       definitionSummary: definitionText,
       conditions,
       sectionPath,
+      sectionId: rebuiltSectionId(sectionPath),
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
+      parentConceptId: '',
       evidenceRefs: [],
       imagePaths,
       firstSeen: 'rebuilt',
@@ -769,7 +817,9 @@ function rebuildFromMarkdown(markdown) {
       conditions: '',
       symbols: '',
       sectionPath,
+      sectionId: rebuiltSectionId(sectionPath),
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
+      parentConceptId: '',
       evidenceRefs: [],
       imagePaths: imagePathsIn(paragraphAround(text, position)),
       firstSeen: 'rebuilt',
@@ -800,5 +850,6 @@ module.exports = {
   upsertConcept,
   upsertFormula,
   upsertExample,
+  resolveParentConceptIds,
   requireNonEmptyString,
 };
