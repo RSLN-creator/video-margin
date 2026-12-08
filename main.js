@@ -1547,7 +1547,7 @@ class VideoMarginPlugin extends Plugin {
   async activateHomeView() {
     const { workspace } = this.app;
     const existing = workspace.getLeavesOfType(HOME_VIEW_TYPE);
-    const leaf = existing[0] || workspace.getRightLeaf(false);
+    const leaf = existing[0] || workspace.getRightLeaf(false) || workspace.getLeaf('tab');
     if (!existing.length) await leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
     workspace.revealLeaf(leaf);
     return leaf;
