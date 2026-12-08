@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
@@ -42,6 +42,68 @@ test('recent timestamps in the future are clamped to just now', () => {
   const now = 10_000_000;
   assert.equal(relativeTime(now + 60_000, now), '刚刚');
   assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, -1), []);
+});
+
+test('Home latest-write view reports a real target and timestamp only when Pipeline is ready', () => {
+  const now = 10_000_000;
+  const ready = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: {
+      pipeline: {
+        latestCommitted: { targetPath: '课程/电磁场与电磁波.md', updatedAtMs: now - 5 * 60_000 },
+      },
+    },
+  }, now);
+  assert.deepEqual(ready, {
+    kind: 'ready',
+    targetPath: '课程/电磁场与电磁波.md',
+    noteName: '电磁场与电磁波.md',
+    updatedAtMs: now - 5 * 60_000,
+    relativeText: '5 分钟前',
+  });
+
+  const empty = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: { pipeline: { latestCommitted: null } },
+  }, now);
+  assert.deepEqual(empty, { kind: 'empty', text: '暂无已提交写入记录' });
+
+  const unavailable = latestWriteViewModel({
+    pipelineLink: { kind: 'failed', detail: '账本不可用' },
+    pipelineSnapshot: {
+      pipeline: { latestCommitted: { targetPath: '课程/不可确认.md', updatedAtMs: now } },
+    },
+  }, now);
+  assert.deepEqual(unavailable, { kind: 'unavailable', text: 'Pipeline 未就绪，暂时无法确认最近写入' });
+
+  const loading = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: null,
+  }, now);
+  assert.deepEqual(loading, { kind: 'loading', text: '正在读取最近写入状态…' });
+});
+
+test('Pipeline snapshot exposes only the latest committed note summary', async () => {
+  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+  const coordinator = Object.create(PipelineCoordinator.prototype);
+  Object.assign(coordinator, {
+    jobStore: {
+      summary: async () => ({
+        counts: { total: 2, pending: 1, blocked: 0, failed: 0, committed: 1 },
+        latestCommitted: { targetPath: '课程/电磁场.md', updatedAtMs: 123456 },
+      }),
+    },
+    generating: 0,
+    running: 0,
+    stateErrors: [],
+    embedViolations: [],
+  });
+  const snapshot = await coordinator.snapshot();
+  assert.deepEqual(snapshot.pipeline.latestCommitted, {
+    targetPath: '课程/电磁场.md',
+    updatedAtMs: 123456,
+  });
+  assert.equal(Object.hasOwn(snapshot.pipeline.latestCommitted, 'evidence'), false);
 });
 
 test('plugin unload preserves Obsidian-managed workspace leaves', () => {
