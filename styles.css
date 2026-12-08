@@ -735,6 +735,78 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
   transform: translateX(14px);
 }
 
+/* ============================ 跟随链路区块（设置页，只读） ============================ */
+
+/*
+ * 与密钥区块同一套视觉语言：一个低对比底板 + 彩色状态点。
+ * 这里刻意不用开关样式——区块里没有"是否启用链路"的选择，
+ * 唯一的交互是排空队列与停止跟随。
+ */
+
+.vm-linkbox {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 13px;
+}
+
+.vm-link-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.vm-link-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vm-link-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-muted);
+}
+
+.vm-link-title {
+  font-weight: 600;
+}
+
+.vm-link-detail {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vm-link-ok .vm-link-dot {
+  background: var(--vm-success, #34c759);
+}
+.vm-link-warn .vm-link-dot {
+  background: var(--vm-warning, #ff9f0a);
+}
+.vm-link-bad .vm-link-dot {
+  background: var(--vm-danger, #ff3b30);
+}
+
+.vm-link-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 不可用的操作要看得出来是禁用，而不是点了没反应 */
+.vm-link-btns button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ============================ 密钥区块（设置页） ============================ */
 
 .vm-keybox {
