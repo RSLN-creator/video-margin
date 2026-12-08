@@ -166,7 +166,7 @@ const OUTPUT_SCHEMA = `只输出一个 JSON 对象，不要任何解释文字或
     }
   ],
   "contextDelta": {
-    "concepts": [{ "name": "概念名", "definitionSummary": "一句话定义", "conditions": "成立条件", "evidenceRefs": ["<证据 ID>"] }],
+    "concepts": [{ "name": "概念名", "definitionSummary": "一句话定义", "conditions": "成立条件", "parentConceptName": "可选；只填本课程中已有且证据支持的上位概念名", "evidenceRefs": ["<证据 ID>"] }],
     "formulas": [{ "expression": "公式", "conditions": "适用条件", "symbols": "符号含义", "evidenceRefs": ["<证据 ID>"] }],
     "examples": [{ "exampleId": "可选，续写同一例题时必填", "questionSummary": "题目", "currentStep": "进行到哪一步", "status": "open" | "completed", "evidenceRefs": ["<证据 ID>"] }]
   },
