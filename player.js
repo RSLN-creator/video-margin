@@ -171,13 +171,22 @@ class PlayerView extends ItemView {
 
   async onPlaybackEnded() {
     this.playbackEnded = true;
+    let failure = null;
     try {
       await this.playbackCheckpointDrain;
+    } catch (error) {
+      failure = error;
+    }
+    // An ended video must not leave an old resume point behind merely because
+    // the final position write failed; the clear is an independent best effort.
+    try {
       await this.plugin?.clearPlaybackCheckpoint?.();
       this.lastPlaybackSaved = null;
+      this.pendingPlaybackCheckpoint = null;
     } catch (error) {
-      this.reportPlaybackCheckpointError(error);
+      failure ||= error;
     }
+    if (failure) this.reportPlaybackCheckpointError(failure);
   }
 
   renderPlayer() {
