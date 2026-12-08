@@ -624,11 +624,41 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
     }
   }
 
-  // 默认规则：per-part 用标题本身（与历史行为一致）；per-course 追加课程号以便跨集找回。
-  if (grouping === NOTE_GROUPING.PER_COURSE && values.part) {
+  // 自动追加课程号的条件是"这是多分P课程"，而不是"这个 key 里还带着 #pN"。
+  //
+  // 真机踩到的坑：调用方（noteTargetPath）在 per-course 下会把 key 换成抹掉 `#pN`
+  // 的课程身份（因为绑定与命名要用同一个身份），于是 `part` 恒为空，
+  // 这段分支永远不执行——两种归属算出同一个文件名，per-course 实际失效。
+  // 判据改成看"课程身份与 key 是否相同"：不同说明这是分P，需要区分课程。
+  const isPartOfCourse = part > 0 || course !== String(key || '');
+  if (grouping === NOTE_GROUPING.PER_COURSE && isPartOfCourse) {
     return safeFileName(`${values.title} · ${values.course}`) || values.title;
   }
   return values.title;
+}
+
+/**
+ * per-part 下，同一课程多个分P的**文件名去重**。
+ *
+ * 问题（真机实测）：B 站同一门课的分集标题常常一模一样（P3、P4 都叫"第三章 恒定电流"），
+ * 只按标题命名会得到两个同名文件，后者被加 `(2)`——用户看到"课名.md"与"课名 (2).md"，
+ * 无法分辨哪篇是哪一集。
+ *
+ * 为什么不在 `noteNameFor` 里无条件加 P 号：那会改变既有用户的文件名
+ * （现在库里的 `P3 验证.md` 之类会全部变样），而这属于用户资产。
+ * 只在**真的撞名**时才加，既有笔记不受影响，新建的分集才带 P 号。
+ *
+ * @param {string} base 已算好的目标路径（不含 .md）
+ * @param {string} key 视频身份（含 #pN）
+ * @param {(path:string)=>boolean} exists 该路径是否已被占用
+ * @returns {string}
+ */
+function disambiguatePartName(base, key, exists) {
+  if (typeof exists !== 'function' || !exists(`${base}.md`)) return base;
+  const part = partNumberFromKey(key);
+  if (!part) return base;   // 没有分P：交给调用方的 (2)(3) 逻辑
+  const withPart = `${base} · P${part}`;
+  return exists(`${withPart}.md`) ? base : withPart;
 }
 
 /**
@@ -880,6 +910,7 @@ module.exports = {
   partNumberFromKey,
   noteNameFor,
   notePathFor,
+  disambiguatePartName,
   addDailyNoteLink,
   upsertFullTranscript,
   DEFAULT_TIMESTAMP_TEMPLATE,

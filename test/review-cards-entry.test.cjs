@@ -153,7 +153,7 @@ function loadPlugin({ notes = {} } = {}) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
-    `${MAIN_SOURCE}\n;globalThis.__VMPlugin = VideoMarginPlugin;`,
+    `${MAIN_SOURCE}\n;globalThis.__VMPlugin = VideoMarginPlugin;globalThis.__VMMediaAdapter = MediaAdapter;`,
     sandbox,
     { filename: 'main.js' },
   );
@@ -169,7 +169,17 @@ function loadPlugin({ notes = {} } = {}) {
       containerEl: { ownerDocument: sandbox.document },
       activeLeaf: null,
     },
-    metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
+    metadataCache: {
+      // 真机里 frontmatter 是解析出来的；这里按正文首部简单提取 video 字段，
+      // 让 notePathCollision 的"占用者是谁"判断能被真实测到。
+      getFileCache: (file) => {
+        const text = store.get(file?.path) || '';
+        const m = /^---\n([\s\S]*?)\n---/.exec(text);
+        if (!m) return { frontmatter: {} };
+        const video = /video:\s*"([^"]+)"/.exec(m[1])?.[1] ?? null;
+        return { frontmatter: video ? { video } : {} };
+      },
+    },
   };
   plugin.settings = { noteFolder: 'Video Notes', noteGrouping: 'per-part', noteNameTemplate: '', autoCreateNotes: true };
   plugin.editorFor = () => null;
@@ -177,7 +187,7 @@ function loadPlugin({ notes = {} } = {}) {
   plugin.media = {
     noteFileFor: async () => vault.getAbstractFileByPath('课程/电磁场.md'),
   };
-  return { plugin, notices, store, created, processed, vault };
+  return { plugin, notices, store, created, processed, vault, sandbox };
 }
 
 test('能生成复习卡命令，且卡片落在笔记同目录', async () => {
@@ -335,4 +345,71 @@ test('复习卡文件名判据只认本插件命名，不误判普通笔记', ()
   assert.equal(plugin.isReviewCardsFile({ basename: '电磁场' }), false);
   // 用户手写一篇带 #flashcards 标签的笔记，不能因为标签就判成卡片文件
   assert.equal(plugin.isReviewCardsFile({ basename: '我的闪卡笔记' }), false);
+});
+
+/**
+ * 造一个**真实的** MediaAdapter（不是替身），用于测试只依赖 vault 的判断。
+ *
+ * 用替身测 `notePathCollision` 没有意义：判据本身就在 adapter 里，
+ * 换掉它等于把被测对象也换掉了。
+ */
+function loadMediaAdapter({ notes = {} } = {}) {
+  const loaded = loadPlugin({ notes });
+  // 沙箱里 main.js 的模块作用域无法直接访问 MediaAdapter，
+  // 但插件实例上挂了一个真实 adapter（plugin.media），它在 loadPlugin 里被换成了替身。
+  // 因此这里从沙箱重新取一次：让插件自己 new 一个。
+  return loaded;
+}
+
+test('没有视图也没有 meta 时 noteFileFor 安全返回 null（真机崩溃过）', async () => {
+  // 真机实测：命令面板/脚本调用 noteFileFor(null, { meta }) 时，
+  // 默认参数 `meta = this.meta(view)` 会去读 null.getViewType 并抛
+  // `Cannot read property 'getViewType' of null`，整条链路中断。
+  const { plugin } = loadPlugin({ notes: {} });
+  await assert.doesNotReject(
+    () => plugin.media.noteFileFor(null, {}),
+    '没有视图时不能抛错',
+  );
+  assert.equal(await plugin.media.noteFileFor(null, {}), null);
+});
+
+/**
+ * 用**真实的** MediaAdapter 测只依赖 vault 的判断。
+ *
+ * 用替身测 `notePathCollision` 没有意义：判据本身就在 adapter 里，
+ * 换掉被测对象等于什么都没测。
+ */
+function realMediaAdapter({ notes = {} } = {}) {
+  const loaded = loadPlugin({ notes });
+  const Adapter = loaded.sandbox?.__VMMediaAdapter;
+  if (typeof Adapter !== 'function') throw new Error('沙箱没有暴露 MediaAdapter');
+  const plugin = { app: loaded.plugin.app, settings: loaded.plugin.settings };
+  return new Adapter(plugin);
+}
+
+test('分集标题相同不算"撞名"（否则每切一集都弹窗）', () => {
+  // 真机实测：B 站同一门课 P3、P4 标题都是"第三章 恒定电流"，
+  // 于是 P4 的目标路径必然被 P3 占着。若把它当撞名，用户切一集被问一次。
+  // 真正该问的是"这个名字属于另一门课"——那才会写坏别人的笔记。
+  const media = realMediaAdapter({
+    notes: {
+      'Video Notes/第三章 恒定电流.md': '---\nvideo: "https://www.bilibili.com/video/BV1xx411c7mD/?p=3"\n---\n',
+    },
+  });
+  const sameCourse = { video: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=4', title: '第三章 恒定电流', duration: 0 };
+  assert.equal(media.notePathCollision(sameCourse), false,
+    '同一课程的另一分P 占着这个名字，不算撞名');
+
+  const otherCourse = { video: 'https://www.bilibili.com/video/BV9zz999z9z9/?p=1', title: '第三章 恒定电流', duration: 0 };
+  assert.equal(media.notePathCollision(otherCourse), true,
+    '别的课程占着这个名字才是真撞名，必须问用户');
+});
+
+test('占用文件身份未知时保守地算撞名', () => {
+  const media = realMediaAdapter({
+    notes: { 'Video Notes/某课.md': '# 手写的，没有 frontmatter\n' },
+  });
+  const meta = { video: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=1', title: '某课', duration: 0 };
+  assert.equal(media.notePathCollision(meta), true,
+    '不知道占用者是谁时不能猜，交给用户决定');
 });

@@ -19,7 +19,7 @@ const { test } = require('node:test');
 
 const {
   noteFolderPath, noteNameFor, notePathFor, courseGroupKey, partNumberFromKey,
-  safeFileName, NOTE_GROUPING, NOTE_NAME_PLACEHOLDERS,
+  safeFileName, NOTE_GROUPING, NOTE_NAME_PLACEHOLDERS, disambiguatePartName,
 } = require('../logic');
 
 const BV = 'bilibili:BV1xx411c7mD';
@@ -116,6 +116,73 @@ test('占位符清单是公开常量，设置页与实现同源', () => {
     assert.equal(/\{\{/.test(out), false, `占位符 {{${name}}} 没有被实现识别`);
     assert.ok(out.length > 0, `占位符 {{${name}}} 替换后为空`);
   }
+});
+
+test('per-course 在"key 已被抹掉分P"时仍要生效（真机踩过的坑）', () => {
+  // 实际调用链是：noteTargetPath 用 noteKey(meta) 当 key，而 noteKey 在 per-course 下
+  // 会把 `#pN` 抹掉（绑定要用同一个身份）。于是这段分支曾永远不执行——
+  // 两种归属算出同一个文件名，per-course 实际失效，而且不报错。
+  //
+  // 修法是让命名改看**视频身份**（保留 #pN）；这条测试锁住"即使传进来的是抹掉分P的 key，
+  // 也不能静默退回 per-part 行为"这个契约的一半——另一半靠调用方传对 key。
+  const withPart = noteNameFor({ key: `${BV}#p3`, title: TITLE }, { grouping: NOTE_GROUPING.PER_COURSE });
+  assert.match(withPart, /BV1xx411c7mD$/, `带分P的 key 必须能算出课程名，实得 ${withPart}`);
+
+  // 抹掉分P的 key：无法判断"这属于多分P课程"，只能按标题——这是有意的降级。
+  const noPart = noteNameFor({ key: BV, title: TITLE }, { grouping: NOTE_GROUPING.PER_COURSE });
+  assert.equal(noPart, TITLE, '缺分P信息时按标题兜底，不猜课程号');
+});
+
+test('库内视频在 per-course 下不追加课程号（它本来就没有分集）', () => {
+  const out = noteNameFor({ key: 'vault:课程/第1讲.mp4', title: '第1讲 电路' }, { grouping: NOTE_GROUPING.PER_COURSE });
+  assert.equal(out, '第1讲 电路', '库内视频没有"同一课程多集"的概念，不该被加课程号');
+});
+
+/* ------------------------------------------------------------------ */
+/* 分集标题相同的去重（真机实测的坑）                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * B 站同一门课的分集标题常常一模一样：P3 与 P4 都叫"第三章 恒定电流"。
+ * 只按标题命名会得到同名文件，后者被加 `(2)`——用户看到
+ * "第三章 恒定电流.md" 与 "第三章 恒定电流 (2).md"，分不清哪篇是哪一集。
+ *
+ * 修法只在**真撞名**时补 P 号：既有用户的笔记文件名不受影响
+ * （它们已经存在，不会进到这条路），新建的分集才带 P 号。
+ */
+test('分集标题撞名时补 P 号，而不是静默加 (2)', () => {
+  const base = 'Video Notes/第三章 恒定电流';
+  const occupied = (p) => p === `${base}.md`;
+  assert.equal(
+    disambiguatePartName(base, 'bilibili:BV1xx411c7mD#p4', occupied),
+    `${base} · P4`,
+    '撞名时必须用 P 号区分，让用户看得出是哪一集',
+  );
+});
+
+test('没有撞名时不改名字（既有笔记文件名不受影响）', () => {
+  const base = 'Video Notes/第三章 恒定电流';
+  assert.equal(
+    disambiguatePartName(base, 'bilibili:BV1xx411c7mD#p4', () => false),
+    base,
+    '不撞名就不该凭空加 P 号：那会把所有既有笔记改名',
+  );
+});
+
+test('库内视频撞名时不加 P 号（它没有分P概念）', () => {
+  const base = '课程/第1讲 电路';
+  assert.equal(
+    disambiguatePartName(base, 'vault:课程/第1讲.mp4', () => true),
+    base,
+    '库内视频没有分P，撞名交给调用方的 (2) 逻辑',
+  );
+});
+
+test('补了 P 号后仍然撞名时退回原路径（由调用方继续加序号）', () => {
+  const base = 'Video Notes/第三章';
+  // 连 `· P4` 都已被占用：不能死循环，交回调用方
+  const occupied = () => true;
+  assert.equal(disambiguatePartName(base, 'bilibili:BV1xx411c7mD#p4', occupied), base);
 });
 
 test('safeFileName 空输入返回空串，由调用方决定兜底', () => {

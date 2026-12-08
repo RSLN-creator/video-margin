@@ -510,6 +510,10 @@ class MediaAdapter {
   }
 
   meta(view) {
+    // 没有视图就没有元信息。返回空对象而不是抛错：调用方（命令面板、脚本）
+    // 未必有媒体视图，让它们拿到 `{ title:'', video:'' }` 再自己判断，
+    // 比抛 `Cannot read properties of null` 更容易处理，也不会中断整条链路。
+    if (!view) return { title: '', video: '', duration: 0 };
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
     const isWebviewer = type === 'webviewer' || type === VIEW_TYPE;
     const mediaFile = view.mediaFile || (type === 'mx-file' && view.file);
@@ -615,12 +619,26 @@ class MediaAdapter {
     };
   }
 
-  async noteFileFor(view, { choose = false, meta = this.meta(view), force = false } = {}) {
+  /**
+   * 找到（或按规则创建）这个视频该写的笔记。
+   *
+   * `meta` 缺省时从 `view` 推断；但**两者都没有时必须安全返回 null**，
+   * 不能让默认参数在 `view === null` 时去调 `this.meta(null)`——
+   * 那会在真机上抛 `Cannot read properties of null (reading 'getViewType')`。
+   * 命令面板、批量脚本、复习卡这类调用方未必有媒体视图。
+   *
+   * @param {object|null} view 媒体视图；可以没有，此时必须显式传 meta
+   * @param {{choose?:boolean, meta?:object, force?:boolean}} [options]
+   */
+  async noteFileFor(view, { choose = false, meta = null, force = false } = {}) {
+    const resolved = meta || (view ? this.meta(view) : null);
+    if (!resolved) return null;
     // 身份分两层：视频身份（identify/去重）与笔记身份（绑定/命名）。
     // per-course 模式下两者不同，见 noteKey 的注释。
-    const videoKey = this.identity(meta);
+    const videoKey = this.identity(resolved);
     if (!videoKey) return null;
-    const key = this.noteKey(meta);
+    const key = this.noteKey(resolved);
+    meta = resolved;
     const app = this.plugin.app;
     const bindings = this.plugin.settings.noteBindings;
     const hasExplicit = Object.hasOwn(bindings, key);
@@ -670,14 +688,37 @@ class MediaAdapter {
   /** 按当前命名规则算出这篇笔记**应当**落在哪个路径（不含冲突序号）。 */
   noteTargetPath(meta) {
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
-    return L.notePathFor({ folder, key: this.noteKey(meta), title: meta.title }, this.noteNameOptions());
+    // 命名要用**视频身份**（保留 `#pN`），而不是 noteKey。
+    //
+    // 真机踩到的坑：noteKey 在 per-course 下会抹掉分P（因为绑定要用同一个身份），
+    // 而 noteNameFor 判断"这是不是多分P课程的一个分P"恰好需要那个 `#pN`。
+    // 传 noteKey 会让 per-course 分支永远不执行，两种归属算出同一个文件名。
+    // 绑定仍用 noteKey，只有命名看视频身份——两者职责不同，不能混用。
+    return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
   }
 
-  /** 目标路径是否已被别的文件占用（占用时不能静默改序号，要让用户知情）。 */
+  /**
+   * 目标路径是否已被**别的课程**占用。
+   *
+   * 为什么不把"已被同一课程的另一分P占用"算成撞名：
+   * B 站同一门课的分集标题常常一样（P3、P4 都叫"第三章 恒定电流"），
+   * 于是 P4 的目标路径必然被 P3 占着。若把它当成撞名，用户每切换一集都会被弹窗问
+   * "要写进哪篇" —— 那不是谨慎，是把命名规则的缺口推给用户。
+   *
+   * 真正需要问用户的是"这个名字属于另一门课"：那才会写坏别人的笔记。
+   * 同一课程的分集由 createMediaNote 里的 P 号补位处理，不需要打扰用户。
+   */
   notePathCollision(meta) {
     try {
-      const path = this.noteTargetPath(meta);
-      return Boolean(this.plugin.app.vault.getAbstractFileByPath(`${path}.md`));
+      const path = `${this.noteTargetPath(meta)}.md`;
+      const occupied = this.plugin.app.vault.getAbstractFileByPath(path);
+      if (!occupied) return false;
+      // 占用者就是本课程（含其它分P）的笔记 → 不算撞名，交给分集命名处理
+      const fm = this.plugin.app.metadataCache.getFileCache(occupied)?.frontmatter || {};
+      const occupiedVideo = fm.video || fm.media || fm.src;
+      if (!occupiedVideo) return true;   // 不知道是谁的，保守地算撞名
+      return L.courseGroupKey(this.identity({ video: occupiedVideo }))
+        !== L.courseGroupKey(this.identity(meta));
     } catch (_) {
       // 目录配置非法不是这里的责任：交给 createMediaNote 报明确错误。
       return false;
@@ -703,13 +744,24 @@ class MediaAdapter {
   async createMediaNote(meta, key) {
     const { vault } = this.plugin.app;
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
-    // 命名走 logic.noteNameFor 这一处规则：默认值与设置页预览都读它，
+    // 命名走 logic.notePathFor 这一处规则：默认值与设置页预览都读它，
     // 不在本文件再写一遍字符清洗，否则"预览显示的名字"和"实际建出的文件"会漂移。
-    const base = L.notePathFor({ folder, key, title: meta.title }, this.noteNameOptions());
+    //
+    // key 参数是**笔记身份**（per-course 下已抹掉分P），只用于 frontmatter 记录；
+    // 命名必须用视频身份，否则 per-course 无法识别"这是多分P课程的一员"。
+    const base = L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
     const prefix = folder ? `${folder}/` : '';
-    const name = base.slice(prefix.length);
+    // 同一门课的分集标题常常一样（P3、P4 都叫"第三章 恒定电流"）：
+    // 撞名时补 P 号，而不是静默加 (2)——后者用户分不清哪篇是哪一集。
+    // 只在真的撞名时才补，既有笔记的文件名不受影响。
+    const resolvedBase = L.disambiguatePartName(
+      base,
+      this.identity(meta),
+      (p) => Boolean(vault.getAbstractFileByPath(p)),
+    );
+    const name = resolvedBase.slice(prefix.length);
     let suffix = 1;
-    let path = `${base}.md`;
+    let path = `${resolvedBase}.md`;
     while (vault.getAbstractFileByPath(path)) path = `${prefix}${name} (${++suffix}).md`;
     let directory = '';
     for (const part of folder.split('/').filter(Boolean)) {

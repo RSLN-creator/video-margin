@@ -1,0 +1,65 @@
+{
+  "at": "2026-12-08T13:40:13.398Z",
+  "results": [
+    {
+      "name": "每集一篇：文件名就是标题",
+      "ok": true,
+      "detail": "Video Notes/3. 高斯定理"
+    },
+    {
+      "name": "整门课一篇：文件名带课程号，且同一课程各集同路径",
+      "ok": true,
+      "detail": "Video Notes/3. 高斯定理 · BV1Jc6TYoEzQ"
+    },
+    {
+      "name": "模板占位符生效",
+      "ok": true,
+      "detail": "Video Notes/3. 高斯定理 · P99"
+    },
+    {
+      "name": "模板写错占位符时回退到标题（不产出语义不明的名字）",
+      "ok": true,
+      "detail": "Video Notes/3. 高斯定理"
+    },
+    {
+      "name": "没有匹配笔记时自动建（不再让用户手选）",
+      "ok": true,
+      "detail": "期望 Video Notes/__e2e_自动建笔记.md 实得 Video Notes/__e2e_自动建笔记.md"
+    },
+    {
+      "name": "建完立刻写入绑定（下次不用再问）",
+      "ok": true,
+      "detail": "bound=Video Notes/__e2e_自动建笔记.md"
+    },
+    {
+      "name": "同一视频第二次跟随复用同一篇",
+      "ok": true,
+      "detail": "Video Notes/__e2e_自动建笔记.md vs Video Notes/__e2e_自动建笔记.md"
+    },
+    {
+      "name": "per-part 下不同分P是不同的笔记文件",
+      "ok": true,
+      "detail": "P3=Video Notes/__e2e_自动建笔记.md P4=Video Notes/__e2e_自动建笔记 · P98.md"
+    },
+    {
+      "name": "采集与生成是两条方法（persist / pump）",
+      "ok": true,
+      "detail": "{\"hasPersist\":true,\"hasPump\":true,\"persistCallsModel\":false,\"pumpUsesDrain\":true}"
+    },
+    {
+      "name": "落盘不调用模型（模型慢顶不住采集）",
+      "ok": true,
+      "detail": "callsModel=false"
+    },
+    {
+      "name": "生成泵走账本 drain（重启可续）",
+      "ok": true,
+      "detail": "usesDrain=true"
+    },
+    {
+      "name": "跟随实例暴露水位与背压状态（供采集侧停帧）",
+      "ok": true,
+      "detail": "{}"
+    }
+  ]
+}
