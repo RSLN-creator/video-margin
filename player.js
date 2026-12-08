@@ -12,29 +12,49 @@ function isVideoFile(file) { return VIDEO_EXTENSIONS.test(file?.extension || '')
 async function openVideo(app, source) {
   const leaf = app.workspace.getLeaf('tab');
   if (source.kind === 'bilibili') {
-    const viewer = app.internalPlugins?.plugins?.webviewer;
-    if (!viewer?.enabled) {
+    try {
+      // 不探测 app.internalPlugins 的私有对象结构；直接尝试打开已注册的 Web Viewer。
+      // 视图类型是 Obsidian 内部实现，但 setViewState 是当前桌面版可用的宿主入口。
+      await leaf.setViewState({ type: 'webviewer', active: true, state: { url: source.url, navigate: true } });
+      await app.workspace.revealLeaf(leaf);
+      return { kind: 'webviewer' };
+    } catch (error) {
       leaf.detach();
-      new Notice('请先启用 Obsidian 核心插件「网页浏览器」');
-      return;
-    }
-    await leaf.setViewState({ type: 'webviewer', active: true, state: { url: source.url, title: source.url, navigate: true } });
-  } else {
-    const file = app.vault.getAbstractFileByPath(source.path);
-    if (!source.native && file?.extension && app.viewRegistry?.typeByExtension?.[file.extension] === 'mx-file') {
-      await leaf.openFile(file);
-    } else {
-      await leaf.setViewState({ type: VIEW_TYPE, active: true, state: { source } });
+      try {
+        // Obsidian 会把 window.open 路由到 Web Viewer（若启用），否则交给系统浏览器。
+        window.open(source.url);
+      } catch (fallbackError) {
+        throw new Error(
+          `Obsidian Web Viewer 打开失败（${error?.message || error}）；系统浏览器回退也失败（${fallbackError?.message || fallbackError}）`,
+        );
+      }
+      new Notice('已改用系统浏览器打开 B 站。系统浏览器不支持 Video Margin 的跟随工具栏；如需跟随，请启用 Obsidian 核心插件「网页浏览器」。', 9000);
+      return { kind: 'external' };
     }
   }
+
+  const file = app.vault.getAbstractFileByPath(source.path);
+  if (!source.native && file?.extension && app.viewRegistry?.typeByExtension?.[file.extension] === 'mx-file') {
+    await leaf.openFile(file);
+  } else {
+    await leaf.setViewState({ type: VIEW_TYPE, active: true, state: { source } });
+  }
   await app.workspace.revealLeaf(leaf);
+  return { kind: 'player' };
 }
 
 function biliURL(input) {
   try {
     const url = new URL(input);
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com'].includes(url.hostname)) return '';
+
+    // B 站分享短链：保留在官方短链域名内，让 Web Viewer/浏览器完成跳转。
+    if (url.hostname === 'b23.tv') {
+      const code = /^\/([a-z0-9_-]{4,32})\/?$/i.exec(url.pathname)?.[1];
+      return code ? `https://b23.tv/${code}` : '';
+    }
+
+    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return '';
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
     const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
@@ -106,7 +126,7 @@ class PlayerPicker extends Modal {
     const launch = (source) => {
       if (!source) return;
       this.close();
-      this.openPlayer(source).catch(() => new Notice('无法打开播放器'));
+      this.openPlayer(source).catch((error) => new Notice(`无法打开播放器：${error?.message || error}`, 9000));
     };
     new Setting(this.contentEl).setName('B 站视频链接')
       .addText((text) => text.setPlaceholder('https://www.bilibili.com/video/BV…').onChange((value) => { link = value.trim(); }))
