@@ -27,7 +27,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
 | `review-cards-entry.test.cjs` | 生成/打开复习卡命令真的可用，卡不进正文，无内容不产空文件 |
-| `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；未就绪/空队列/加载中如实呈现 |
+| `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程按是否已有卡片提供生成/打开复习入口，未就绪/空队列如实呈现 |
 | `secrets-adapter.test.cjs` | SecretStorage get/set/delete 回读、旧版明文回退与设置页清除失败反馈 |
 | `media-diagnostics.test.cjs` | MediaAdapter 诊断记录按类别限额并可由 debugDump 导出 |
 | `visual-settings.test.cjs` | 视觉设置真实渲染/写入；外部搜图只报告配置开关、明确 Provider 未联调并提示重载 |

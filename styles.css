@@ -1427,6 +1427,20 @@ button.vm-mini-switch::after {
 .vm-home-recent button:hover { background: var(--background-modifier-hover); }
 .vm-home-recent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-home-recent-time { flex: 0 0 auto; color: var(--text-faint); font-size: .78em; }
+.vm-home-course-row { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.vm-home-course-open { flex: 1 1 auto; width: auto !important; min-inline-size: 0; }
+.vm-home-course-review {
+  flex: 0 0 auto;
+  width: auto !important;
+  padding: 8px 10px !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  background: var(--background-secondary) !important;
+  color: var(--text-muted) !important;
+  font-size: .82em;
+  white-space: nowrap;
+}
+.vm-home-course-review:hover:not(:disabled) { color: var(--text-normal) !important; background: var(--background-modifier-hover) !important; }
+.vm-home-course-review:disabled { opacity: .5; cursor: not-allowed; }
 .vm-home-empty { color: var(--text-muted); padding: 14px; border: 1px dashed var(--background-modifier-border); border-radius: 10px; }
 
 
