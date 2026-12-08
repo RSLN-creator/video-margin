@@ -400,3 +400,70 @@ test('the same formula in different Markdown chapters remains a separate unit pe
   assert.equal(units.length, 2);
   assert.notEqual(units[0].unitId, units[1].unitId);
 });
+
+
+test('Markdown-rebuilt concept, formula and example IDs stay stable when earlier notes are inserted', () => {
+  const base = [
+    '# 电磁场',
+    '## 静电场',
+    '**电场强度**：描述电荷在电场中受到的单位正试探电荷作用力。',
+    '',
+    '$$',
+    'F = qE',
+    '$$',
+    '',
+    '符号说明：F 表示电场力，q 表示试探电荷量，E 表示电场强度。',
+    '适用条件：静电场中，试探电荷足够小且不扰动原电场。',
+    '',
+    '### 例题 1',
+    '',
+    '题目：已知试探电荷 q = 2 C，场强 E = 3 N/C，求电场力大小。',
+    '',
+    '解题步骤：代入 F = qE，得到 F = 2 × 3 = 6 N。',
+  ].join('\n');
+  const extended = [
+    '# 电磁场',
+    '## 预备知识',
+    '**电荷量**：电荷量表示物体带电的多少，是电学计算中的基本物理量。',
+    '',
+    base.slice(base.indexOf('## 静电场')),
+  ].join('\n');
+
+  const first = rebuildFromMarkdown(base, { courseId: 'course-electromagnetism' });
+  const afterInsertion = rebuildFromMarkdown(extended, { courseId: 'course-electromagnetism' });
+  const anotherCourse = rebuildFromMarkdown(base, { courseId: 'course-optics' });
+
+  const findConcept = (context) => context.concepts.find((item) => item.name === '电场强度');
+  const findFormula = (context) => context.formulas.find((item) => item.expression === 'F = qE');
+  const findExample = (context) => context.examples.find((item) => /已知试探电荷/.test(item.questionSummary));
+
+  for (const find of [findConcept, findFormula, findExample]) {
+    assert.ok(find(first), 'base note should include the expected entity');
+    assert.ok(find(afterInsertion), 'extended note should retain the expected entity');
+    assert.equal(find(first).conceptId || find(first).formulaId || find(first).exampleId,
+      find(afterInsertion).conceptId || find(afterInsertion).formulaId || find(afterInsertion).exampleId,
+      'adding an earlier section must not renumber an existing entity');
+  }
+
+  assert.notEqual(findConcept(first).conceptId, findConcept(anotherCourse).conceptId,
+    'the same concept in different courses must not collide');
+  assert.notEqual(findFormula(first).formulaId, findFormula(anotherCourse).formulaId,
+    'the same formula in different courses must not collide');
+  assert.notEqual(findExample(first).exampleId, findExample(anotherCourse).exampleId,
+    'the same example in different courses must not collide');
+});
+
+test('Markdown-rebuilt IDs distinguish same-name concepts in different chapters', () => {
+  const markdown = [
+    '# 电磁场',
+    '## 静电场',
+    '**电势**：描述单位正电荷在电场中某点具有的电势能。',
+    '',
+    '## 电介质',
+    '**电势**：在介质中仍表示单位正电荷对应的电势能。',
+  ].join('\n');
+  const context = rebuildFromMarkdown(markdown, { courseId: 'course-em' });
+  const potentials = context.concepts.filter((item) => item.name === '电势');
+  assert.equal(potentials.length, 2);
+  assert.notEqual(potentials[0].conceptId, potentials[1].conceptId);
+});
