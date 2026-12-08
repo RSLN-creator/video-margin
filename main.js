@@ -3454,6 +3454,74 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
 
+    /* ---- 视觉笔记（Issue #17：能力早就在，长期没有入口） ---- */
+
+    /**
+     * 这一段曾经完全没有 UI：`visualAssets` / `imageSearchText` / `imageSearchByImage`
+     * 三个设置项在代码里存在、默认 false，却没有任何地方能打开。
+     * 结果不是"功能没做"，而是"做了但用户永远用不到"——本轮审查把这条列为一等缺陷。
+     *
+     * 这一区必须回答三个问题，缺一个用户就不敢开：
+     *   1. 开了会得到什么（从视频帧里裁出板书/例题图并嵌进笔记）；
+     *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
+     *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
+     */
+    el.createEl('h3', { text: '视觉笔记' });
+
+    /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
+    const visualStatus = el.createDiv({ cls: 'setting-item-description' });
+    const renderVisualStatus = () => {
+      const bits = [];
+      bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
+      const search = [this.plugin.settings.imageSearchText, this.plugin.settings.imageSearchByImage].some(Boolean);
+      bits.push(search ? '联网搜图：已开启（按次计费）' : '联网搜图：未开启');
+      if (this.plugin.pipelineLink?.kind === LINK_KIND.UNAUTHORIZED) bits.push('链路未授权，跟随不会写入');
+      visualStatus.setText(bits.join(' · '));
+    };
+
+    new Setting(el)
+      .setName('保存视频板书与例题截图')
+      .setDesc('从跟随中的画面里裁出板书、板图、例题区域并嵌入笔记。图裁不出来时正文照常写入，'
+        + '只在段末标「待补充图示」——不会因为配图失败而丢掉这一段的笔记。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualAssets).onChange(async (value) => {
+        this.plugin.settings.visualAssets = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatus();
+        // 视觉能力在装配时读取：改完必须重载插件才真的生效。
+        // 不说这句，用户会以为打开开关就开始出图，然后认定功能坏了。
+        if (value) new Notice('已开启本地裁图。重载插件后生效（设置页顶部有重载按钮的命令面板项）。', 8000);
+      }));
+
+    new Setting(el)
+      .setName('联网补充参考图（按次计费）')
+      .setDesc('本地截图不足时，用文字检索公开图片补进笔记。会调用付费接口，且每张图都带来源与许可标记；'
+        + '许可未知的图默认不采用。不确定就先关着——本地裁图不额外计费。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchText).onChange(async (value) => {
+        this.plugin.settings.imageSearchText = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatus();
+      }));
+
+    new Setting(el)
+      .setName('允许用画面去搜图')
+      .setDesc('把当前画面作为检索条件找同类图。按 token 计费但通常比文字检索便宜；同样需要真实网络与许可校验。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchByImage).onChange(async (value) => {
+        this.plugin.settings.imageSearchByImage = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatus();
+      }));
+
+    new Setting(el)
+      .setName('个人学习：允许来源不明的图')
+      .setDesc('打开后，许可未知的外部图片也会写入笔记，但强制带上来源链接与「许可待核实」标记。'
+        + '仅用于个人复习；对外分享或发表时请关掉。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchPersonalStudy).onChange(async (value) => {
+        this.plugin.settings.imageSearchPersonalStudy = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatus();
+      }));
+    renderVisualStatus();
+
     el.createEl('h3', { text: '笔记证据' });
 
     new Setting(el).setName('缺字幕时用语音补充')

@@ -1,0 +1,105 @@
+'use strict';
+
+/**
+ * 视觉笔记的**用户入口**（Issue #17）。
+ *
+ * 真实缺陷不是"视觉功能没实现"：`application/visual-asset-coordinator.js`、
+ * `adapters/frame-layout.js`、`adapters/frame-cropper.js`、`note/visual-embedder.js`
+ * 都在，`adapters/obsidian-pipeline.js` 也真的会按 `settings.visualAssets` 装配。
+ *
+ * 缺陷是**没有任何设置项能打开它**。`visualAssets` / `imageSearchText` /
+ * `imageSearchByImage` / `imageSearchPersonalStudy` 四个字段长期只存在于 DEFAULTS，
+ * 用户必须手改 `data.json` 才能用上自己买的功能。
+ *
+ * 测试方式：在 vm 里真跑 `VMSettingTab.display()`，断言渲染出来的设置项与控制项，
+ * 而不是 grep 源码字符串——字符串在、控件没挂上，是这个项目已经踩过的坑。
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const { render, ROOT } = require('./helpers/settings-sandbox.cjs');
+
+/** 按**绑定的 settings 字段**找开关，不按中文标题猜——标题可以改，绑定关系不能。 */
+function toggleFor(records, field) {
+  return records.find((record) => record.controls.some((c) => c.kind === 'toggle' && c.field === field));
+}
+
+function toggleControl(record) {
+  return record.controls.find((c) => c.kind === 'toggle' && c.field);
+}
+
+test('四个视觉设置字段都在设置页有真实开关', () => {
+  const { records } = render();
+  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+    const record = toggleFor(records, field);
+    assert.ok(record, `缺少 ${field} 的设置项：用户无法在界面开启它`);
+    const control = toggleControl(record);
+    assert.equal(typeof control.onChange, 'function', `${field} 的开关必须绑定 onChange，否则点了不保存`);
+    assert.ok(record.name.length > 0, `${field} 必须可读名称`);
+    assert.ok(record.desc.length > 20, `${field} 必须有能说清后果的说明，不能只有一行标题`);
+  }
+});
+
+test('视觉区块有独立标题，用户能找到它', () => {
+  const { container } = render();
+  const headings = container.findAll((el) => el.tagName === 'H3').map((el) => el.text);
+  assert.ok(headings.includes('视觉笔记'), `缺少「视觉笔记」区块标题，实得：${JSON.stringify(headings)}`);
+});
+
+test('本地裁图的说明承诺「配图失败不影响正文」', () => {
+  const { records } = render();
+  const record = toggleFor(records, 'visualAssets');
+  // 这是用户敢不敢开的关键：裁图是启发式的，必然有失败率。
+  // 说明里不提"失败时正文照写"，用户会以为开了可能丢笔记。
+  assert.match(record.desc, /待补充图示|不会因为配图失败|正文照常/, '说明必须交代配图失败的后果');
+});
+
+test('联网搜图标明计费，本地裁图不标成计费', () => {
+  const { records } = render();
+  const local = toggleFor(records, 'visualAssets');
+  const search = toggleFor(records, 'imageSearchText');
+  assert.match(search.desc, /计费|付费|费用/, '付费能力必须在说明里写明，不能藏起来');
+  assert.equal(/按次计费/.test(local.desc), false, '本地裁图不发额外请求，不能这样标注');
+});
+
+test('打开本地裁图会写进设置、落盘，并提示需要重载才生效', async () => {
+  const { records, plugin, saved, notices } = render();
+  const control = toggleControl(toggleFor(records, 'visualAssets'));
+  await control.onChange(true);
+
+  assert.equal(plugin.settings.visualAssets, true, '开关必须真的改到 settings');
+  assert.ok(saved.length > 0, '必须落盘，否则重载后又变回关闭');
+  assert.ok(
+    notices.some((n) => /重载/.test(String(n))),
+    '开启后必须说明"重载插件才生效"；否则用户会以为开了就开始出图',
+  );
+});
+
+test('视觉状态行如实反映当前开关，不谎称已启用', () => {
+  const off = render();
+  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
+  assert.match(offText, /本地裁图：未开启/, '默认必须显示未开启');
+
+  const on = render({ settings: { visualAssets: true } });
+  const onText = on.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
+  assert.match(onText, /本地裁图：已开启/, '开启后必须显示已开启');
+  assert.equal(/本地裁图：未开启/.test(onText), false, '不能同时显示两种状态');
+});
+
+test('联网搜图未开时状态行不得说成已开启', () => {
+  const { container } = render({ settings: { visualAssets: true } });
+  const text = container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
+  assert.match(text, /联网搜图：未开启/, '只开了本地裁图时，搜图状态必须是未开启');
+});
+
+test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', () => {
+  // 从 main.js 读取真实 DEFAULTS，而不是在测试里复述一份可能漂移的值。
+  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const defaults = src.slice(src.indexOf('const DEFAULTS = {'), src.indexOf('const API_BASE'));
+  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+    assert.match(defaults, new RegExp(`${field}:\\s*false`), `${field} 默认必须是 false`);
+  }
+});
