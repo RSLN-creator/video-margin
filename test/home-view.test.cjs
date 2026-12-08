@@ -106,6 +106,86 @@ test('Pipeline snapshot exposes only the latest committed note summary', async (
   assert.equal(Object.hasOwn(snapshot.pipeline.latestCommitted, 'evidence'), false);
 });
 
+function makeHomeTestElement(tag = 'div', options = {}) {
+  const element = {
+    tagName: String(tag).toUpperCase(),
+    text: String(options.text || ''),
+    attrs: Object.create(null),
+    children: [],
+    listeners: Object.create(null),
+    isConnected: true,
+    empty() { this.text = ''; this.children = []; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    addEventListener(name, callback) { this.listeners[name] = callback; },
+    createEl(childTag, childOptions = {}) {
+      const child = makeHomeTestElement(childTag, childOptions);
+      this.children.push(child);
+      return child;
+    },
+    createDiv(childOptions = {}) { return this.createEl('div', childOptions); },
+    createSpan(childOptions = {}) { return this.createEl('span', childOptions); },
+  };
+  return element;
+}
+
+function findHomeElements(root, predicate) {
+  const found = [];
+  const visit = (node) => {
+    for (const child of node.children || []) {
+      if (predicate(child)) found.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+test('Home opens the latest committed note and does not leave a dead button when the file is missing', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const file = { path: '课程/电磁场与电磁波.md', extension: 'md', basename: '电磁场与电磁波' };
+    const opened = [];
+    const makeView = (resolvedFile) => {
+      const view = Object.create(VideoMarginHomeView.prototype);
+      Object.assign(view, {
+        pipelineStatusEl: makeHomeTestElement(),
+        plugin: {
+          pipelineLink: { kind: 'ready' },
+          activeFollowCount: () => 0,
+        },
+        app: {
+          vault: { getAbstractFileByPath: () => resolvedFile },
+          workspace: { getLeaf: () => ({ openFile: (target) => { opened.push(target); } }) },
+        },
+      });
+      return view;
+    };
+    const snapshot = {
+      pipeline: {
+        generating: 0, running: 0, pending: 0, blocked: 0, failed: 0, committed: 1,
+        latestCommitted: { targetPath: file.path, updatedAtMs: 10_000_000 },
+      },
+    };
+
+    const availableView = makeView(file);
+    availableView.renderPipelineStatus(snapshot);
+    const button = findHomeElements(availableView.pipelineStatusEl, (item) => item.tagName === 'BUTTON')[0];
+    assert.ok(button, '已提交且文件存在时应有可点击入口');
+    assert.match(button.children[0].text, /最近写入：电磁场与电磁波/);
+    button.listeners.click();
+    assert.deepEqual(opened, [file]);
+
+    const missingView = makeView(null);
+    missingView.renderPipelineStatus(snapshot);
+    assert.equal(findHomeElements(missingView.pipelineStatusEl, (item) => item.tagName === 'BUTTON').length, 0);
+    const unavailable = findHomeElements(missingView.pipelineStatusEl, (item) => item.text.includes('文件当前不可用'))[0];
+    assert.ok(unavailable, '源文件不存在时显示不可用状态而不是死按钮');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
 test('plugin unload preserves Obsidian-managed workspace leaves', () => {
   const { PluginClass } = loadSettingTab();
   let detachCalls = 0;
