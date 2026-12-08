@@ -72,7 +72,7 @@ function resolveParentConceptIds(context) {
   ];
   for (const item of dependents) {
     const parentName = keyOf(item.parentConceptName);
-    if (!parentName) {
+    if (!parentName || parentName === keyOf(item.name || '')) {
       item.parentConceptId = '';
       continue;
     }
