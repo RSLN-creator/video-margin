@@ -34,6 +34,7 @@
  *   node tools/test-counts.cjs --json             # 机器可读
  *   node tools/test-counts.cjs --check-docs       # 实测 + 文档口径门禁
  *   node tools/test-counts.cjs --check-docs --json
+ *   node tools/test-counts.cjs --report-dir <dir> --check-docs  # CI：只读取已有报告，不执行测试
  *   node tools/test-counts.cjs --self-test        # 只跑门禁规则的正反样本，不实测、不读文档
  *
  * 自测入口（CI 不传，仅供 test/test-counts-docs.test.cjs 断言退出码）：
