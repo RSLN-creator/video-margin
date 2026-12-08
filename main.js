@@ -453,11 +453,11 @@ class VideoMarginPlugin extends Plugin {
     if (!legacy) return;
 
     const r = await this.secrets.set(legacy);
-    if (r.ok) {
+    if (r.ok && r.storage === 'secret-storage') {
       this.settings.apiKey = '';
       await this.saveData(this.settings);
-      console.log('[VM] 明文密钥已迁入密钥库并清除');
-    } else {
+      console.log('[VM] 明文密钥已迁入 SecretStorage 并清除');
+    } else if (!r.ok) {
       console.warn('[VM] 密钥迁移失败，暂留明文：', r.error);
     }
   }
@@ -2159,7 +2159,9 @@ ${payload}`,
 
   async clearKey() {
     const result = await this.secrets.clear();
-    if (this.settings.apiKey) {
+    // Secrets.clear() 在旧版兼容路径会先清空内存设置；即使如此也必须落盘，
+    // 否则重启后旧 data.json 密钥会重新出现。
+    if (this.settings.apiKey || result.storage === 'settings') {
       this.settings.apiKey = '';
       await this.saveData(this.settings);
     }
