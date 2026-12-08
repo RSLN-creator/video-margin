@@ -1,7 +1,7 @@
 'use strict';
 
 const { ItemView, setIcon } = require('obsidian');
-const { getRecentMarkdownFiles, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
 
@@ -17,14 +17,18 @@ class VideoMarginHomeView extends ItemView {
 
   async onOpen() {
     this.render();
-    this.registerEvent(this.app.vault.on('create', () => this.renderRecent()));
-    this.registerEvent(this.app.vault.on('modify', () => this.renderRecent()));
-    this.registerEvent(this.app.vault.on('delete', () => this.renderRecent()));
-    this.registerEvent(this.app.vault.on('rename', () => this.renderRecent()));
+    const refreshRecentForMarkdown = (file, oldPath) => {
+      if (isMarkdownVaultChange(file, oldPath)) this.renderRecent();
+    };
+    this.registerEvent(this.app.vault.on('create', refreshRecentForMarkdown));
+    this.registerEvent(this.app.vault.on('modify', refreshRecentForMarkdown));
+    this.registerEvent(this.app.vault.on('delete', refreshRecentForMarkdown));
+    this.registerEvent(this.app.vault.on('rename', refreshRecentForMarkdown));
   }
 
   async onClose() {
     this.contentEl.empty();
+    this.contentEl.removeClass('vm-home');
   }
 
   // Resolve every quick action against the host at render/click time; unavailable core commands stay hidden.
