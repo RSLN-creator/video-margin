@@ -33,6 +33,11 @@ class FakeEl {
     this.attrs = Object.create(null);
     this.disabled = false;
     this.onclick = null;
+    this.onkeydown = null;
+    this.focused = false;
+    this.tabIndex = 0;
+    this.hidden = false;
+    this.id = '';
     this.title = '';
     this.placeholder = '';
     this.style = Object.create(null);
@@ -61,6 +66,10 @@ class FakeEl {
 
   setText(value) { this.text = String(value); return this; }
   getText() { return this.text; }
+  setAttribute(name, value) { this.attrs[name] = String(value); return this; }
+  getAttribute(name) { return this.attrs[name] ?? null; }
+  focus() { this.focused = true; }
+  click() { this.onclick?.({ preventDefault() {} }); }
   appendChild(child) { this.children.push(child); return child; }
 
   /** 深度优先收集所有后代里满足条件的元素。 */
