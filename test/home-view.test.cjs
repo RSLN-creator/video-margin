@@ -28,3 +28,9 @@ test('relative time uses compact localized buckets', () => {
   assert.equal(relativeTime(now - 3 * 3_600_000, now), '3 小时前');
   assert.equal(relativeTime(now - 2 * 86_400_000, now), '2 天前');
 });
+
+test('recent timestamps in the future are clamped to just now', () => {
+  const now = 10_000_000;
+  assert.equal(relativeTime(now + 60_000, now), '刚刚');
+  assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, -1), []);
+});
