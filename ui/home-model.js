@@ -52,6 +52,35 @@ function chooseHomeLeaf(workspace, viewType) {
   return existing[0] || workspace.getLeftLeaf(false) || workspace.getRightLeaf(false) || workspace.getLeaf('tab');
 }
 
+function homeStatusViewModel({ activeFollowCount = 0, pipelineLink = null, pipelineSnapshot = null } = {}) {
+  const followText = activeFollowCount > 0
+    ? `正在跟随 ${activeFollowCount} 路媒体`
+    : '当前没有正在跟随的媒体';
+  if (pipelineLink?.kind !== 'ready') {
+    const detail = String(pipelineLink?.detail || '').trim();
+    return {
+      followText,
+      queueText: detail ? `Pipeline 未就绪：${detail}` : 'Pipeline 未就绪；当前不能确认任务队列状态',
+      warning: true,
+    };
+  }
+  const pipeline = pipelineSnapshot?.pipeline;
+  if (!pipeline) {
+    return { followText, queueText: '正在读取任务队列状态…', warning: false };
+  }
+  const parts = [];
+  if (pipeline.generating > 0 || pipeline.running > 0) parts.push('生成中');
+  if (pipeline.pending > 0) parts.push(`待处理 ${pipeline.pending}`);
+  if (pipeline.blocked > 0) parts.push(`阻塞 ${pipeline.blocked}`);
+  if (pipeline.failed > 0) parts.push(`失败 ${pipeline.failed}`);
+  if (pipeline.committed > 0) parts.push(`已提交 ${pipeline.committed}`);
+  return {
+    followText,
+    queueText: parts.length ? parts.join(' · ') : '队列为空',
+    warning: Number(pipeline.blocked || 0) > 0 || Number(pipeline.failed || 0) > 0,
+  };
+}
+
 function isMarkdownVaultChange(file, oldPath = '') {
   return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
@@ -68,6 +97,7 @@ function relativeTime(timestamp, now = Date.now()) {
 
 module.exports = {
   HOME_ACTIONS,
+  homeStatusViewModel,
   getQuickActionStates,
   getRecentCourseFiles,
   chooseHomeLeaf,
