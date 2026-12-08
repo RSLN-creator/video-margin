@@ -1,0 +1,116 @@
+{
+  "machine": {
+    "platform": "win32 10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD Ryzen 9 8945H w/ Radeon 780M Graphics      ",
+    "cpuCount": 16,
+    "totalMemGB": 31.291,
+    "node": "v24.18.0",
+    "measuredAt": "2026-12-08T12:01:37.710Z",
+    "repoHead": "cab051b"
+  },
+  "jobScaling": [
+    {
+      "jobs": 100,
+      "ledgerBytes": 87984,
+      "allMs": 0.012,
+      "countsMs": 0.02,
+      "nextQueuedMs": 0.014
+    },
+    {
+      "jobs": 1000,
+      "ledgerBytes": 890510,
+      "allMs": 0.087,
+      "countsMs": 0.103,
+      "nextQueuedMs": 0.073
+    },
+    {
+      "jobs": 10000,
+      "ledgerBytes": 9014780,
+      "allMs": 0.386,
+      "countsMs": 0.593,
+      "nextQueuedMs": 0.782
+    }
+  ],
+  "vaultScan": [
+    {
+      "markdownFiles": 1000,
+      "scanMs": 0.348,
+      "minMs": 0.341,
+      "maxMs": 0.382
+    },
+    {
+      "markdownFiles": 10000,
+      "scanMs": 5.862,
+      "minMs": 4.78,
+      "maxMs": 8.331
+    }
+  ],
+  "evidence": [
+    {
+      "frames": 3,
+      "subtitles": 40,
+      "buildMs": 0.046
+    },
+    {
+      "frames": 5,
+      "subtitles": 40,
+      "buildMs": 0.038
+    },
+    {
+      "frames": 12,
+      "subtitles": 40,
+      "buildMs": 0.116
+    },
+    {
+      "frames": 30,
+      "subtitles": 40,
+      "buildMs": 0.294
+    }
+  ],
+  "audio": [
+    {
+      "seconds": 45,
+      "sampleRate": 16000,
+      "pcmBytes": 2880000,
+      "wavBytes": 1440044,
+      "base64Bytes": 1920060,
+      "encodeMs": 1.564,
+      "base64Overhead": 1.333
+    },
+    {
+      "seconds": 90,
+      "sampleRate": 16000,
+      "pcmBytes": 5760000,
+      "wavBytes": 2880044,
+      "base64Bytes": 3840060,
+      "encodeMs": 3.123,
+      "base64Overhead": 1.333
+    }
+  ],
+  "dataUrl": [
+    {
+      "rawBytes": 102400,
+      "dataUrlBytes": 136558,
+      "decodeMs": 0.044,
+      "peakMultiplier": 2.334
+    },
+    {
+      "rawBytes": 512000,
+      "dataUrlBytes": 682690,
+      "decodeMs": 0.165,
+      "peakMultiplier": 2.333
+    },
+    {
+      "rawBytes": 1572864,
+      "dataUrlBytes": 2097174,
+      "decodeMs": 0.394,
+      "peakMultiplier": 2.333
+    }
+  ],
+  "notMeasured": [
+    "Electron 渲染进程 RSS / V8 heap / ArrayBuffer：需要真实 Obsidian 进程，Node 的 process.memoryUsage() 不可代表",
+    "真实网络请求与模型首字延迟",
+    "真实视频解码与截图（依赖 Electron webContents）"
+  ]
+}
