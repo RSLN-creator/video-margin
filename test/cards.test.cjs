@@ -373,7 +373,7 @@ test('regenerating a reviewed card keeps its exact SM-2/FSRS schedule comments a
   }));
   const oldFile = buildCardsFile({
     cards: oldCards, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
-  }).replace(/ sourceUnitId:[^\\s]+/g, '');
+  }).replace(/ sourceUnitId:[^\s]+/g, '');
 
   const migrated = preserveExistingCardState(current, oldFile);
   assert.equal(migrated.preservedUnitIds, 2, 'both new card types should keep the old unit identity');
@@ -414,10 +414,10 @@ test('legacy schedule migration refuses ambiguous duplicate matches and changed 
   const first = buildCardsFile({
     cards: oldBase.map((card) => ({ ...card, scheduleComments: ['<!--SR:!2026-12-12,4,250-->'] })),
     deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
-  }).replace(/ sourceUnitId:[^\\s]+/g, '');
+  }).replace(/ sourceUnitId:[^\s]+/g, '');
   const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
 
-  const ambiguous = preserveExistingCardState(current, first + '\\n' + duplicated);
+  const ambiguous = preserveExistingCardState(current, first + '\n' + duplicated);
   assert.equal(ambiguous.ambiguousMatches, 1, 'ambiguity is reported per source unit, not per recall/output card');
   assert.ok(ambiguous.cards.every((card) => card.unitId.startsWith('concept-rebuilt-')));
   assert.ok(ambiguous.cards.every((card) => card.scheduleComments.length === 0));
@@ -453,9 +453,9 @@ test('legacy cards without sectionId or sourceUnitId retain uniquely matched due
     cards: legacy, deck: '力学', courseTitle: '力学', courseId: 'course-mechanics',
   });
   oldFile = oldFile
-    .replace(/ sectionId:[^\\s]+/g, '')
-    .replace(/ unitId:[^\\s]+/g, '')
-    .replace(/ sourceUnitId:[^\\s]+/g, '');
+    .replace(/ sectionId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ sourceUnitId:[^\s]+/g, '');
 
   const migrated = preserveExistingCardState(current, oldFile);
   assert.equal(migrated.preservedScheduleCards, legacy.length);
@@ -484,11 +484,11 @@ test('legacy example IDs are recovered from the original card marker when metada
     cards: legacy, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
   });
   oldFile = oldFile
-    .replace(/ sectionId:[^\\s]+/g, '')
-    .replace(/ unitId:[^\\s]+/g, '')
-    .replace(/ sourceUnitId:[^\\s]+/g, '')
-    .replace(/ conceptId:[^\\s]+/g, '');
-  oldFile = oldFile.replace(/id:course-em:example-rebuilt-[^\\s]+:(recall|output)/g,
+    .replace(/ sectionId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ sourceUnitId:[^\s]+/g, '')
+    .replace(/ conceptId:[^\s]+/g, '');
+  oldFile = oldFile.replace(/id:course-em:example-rebuilt-[^\s]+:(recall|output)/g,
     'id:course-em:example-rebuilt-1:$1');
 
   const migrated = preserveExistingCardState(current, oldFile);
