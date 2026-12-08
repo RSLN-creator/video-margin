@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 test('recent learning lists markdown notes newest first without mutating vault files', () => {
   const files = [
@@ -40,4 +41,24 @@ test('recent timestamps in the future are clamped to just now', () => {
   const now = 10_000_000;
   assert.equal(relativeTime(now + 60_000, now), '刚刚');
   assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, -1), []);
+});
+
+test('plugin unload preserves Obsidian-managed workspace leaves', () => {
+  const { PluginClass } = loadSettingTab();
+  let detachCalls = 0;
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    app: { workspace: { detachLeavesOfType: () => { detachCalls += 1; } } },
+    pipeline2: null,
+    notePreview: null,
+    followers: new Set(),
+    sessions: new Map(),
+    audio: null,
+    destroy() {},
+  });
+
+  plugin.onunload();
+
+  assert.equal(detachCalls, 0, 'Obsidian should manage registered view leaves across plugin unload/reload');
+  assert.equal(plugin.unloading, true);
 });
