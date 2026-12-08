@@ -1492,3 +1492,28 @@ button.vm-mini-switch::after {
   .vm-settings .setting-item { align-items: flex-start; flex-direction: column; }
   .vm-settings .setting-item-control { max-width: 100%; justify-content: flex-start; }
 }
+
+
+.vm-settings-advanced {
+  margin: 16px 0;
+  padding: 0 14px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+.vm-settings-advanced > summary {
+  padding: 14px 2px;
+  color: var(--text-normal);
+  font-weight: 650;
+  cursor: pointer;
+  list-style-position: inside;
+}
+.vm-settings-advanced .setting-item {
+  margin: 0;
+  padding-inline: 2px;
+  border: 0;
+  border-top: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  background: transparent;
+}
+.vm-settings-advanced .vm-preference-preview { margin: 8px 0 12px; }
