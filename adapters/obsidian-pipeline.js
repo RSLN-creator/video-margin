@@ -345,6 +345,9 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
 
       const settings = model.plugin?.settings ?? {};
       const content = [{ type: 'text', text: message }];
+      // 图片详情档位只在一张图真的送出去时才算"使用过"：
+      // 一段只有字幕的内容没有 imageDetail 可言，账本里记一个值会误导追溯。
+      const imageDetail = settings.detail || 'high';
       for (const image of images) {
         // coordinator 给的是证据里的 path；模型要的是 data URL。
         // 这里才做一次真实读取——读不到就跳过该帧，不让整段失败：
@@ -352,7 +355,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         const url = typeof image === 'string' && image.startsWith('data:')
           ? image
           : (readImageAsDataUrl ? await readImageAsDataUrl(image).catch(() => null) : null);
-        if (url) content.push({ type: 'image_url', image_url: { url, detail: settings.detail || 'high' } });
+        if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
       }
 
       const body = {
@@ -382,6 +385,27 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       return {
         raw: choice?.message?.content ?? '',
         finishReason: choice?.finish_reason ?? 'stop',
+        /**
+         * 本次请求实际使用的生成参数，由 coordinator 写进 Job 记录。
+         *
+         * 为什么在这里返回、而不是让 coordinator 自己去读 settings：
+         * 拼请求体与报参数必须是同一份解析结果。若两边各算一次，
+         * 一旦有人改了请求体（比如给某档 effort 换 max_tokens），
+         * 账本里记的仍是旧口径，「这条笔记为什么这样生成」就变成假证据。
+         *
+         * thinking 归一成契约外的短字符串而非原始对象，便于在任务账本里对照：
+         *   'disabled'        未开启思考
+         *   `enabled:<effort>` 开启思考，附推理档位
+         *   null              两个分支都没走到（settings.effort 为空）
+         */
+        requestParams: {
+          maxTokens: body.max_tokens,
+          thinking: body.thinking
+            ? (body.thinking.type === 'enabled' ? `enabled:${body.reasoning_effort ?? ''}` : 'disabled')
+            : null,
+          // 只在这次真有图片送出去时才记档位，否则 null
+          imageDetail: content.some((part) => part.type === 'image_url') ? imageDetail : null,
+        },
       };
     },
   };
@@ -581,8 +605,11 @@ async function canvasImageEncoder({ width, height, data }) {
  * @param {object} options.settings 插件设置（读写同一个对象）
  * @param {() => object|null} options.getModel 返回带 generate() 的模型适配器
  * @param {(state:object) => void} [options.onState]
+ * @param {() => string} [options.getPreferences]
+ *   用户写作偏好来源。缺省等价于"用户没有设置偏好"（请求里没有偏好段落），
+ *   不会退回读 settings.prompt——理由见下方注入处的注释。
  */
-function createPipeline2({ app, settings, getModel, onState = null }) {
+function createPipeline2({ app, settings, getModel, onState = null, getPreferences = null }) {
   // 这个分支是 F-06 收口的后果：设置页不再有"启用链路"的开关，所以
   // settings.pipeline2 为假只可能来自两种情况——旧 data.json 还没走过 setupPipeline2
   // 的迁移，或调用方漏了那一步。两种都是**配置没就绪**，不是"用户关掉了功能"。
@@ -644,6 +671,30 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     parser: parserLib,
     retry: retryLib,
     prompt: promptLib,
+    /**
+     * 用户写作偏好来源（F-02）。
+     *
+     * 为什么偏好必须由装配层取、coordinator 只收函数：
+     *   application/ 不许 require('obsidian')，也不该知道 settings 的形状。
+     *   上一版 coordinator 干脆不传，于是生产请求里的偏好段恒为空——
+     *   用户改完设置、重新跟随，输出一模一样，且没有任何提示说明为什么。
+     *
+     * 为什么是函数而不是构造时的字符串快照：
+     *   用户改完偏好保存、重新跟随，这一段就该用新偏好。
+     *   构造时取一份会让"必须重启插件才生效"变成一个没人预期的行为。
+     *
+     * 空偏好与"偏好等于出厂默认"必须分开：
+     *   settings.prompt 出厂时是一整段内置提示词。把出厂默认当成"用户偏好"
+     *   注入，会让每条笔记都多出几百字，而它复述的正是默认写法。
+     *   这条判断需要 DEFAULT_PROMPT 这个常量，它归 main.js 所有，
+     *   所以由 main.js 通过 getPreferences 显式传入。
+     *
+     * 缺省时返回空串，而不是把 settings.prompt 原样当偏好：
+     *   "没有偏好来源"就该等于"没有偏好"。退回读 settings.prompt 的话，
+     *   任何漏传 getPreferences 的调用方都会静默把整段出厂默认
+     *   当成用户偏好注入——又是一个"少传一个 key,行为悄悄变了"的接缝。
+     */
+    getPreferences: typeof getPreferences === 'function' ? getPreferences : (() => ''),
     // 引用白名单：模型正文里任何无法证明合法的 ![[...]] 都会被移除。
     // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
     embedSanitizer,

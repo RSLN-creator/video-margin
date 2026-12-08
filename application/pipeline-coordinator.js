@@ -128,7 +128,15 @@ class PipelineCoordinator {
    * @param {object} deps.evidence         { selectFrames, buildSequence, frameOrderInSequence, splitAtEvidenceBoundary }
    * @param {object} deps.parser           { parseDraft }
    * @param {object} deps.retry            { classifyError, nextAction }
-   * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION }
+   * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash }
+   * @param {() => (string|{customPrompt?:string})} [deps.getPreferences]
+   *   用户写作偏好来源。**本模块不读 settings**：偏好属于插件配置，
+   *   由装配层（adapters/obsidian-pipeline.js）从 settings 取出后注入。
+   *   缺省时视为"用户没有设置偏好"，请求里就没有偏好段落——
+   *   这与"偏好为空"是同一件事，不会变成"悄悄用了别的默认值"。
+   *   返回值允许是字符串或 { customPrompt }：settings 里存的是字符串，
+   *   而偏好来源将来可能扩成多个维度（语气、详略……），这里两种形状都收，
+   *   避免又出现"字段名对不上导致静默不生效"的接缝错误。
    * @param {(state:object) => void} [deps.onState]  状态快照回调（给 UI）
    * @param {(error:Error) => void} [deps.onStateError] 状态快照失败回调
    * @param {(ms:number) => Promise<void>} [deps.sleep]
@@ -181,6 +189,64 @@ class PipelineCoordinator {
      * 上限 50 条：它是排查线索，不是审计日志，不占无界内存。
      */
     this.embedViolations = [];
+  }
+
+  /**
+   * 读取用户写作偏好文本（规范化后的字符串）。
+   *
+   * 三条设计约束：
+   *   1. **不吞异常**：偏好读不到就如实记进 stateErrors 并返回空串。
+   *      静默当成"没有偏好"会让用户改完设置发现毫无变化，又查不到原因——
+   *      那正是 F-02 在界面上表现出的形态。
+   *   2. **每次生成时现读**：用户改完偏好保存、重新跟随，这一段就该生效；
+   *      构造时缓存一份会让"重启插件才生效"变成一个没人预期的行为。
+   *   3. 本模块不碰 settings，来源由装配层注入。
+   */
+  readPreferences() {
+    const source = this.getPreferences;
+    if (typeof source !== 'function') return '';
+    let raw;
+    try {
+      raw = source();
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      return '';
+    }
+    // 两种形状都收：settings.prompt 是字符串，未来可能扩展成对象
+    const text = raw && typeof raw === 'object' ? raw.customPrompt : raw;
+    return this.prompt.normalizePreference
+      ? this.prompt.normalizePreference(text)
+      : String(text ?? '').replace(/\r\n/g, '\n').trim();
+  }
+
+  /**
+   * 当前生效写作规则的只读快照，供设置页预览。
+   *
+   * 存在的理由：用户改完偏好、保存、重新跟随，如果输出风格没变，
+   * 他没有任何手段判断"是我的偏好没生效，还是模型没照做"。
+   * 这里返回**真正会被注入的段落**（与请求里那份同一实现），
+   * 让"生效与否"从猜测变成可核对。
+   *
+   * 同时给出哈希：与 Job 记录里的 preferenceHash 对得上，
+   * 就能确认"这条笔记确实是用这版偏好生成的"。
+   */
+  describePreferences() {
+    const customPrompt = this.readPreferences();
+    const section = this.prompt.buildPreferenceSection
+      ? this.prompt.buildPreferenceSection(customPrompt)
+      : '';
+    return {
+      promptVersion: this.prompt.PROMPT_VERSION,
+      customPrompt,
+      preferenceHash: this.prompt.preferenceHash
+        ? this.prompt.preferenceHash(customPrompt)
+        : null,
+      /** 实际注入到用户消息里的那一段（空偏好时为空串）。 */
+      section,
+      /** system 提示词长度：恒定才能说明缓存键不随偏好变化。 */
+      systemChars: this.prompt.buildSystemPrompt().length,
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -842,6 +908,12 @@ class PipelineCoordinator {
     // "把已写入正文交给模型"这条改进在真机上从未生效——docs/p2-course-regression.md
     // 观察到的"第二段仍新建近似标题"，根因就在这里。
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
+    // 用户写作偏好：每次生成现读一次，改完设置重新跟随就生效。
+    //
+    // 这一段曾经是空的（F-02）：这里调的是 buildSystemPrompt({})，
+    // 偏好只在 Golden Set 评测链路里被传进去，于是"设置页改了偏好、
+    // 生产输出完全不变"成为默认行为。现在偏好走用户消息，system 保持恒定。
+    const preference = this.readPreferences();
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: this.context.buildContextView(view, {
@@ -853,11 +925,14 @@ class PipelineCoordinator {
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
+      customPrompt: preference,
     });
 
     let generated;
     try {
-      generated = await this.generateWithRetry({ job: generating, bundle: effectiveBundle, message, allowed, signal });
+      generated = await this.generateWithRetry({
+        job: generating, bundle: effectiveBundle, message, allowed, signal, preference,
+      });
     } finally {
       this.generating -= 1;
       this.emit();
@@ -880,8 +955,18 @@ class PipelineCoordinator {
     // 先落盘草稿，再进 GENERATED —— 两者在同一次原子写里完成
     const saved = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATED, {
       draft: generated.draft,
+      // 生成参数一并入账：以后能回答"这条笔记为什么这样生成"。
+      //
+      // 这里记的是**本次实际使用的值**，不是插件的当前设置——
+      // 用户在生成之后改设置，历史任务的可追溯性不能跟着变。
+      // 取值由模型适配器描述（它和真正拼请求体的是同一份参数解析），
+      // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
       promptVersion: this.prompt.PROMPT_VERSION,
+      preferenceHash: this.prompt.preferenceHash ? this.prompt.preferenceHash(generated.preference) : null,
       model: this.model.name || null,
+      maxTokens: generated.requestParams?.maxTokens ?? null,
+      thinking: generated.requestParams?.thinking ?? null,
+      imageDetail: generated.requestParams?.imageDetail ?? null,
       noteBaseDigest,
       targetPath,
       nextAttemptAtMs: null,
@@ -1131,7 +1216,7 @@ class PipelineCoordinator {
    * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
    * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
    */
-  async generateWithRetry({ job, bundle, message, allowed, signal = null }) {
+  async generateWithRetry({ job, bundle, message, allowed, signal = null, preference = '' }) {
     const allowedIds = allowed ?? evidenceIdsOf(bundle);
     let attempt = 0;
 
@@ -1142,6 +1227,7 @@ class PipelineCoordinator {
       let response;
       try {
         response = await this.model.generate({
+          // system 恒定：用户偏好走 message，不在这里拼，否则一改偏好就整段缓存失效
           system: this.prompt.buildSystemPrompt({}),
           message,
           images: (bundle?.frames ?? []).map((f) => f.path),
@@ -1183,7 +1269,16 @@ class PipelineCoordinator {
             return { ok: false, outcome: 'blocked', blockReason: 'formula-guard', reason: error.message };
           }
         }
-        return { ok: true, draft: guarded.draft, softened: Boolean(guarded?.softened) };
+        return {
+          ok: true,
+          draft: guarded.draft,
+          softened: Boolean(guarded?.softened),
+          // 把"这一段实际用了什么偏好、什么生成参数"原样带回提交阶段入账。
+          // 偏好不能在这里重新读：读第二次可能拿到用户刚改的新值，
+          // 账本就会记成"用新偏好生成的"，而正文其实是旧偏好写的。
+          preference,
+          requestParams: response.requestParams ?? null,
+        };
       }
 
       const kind = parsed.reason === 'TRUNCATED'
