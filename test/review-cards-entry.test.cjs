@@ -145,8 +145,9 @@ function loadPlugin({ notes = {} } = {}) {
         const text = store.get(file?.path) || '';
         const m = /^---\n([\s\S]*?)\n---/.exec(text);
         if (!m) return { frontmatter: {} };
-        const video = /video:\s*"([^"]+)"/.exec(m[1])?.[1] ?? null;
-        return { frontmatter: video ? { video } : {} };
+        const video = /^video:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1])?.[1] ?? null;
+        const courseId = /^courseId:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1])?.[1] ?? null;
+        return { frontmatter: { ...(video ? { video } : {}), ...(courseId ? { courseId } : {}) } };
       },
     },
   };
