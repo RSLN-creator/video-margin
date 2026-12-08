@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  renderCards, validateCards, buildCardsFile, preserveExistingCardState, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
+  renderCards, validateCards, buildCardsFile, preserveExistingCardState, parseExistingGeneratedCards, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
 } = require('../note/cards');
 
 const units = [
@@ -420,6 +420,9 @@ test('legacy schedule migration refuses ambiguous duplicate matches and changed 
     .replace(/ conceptId:[^\s]+/g, '');
   const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
 
+  const parsedLegacy = parseExistingGeneratedCards(first + '\n' + duplicated);
+  assert.equal(parsedLegacy.length, 4, 'the legacy parser must find recall/output records from both copies');
+  assert.deepEqual([...new Set(parsedLegacy.map((record) => record.unitId))].sort(), ['concept-1', 'concept-2']);
   const ambiguous = preserveExistingCardState(current, first + '\n' + duplicated);
   assert.equal(ambiguous.ambiguousMatches, 1, 'ambiguity is reported per source unit, not per recall/output card');
   assert.ok(ambiguous.cards.every((card) => card.unitId.startsWith('concept-rebuilt-')));
