@@ -39,6 +39,7 @@ function emptyContext() {
     currentSectionId: null,
     currentSectionTitle: null,
     currentConceptId: null,
+    currentSectionPath: [],
     concepts: [],
     formulas: [],
     examples: [],
@@ -49,41 +50,65 @@ function emptyContext() {
 
 const keyOf = (name) => String(name || '').replace(/\s+/g, '').toLowerCase();
 
-/** 概念去重：同一名称只保留首次定义，后续出现只累加 evidenceRefs。 */
+function mergeUnitMetadata(found, delta, segmentId) {
+  const refs = Array.isArray(delta.evidenceRefs) ? delta.evidenceRefs : [];
+  found.evidenceRefs = [...new Set([...(found.evidenceRefs || []), ...refs])];
+  found.lastSeen = segmentId;
+  if (Number.isInteger(delta.atMs) && delta.atMs >= 0) {
+    if (!Number.isInteger(found.firstSeenMs)) found.firstSeenMs = delta.atMs;
+    found.lastSeenMs = Math.max(Number(found.lastSeenMs) || 0, delta.atMs);
+  }
+  if (Array.isArray(delta.sectionPath) && delta.sectionPath.length) found.sectionPath = delta.sectionPath.slice();
+  if (delta.parentConceptName) found.parentConceptName = String(delta.parentConceptName).trim();
+  const images = Array.isArray(delta.imagePaths) ? delta.imagePaths : (delta.imagePath ? [delta.imagePath] : []);
+  found.imagePaths = [...new Set([...(found.imagePaths || []), ...images.filter(Boolean)])];
+}
+
+/** Same concept in different chapters is a different learning context. */
 function upsertConcept(context, delta, segmentId) {
   if (!delta || !delta.name) return null;
-  const key = keyOf(delta.name);
-  const found = context.concepts.find((c) => keyOf(c.name) === key);
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const key = keyOf(delta.name) + ':' + sectionPath.map(keyOf).join('/');
+  const found = context.concepts.find((c) => keyOf(c.name) + ':' + (c.sectionPath || []).map(keyOf).join('/') === key);
   if (found) {
-    found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
-    found.lastSeen = segmentId;
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    if (delta.definitionSummary) found.definitionSummary = String(delta.definitionSummary).trim().slice(0, 200);
+    if (delta.conditions) found.conditions = String(delta.conditions).trim().slice(0, 200);
     return found.conceptId;
   }
   if (context.concepts.length >= DEFAULT_LIMITS.concepts) return null;
-  const conceptId = `concept-${context.concepts.length + 1}`;
+  const conceptId = 'concept-' + (context.concepts.length + 1);
   context.concepts.push({
     conceptId,
     name: String(delta.name).trim(),
     definitionSummary: String(delta.definitionSummary || '').trim().slice(0, 200),
     conditions: String(delta.conditions || '').trim().slice(0, 200),
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
     lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return conceptId;
 }
 
+
 /** 公式去重按表达式归一化；同一表达式不同适用条件视为同一条并合并条件。 */
 function upsertFormula(context, delta, segmentId) {
   if (!delta || !delta.expression) return null;
-  const key = keyOf(delta.expression);
-  const found = context.formulas.find((f) => keyOf(f.expression) === key);
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const key = keyOf(delta.expression) + ':' + sectionPath.map(keyOf).join('/');
+  const found = context.formulas.find((f) => keyOf(f.expression) + ':' + (f.sectionPath || []).map(keyOf).join('/') === key);
   if (found) {
     if (delta.conditions) {
       const merged = [found.conditions, String(delta.conditions).trim()].filter(Boolean).join('；');
       found.conditions = merged.slice(0, 240);
     }
-    found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    if (delta.symbols) found.symbols = String(delta.symbols).trim().slice(0, 200);
     return found.formulaId;
   }
   if (context.formulas.length >= DEFAULT_LIMITS.formulas) return null;
@@ -93,8 +118,14 @@ function upsertFormula(context, delta, segmentId) {
     expression: String(delta.expression).trim().slice(0, 200),
     conditions: String(delta.conditions || '').trim().slice(0, 240),
     symbols: String(delta.symbols || '').trim().slice(0, 200),
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
+    lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return formulaId;
 }
@@ -105,26 +136,32 @@ function upsertFormula(context, delta, segmentId) {
  */
 function upsertExample(context, delta, segmentId) {
   if (!delta || (!delta.questionSummary && !delta.exampleId)) return null;
-  if (delta.exampleId) {
-    const found = context.examples.find((e) => e.exampleId === delta.exampleId);
-    if (found) {
-      if (delta.currentStep) found.currentStep = String(delta.currentStep).slice(0, 200);
-      if (delta.status) found.status = delta.status;
-      found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
-      found.lastSeen = segmentId;
-      return found.exampleId;
-    }
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const questionKey = keyOf(delta.questionSummary);
+  const found = context.examples.find((e) => (delta.exampleId && e.exampleId === delta.exampleId)
+    || (!delta.exampleId && questionKey && keyOf(e.questionSummary) === questionKey
+      && (e.sectionPath || []).map(keyOf).join('/') === sectionPath.map(keyOf).join('/')));
+  if (found) {
+    if (delta.currentStep) found.currentStep = String(delta.currentStep).trim().slice(-800);
+    if (delta.status) found.status = delta.status;
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    return found.exampleId;
   }
   if (context.examples.length >= DEFAULT_LIMITS.examples) return null;
-  const exampleId = delta.exampleId || `example-${context.examples.length + 1}`;
+  const exampleId = delta.exampleId || ('example-' + (context.examples.length + 1));
   context.examples.push({
     exampleId,
     questionSummary: String(delta.questionSummary || '').trim().slice(0, 200),
-    currentStep: String(delta.currentStep || '').trim().slice(0, 200),
+    currentStep: String(delta.currentStep || '').trim().slice(0, 800),
     status: delta.status === 'completed' ? 'completed' : 'open',
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
     lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return exampleId;
 }
