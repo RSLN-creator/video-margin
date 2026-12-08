@@ -157,10 +157,16 @@ function findTemplateFragments(markdown) {
   return { templated: true, labels: [...seen], hits: found };
 }
 
-/** 待核对标记：提示词要求的缺口保留方式。它的存在是**好的**，不是缺陷。 */
+/**
+ * 缺口留白标记：`\cdots` 与省略号是**正确**的留缺口写法，它的存在不是缺陷。
+ *
+ * F-01 之后 "待核对" / "板书不清" 从正文撤走了（那是提示词指令造成的占位旁白），
+ * 待核实内容改走结构化 uncertainClaims + 折叠 callout。因此这里只统计
+ * **缺口符号**；若把新加的 callout 标题也算进来，等于用旧缺陷的尺子量新出口。
+ */
 function countPendingChecks(markdown) {
   const text = String(markdown || '');
-  const patterns = [/待核对/g, /板书不清/g, /\\cdots/g, /省略号/g];
+  const patterns = [/\\cdots/g, /省略号/g];
   let total = 0;
   for (const re of patterns) {
     re.lastIndex = 0;

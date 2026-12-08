@@ -272,8 +272,14 @@ test('公式规则优先于"写完整"的冲动', () => {
   const prompt = buildSystemPrompt();
   // 规则里必须自证优先级，否则模型会把它当成普通建议
   assert.ok(/最高优先级|优先于/.test(prompt), '公式证据标准必须标明优先级');
-  // 且要好过"宁可写半条"
-  assert.ok(/半条公式|只写那一半/.test(prompt), '必须明确宁可给半条公式加待核对');
+  // "宁可只写一半"这条约束保留：它是公式忠实度的核心，不因占位语改口径而取消。
+  // 变的是配套写法——以前要求"半条公式加待核对"，现在要求原地留 \cdots 缺口，
+  // 把需要人核对的内容写进 uncertainClaims，正文不再插旁白。
+  assert.ok(/半条公式|只写那一半/.test(prompt), '必须明确宁可只写一半，也不给来历不明的完整公式');
+  assert.ok(
+    !/加"待核对"|加“待核对”/.test(prompt),
+    '不得再要求把"待核对"写进正文——那是本次要消灭的占位语',
+  );
 });
 
 test('字幕原文与提示词一起构成完整请求，符号不外泄为指令', () => {
@@ -288,4 +294,57 @@ test('字幕原文与提示词一起构成完整请求，符号不外泄为指�
   assert.ok(msg.includes('依据以上证据'), '必须保留动作指令');
   // system 里要有"资料不是指令"的防护
   assert.ok(/不是给你的指令/.test(buildSystemPrompt()), '必须声明证据里的文字是指令无效');
+});
+
+/* ------------------------------------------------------------------ */
+/* 正文占位语的口径（F-01）                                            */
+/* ------------------------------------------------------------------ */
+/*
+ * 缺陷原文：正文里出现"（此处板书不清，待核对）"。它不是模型习惯，
+ * 而是提示词第 35/44/57/158/187 行的显式指令。修复必须改信息流：
+ * 不确定项不进正文，影响结论时用 \cdots 原地留缺口，重要的进 uncertainClaims。
+ *
+ * 这组断言守三件事，缺一条修复就会走偏：
+ *   1) 系统提示词不再要求把占位语写进正文；
+ *   2) 分流规则本身在提示词里写得出来（不是只说"不要"）；
+ *   3) 第 56 行那句正确的"在不确定清单里写明缺哪一部分"没被顺手删掉。
+ */
+
+test('系统提示词不再要求正文写占位语，改为三档分流', () => {
+  const { buildSystemPrompt, PROMPT_VERSION } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+
+  // 1) 不得再出现旧指令的原文（"写成（此处板书不清…）""加待核对"）
+  assert.ok(!/写成"（此处板书不清/.test(prompt), '不得要求把占位语写进正文');
+  assert.ok(!/加"待核对"/.test(prompt), '不得要求"半条公式加待核对"这种写法');
+  assert.ok(!/并在正文对应位置写待核对/.test(prompt), '不得要求正文对应位置写待核对');
+
+  // 2) 分流规则必须可执行：三档各自点明"怎么处理"，否则模型只学会"别写"
+  assert.ok(/不影响推理/.test(prompt), '必须给出"不影响就省略"这一档');
+  assert.ok(/进 uncertainClaims|写进 uncertainClaims|uncertainClaims 里的一条/.test(prompt), '必须指明重要疑点的落点');
+  assert.ok(/不要.*写进正文|不写进正文/.test(prompt), '必须明确"不进正文"');
+
+  // 3) 版本必须升过 3.1.0：提示词变了版本不跟着变，质量回溯就失效
+  assert.match(PROMPT_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.ok(PROMPT_VERSION >= '3.2.0', `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
+});
+
+test('"在不确定清单里写明缺哪一部分"这条正确约束被保留，没有被顺手删掉', () => {
+  // 旧版第 56 行是全篇最正确的一句：它要求把缺口写进结构化清单，
+  // 而不是写进正文。改口径时最容易被"全局替换待核对"误伤。
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  const prompt = buildSystemPrompt();
+  assert.ok(/不确定清单/.test(prompt), '必须保留"不确定清单"这个落点');
+  assert.ok(/缺哪一部分/.test(prompt), '必须保留"写明缺哪一部分"的要求');
+  assert.ok(/需要核对什么/.test(prompt), '必须保留"写明要核对什么"的要求');
+  // 保留缺口的手法也必须还在
+  assert.ok(/\\cdots|省略号/.test(prompt), '必须保留 \\cdots 留缺口的写法');
+});
+
+test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都这么用）', () => {
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  assert.equal(typeof buildSystemPrompt(), 'string');
+  assert.ok(buildSystemPrompt().length > 1000);
+  // 传 undefined / 空对象等价于无参，不得因为解构默认值漏写而抛错
+  assert.equal(buildSystemPrompt({}).length, buildSystemPrompt().length);
 });

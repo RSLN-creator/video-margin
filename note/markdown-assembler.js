@@ -4,20 +4,66 @@
  * Markdown 组装：决定章节标题由谁写。
  *
  * 这个模块是什么：把 NoteDraft 合并进现有正文，管理章节连续性，
- * 保证同一概念不会重复建标题。
+ * 保证同一概念不会重复建标题；并把 draft.uncertainClaims 渲染成紧跟本段正文的
+ * "待核实"区块。
  *
- * 关键数据流：draft.section.action → start 时写入新标题；continue 时只追加正文。
+ * 关键数据流：
+ *   draft.section.action → start 时写入新标题，continue 时只追加正文；
+ *   draft.uncertainClaims → uncertainClaimsCallout() → 追加到该段正文之后。
  *
  * 不可违反的约束：
  *   - 跟随阶段只允许新增段落，绝不允许重写历史正文。
  *   - 同一 sectionId 只出现一次标题。
  *   - 用户已手工改过的段落不在本模块的职责范围（由 NoteLedger 哈希校验把关）。
+ *   - 待核实区块只承载"需要人回看"的信息，不重复正文里已经说明过的降级记录。
  *   - 不依赖 Obsidian；纯字符串处理，可离线测试。
  */
 
-const { SECTION_ACTION } = require('../contracts');
+const { SECTION_ACTION, INLINE_CLAIM_ID_PREFIX } = require('../contracts');
 
 const NOTE_HEADING = '## 随堂笔记';
+
+/** 待核实区块的 callout 标题。用折叠形态（`-`）让它默认收起，不占版面。 */
+const UNCERTAIN_CALLOUT_TITLE = '待核实';
+
+/**
+ * 把 uncertainClaims 渲染成 Obsidian callout。
+ *
+ * 为什么选 Markdown callout 而不是"只在 UI 面板里显示"：
+ *   笔记的主要价值是离开插件也能读（用户会导出、同步、给别人看）。
+ *   只放在 UI 里的信息在关掉插件后就消失了，等于没记。
+ *   callout 是 Obsidian 原生语法，纯文本编辑器里也能读成一段引用，
+ *   移植到别的 Markdown 工具只是一个普通引用块。
+ *
+ * 为什么用 `[!question]-`（默认折叠）：
+ *   待核实项是**检索用**信息，不是正文知识。展开着会每段都把读者从知识里拽出来，
+ *   而折叠后标题本身仍在，需要核对时点开即可——信息没丢，也没有打断阅读。
+ *
+ * 为什么带 id 前缀的条目要跳过：
+ *   公式护栏（ai/formula-guard）已经把"公式被改写"的说明写在那段正文末尾原位，
+ *   再汇总一遍会让同一件事在笔记里出现两次，且末尾这份对不上具体哪条公式。
+ */
+function uncertainClaimsCallout(claims) {
+  const items = (Array.isArray(claims) ? claims : []).filter((c) => {
+    if (!c || typeof c !== 'object') return false;
+    const text = String(c.claim || '').trim();
+    if (!text) return false;
+    return !String(c.id || '').startsWith(INLINE_CLAIM_ID_PREFIX);
+  });
+  if (!items.length) return '';
+
+  const lines = items.map((c) => {
+    // 结构化字段按"是什么 → 影响什么 → 怎么核对"排，缺哪个就省哪个，
+    // 不写"未知""无"这类占位词——那会让区块看起来像填表。
+    const bits = [];
+    if (String(c.impact || '').trim()) bits.push(`影响：${String(c.impact).trim()}`);
+    if (String(c.verificationHint || '').trim()) bits.push(`核对：${String(c.verificationHint).trim()}`);
+    const tail = bits.length ? `（${bits.join('；')}）` : '';
+    return `> - ${String(c.claim).trim()}${tail}`;
+  });
+
+  return [`> [!question]- ${UNCERTAIN_CALLOUT_TITLE}`, ...lines].join('\n');
+}
 
 /**
  * 从正文里找出所有已有章节标题（3–4 级，随堂笔记之下）。
@@ -154,13 +200,16 @@ function assembleBlock(draft, options = {}) {
   if (!body) throw new Error('草稿正文为空，拒绝组装');
   const section = draft.section || {};
   const start = section.action === SECTION_ACTION.START && section.title;
+  // 待核实区块紧跟本段正文，不插进正文中间：正文是知识，区块是核对清单。
+  const callout = uncertainClaimsCallout(draft.uncertainClaims);
+  const suffix = callout ? `\n\n${callout}` : '';
 
   if (!start) {
-    return { text: `${body}\n`, sectionStarted: false };
+    return { text: `${body}${suffix}\n`, sectionStarted: false };
   }
   const depth = Number.isInteger(options.depth) && options.depth >= 3 ? options.depth : 3;
   const hashes = '#'.repeat(Math.min(4, depth));
-  return { text: `${hashes} ${String(section.title).trim()}\n\n${body}\n`, sectionStarted: true };
+  return { text: `${hashes} ${String(section.title).trim()}\n\n${body}${suffix}\n`, sectionStarted: true };
 }
 
 /**
@@ -235,6 +284,8 @@ function validateAssembly(before, after) {
 
 module.exports = {
   NOTE_HEADING,
+  UNCERTAIN_CALLOUT_TITLE,
+  uncertainClaimsCallout,
   existingSections,
   titleKey,
   stripContinuationSuffix,
