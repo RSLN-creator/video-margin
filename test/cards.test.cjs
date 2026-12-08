@@ -203,7 +203,7 @@ test('卡片保留实际截图与可信的 Bilibili 时间回看链接', () => {
     courseId: 'course-bv1',
     sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
   });
-  assert.match(file, /!\\[\\[Video Notes\/_assets\/BV1xx\/diagram\.png\\]\\]/);
+  assert.ok(file.includes('![[Video Notes/_assets/BV1xx/diagram.png]]'));
   assert.match(file, /回看课堂 11:11/);
   assert.match(file, /[?&]t=671/);
   assert.match(file, /id:course-bv1:concept-7:recall/);
