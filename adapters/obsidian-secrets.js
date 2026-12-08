@@ -3,8 +3,8 @@
 /*
  * Obsidian 官方密钥库（app.secretStorage，落盘加密）访问层。
  *
- * 为什么不用 data.json：它是明文，任何插件、同步工具、备份都能读到。
- * secretStorage.isEncryptionAvailable() 为 true 时由系统级加密保护。
+ * SecretStorage 由 Obsidian 管理，避免把密钥直接写入本插件的 data.json。
+ * 旧版宿主没有该 API 时保留 data.json 兼容路径，并在设置页明确警告。
  *
  * 兼容策略：Obsidian 1.11.4+ 使用公开的 SecretStorage get/set API；
  * 更早版本没有该 API，回退到插件设置 data.json，并在设置页明确提示明文风险。
@@ -53,10 +53,15 @@ class Secrets {
     return L.resolveKey({ secret, legacy: this.plugin.settings?.apiKey }) || '';
   }
 
+  /** 当前值的实际来源。调用方应先通过 current() 确保密钥库缓存已刷新。 */
+  storageKind() {
+    return this.cached ? 'secret-storage' : 'settings';
+  }
+
   /**
    * 写入并回读校验。
    * 不校验的话，写失败会静默变成「填了却用不了」，等于把问题推迟到运行期。
-   * @returns {{ok:boolean, error?:string}}
+   * @returns {{ok:boolean, storage?:'secret-storage'|'settings', error?:string}}
    */
   async set(value) {
     const v = String(value || '').trim();
@@ -85,7 +90,7 @@ class Secrets {
   /**
    * 清除密钥。内存缓存无论如何都要清空，但删除失败必须留痕：
    * 密钥库里残留的旧密钥会在用户以为"已清除"后继续被读到。
-   * @returns {{ok: boolean, error?: string}}
+   * @returns {{ok: boolean, storage?:'secret-storage'|'settings', error?: string}}
    */
   async clear() {
     this.cached = '';
