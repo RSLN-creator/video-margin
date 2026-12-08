@@ -1,0 +1,85 @@
+# 测试清单：每个 suite 在守哪条契约（Issue #19）
+
+> 这份清单回答一个问题：**这些测试到底在保什么**。
+> issue #19 的原话是"测试清单说明每个 suite 在守哪条用户行为/契约；
+> 纯源码断言数量有上限且不冒充 E2E"。数字口径以 `node tools/test-counts.cjs` 为准。
+
+## 分层
+
+| 层级 | 判据 | 能否替代真机 |
+| --- | --- | --- |
+| **A. 用户行为** | 用假依赖真跑一遍链路，断言用户能看到的结果 | 不能，但能拦住回归 |
+| **B. 模块契约** | 纯函数/模块的输入输出与失败行为 | 不能 |
+| **C. 架构约束** | 只读源码，守"职责不得越界" | **明确不能**，只防结构回退 |
+| **D. 真实环境** | 需要真实 Obsidian / 网络 / 视频帧 | 只有这一层能验收产品 |
+
+A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；D 当前**大部分缺失**（见文末）。
+
+## A. 用户行为
+
+| 文件 | 守的契约 |
+| --- | --- |
+| `integration.test.cjs` | 一段证据从入队到落笔的完整链路，含手写内容保留 |
+| `p1a-crash.test.cjs` | 真实文件系统故障后能恢复，不重复追加 |
+| `job-store.test.cjs` | 任务状态机与恢复；非法迁移被拒 |
+| `coverage-integration` / `coverage-dedupe` | 重播同一段不重复写入 |
+| `follow.test.cjs` | 播放区间、暂停/跳播、换页边界 |
+| `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
+| `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
+| `review-cards-entry.test.cjs` | 生成/打开复习卡命令真的可用，卡不进正文，无内容不产空文件 |
+| `visual-settings.test.cjs` | 视觉开关真的在设置页、真的写设置、说明不撒谎 |
+| `settings-pipeline.test.cjs` | 设置页不再提供"关掉链路"的开关，状态只读且如实 |
+| `audio-pipeline` / `capture-audio` / `audio-evidence` | 语音证据从采集到转写，失败降级不丢段 |
+
+## B. 模块契约
+
+| 文件 | 守的契约 |
+| --- | --- |
+| `logic.test.cjs` | 时间轴、条目解析、Markdown 拼接等纯函数 |
+| `note-naming.test.cjs` | 命名规则：模板占位符、非法字符、多P归属、撞名不静默 |
+| `context-rebuild.test.cjs` | 从正文重建上下文；**真实笔记上的五类垃圾卡**（时间戳/结构词/元信息/张冠李戴/公式被吞） |
+| `study-units.test.cjs` | 上下文→复习单元：字段不加工、空内容丢弃、跨片段去重、截断优先例题 |
+| `visual-question-figure-pair.test.cjs` | 题干+图形必须裁成一张；左右分栏/跨题不误并 |
+| `visual-region-planner` / `visual-completeness` / `frame-layout` / `frame-cropper` | 视觉几何与完整性判定 |
+| `audio-wav-equivalence.test.cjs` | WAV 编码字节级等价（性能优化不得改变结果） |
+| `formula-guard` / `note-quality-rubric` | 公式护栏与笔记质量评分 |
+| `image-license` / `image-download` / `image-search-provider` | 外部图的许可、下载安全、Provider 契约 |
+| `markdown-assembler` / `embed-sanitizer` | 组装与引用白名单 |
+| `verify-deploy.test.cjs` | 部署对账的判别逻辑（注释不得被当成代码特征） |
+
+## C. 架构约束（只读源码，**不冒充 E2E**）
+
+数量刻意控制在少数几个，每条都必须回答"为什么行为测试表达不出来"：
+
+| 文件 | 守的结构事实 | 为什么不能用行为测试 |
+| --- | --- | --- |
+| `single-pipeline.test.cjs` | 只有一条写入链路，采集链上不得出现 `coordinator.process` | 分岔一旦存在，行为上表现为"某天突然慢/丢段"，没有单点可断言 |
+| `architecture-owners.test.cjs` | 七层 owner 表：采集只落盘、预算单源、唯一写入口、domain 不碰 Obsidian | 职责回退不会改变任何一次调用的返回值，只会让下次改动变危险 |
+| `output-budget.test.cjs` | 全仓 `max_tokens` 字面量只允许在配置工厂内 | 这是"有几个来源"的事实，不是某次调用的行为 |
+| `start-guard.test.cjs` | 启动守卫存在且不会被静默绕过 | 守卫失效只在并发时序下暴露，难以稳定构造 |
+| `part-identity.test.cjs` | B 站分P校正规则 | 依赖真实 webview 时序；这里只守规则本身 |
+| `subtitle-refetch.test.cjs` | 字幕补取时机 | 同上，真实网络抖动不可复现 |
+
+**规则**：新增 C 类用例必须在这里登记一行，说明"为什么行为测试表达不了"。
+没有这条理由的，一律写成 A 或 B。
+
+## D. 真实环境（当前缺口）
+
+以下**全部未做**，任何 A/B/C 通过都不代表它们成立：
+
+| 缺口 | 需要的环境 | 对应 issue |
+| --- | --- | --- |
+| 首次安装 / 无笔记 / 多候选 / B 站多P / 库内视频完整流程 | 真实 Obsidian Electron | #15 |
+| 真实课程帧视觉样本（≥20）+ 题干图形人工确认（≥5） | 真实视频帧 + 人工判读 | #17 |
+| 真实复习插件（Spaced Repetition / FSRS）评分循环 | 真机 + 已装复习插件 | #16 |
+| Electron RSS / heap / ArrayBuffer 曲线 | 真机进程 | #18 |
+| **升级正式库并确认哈希一致** | 用户授权 | #15（阻塞项） |
+
+## 维护约定
+
+1. **改动方向变了要改断言方向，并写明理由，不得删断言。**
+   本轮两例：`single-pipeline` 的"必须有 generate"改为"只有 persist"；
+   `output-budget` 的"数字够大"改为"数字只有一处"。
+2. **测试文件数要与其他文档口径一致**，由 `node tools/test-counts.cjs --check-docs` 强制。
+3. **不用源码字符串证明功能可用**。宿主文件里的逻辑要真跑（vm 沙箱或假对象），
+   见 `test/helpers/settings-sandbox.cjs`。
