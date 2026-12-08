@@ -27,6 +27,9 @@ const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 const captureBridge = require('./adapters/capture-bridge');
+const cards = require('./note/cards');
+const studyUnits = require('./note/study-units');
+const { rebuildFromMarkdown: rebuildContextFromMarkdown } = require('./domain/course-context');
 const { JOB_STATUS } = require('./contracts');
 const subtitleVerify = require('./domain/subtitle-verify');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
@@ -1489,6 +1492,19 @@ class VideoMarginPlugin extends Plugin {
     this.addCommand({ id: 'capture-once', name: '立即记一条', checkCallback: when((s) => this.step(s, { force: true })) });
     this.addCommand({ id: 'dump-subtitles', name: '写入整段字幕', checkCallback: when((s, v) => this.dumpSubtitles(v)) });
     this.addCommand({ id: 'tidy-note', name: '整理本篇笔记（去重、统一结构）', checkCallback: when((s) => this.tidy(s)) });
+    // 复习闭环（Issue #16）：从课程上下文生成卡片文件，并打开复习入口。
+    // 这两个命令是"卡片功能"第一次出现在用户可触达的位置——
+    // 在此之前 note/cards.js 只有测试在调用。
+    this.addCommand({
+      id: 'make-review-cards',
+      name: '生成本课程的复习卡',
+      checkCallback: when((s) => this.makeReviewCards(s)),
+    });
+    this.addCommand({
+      id: 'review-cards',
+      name: '打开本课程的复习卡',
+      checkCallback: when((s) => this.openReviewCards(s)),
+    });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     // 2.0：手动排空待处理任务。不自动跑，避免打开库就消耗额度。
     this.addCommand({
@@ -2887,6 +2903,104 @@ ${payload}`,
   pluginSafeModel() {
     return this.settings.model === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
   }
+
+  /* ---------------- 复习卡（Issue #16） ---------------- */
+
+  /**
+   * 复习卡的落地位置：与课程笔记同目录，文件名加后缀。
+   *
+   * 为什么独立文件而不是写进笔记正文（note/cards.js 的硬约束，这里遵守）：
+   * Spaced Repetition 版式会把全文里孤立的一行 `?` 当作问答分隔符。
+   * 卡片混进正文，等于让笔记里每个问句都变成一张卡的分隔线。
+   */
+  reviewCardsPath(file) {
+    const dir = file.parent?.path && file.parent.path !== '/' ? `${file.parent.path}/` : '';
+    const base = String(file.basename || '课程').replace(/\.md$/i, '');
+    return `${dir}${base} · 复习卡.md`;
+  }
+
+  /**
+   * 从课程笔记正文重建课程上下文，再生成复习卡。
+   *
+   * 为什么从**正文**重建而不是读内存里的索引：
+   * 生产链路（coordinator.generateAndCommit）本来就不维护长期 context 实例，
+   * 它每次都 `rebuildFromMarkdown(rawSnapshot)`。复习卡若读内存索引，
+   * 会与笔记正文成为两个事实来源——重启后索引为空，用户会看到"卡没了"。
+   * 正文才是权威数据，这里跟它对齐。
+   */
+  async makeReviewCards(s) {
+    try {
+      const view = s?.view;
+      const file = view ? await this.media.noteFileFor(view) : null;
+      if (!file) { new Notice('请先绑定这门课的笔记'); return; }
+      const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
+      const context = rebuildContextFromMarkdown(raw);
+      const units = studyUnits.toStudyUnits(context);
+      if (!units.length) {
+        // 空上下文不代表出错：可能是手写笔记、或还没有任何概念/公式/例题段落。
+        // 如实说"没找到可考内容"，而不是生成一个空文件让用户以为插件坏了。
+        new Notice('这篇笔记里没有找到可复习的概念、公式或例题。复习卡只从已写入的知识单元生成。', 8000);
+        return;
+      }
+
+      const deck = studyUnits.deckNameFor(file.basename);
+      const built = cards.renderCards(units, { deck });
+      if (!built.cards.length) {
+        new Notice(`有 ${units.length} 个知识单元，但都缺少足够内容出卡（没有定义/条件/步骤）`, 8000);
+        return;
+      }
+      const content = cards.buildCardsFile({ cards: built.cards, deck, courseTitle: file.basename, notePath: file.path });
+      const check = cards.validateCards(content, built.cards.length);
+      if (!check.ok) {
+        // 校验失败说明卡片格式会让复习插件解析错（多出的 `?` 行会变成空卡）。
+        // 宁可写不出来，也不产出一个"看着有卡、实际错位"的文件。
+        throw new Error(`卡片格式校验未通过：${check.reasons.join('；')}`);
+      }
+
+      const path = this.reviewCardsPath(file);
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing) {
+        await this.app.vault.process(existing, () => content);
+      } else {
+        await this.app.vault.create(path, content);
+      }
+
+      const tail = built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张）` : '';
+      new Notice(`已生成 ${built.cards.length} 张复习卡：${path}${tail}`, 8000);
+      if (built.skipped.length) {
+        console.warn('[video-margin] 跳过的复习单元', built.skipped.map((item) => item.reason));
+      }
+    } catch (error) {
+      new Notice(`生成复习卡失败：${this.short(error)}`, 8000);
+    }
+  }
+
+  /**
+   * 打开这门课的复习卡。
+   *
+   * 不做"猜用户的复习插件叫什么"：Spaced Repetition / FSRS 的命令 id 各家不同，
+   * 猜错就是"点了没反应"。这里只做能确定的事——把卡片文件打开，
+   * 并在提示里说清楚下一步交给哪个插件。
+   */
+  async openReviewCards(s) {
+    try {
+      const view = s?.view;
+      const file = view ? await this.media.noteFileFor(view) : null;
+      if (!file) { new Notice('请先绑定这门课的笔记'); return; }
+      const path = this.reviewCardsPath(file);
+      const target = this.app.vault.getAbstractFileByPath(path);
+      if (!target) {
+        new Notice('还没有这门课的复习卡。请先执行「生成本课程的复习卡」。', 6000);
+        return;
+      }
+      await this.app.workspace.getLeaf('tab').openFile(target);
+      new Notice('复习卡已打开。评分与排期由你安装的复习插件负责（Spaced Repetition 或 FSRS），'
+        + 'Video Margin 只生成卡片，不重复实现调度算法。', 10000);
+    } catch (error) {
+      new Notice(`打开复习卡失败：${this.short(error)}`, 8000);
+    }
+  }
+
 
   /* ---------------- TTS ---------------- */
   async speak(text) {

@@ -282,36 +282,87 @@ function buildContextView(context, options = {}) {
 
 /**
  * 从已提交正文重建索引骨架。索引丢失或损坏时的唯一恢复路径。
- * 只做确定性提取（标题 + 加粗术语），不调模型。
+ * 只做确定性提取（标题 + 加粗术语 + 其后的定义句 + 独立公式块），不调模型。
+ *
+ * 为什么必须带上定义句而不只是术语名：
+ * 早期版本只把 `**加粗术语**` 收成概念，`definitionSummary` 恒为空。
+ * 对"给模型当前讲到哪里"这件事没影响（模型只需要知道讲过哪些词），
+ * 但对**复习卡**是致命的：只有名字没有内容的概念产出的卡答案是空的，
+ * 下游只能整批丢弃——用户看到的是"生成了 0 张卡"，而笔记明明写着定义。
+ * 因此这里按"术语 + 它所在段落"取定义，取不到就如实留空，不编。
  */
 function rebuildFromMarkdown(markdown) {
   const context = emptyContext();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
-  const heading = /^#{2,4}\s+(.+)$/gm;
-  let match;
-  while ((match = heading.exec(text)) !== null) {
+  const lines = text.split('\n');
+  const heading = /^#{2,4}\s+(.+)$/;
+  for (const line of lines) {
+    const match = heading.exec(line);
+    if (!match) continue;
     const title = match[1].trim();
     if (!title || title === '随堂笔记') continue;
     context.currentSectionTitle = title;
     context.currentSectionId = `sec-rebuilt-${context.recentSegments.length + 1}`;
   }
+
+  // 独立公式块：$$ ... $$ 或 \[ ... \]。取块内容本身，不做数学化简。
+  const formulas = new Set();
+  const blockMath = /\$\$\s*\n?([\s\S]*?)\n?\s*\$\$/g;
+  let mathMatch;
+  while ((mathMatch = blockMath.exec(text)) !== null) {
+    const expression = mathMatch[1].replace(/\s+/g, ' ').trim();
+    if (expression) formulas.add(expression);
+  }
+
   const bold = /\*\*([^*\n]{2,24})\*\*/g;
+  let match;
   const seen = new Set();
   while ((match = bold.exec(text)) !== null) {
     const name = match[1].trim();
     if (!name || seen.has(keyOf(name))) continue;
+    // 公式的加粗标题（如 **高斯定理**）也可能命中这里；若它与某个公式块同段，
+    // 概念与公式各记一条是允许的（一个是"叫什么"、一个是"写成什么样"）。
     seen.add(keyOf(name));
     if (context.concepts.length >= DEFAULT_LIMITS.concepts) break;
+
+    // 取该术语所在段落：从它出现的位置到下一个空行为止。
+    const after = text.slice(match.index + match[0].length);
+    const paragraph = after.split(/\n\s*\n/)[0] || '';
+    const cleaned = paragraph
+      .replace(/^\s*[：:，,。.\-–—]\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    // 段落里可能既含定义也含条件：形如 "…。适用条件：…"。
+    const conditionMatch = /(?:适用条件|条件)\s*[：:]\s*([^。\n]+)/.exec(cleaned);
+    const definition = cleaned
+      .replace(/(?:适用条件|条件)\s*[：:][^。\n]+/g, '')
+      .replace(/[。；;]\s*$/, '')
+      .trim()
+      .slice(0, 200);
+
     context.concepts.push({
       conceptId: `concept-${context.concepts.length + 1}`,
       name,
-      definitionSummary: '',
-      conditions: '',
+      definitionSummary: definition,
+      conditions: conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '',
       evidenceRefs: [],
       firstSeen: 'rebuilt',
       lastSeen: 'rebuilt',
     });
   }
+
+  for (const expression of formulas) {
+    if (context.formulas.length >= DEFAULT_LIMITS.formulas) break;
+    context.formulas.push({
+      formulaId: `formula-${context.formulas.length + 1}`,
+      expression: expression.slice(0, 200),
+      conditions: '',
+      symbols: '',
+      evidenceRefs: [],
+      firstSeen: 'rebuilt',
+    });
+  }
+
   return context;
 }
 
