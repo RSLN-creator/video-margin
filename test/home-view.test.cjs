@@ -607,3 +607,32 @@ test('local PlayerView clamps a restored position to the media duration', () => 
     loaded.uninstall();
   }
 });
+
+
+test('ending a local video still clears the previous checkpoint after the final save fails', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const errors = [];
+    let cleared = 0;
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      playbackEnded: false,
+      pendingPlaybackCheckpoint: { path: '课程/电磁场.mp4', positionMs: 40000, durationMs: 300000, updatedAtMs: 1 },
+      lastPlaybackSaved: { positionMs: 30000, updatedAtMs: 0 },
+      playbackCheckpointDrain: Promise.reject(new Error('disk write failed')),
+      plugin: {
+        clearPlaybackCheckpoint: async () => { cleared += 1; },
+        reportPlaybackCheckpointError: (error) => { errors.push(error.message); },
+      },
+    });
+    await view.onPlaybackEnded();
+    assert.equal(cleared, 1);
+    assert.equal(view.playbackEnded, true);
+    assert.equal(view.lastPlaybackSaved, null);
+    assert.equal(view.pendingPlaybackCheckpoint, null);
+    assert.deepEqual(errors, ['disk write failed']);
+  } finally {
+    loaded.uninstall();
+  }
+});
