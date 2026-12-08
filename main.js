@@ -2045,7 +2045,7 @@ ${payload}`,
       if (this.app.vault.getFileByPath(file.path) !== file) { new Notice('目标笔记已移走或删除'); return; }
       const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
       const context = rebuildContextFromMarkdown(raw);
-      const units = studyUnits.toStudyUnits(context);
+      const units = studyUnits.toStudyUnits(context, { courseTitle: file.basename });
       if (!units.length) {
         // 空上下文不代表出错：可能是手写笔记、或还没有任何概念/公式/例题段落。
         // 如实说"没找到可考内容"，而不是生成一个空文件让用户以为插件坏了。

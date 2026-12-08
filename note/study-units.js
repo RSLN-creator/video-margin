@@ -51,7 +51,7 @@ const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
  *
  * `relations` 只从上下文已有事实合成，不做语义推断。
  */
-function conceptUnit(concept) {
+function conceptUnit(concept, options = {}) {
   const name = String(concept.name || '').trim();
   if (!name) return null;
   // 容器名：例题/题目/练习/思考 本身不是知识点，它们的内容由例题单元承载。
@@ -79,6 +79,11 @@ function conceptUnit(concept) {
     conditions,
     relations: String(concept.relations || '').trim(),
     derivation: String(concept.derivation || '').trim(),
+    courseTitle: String(options.courseTitle || '').trim(),
+    sectionPath: Array.isArray(concept.sectionPath) ? concept.sectionPath.slice() : (concept.sectionTitle ? [concept.sectionTitle] : []),
+    parentConceptName: String(concept.parentConceptName || concept.parentName || '').trim(),
+    imagePath: String(concept.imagePath || '').trim(),
+    unitId: String(concept.conceptId || '').trim(),
     atMs: Number.isInteger(concept.firstSeenMs) ? concept.firstSeenMs : null,
   };
 }
@@ -98,7 +103,7 @@ function conceptUnit(concept) {
  * 因此：公式只有**带符号说明或适用条件**之一时才成为可考单元。
  * 宁可不出这张卡，也不要一张"问题有要求、答案只有原式"的卡。
  */
-function formulaUnit(formula) {
+function formulaUnit(formula, options = {}) {
   const expression = String(formula.expression || '').trim();
   if (!expression) return null;
   // 省略式不算完整公式：`\cdots` / `...` 说明这一行本身就是残的。
@@ -118,20 +123,32 @@ function formulaUnit(formula) {
     derivation,
     symbols,
     answerNote: symbols ? `物理量：${symbols}` : '',
+    courseTitle: String(options.courseTitle || '').trim(),
+    sectionPath: Array.isArray(formula.sectionPath) ? formula.sectionPath.slice() : (formula.sectionTitle ? [formula.sectionTitle] : []),
+    parentConceptName: String(formula.parentConceptName || formula.parentName || '').trim(),
+    imagePath: String(formula.imagePath || '').trim(),
+    unitId: String(formula.formulaId || '').trim(),
     atMs: Number.isInteger(formula.firstSeenMs) ? formula.firstSeenMs : null,
   };
 }
 
 /** 例题 → 单元。已完成与未完成的都保留：未完成也应复习"怎么下手"。 */
-function exampleUnit(example) {
+function exampleUnit(example, options = {}) {
   const question = String(example.questionSummary || '').trim();
-  if (!question) return null;
+  const steps = String(example.currentStep || example.steps || '').trim();
+  if (!question || !steps || /^(?:待补充|尚未开始|未讲解|无|暂无)$/i.test(steps)) return null;
   return {
     kind: UNIT_KIND.EXAMPLE,
-    name: question.slice(0, 40),
+    name: question.slice(0, 60),
     question,
-    steps: String(example.currentStep || '').trim(),
-    answerNote: example.status === 'completed' ? '' : '（课堂上未讲完，复习时注意补齐推导）',
+    steps,
+    status: example.status === 'completed' ? 'completed' : 'open',
+    answerNote: example.status === 'completed' ? '' : '课堂记录尚未覆盖完整推导；以上只表示已记录的步骤，不代表完整解答。',
+    courseTitle: String(options.courseTitle || '').trim(),
+    sectionPath: Array.isArray(example.sectionPath) ? example.sectionPath.slice() : (example.sectionTitle ? [example.sectionTitle] : []),
+    parentConceptName: String(example.parentConceptName || example.parentName || '').trim(),
+    imagePath: String(example.imagePath || '').trim(),
+    unitId: String(example.exampleId || '').trim(),
     atMs: Number.isInteger(example.firstSeenMs) ? example.firstSeenMs : null,
   };
 }
@@ -157,15 +174,17 @@ function toStudyUnits(context, options = {}) {
     if (!unit) return;
     // 同一概念/公式跨片段只保留一次：用 kind + 归一化名字做键。
     // 不做这一步的话，课件里重复出现的定义会产生多张一样的卡。
-    const key = `${kindKey}:${keyOf(unit.name)}`;
+    const chapter = Array.isArray(unit.sectionPath) ? unit.sectionPath.join('/') : '';
+    const key = `${kindKey}:${chapter}:${keyOf(unit.name)}`;
     if (seen.has(key)) return;
     seen.add(key);
     units.push(unit);
   };
 
-  for (const concept of Array.isArray(context.concepts) ? context.concepts : []) push(conceptUnit(concept), CONCEPT_KIND);
-  for (const formula of Array.isArray(context.formulas) ? context.formulas : []) push(formulaUnit(formula), FORMULA_KIND);
-  for (const example of Array.isArray(context.examples) ? context.examples : []) push(exampleUnit(example), EXAMPLE_KIND);
+  const metadata = { courseTitle: String(options.courseTitle || '').trim() };
+  for (const concept of Array.isArray(context.concepts) ? context.concepts : []) push(conceptUnit(concept, metadata), CONCEPT_KIND);
+  for (const formula of Array.isArray(context.formulas) ? context.formulas : []) push(formulaUnit(formula, metadata), FORMULA_KIND);
+  for (const example of Array.isArray(context.examples) ? context.examples : []) push(exampleUnit(example, metadata), EXAMPLE_KIND);
 
   const max = Number.isInteger(options.maxUnits) && options.maxUnits > 0 ? options.maxUnits : 0;
   if (max && units.length > max) {

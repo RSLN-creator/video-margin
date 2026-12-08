@@ -453,6 +453,19 @@ function definitionAfter(text, fromIndex) {
   if (picked.replace(/\s+/g, '').length < 8) return '';
   return picked.replace(/[。；;，,]\s*$/, '').trim();
 }
+function sectionPathAt(text, position) {
+  const stack = [];
+  const before = String(text || '').slice(0, Math.max(0, position));
+  for (const line of before.split('\n')) {
+    const match = /^(#{2,4})\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const title = match[2].replace(/\s+#+\s*$/, '').trim();
+    const depth = match[1].length;
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    if (title && title !== '随堂笔记') stack.push({ depth, title });
+  }
+  return stack.map((item) => item.title);
+}
 function rebuildFromMarkdown(markdown) {
   const context = emptyContext();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -508,6 +521,7 @@ function rebuildFromMarkdown(markdown) {
     // 在所有出现处里挑"第一个真的取到内容"的：定义与条件二选一有其一即可。
     let definitionText = '';
     let conditions = '';
+    let sectionPath = [];
     for (const from of positions) {
       // 定义必须从**原文**取（公式要保留）；只有术语名从遮罩副本里取。
       const definition = definitionFor(text, from);
@@ -523,6 +537,7 @@ function rebuildFromMarkdown(markdown) {
       if (!candidateDefinition && !conditionMatch) continue;
       definitionText = candidateDefinition;
       conditions = conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '';
+      sectionPath = sectionPathAt(text, from);
       break;
     }
     seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
@@ -532,6 +547,8 @@ function rebuildFromMarkdown(markdown) {
       name,
       definitionSummary: definitionText,
       conditions,
+      sectionPath,
+      sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
       firstSeen: 'rebuilt',
       lastSeen: 'rebuilt',
@@ -540,11 +557,14 @@ function rebuildFromMarkdown(markdown) {
 
   for (const expression of formulas) {
     if (context.formulas.length >= DEFAULT_LIMITS.formulas) break;
+    const sectionPath = sectionPathAt(text, text.indexOf(expression));
     context.formulas.push({
       formulaId: `formula-${context.formulas.length + 1}`,
       expression: expression.slice(0, 200),
       conditions: '',
       symbols: '',
+      sectionPath,
+      sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
       firstSeen: 'rebuilt',
     });

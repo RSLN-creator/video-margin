@@ -120,12 +120,15 @@ test('公式的符号说明进 answerNote，而不是被丢掉', () => {
   assert.match(unit.answerNote, /F 力，m 质量，a 加速度/, '符号含义是复习时要背的内容，不能在转换中丢失');
 });
 
-test('未讲完的例题标注提示，已讲完的不标', () => {
-  const open = exampleUnit({ questionSummary: '求场强', status: 'open' });
-  assert.match(open.answerNote, /未讲完|补齐/, '未讲完要提醒复习时补齐，否则用户以为自己漏学了');
-
-  const done = exampleUnit({ questionSummary: '求场强', status: 'completed' });
+test('例题缺少课堂步骤时不生成卡；有步骤时标记完整性', () => {
+  assert.equal(exampleUnit({ questionSummary: '求场强', status: 'open' }), null,
+    '只有题干没有课堂步骤时，不能把题干或状态文案伪装成答案');
+  const open = exampleUnit({ questionSummary: '求场强', currentStep: '利用球对称性选择高斯面', status: 'open' });
+  assert.match(open.answerNote, /尚未覆盖完整推导/);
+  assert.equal(open.status, 'open');
+  const done = exampleUnit({ questionSummary: '求场强', currentStep: '由高斯定理得到场强表达式', status: 'completed' });
   assert.equal(done.answerNote, '', '已讲完不应加提示噪声');
+  assert.equal(done.status, 'completed');
 });
 
 test('同一概念跨片段只出一个单元（重播不让卡组膨胀）', () => {
@@ -272,4 +275,32 @@ test('公式记忆卡在缺符号时不问「各项含义」', () => {
     assert.equal(/中各项的含义/.test(card.front), false,
       `缺符号说明时不该问「各项含义」，实得：${card.front}`);
   }
+});
+
+
+test('复习单元保留课程名称与章节路径，重复概念按章节语境区分', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'a', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['静电场'], evidenceRefs: ['a'] },
+    { conceptId: 'b', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['电介质'], evidenceRefs: ['b'] },
+  );
+  const units = toStudyUnits(context, { courseTitle: '电磁场与电磁波' });
+  assert.equal(units.length, 2);
+  assert.ok(units.every((unit) => unit.courseTitle === '电磁场与电磁波'));
+  assert.deepEqual(units.map((unit) => unit.sectionPath), [['静电场'], ['电介质']]);
+});
+
+test('从 Markdown 重建时，为知识点保留所在章节，不用最后一个章节覆盖全部知识', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const context = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '**电通量**是电场强度在某个面上的面积分。',
+    '',
+    '### 电介质',
+    '**极化强度**是单位体积内电偶极矩的矢量和。',
+  ].join('\n'));
+  const rows = Object.fromEntries(context.concepts.map((concept) => [concept.name, concept.sectionPath]));
+  assert.deepEqual(rows['电通量'], ['静电场']);
+  assert.deepEqual(rows['极化强度'], ['电介质']);
 });
