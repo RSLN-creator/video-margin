@@ -76,7 +76,7 @@ test('未接入视觉能力时在正文标缺图，不假装成功', async () =>
   const result = await bridge.enrich({}, draftWithRequest());
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
   assert.ok(result.draft.markdown.includes('待补充图示'));
-  assert.ok(result.draft.markdown.includes('未接入视觉处理能力'));
+  assert.ok(result.draft.markdown.includes('本地视频裁图未开启'));
   // 原文必须还在
   assert.ok(result.draft.markdown.includes('由虚短可得'));
 });
