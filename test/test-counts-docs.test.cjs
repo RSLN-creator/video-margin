@@ -158,6 +158,35 @@ test('docs/g0-*.md 基线文档也在扫描范围内', () => {
   assert.match(result.output, /docs\/g0-baseline\.md/, `未扫描 g0 基线文档：\n${result.output}`);
 });
 
+test('docs/g1-*.md 等后续阶段文档同样在扫描范围内', () => {
+  // 真实缺口：门禁最初只认 g0-，于是新写的交付记录立刻成为下一个漂移源——
+  // 它同样会写测试数，却不受任何检查。这里守的就是"阶段前缀都要扫"。
+  const root = makeDocsRoot({
+    'README.md': CLEAN_DOC,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+    'docs/g1-delivery.md': `# 交付\n\n本轮新增 55 项。\n`,
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 1, 'g1 交付记录里的手抄数必须被拦');
+  assert.match(result.output, /docs\/g1-delivery\.md/, `未扫描 g1 交付文档：\n${result.output}`);
+});
+
+test('历史阶段记录（p2-/q3-/s6- 等）不扫，改它们等于篡改历史', () => {
+  // p2/q3/s6 是"当时的事实快照"，不随测试增长改写。
+  // 若把它们纳入门禁，唯一的修法就是改写历史数字——那是错的。
+  const root = makeDocsRoot({
+    'README.md': CLEAN_DOC,
+    'ARCHITECTURE.md': CLEAN_ARCH,
+    'ACCEPTANCE.md': CLEAN_DOC,
+    'docs/p2-course-regression.md': '# 历史\n\n当时实测 831 项。\n',
+    'docs/q3-external-image.md': '# 历史\n\n当时实测 887 项。\n',
+    'docs/s6-runtime-closure.md': '# 历史\n\n当时实测 902 项。\n',
+  });
+  const result = runCheckDocs(root);
+  assert.equal(result.code, 0, `历史阶段记录不该被扫：\n${result.output}`);
+});
+
 test('不带 --check-docs 时的输出形状保持不变', () => {
   // 用固定的测量结果渲染，不跑真实测试：形状断言不该顺带跑一遍 940 项。
   const { formatSummary } = require('../tools/test-counts.cjs');
