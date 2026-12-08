@@ -436,5 +436,6 @@ test('复习单元保留原图、真实时间和课程来源 URL', () => {
   assert.equal(units[0].sourceUrl, 'https://www.bilibili.com/video/BV1xx411c7mD?p=3');
   assert.deepEqual(units[0].imagePaths, ['Video Notes/_assets/diagram.png']);
   assert.equal(units[0].atMs, 671000);
+  assert.equal(units[0].firstSeenMs, 671000);
   assert.equal(units[0].lastSeenMs, 720000);
 });
