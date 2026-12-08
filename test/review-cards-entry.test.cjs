@@ -56,7 +56,7 @@ function makeVault(files) {
   const store = new Map(Object.entries(files || {}));
   // Wiki embeds in a fixture represent assets that exist in this isolated Vault.
   for (const value of [...store.values()]) {
-    for (const match of String(value || '').matchAll(/!\\[\\[([^\\]|]+)(?:\\|[^\\]]*)?\\]\\]/g)) {
+    for (const match of String(value || '').matchAll(/!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
       const assetPath = match[1].trim();
       if (assetPath && !store.has(assetPath)) store.set(assetPath, 'binary-stub');
     }
@@ -74,7 +74,7 @@ function makeVault(files) {
     if (!nodes.has(p)) {
       nodes.set(p, {
         path: p,
-        extension: path.extname(p).replace(/^\\./, '').toLowerCase() || 'md',
+        extension: path.extname(p).replace(/^\./, '').toLowerCase() || 'md',
         basename: path.basename(p, '.md'),
         parent: { path: path.dirname(p) === '.' ? '/' : path.dirname(p) },
       });
@@ -85,7 +85,7 @@ function makeVault(files) {
     getName: () => 'test-vault',
     getAbstractFileByPath: nodeFor,
     getFileByPath: nodeFor,
-    getMarkdownFiles: () => [...store.keys()].filter((p) => /\\.md$/i.test(p)).map(nodeFor),
+    getMarkdownFiles: () => [...store.keys()].filter((p) => /\.md$/i.test(p)).map(nodeFor),
     read: async (file) => store.get(file.path),
     create: async (p, content) => {
       store.set(p, content);
