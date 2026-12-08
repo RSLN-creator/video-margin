@@ -21,6 +21,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { rebuildFromMarkdown, emptyContext } = require('../domain/course-context');
+const { toStudyUnits } = require('../note/study-units');
+const cards = require('../note/cards');
 
 /** 一份真实形态的课程笔记：标题、加粗定义、条件、独立公式块。 */
 const NOTE = [
@@ -313,4 +315,82 @@ test('同名概念在不同章节分别保留，同章节重复出现合并证�
   assert.deepEqual(electrostatic.evidenceRefs, ['e1', 'e3']);
   assert.equal(electrostatic.firstSeenMs, 1000);
   assert.equal(electrostatic.lastSeenMs, 3000);
+});
+
+
+test('Markdown formulas restore only explicit symbols and conditions and become a matched Q/A card', () => {
+  const markdown = [
+    '## 随堂笔记',
+    '### 高斯定理',
+    '',
+    '$$',
+    '\\oint_S \\vec{E} \\cdot d\\vec{S} = \\dfrac{q_{in}}{\\varepsilon_0}',
+    '$$',
+    '',
+    '符号说明：E 表示电场强度，dS 表示有向面积元，q_in 表示闭合面内净电荷。',
+    '适用条件：静电场中，对闭合曲面积分。',
+  ].join('\n');
+  const context = rebuildFromMarkdown(markdown);
+  assert.equal(context.formulas.length, 1);
+  assert.match(context.formulas[0].symbols, /E 表示电场强度/);
+  assert.match(context.formulas[0].conditions, /闭合曲面积分/);
+
+  const units = toStudyUnits(context, { courseTitle: '电磁场', courseId: 'course-em' });
+  const formula = units.find((unit) => unit.kind === 'formula');
+  assert.ok(formula, '明确记录了符号或条件的公式必须进入复习单元');
+
+  const built = cards.renderCards([formula], { deck: '电磁场', courseTitle: '电磁场' });
+  const recall = built.cards.find((card) => card.kind === 'recall');
+  assert.ok(recall, '应生成公式记忆卡');
+  assert.match(recall.front, /物理含义/);
+  assert.match(recall.back, /E 表示电场强度/);
+  assert.match(recall.back, /适用条件：静电场中/);
+});
+
+test('formula cards that ask for applicability must include those conditions in the answer', () => {
+  const unit = {
+    kind: 'formula',
+    name: 'F = ma',
+    expression: 'F = ma',
+    symbols: '',
+    answerNote: '',
+    conditions: '惯性参考系中，质量保持不变。',
+    derivation: '',
+  };
+  const built = cards.renderCards([unit], { deck: '力学' });
+  const recall = built.cards.find((card) => card.kind === 'recall');
+  assert.match(recall.front, /什么条件下成立/);
+  assert.match(recall.back, /适用条件：惯性参考系中/);
+  assert.doesNotMatch(recall.back, /惯性参考系中.*\?/, '条件应在答案，而不能只出现在问题面');
+});
+
+test('the same formula in different Markdown chapters remains a separate unit per chapter', () => {
+  const markdown = [
+    '## 随堂笔记',
+    '### 静电场',
+    '',
+    '$$',
+    '\\oint_S \\vec{E} \\cdot d\\vec{S} = \\dfrac{q}{\\varepsilon_0}',
+    '$$',
+    '',
+    '适用条件：对静电场闭合曲面积分。',
+    '',
+    '### 电介质',
+    '',
+    '$$',
+    '\\oint_S \\vec{E} \\cdot d\\vec{S} = \\dfrac{q}{\\varepsilon_0}',
+    '$$',
+    '',
+    '适用条件：在介质边界讨论时，需明确包围的自由电荷与极化电荷。',
+  ].join('\n');
+  const context = rebuildFromMarkdown(markdown);
+  assert.equal(context.formulas.length, 2, '相同表达式在不同章节应保留两个学习上下文');
+  assert.deepEqual(context.formulas.map((formula) => formula.sectionPath), [
+    ['静电场'],
+    ['电介质'],
+  ]);
+  const units = toStudyUnits(context, { courseTitle: '电磁场', courseId: 'course-em' })
+    .filter((unit) => unit.kind === 'formula');
+  assert.equal(units.length, 2);
+  assert.notEqual(units[0].unitId, units[1].unitId);
 });
