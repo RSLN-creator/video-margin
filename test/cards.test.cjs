@@ -210,6 +210,49 @@ test('卡片保留实际截图与可信的 Bilibili 时间回看链接', () => {
   assert.match(file, /id:course-bv1:concept-7:recall/);
 });
 
+test('卡片保留章节、概念与父概念 ID 元数据且不改变现有稳定卡片 ID', () => {
+  const { cards } = renderCards([{
+    kind: 'concept',
+    name: '极化强度',
+    definition: '单位体积内电偶极矩的矢量和',
+    courseTitle: '电磁场与电磁波',
+    courseId: 'course-bv1',
+    sectionPath: ['静电场', '电介质'],
+    sectionId: 'sec-dielectric-1',
+    conceptId: 'concept-7',
+    parentConceptId: 'concept-2',
+    unitId: 'concept-7',
+  }]);
+  assert.equal(cards[0].sectionId, 'sec-dielectric-1');
+  assert.equal(cards[0].conceptId, 'concept-7');
+  assert.equal(cards[0].parentConceptId, 'concept-2');
+  const file = buildCardsFile({ cards, deck: '电磁场与电磁波', courseTitle: '电磁场与电磁波' });
+  assert.match(file, /id:course-bv1:concept-7:recall/);
+  assert.match(file, /sectionId:sec-dielectric-1/);
+  assert.match(file, /conceptId:concept-7/);
+  assert.match(file, /parentConceptId:concept-2/);
+});
+
+test('HTML 注释中的层级 ID 会被清理，不能提前终止卡片元数据注释', () => {
+  const { cards } = renderCards([{
+    kind: 'concept',
+    name: '介质定义',
+    definition: '描述介质在电场中极化行为的物理量',
+    courseId: 'course--unsafe',
+    unitId: 'concept-->7',
+    sectionId: 'sec-->dielectric',
+    conceptId: 'concept-->7',
+    parentConceptId: 'parent-->1',
+  }]);
+  const file = buildCardsFile({ cards, deck: 'test' });
+  const comment = file.split('\\n').find((line) => line.includes('<!-- vm-card:'));
+  assert.ok(comment);
+  assert.equal((comment.match(/-->/g) || []).length, 1, '只能在完整注释结尾出现一次闭合符');
+  assert.match(comment, /sectionId:sec__dielectric/);
+  assert.match(comment, /conceptId:concept__7/);
+  assert.match(comment, /parentConceptId:parent__1/);
+});
+
 test('缺真实时间不伪造回看链接，非 Bilibili URL 不生成本站链接', () => {
   const { cards } = renderCards([
     { kind: 'concept', name: '没有时间', definition: '这是一个足够具体的定义内容', sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD' },
