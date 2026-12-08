@@ -128,6 +128,7 @@ class VMSettingTab extends PluginSettingTab {
       keyBox.empty();
       const cur = this.plugin.model.key();
       const available = this.plugin.secrets.available();
+      const storageKind = this.plugin.secrets.storageKind();
 
       const line = keyBox.createDiv({ cls: 'vm-key-line' });
       if (cur) {
@@ -136,17 +137,19 @@ class VMSettingTab extends PluginSettingTab {
         line.createSpan({ cls: 'vm-key-mask', text: L.maskKey(cur) });
         line.createSpan({
           cls: 'vm-key-where',
-          text: available ? '已存入 Obsidian SecretStorage' : 'data.json 明文兼容模式',
+          text: storageKind === 'secret-storage' ? '已存入 Obsidian SecretStorage' : 'data.json 明文保存',
         });
       } else {
         line.createSpan({ cls: 'vm-key-dot vm-key-bad' });
         line.createSpan({ text: '未配置 —— 没有密钥无法生成笔记' });
       }
 
-      if (!available) {
+      if (!available || (cur && storageKind !== 'secret-storage')) {
         keyBox.createDiv({
           cls: 'vm-key-warn',
-          text: '当前 Obsidian 未提供 SecretStorage，密钥将以明文保存在 data.json。请自行确认备份与同步范围。',
+          text: available
+            ? '当前密钥仍来自 data.json（明文）。SecretStorage 未能完成迁移，请检查密钥库后重试保存。'
+            : '当前 Obsidian 未提供 SecretStorage，密钥将以明文保存在 data.json。请自行确认备份与同步范围。',
         });
       }
 
