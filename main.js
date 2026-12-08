@@ -26,7 +26,8 @@ const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
-const { chooseFitStep } = require('./ui/toolbar-layout');
+
+const HOME_VIEW_TYPE = 'video-margin-home';const { chooseFitStep } = require('./ui/toolbar-layout');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -1229,6 +1230,9 @@ class VideoMarginPlugin extends Plugin {
     this.playerCapture = new PlayerCapture();
     this.followers = new Set();
     this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf));
+    const { VideoMarginHomeView } = require('./views/home-view');
+    this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this));
+    this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       const bindings = this.settings.noteBindings || {};
       let changed = false;
@@ -1525,6 +1529,7 @@ class VideoMarginPlugin extends Plugin {
 
   onunload() {
     this.unloading = true;
+    this.app.workspace.detachLeavesOfType(HOME_VIEW_TYPE);
     // 2.0：先中断在途请求并释放，任务保留在账本里等下次启动恢复
     if (this.pipeline2) {
       this.pipeline2.dispose();
@@ -1540,7 +1545,17 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /* ---------------- 命令 ---------------- */
+  async activateHomeView() {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(HOME_VIEW_TYPE);
+    const leaf = existing[0] || workspace.getRightLeaf(false) || workspace.getLeaf('tab');
+    if (!existing.length) await leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
+    workspace.revealLeaf(leaf);
+    return leaf;
+  }
+
   registerCommands() {
+    this.addCommand({ id: 'open-home', name: '打开 Video Margin 工作台', callback: () => this.activateHomeView() });
     this.addCommand({ id: 'open-player', name: '打开视频', callback: () => {
       new PlayerPicker(this.app, async (source) => {
         await openVideo(this.app, source);
@@ -3447,11 +3462,31 @@ class VMSettingTab extends PluginSettingTab {
   display() {
     const el = this.containerEl;
     el.empty();
+    el.addClass('vm-settings');
     el.createEl('h2', { text: 'Video Margin' });
     el.createEl('p', {
       cls: 'setting-item-description',
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
     });
+
+    // 导航只定位到当前设置页内的分区，不复制设置状态，也不创建第二套配置入口。
+    const settingsNav = el.createDiv({ cls: 'vm-settings-nav' });
+    let sectionContainer = el;
+    const section = (id, title, advanced = false) => {
+      if (advanced) {
+        const details = el.createEl('details', { cls: 'vm-settings-advanced' });
+        details.id = `vm-settings-${id}`;
+        details.createEl('summary', { text: title });
+        settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
+        sectionContainer = details;
+        return details;
+      }
+      sectionContainer = el;
+      const heading = el.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
+      heading.id = `vm-settings-${id}`;
+      settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
+      return heading;
+    };
 
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
     //
@@ -3464,7 +3499,7 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    el.createEl('h3', { text: linkView.heading });
+    section('pipeline', linkView.heading);
 
     const linkBox = el.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
     linkBox.createDiv({ cls: 'vm-link-label', text: linkView.statusLabel });
@@ -3517,7 +3552,7 @@ class VMSettingTab extends PluginSettingTab {
         }));
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */
-    el.createEl('h3', { text: 'DeepSeek 密钥' });
+    section('ai', 'AI 服务');
 
     const keyBox = el.createDiv({ cls: 'vm-keybox' });
     const renderKey = () => {
@@ -3632,7 +3667,7 @@ class VMSettingTab extends PluginSettingTab {
     const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。朗读按提交文本字符数估算。' });
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
-    el.createEl('h3', { text: '随堂笔记' });
+    section('notes', '课程笔记');
     new Setting(el).setName('自动创建笔记')
       .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
         + '同一个视频出现多篇候选、或目标文件名已被别的文件占用时，仍会问你。')
@@ -3716,7 +3751,7 @@ class VMSettingTab extends PluginSettingTab {
      * 所以这里只读地显示"装了哪个复习插件、它现在用什么算法"，
      * 读不到就如实说读不到，绝不默认写"FSRS 已启用"。
      */
-    el.createEl('h3', { text: '复习卡' });
+    section('review', '复习');
 
     const reviewStatus = el.createDiv({ cls: 'setting-item-description' });
     /**
@@ -3822,7 +3857,7 @@ class VMSettingTab extends PluginSettingTab {
      *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
-    el.createEl('h3', { text: '视觉笔记' });
+    section('visual', '视觉笔记');
 
     /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
     const visualStatus = el.createDiv({ cls: 'setting-item-description' });
@@ -3878,7 +3913,7 @@ class VMSettingTab extends PluginSettingTab {
       }));
     renderVisualStatus();
 
-    el.createEl('h3', { text: '笔记证据' });
+    section('capture', '采集与播放');
 
     new Setting(el).setName('缺字幕时用语音补充')
       .setDesc('只在当前片段没有字幕时，将目标视频末尾约 15 秒发送给 DeepSeek ASR。')
@@ -3899,9 +3934,9 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 模型 ---- */
-    el.createEl('h3', { text: '模型' });
+    section('model', '模型（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('模型')
       .setDesc('只有 deepseek-flash 支持视觉；Pro 不支持图片。')
       .addDropdown((d) => {
@@ -3912,7 +3947,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('视觉精度 detail')
       .setDesc('官方取值：low（缩到 512×512）/ high / original / auto。')
       .addDropdown((d) => {
@@ -3923,7 +3958,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
       .setDesc('官方取值：none（关闭）/ low / high / max。关闭最快，max 最准也最贵。')
       .addDropdown((d) => {
@@ -3935,9 +3970,9 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 上下文 ---- */
-    el.createEl('h3', { text: '上下文' });
+    section('context', '上下文（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('回传上文条目数')
       .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）。')
       .addSlider((s) =>
@@ -3947,7 +3982,7 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('读取字幕')
       .setDesc('优先读取 B 站字幕，也支持播放器已加载的字幕轨。')
       .addToggle((t) =>
@@ -3958,9 +3993,9 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 其它 ---- */
-    el.createEl('h3', { text: '其它' });
+    section('other', '其他（高级）', true);
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('写完朗读')
       .setDesc('用 DeepSeek TTS 念这一条要点。')
       .addToggle((t) =>
@@ -3978,7 +4013,7 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
-    el.createEl('h3', { text: '写作偏好' });
+    section('preferences', '写作偏好（高级）', true);
 
     /**
      * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
@@ -3990,7 +4025,7 @@ class VMSettingTab extends PluginSettingTab {
      *
      * 只读：它由输入框推导，不是第二个编辑入口。两处都能写必然漂移。
      */
-    const previewBox = el.createDiv({ cls: 'vm-preference-preview' });
+    const previewBox = sectionContainer.createDiv({ cls: 'vm-preference-preview' });
 
     const renderPreview = () => {
       previewBox.empty();
@@ -4025,7 +4060,7 @@ class VMSettingTab extends PluginSettingTab {
       pre.setText(section);
     };
 
-    new Setting(el)
+    new Setting(sectionContainer)
       .setName('提示词')
       .setDesc('决定笔记结构与公式/表格格式。改动会作为"用户写作偏好"注入 2.0 生产请求；'
         + '它低于产品硬约束（证据边界、禁止补造、公式证据标准），冲突时以硬约束为准。')
@@ -4042,7 +4077,7 @@ class VMSettingTab extends PluginSettingTab {
 
     renderPreview();
 
-    el.createEl('p', {
+    sectionContainer.createEl('p', {
       cls: 'setting-item-description',
       text: '用法：在 MX 里打开视频 → 底部胶囊点开关 → 播放。「整理本篇」不会自动跑，只在点按钮时执行。',
     });

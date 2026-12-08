@@ -274,6 +274,7 @@ function loadSettingTab() {
       // player.js 是唯一在模块顶层 require('obsidian') 的本地模块（它要继承 ItemView），
       // 而设置页完全用不到播放器。按最小替身给它，避免把整条 Electron 视图链拖进测试。
       if (id === './player') return { VIEW_TYPE: 'video-margin-player' };
+      if (id === './views/home-view') return { HOME_VIEW_TYPE: 'video-margin-home', VideoMarginHomeView: class VideoMarginHomeView {} };
       if (id.startsWith('./')) {
         const rel = id.slice(2);
         const target = path.join(ROOT, rel);
