@@ -61,7 +61,7 @@ jobs:
           set +e
           npm run test:core > .test-reports/core.log 2>&1
           status=$?
-          printf '%s\\n' "$status" > .test-reports/core.exit
+          printf '%s\n' "$status" > .test-reports/core.exit
           cat .test-reports/core.log
           exit 0
 
@@ -73,7 +73,7 @@ jobs:
           set +e
           npm run test:future > .test-reports/future.log 2>&1
           status=$?
-          printf '%s\\n' "$status" > .test-reports/future.exit
+          printf '%s\n' "$status" > .test-reports/future.exit
           cat .test-reports/future.log
           exit 0
 
