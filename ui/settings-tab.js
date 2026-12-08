@@ -127,7 +127,6 @@ class VMSettingTab extends PluginSettingTab {
     const renderKey = () => {
       keyBox.empty();
       const cur = this.plugin.model.key();
-      const encrypted = this.plugin.secrets.encrypted();
       const available = this.plugin.secrets.available();
 
       const line = keyBox.createDiv({ cls: 'vm-key-line' });
@@ -137,17 +136,17 @@ class VMSettingTab extends PluginSettingTab {
         line.createSpan({ cls: 'vm-key-mask', text: L.maskKey(cur) });
         line.createSpan({
           cls: 'vm-key-where',
-          text: available && encrypted ? '已存入系统密钥库（加密）' : '明文保存于 data.json',
+          text: available ? '已存入 Obsidian SecretStorage' : 'data.json 明文兼容模式',
         });
       } else {
         line.createSpan({ cls: 'vm-key-dot vm-key-bad' });
         line.createSpan({ text: '未配置 —— 没有密钥无法生成笔记' });
       }
 
-      if (available && !encrypted) {
+      if (!available) {
         keyBox.createDiv({
           cls: 'vm-key-warn',
-          text: '本机未提供加密密钥库，密钥以明文保存于 data.json。请自行确认备份与同步范围。',
+          text: '当前 Obsidian 未提供 SecretStorage，密钥将以明文保存在 data.json。请自行确认备份与同步范围。',
         });
       }
 
@@ -200,8 +199,14 @@ class VMSettingTab extends PluginSettingTab {
         mkBtn(
           '清除',
           async () => {
-            await this.plugin.clearKey();
-            new Notice('密钥已清除');
+            const result = await this.plugin.clearKey();
+            if (result.ok) {
+              new Notice(result.storage === 'secret-storage'
+                ? '密钥值已清空；SecretStorage 中保留空白条目'
+                : '密钥已清除');
+            } else {
+              new Notice(`清除失败：${result.error}`, 9000);
+            }
             renderKey();
           },
           'vm-btn-danger',
