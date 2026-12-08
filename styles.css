@@ -1405,3 +1405,90 @@ button.vm-mini-switch::after {
 }
 .vm-bar .vm-group { min-width: 0; }
 .vm-bar .vm-sub { min-width: 0; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Video Margin Home: use Obsidian theme tokens; no hard-coded app palette. */
+.vm-home { max-width: 980px; margin: 0 auto; padding: 28px clamp(16px, 4vw, 40px) 48px; }
+.vm-home-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+.vm-home-eyebrow { color: var(--text-muted); font-size: 0.78em; letter-spacing: .08em; text-transform: uppercase; }
+.vm-home-title { margin: 4px 0 0; font-size: clamp(1.7rem, 4vw, 2.4rem); font-weight: 650; }
+.vm-home-subtitle { color: var(--text-muted); margin-top: 8px; max-width: 58ch; }
+.vm-home-section { margin-top: 26px; }
+.vm-home-section h3 { font-size: 1rem; margin: 0 0 12px; }
+.vm-home-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.vm-home-action { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px; border: 1px solid var(--background-modifier-border); border-radius: 12px; background: var(--background-secondary); color: var(--text-normal); text-align: left; cursor: pointer; }
+.vm-home-action:hover { background: var(--background-modifier-hover); }
+.vm-home-action:focus-visible, .vm-home-recent button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.vm-home-action-icon { color: var(--text-accent); font-size: 1.15rem; }
+.vm-home-action-copy { min-width: 0; }
+.vm-home-action-title { font-weight: 600; }
+.vm-home-action-desc { color: var(--text-muted); font-size: .82em; margin-top: 2px; }
+.vm-home-recent { display: grid; gap: 4px; }
+.vm-home-recent button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-normal); text-align: left; cursor: pointer; }
+.vm-home-recent button:hover { background: var(--background-modifier-hover); }
+.vm-home-recent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-home-recent-time { flex: 0 0 auto; color: var(--text-faint); font-size: .78em; }
+.vm-home-empty { color: var(--text-muted); padding: 14px; border: 1px dashed var(--background-modifier-border); border-radius: 10px; }
+
+
+/* Settings page: S2B-inspired hierarchy, implemented with native Obsidian theme tokens. */
+.vm-settings { max-width: 1040px; }
+.vm-settings > h2 { margin-bottom: 6px; font-size: 1.65em; font-weight: 650; }
+.vm-settings-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 10px 0 12px;
+  margin: 10px 0 22px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  scrollbar-width: thin;
+}
+.vm-settings-nav-link {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: .82em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.vm-settings-nav-link:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+.vm-settings-section-title {
+  margin: 28px 0 12px !important;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: 1.08em !important;
+  font-weight: 650;
+  scroll-margin-top: 72px;
+}
+.vm-settings .setting-item {
+  gap: 12px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+.vm-settings .setting-item-info { min-width: 0; }
+.vm-settings .setting-item-name { font-weight: 580; }
+.vm-settings .setting-item-description { max-width: 62ch; line-height: 1.45; }
+.vm-settings .setting-item-control { flex: 0 0 auto; max-width: 48%; }
+.vm-settings .vm-linkbox,
+.vm-settings .vm-keybox {
+  margin: 8px 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+@media (max-width: 600px) {
+  .vm-settings .setting-item { align-items: flex-start; flex-direction: column; }
+  .vm-settings .setting-item-control { max-width: 100%; justify-content: flex-start; }
+}
