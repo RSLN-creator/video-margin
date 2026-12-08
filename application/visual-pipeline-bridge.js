@@ -145,7 +145,9 @@ class VisualPipelineBridge {
       return this.recordWithPendingNote(draft, {
         outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
         requests: requests.length,
-        reason: '本段明确请求外部参考图，但联网搜图未开启；不会用无关课堂截图替代',
+        reason: legacyRequest
+          ? '未接入视觉处理能力；历史视觉需求不会被其他来源的无关图片替代'
+          : '本段明确请求外部参考图，但联网搜图未开启；不会用无关课堂截图替代',
       });
     }
     if (requestKind === VISUAL_SOURCE.VIDEO_CROP && !videoReady) {
@@ -225,7 +227,7 @@ class VisualPipelineBridge {
         parts.push(planInfo
           ? '视频裁切未产出图片（计划 ' + (planInfo.frames?.length ?? planInfo.planned?.length ?? 0)
             + ' 帧，跳过原因：' + ((planInfo.layoutNotes || []).slice(0, 2).join('；') || '无') + '）'
-          : '视频裁切阶段失败：' + (this.lastError || '视觉处理未能完成'));
+          : '视频裁切阶段失败（视觉处理失败）：' + (this.lastError || '未知原因'));
       }
       if (external) parts.push('外部图片补充失败：' + (external.reason || '未产出可用资产'));
       const reason = parts.join('；') || '没有产出任何可用的图片资产';
