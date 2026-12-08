@@ -2143,23 +2143,26 @@ ${payload}`,
   /** 保存密钥：成功才回读校验；任何失败都如实返回原因 */
   async saveKey(value) {
     const r = await this.secrets.set(value);
-    if (r.ok) {
-      // 明文路径上的旧值一并清掉
-      if (this.settings.apiKey) {
-        this.settings.apiKey = '';
-        await this.saveData(this.settings);
-      }
+    if (!r.ok) return r;
+
+    if (r.storage === 'settings') {
+      // 旧版 Obsidian 没有 SecretStorage：兼容使用 data.json，设置页会明确警告。
+      this.settings.apiKey = String(value || '').trim();
+      await this.saveData(this.settings);
+    } else if (this.settings.apiKey) {
+      // SecretStorage 写入并回读成功后，才删除旧版明文副本。
+      this.settings.apiKey = '';
+      await this.saveData(this.settings);
     }
     return r;
   }
 
   async clearKey() {
     const result = await this.secrets.clear();
-    // 密钥库里删不掉就必须让用户看见：明文虽已清空，但旧密钥仍会被读到，
-    // "看起来清掉了、实际还在"是安全边界上最危险的一种沉默。
-    if (!result.ok) new Notice(`密钥库清除失败：${result.error}。请检查 Obsidian 密钥库后重试。`);
-    this.settings.apiKey = '';
-    await this.saveData(this.settings);
+    if (this.settings.apiKey) {
+      this.settings.apiKey = '';
+      await this.saveData(this.settings);
+    }
     return result;
   }
 
