@@ -65,3 +65,110 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
   assert.equal(detachCalls, 0, 'Obsidian should manage registered view leaves across plugin unload/reload');
   assert.equal(plugin.unloading, true);
 });
+
+
+function withMockWindow(open, fn) {
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const previous = globalThis.window;
+  globalThis.window = { open };
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (hadWindow) globalThis.window = previous;
+      else delete globalThis.window;
+    });
+}
+
+test('Bilibili opens the registered Web Viewer without probing private internalPlugins state', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { openVideo } = require('../player');
+    let viewState = null;
+    let revealed = null;
+    let detached = false;
+    const leaf = {
+      setViewState: async (state) => { viewState = state; },
+      detach: () => { detached = true; },
+    };
+    const app = {
+      workspace: {
+        getLeaf: () => leaf,
+        revealLeaf: async (target) => { revealed = target; },
+      },
+      // Intentionally no app.internalPlugins: public view activation must still work.
+    };
+
+    const result = await openVideo(app, { kind: 'bilibili', url: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+
+    assert.deepEqual(viewState, {
+      type: 'webviewer',
+      active: true,
+      state: { url: 'https://www.bilibili.com/video/BV1xx411c7mD/', navigate: true },
+    });
+    assert.equal(revealed, leaf);
+    assert.equal(detached, false);
+    assert.deepEqual(result, { kind: 'webviewer' });
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Bilibili falls back to Obsidian window.open when Web Viewer registration fails', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { openVideo } = require('../player');
+    let detached = 0;
+    let fallbackUrl = '';
+    const leaf = {
+      setViewState: async () => { throw new Error('webviewer view is not registered'); },
+      detach: () => { detached += 1; },
+    };
+    const app = { workspace: { getLeaf: () => leaf, revealLeaf: async () => assert.fail('failed leaf must not be revealed') } };
+
+    const result = await withMockWindow((url) => { fallbackUrl = url; return {}; }, () =>
+      openVideo(app, { kind: 'bilibili', url: 'https://www.bilibili.com/video/BV1xx411c7mD/' }));
+
+    assert.equal(fallbackUrl, 'https://www.bilibili.com/video/BV1xx411c7mD/');
+    assert.equal(detached, 1);
+    assert.deepEqual(result, { kind: 'external' });
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Bilibili reports a useful error if both Web Viewer and browser fallback fail', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { openVideo } = require('../player');
+    let detached = 0;
+    const leaf = {
+      setViewState: async () => { throw new Error('webviewer unavailable'); },
+      detach: () => { detached += 1; },
+    };
+    const app = { workspace: { getLeaf: () => leaf } };
+
+    await withMockWindow(() => { throw new Error('browser blocked'); }, async () => {
+      await assert.rejects(
+        openVideo(app, { kind: 'bilibili', url: 'https://www.bilibili.com/video/BV1xx411c7mD/' }),
+        /webviewer unavailable.*browser blocked/,
+      );
+    });
+    assert.equal(detached, 1);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Bilibili URL canonicalization accepts normal BV links and rejects non-Bilibili origins', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { biliURL } = require('../player');
+    assert.equal(
+      biliURL('https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=45&spm_id_from=abc'),
+      'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=45',
+    );
+    assert.equal(biliURL('https://example.com/video/BV1xx411c7mD/'), '');
+  } finally {
+    loaded.uninstall();
+  }
+});
