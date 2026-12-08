@@ -33,28 +33,45 @@ class VMSettingTab extends PluginSettingTab {
     el.empty();
     el.addClass('vm-settings');
     el.createEl('h2', { text: 'Video Margin' });
+    el.createEl('p', { cls: 'vm-settings-lead', text: '把采集、课程笔记、视觉、复习与 AI 服务集中管理。常用设置在前，高级参数按需展开。' });
     el.createEl('p', {
       cls: 'setting-item-description',
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
     });
 
-    // 导航只定位到当前设置页内的分区，不复制设置状态，也不创建第二套配置入口。
-    const settingsNav = el.createDiv({ cls: 'vm-settings-nav' });
+    // 顶部主题导航定位到唯一的设置分区；控件仍由本页持有，不复制设置状态。
+    const settingsNav = el.createDiv({ cls: 'vm-settings-nav', attr: { role: 'tablist', 'aria-label': '设置主题' } });
     let sectionContainer = el;
+    let firstNav = true;
     const section = (id, title, advanced = false) => {
+      let target;
       if (advanced) {
-        const details = el.createEl('details', { cls: 'vm-settings-advanced' });
-        details.id = `vm-settings-${id}`;
-        details.createEl('summary', { text: title });
-        settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
-        sectionContainer = details;
-        return details;
+        target = el.createEl('details', { cls: 'vm-settings-advanced' });
+        target.id = `vm-settings-${id}`;
+        target.createEl('summary', { text: title });
+        sectionContainer = target;
+      } else {
+        sectionContainer = el;
+        target = el.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
+        target.id = `vm-settings-${id}`;
       }
-      sectionContainer = el;
-      const heading = el.createEl('h3', { text: title, cls: 'vm-settings-section-title' });
-      heading.id = `vm-settings-${id}`;
-      settingsNav.createEl('a', { text: title, href: `#vm-settings-${id}`, cls: 'vm-settings-nav-link' });
-      return heading;
+      const tab = settingsNav.createEl('button', {
+        text: advanced ? title.replace(/（高级）|\\(高级\\)/g, '') : title,
+        cls: `vm-settings-nav-link${firstNav ? ' is-active' : ''}`,
+        attr: { type: 'button', role: 'tab', 'aria-controls': target.id, 'aria-selected': firstNav ? 'true' : 'false' },
+      });
+      tab.onclick = () => {
+        if (advanced) target.open = true;
+        target.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        for (const item of settingsNav.children || []) {
+          item.removeClass?.('is-active');
+          item.setAttribute?.('aria-selected', 'false');
+        }
+        tab.addClass?.('is-active');
+        tab.setAttribute?.('aria-selected', 'true');
+      };
+      firstNav = false;
+      return target;
     };
 
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
@@ -68,7 +85,7 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    section('pipeline', linkView.heading);
+    section('pipeline', '常规');
 
     const linkBox = el.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
     linkBox.createDiv({ cls: 'vm-link-label', text: linkView.statusLabel });
@@ -94,6 +111,7 @@ class VMSettingTab extends PluginSettingTab {
       };
     }
 
+    section('privacy', '隐私与高级');
     new Setting(el)
       .setName('正式库名称')
       .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝自动写入。')
@@ -215,6 +233,7 @@ class VMSettingTab extends PluginSettingTab {
       text: '连接 DeepSeek 官方 API。视觉、语音识别和朗读共用同一密钥，密钥由 Obsidian Secret Storage 管理。',
     });
 
+    section('diagnostics', '诊断');
     const usage = new Setting(el).setName('本次运行费用估算（USD）');
     const host = usage.descEl.createDiv();
     const rows = [
