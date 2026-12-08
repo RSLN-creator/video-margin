@@ -2046,6 +2046,17 @@ ${payload}`,
       if (this.app.vault.getFileByPath(file.path) !== file) { new Notice('目标笔记已移走或删除'); return; }
       const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
       const context = rebuildContextFromMarkdown(raw);
+      // 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
+      for (const collection of [context.concepts, context.formulas, context.examples]) {
+        for (const unit of collection || []) {
+          const candidates = [...new Set([...(Array.isArray(unit.imagePaths) ? unit.imagePaths : []), unit.imagePath].filter(Boolean))];
+          unit.imagePaths = candidates.filter((assetPath) => {
+            const asset = this.app.vault.getAbstractFileByPath(assetPath);
+            return Boolean(asset && /\\.(?:png|jpe?g|webp)$/i.test(String(asset.path || assetPath)));
+          });
+          unit.imagePath = unit.imagePaths[0] || '';
+        }
+      }
       const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
       const sourceUrl = String(frontmatter.video || frontmatter.media || frontmatter.src || frontmatter.bvid || '').trim();
       const courseId = String(frontmatter.courseId || frontmatter.course_id || sourceUrl || file.path).trim();
