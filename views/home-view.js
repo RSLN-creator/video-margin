@@ -3,6 +3,7 @@
 const { ItemView, setIcon } = require('obsidian');
 const {
   getQuickActionStates,
+  homeStatusViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
   isMarkdownVaultChange,
@@ -22,6 +23,10 @@ class VideoMarginHomeView extends ItemView {
 
   async onOpen() {
     this.render();
+    const state = this.plugin.pipeline2?.state;
+    if (state?.subscribe) {
+      this.unsubscribePipeline = state.subscribe((snapshot) => this.renderPipelineStatus(snapshot));
+    }
     const refreshRecentForMarkdown = (file, oldPath) => {
       if (isMarkdownVaultChange(file, oldPath)) {
         this.renderRecent();
@@ -35,6 +40,8 @@ class VideoMarginHomeView extends ItemView {
   }
 
   async onClose() {
+    this.unsubscribePipeline?.();
+    this.unsubscribePipeline = null;
     this.contentEl.empty();
     this.contentEl.removeClass('vm-home');
   }
@@ -90,15 +97,25 @@ class VideoMarginHomeView extends ItemView {
 
     const status = root.createDiv({ cls: 'vm-home-section vm-home-status' });
     status.createEl('h3', { text: '当前学习状态' });
-    const active = Number(this.plugin.activeFollowCount?.() || 0);
-    status.createDiv({
-      cls: 'vm-home-status-line',
-      text: active > 0 ? `正在跟随 ${active} 路媒体` : '当前没有正在跟随的媒体',
+    this.pipelineStatusEl = status.createDiv({ cls: 'vm-home-status-summary' });
+    this.renderPipelineStatus(this.plugin.pipeline2?.state?.snapshot?.() || null);
+  }
+
+  renderPipelineStatus(snapshot) {
+    if (!this.pipelineStatusEl?.isConnected) return;
+    this.pipelineStatusEl.empty();
+    const model = homeStatusViewModel({
+      activeFollowCount: this.plugin.activeFollowCount?.() || 0,
+      pipelineLink: this.plugin.pipelineLink,
+      pipelineSnapshot: snapshot,
     });
-    status.createDiv({
-      cls: 'vm-home-empty',
-      text: '继续学习和待处理任务将在可读取到真实播放恢复状态与 Pipeline 队列数据后显示；当前不展示推测进度。',
+    const follow = this.pipelineStatusEl.createDiv({ cls: 'vm-home-status-line' });
+    follow.createSpan({ text: model.followText });
+    const queue = this.pipelineStatusEl.createDiv({
+      cls: `vm-home-queue-line${model.warning ? ' is-warning' : ''}`,
+      text: model.queueText,
     });
+    queue.setAttribute('aria-live', 'polite');
   }
 
   renderRecentCourses() {
