@@ -184,8 +184,54 @@ function applyDelta(context, delta, options = {}) {
 
   const allowed = options.allowedEvidenceRefs instanceof Set ? options.allowedEvidenceRefs : null;
   const segmentId = options.segmentId || 'unknown';
+  const evidenceAtMs = options.evidenceAtMs && typeof options.evidenceAtMs === 'object' ? options.evidenceAtMs : {};
+  const visualAssets = Array.isArray(options.visualAssets) ? options.visualAssets : [];
+  const fallbackAtMs = Number.isInteger(options.atMs) && options.atMs >= 0 ? options.atMs : null;
+  const section = options.section;
 
-  /** 证据引用必须全部合法；不合法整条丢弃，不做部分采纳。 */
+  if (section && section.action === 'start' && section.title) {
+    context.currentSectionPath = [String(section.title).trim()];
+  } else if (!Array.isArray(context.currentSectionPath)) {
+    context.currentSectionPath = [];
+  }
+  const sectionPath = Array.isArray(options.sectionPath) && options.sectionPath.length
+    ? options.sectionPath.filter(Boolean)
+    : context.currentSectionPath.slice();
+
+  const timestampFor = (entry) => {
+    const times = (Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : [])
+      .map((ref) => evidenceAtMs[ref])
+      .filter((value) => Number.isInteger(value) && value >= 0);
+    return times.length ? Math.min(...times) : fallbackAtMs;
+  };
+  const imagesFor = (entry) => {
+    const refs = new Set(Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : []);
+    const name = keyOf(entry?.name || entry?.expression || entry?.questionSummary || '');
+    return visualAssets
+      .filter((asset) => asset && typeof asset.path === 'string' && asset.path
+        && ((Array.isArray(asset.sourceEvidenceRefs) && asset.sourceEvidenceRefs.some((ref) => refs.has(ref)))
+          || (asset.evidenceId && refs.has(asset.evidenceId))
+          || (asset.relatedTopic && keyOf(asset.relatedTopic) === name)))
+      .map((asset) => asset.path)
+      .filter((path, index, all) => all.indexOf(path) === index);
+  };
+
+  const knownConcepts = new Set(context.concepts.map((item) => keyOf(item.name)));
+  for (const item of Array.isArray(delta.concepts) ? delta.concepts : []) {
+    if (item?.name) knownConcepts.add(keyOf(item.name));
+  }
+  const decorate = (entry) => {
+    const parent = String(entry?.parentConceptName || '').trim();
+    return {
+      ...entry,
+      sectionPath: sectionPath.slice(),
+      parentConceptName: parent && knownConcepts.has(keyOf(parent)) && keyOf(parent) !== keyOf(entry.name || '') ? parent : '',
+      atMs: timestampFor(entry),
+      imagePaths: imagesFor(entry),
+    };
+  };
+
+  /** Evidence refs must all belong to this committed bundle. */
   const guard = (entry, field) => {
     const refs = Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : [];
     if (!refs.length) {
@@ -195,7 +241,7 @@ function applyDelta(context, delta, options = {}) {
     if (allowed) {
       for (const ref of refs) {
         if (!allowed.has(ref)) {
-          rejected.push({ field, reason: `UNKNOWN_EVIDENCE:${ref}` });
+          rejected.push({ field, reason: 'UNKNOWN_EVIDENCE:' + ref });
           return null;
         }
       }
@@ -206,30 +252,31 @@ function applyDelta(context, delta, options = {}) {
   for (const entry of Array.isArray(delta.concepts) ? delta.concepts : []) {
     const safe = guard(entry, 'concepts');
     if (!safe) continue;
-    const id = upsertConcept(context, safe, segmentId);
+    const id = upsertConcept(context, decorate(safe), segmentId);
     if (id) ids.concepts.push(id);
   }
   for (const entry of Array.isArray(delta.formulas) ? delta.formulas : []) {
     const safe = guard(entry, 'formulas');
     if (!safe) continue;
-    const id = upsertFormula(context, safe, segmentId);
+    const id = upsertFormula(context, decorate(safe), segmentId);
     if (id) ids.formulas.push(id);
   }
   for (const entry of Array.isArray(delta.examples) ? delta.examples : []) {
     const safe = guard(entry, 'examples');
     if (!safe) continue;
-    const id = upsertExample(context, safe, segmentId);
+    const id = upsertExample(context, decorate(safe), segmentId);
     if (id) ids.examples.push(id);
   }
 
-  const section = options.section;
   if (section && section.sectionId) {
     if (section.action === 'start') {
       context.currentSectionId = section.sectionId;
       context.currentSectionTitle = section.title || context.currentSectionTitle;
+      context.currentSectionPath = sectionPath.slice();
     } else if (!context.currentSectionId) {
-      // continue 但又没有当前章节 → 视为起始，避免标题永远为空
+      // continue without a known section becomes the first known section.
       context.currentSectionId = section.sectionId;
+      if (sectionPath.length) context.currentSectionPath = sectionPath.slice();
     }
   }
 
@@ -238,7 +285,6 @@ function applyDelta(context, delta, options = {}) {
 
   return { applied: true, rejected, ids };
 }
-
 /**
  * 生成提示词视图。分三层预算：
  *   长期：概念 + 公式（含适用条件）——只放必要字段
