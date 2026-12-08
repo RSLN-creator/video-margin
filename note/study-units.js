@@ -232,10 +232,12 @@ function toStudyUnits(context, options = {}) {
 
   const push = (unit, kindKey) => {
     if (!unit) return;
-    // 同一概念/公式跨片段只保留一次：用 kind + 归一化名字做键。
-    // 不做这一步的话，课件里重复出现的定义会产生多张一样的卡。
+    // 同一知识点跨片段只保留一次。例题的展示名为了 UI 会截到 60 字，
+    // 不能拿这个短名去重：两道题共享长前缀时会被误合并、静默丢题。
+    // 例题使用完整题干；概念/公式仍按其完整名称（公式表达式）归一化。
     const chapter = Array.isArray(unit.sectionPath) ? unit.sectionPath.join('/') : '';
-    const key = `${kindKey}:${chapter}:${keyOf(unit.name)}`;
+    const identityText = kindKey === EXAMPLE_KIND ? unit.question : unit.name;
+    const key = `${kindKey}:${chapter}:${keyOf(identityText)}`;
     if (seen.has(key)) return;
     seen.add(key);
     units.push(unit);
