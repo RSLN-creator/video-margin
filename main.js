@@ -2052,7 +2052,7 @@ ${payload}`,
           const candidates = [...new Set([...(Array.isArray(unit.imagePaths) ? unit.imagePaths : []), unit.imagePath].filter(Boolean))];
           unit.imagePaths = candidates.filter((assetPath) => {
             const asset = this.app.vault.getAbstractFileByPath(assetPath);
-            return Boolean(asset && /\\.(?:png|jpe?g|webp)$/i.test(String(asset.path || assetPath)));
+            return Boolean(asset && /\.(?:png|jpe?g|webp)$/i.test(String(asset.path || assetPath)));
           });
           unit.imagePath = unit.imagePaths[0] || '';
         }
