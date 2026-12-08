@@ -234,3 +234,20 @@ function findButton(container, text) {
   assert.ok(button, `找不到按钮：${text}`);
   return button;
 }
+
+
+test('设置页使用主题按钮导航，并提供用户要求的核心分区', () => {
+  const { container } = render();
+  const nav = container.findAll((el) => el.hasClass('vm-settings-nav'))[0];
+  assert.ok(nav, '必须有主题导航栏');
+  const buttons = nav.findAll((el) => el.tagName === 'BUTTON');
+  assert.ok(buttons.length >= 8, '常规、笔记、复习、视觉、采集、AI、隐私、高级、诊断均应可导航');
+  assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
+    '每个主题按钮必须绑定真实的定位动作');
+  assert.ok(buttons.some((button) => button.text === '常规'));
+  assert.ok(buttons.some((button) => button.text === '课程笔记'));
+  assert.ok(buttons.some((button) => button.text === '复习'));
+  assert.ok(buttons.some((button) => button.text === '视觉笔记'));
+  assert.ok(buttons.some((button) => button.text === '隐私与高级'));
+  assert.ok(buttons.some((button) => button.text === '诊断'));
+});
