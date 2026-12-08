@@ -541,7 +541,7 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     lines.push(card.back);
     for (const annotation of (Array.isArray(card.scheduleComments) ? card.scheduleComments : [])) {
       // Keep Spaced Repetition's native SM-2/FSRS data byte-for-byte.
-      if (/^<!--SR:![^\\r\\n]*-->$/.test(String(annotation))) lines.push(annotation);
+      if (/^<!--SR:![^\r\n]*-->$/.test(String(annotation))) lines.push(annotation);
     }
     lines.push('');
   }
