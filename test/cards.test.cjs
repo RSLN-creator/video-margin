@@ -181,3 +181,49 @@ test('卡片文件按章节分组并保留课程归属', () => {
   assert.match(file, /## 静电场 \/ 电介质/);
   assert.match(file, /电磁场 · 静电场/);
 });
+
+
+test('卡片保留实际截图与可信的 Bilibili 时间回看链接', () => {
+  const { cards } = renderCards([{
+    kind: 'concept',
+    name: '极化强度',
+    definition: '单位体积内电偶极矩的矢量和',
+    courseTitle: '电磁场与电磁波',
+    courseId: 'course-bv1',
+    sectionPath: ['静电场', '电介质'],
+    unitId: 'concept-7',
+    atMs: 671000,
+    sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
+    imagePaths: ['Video Notes/_assets/BV1xx/diagram.png'],
+  }]);
+  const file = buildCardsFile({
+    cards,
+    deck: '电磁场与电磁波',
+    courseTitle: '电磁场与电磁波',
+    courseId: 'course-bv1',
+    sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
+  });
+  assert.match(file, /!\\[\\[Video Notes\/_assets\/BV1xx\/diagram\.png\\]\\]/);
+  assert.match(file, /回看课堂 11:11/);
+  assert.match(file, /[?&]t=671/);
+  assert.match(file, /id:course-bv1:concept-7:recall/);
+});
+
+test('缺真实时间不伪造回看链接，非 Bilibili URL 不生成本站链接', () => {
+  const { cards } = renderCards([
+    { kind: 'concept', name: '没有时间', definition: '这是一个足够具体的定义内容', sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD' },
+    { kind: 'concept', name: '外部地址', definition: '这是另一个足够具体的定义内容', atMs: 10000, sourceUrl: 'https://example.com/video' },
+  ]);
+  const file = buildCardsFile({ cards, deck: 'test' });
+  assert.equal((file.match(/回看课堂/g) || []).length, 0);
+});
+
+test('卡片图片路径拒绝 vault 外部路径与路径穿越', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '电路定理', definition: '该定理描述满足条件的电路关系',
+    imagePaths: ['/outside.png', '../outside.png', 'Video Notes/good.webp'],
+  }]);
+  const file = buildCardsFile({ cards, deck: 'test' });
+  assert.match(file, /!\\[\\[Video Notes\/good\.webp\\]\\]/);
+  assert.doesNotMatch(file, /outside\.png/);
+});
