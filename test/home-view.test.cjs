@@ -109,6 +109,9 @@ test('Pipeline snapshot exposes only the latest committed note summary', async (
 function makeHomeTestElement(tag = 'div', options = {}) {
   const element = {
     tagName: String(tag).toUpperCase(),
+    className: String(options.cls || ''),
+    title: String(options.title || ''),
+    disabled: false,
     text: String(options.text || ''),
     attrs: Object.create(null),
     children: [],
@@ -181,6 +184,58 @@ test('Home opens the latest committed note and does not leave a dead button when
     assert.equal(findHomeElements(missingView.pipelineStatusEl, (item) => item.tagName === 'BUTTON').length, 0);
     const unavailable = findHomeElements(missingView.pipelineStatusEl, (item) => item.text.includes('文件当前不可用'))[0];
     assert.ok(unavailable, '源文件不存在时显示不可用状态而不是死按钮');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('最近课程行提供生成/打开复习卡入口，并调用对应的生产方法', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const course = {
+      path: '课程/电磁场.md',
+      extension: 'md',
+      basename: '电磁场',
+      stat: { mtime: 1_000_000 },
+    };
+    const runCase = (existingCards) => {
+      const calls = [];
+      const view = Object.create(VideoMarginHomeView.prototype);
+      const cardsPath = '课程/电磁场 · 复习卡.md';
+      Object.assign(view, {
+        recentCoursesEl: makeHomeTestElement(),
+        plugin: {
+          settings: { noteBindings: { course: course.path } },
+          reviewCardsPath: () => cardsPath,
+          makeReviewCards: (file) => { calls.push(['generate', file]); },
+          openReviewCards: (file) => { calls.push(['open', file]); },
+        },
+        app: {
+          vault: {
+            getMarkdownFiles: () => [course],
+            getAbstractFileByPath: (path) => path === cardsPath && existingCards ? { path, extension: 'md' } : null,
+          },
+          metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
+          workspace: { getLeaf: () => ({ openFile() {} }) },
+        },
+      });
+      view.renderRecentCourses();
+      const review = findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-course-review')[0];
+      return { review, calls };
+    };
+
+    const noCards = runCase(false);
+    assert.ok(noCards.review);
+    assert.equal(noCards.review.children[0].text, '生成复习卡');
+    noCards.review.listeners.click();
+    assert.deepEqual(noCards.calls, [['generate', course]]);
+
+    const hasCards = runCase(true);
+    assert.ok(hasCards.review);
+    assert.equal(hasCards.review.children[0].text, '打开复习卡');
+    hasCards.review.listeners.click();
+    assert.deepEqual(hasCards.calls, [['open', course]]);
   } finally {
     loaded.uninstall();
   }
