@@ -201,4 +201,46 @@ function purgeRepoModules(root) {
   }
 }
 
-module.exports = { makeStub, makeEl, installObsidianStub, purgeRepoModules, isInstalled: () => installed };
+/**
+ * 临时提供全局 `document` / `window`。
+ *
+ * 为什么需要：插件的 `onunload()` 会清掉自己挂到 DOM 上的面板
+ * （`document.querySelectorAll('.vm-panel')`）。在 Obsidian 里那是真实存在的，
+ * 在 Node 里没有——于是一个"卸载时不该拆别人的叶子"的行为测试，
+ * 会因为缺 DOM 而测不成。这里只补最小形状，并在回调结束后原样还原，
+ * 不把假的 DOM 泄漏给其他测试文件。
+ */
+function withGlobalDom(fn) {
+  const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const doc = {
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    createElement: () => makeEl(),
+    body: { classList: { add() {}, remove() {}, contains: () => false } },
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    ownerDocument: null,
+  };
+  doc.ownerDocument = doc;
+  globalThis.document = doc;
+  globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {} };
+  try {
+    return fn();
+  } finally {
+    if (hadDocument) globalThis.document = prevDocument; else delete globalThis.document;
+    if (hadWindow) globalThis.window = prevWindow; else delete globalThis.window;
+  }
+}
+
+module.exports = {
+  makeStub,
+  makeEl,
+  installObsidianStub,
+  purgeRepoModules,
+  withGlobalDom,
+  isInstalled: () => installed,
+};

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
 test('recent learning lists markdown notes newest first without mutating vault files', () => {
   const files = [
@@ -57,7 +58,9 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
     destroy() {},
   });
 
-  plugin.onunload();
+  // onunload 会清掉自己挂到 DOM 上的面板；Node 里没有 document，
+  // 这里临时补最小形状（测的是"不拆别人的叶子"，不是 DOM 细节）。
+  withGlobalDom(() => plugin.onunload());
 
   assert.equal(detachCalls, 0, 'Obsidian should manage registered view leaves across plugin unload/reload');
   assert.equal(plugin.unloading, true);
