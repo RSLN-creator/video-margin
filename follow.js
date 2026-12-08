@@ -307,48 +307,15 @@ class FollowSession {
   }
 }
 
-async function collectEvidence(job, model, signal) {
-  const { binding, from, to, page } = job;
-  let timer;
-  try {
-    await Promise.race([binding.subtitles, new Promise((resolve) => { timer = setTimeout(resolve, 1800); })]);
-  } finally { clearTimeout(timer); }
-  signal.throwIfAborted();
-  const subtitle = L.sliceSubtitle(binding.cues, from, to);
-  const frames = [...new Set([
-    page.firstImage ?? page.first,
-    !subtitle && page.middle,
-    page.lastImage ?? page.last,
-  ].filter((frame) => frame?.dataUrl))];
-  let transcript = '';
-  let source = subtitle ? '字幕' : '截图';
-  if (!subtitle && job.audio) {
-    const audio = await job.audio;
-    if (audio) {
-      const pcm = new Float32Array(audio.chunks.reduce((count, chunk) => count + chunk.length, 0));
-      let offset = 0;
-      for (const chunk of audio.chunks) {
-        pcm.set(chunk, offset);
-        offset += chunk.length;
-      }
-      const wav = new Blob([L.encodeWavPcm16([pcm], audio.sampleRate)], { type: 'audio/wav' });
-      try { transcript = await model.asr(wav, signal); } catch (_) { signal.throwIfAborted(); }
-    }
-    source = transcript ? '截图＋语音' : '截图 · 语音不可用';
-  } else if (!subtitle) {
-    const status = { login: '字幕需登录', error: '字幕获取失败', empty: '无字幕轨', loading: '字幕未就绪' };
-    source = `截图 · ${status[binding.subtitleStatus] || '无重叠字幕'}`;
-  }
-  return { subtitle, transcript, frames, source };
-}
-
-// Both preflight and request construction must agree on what the model receives.
-function noteInput(evidence, settings) {
-  const frames = settings.withImages && settings.model === 'deepseek-flash' ? evidence.frames : [];
-  if (!evidence.subtitle?.trim() && !evidence.transcript?.trim() && !frames.length) {
-    throw new Error('本段缺少当前模型可用的证据');
-  }
-  return frames;
-}
-
-module.exports = { FollowSession, collectEvidence, recordInterval, noteInput, MIN_ADAPTIVE_SECONDS };
+/**
+ * 本文件只导出 FollowSession 与录制定时。
+ *
+ * 这里曾有 `collectEvidence` / `noteInput`：把"取字幕/截图/音频 → 组证据 →
+ * 决定发给模型什么"塞在一个函数里。2.0 链路把这件事拆到了
+ * `adapters/capture-bridge.js`（形状转换）与 `ai/evidence-builder.js`（证据选择与预算），
+ * 那两处才是生产路径。旧版只剩下测试在调，属于"代码没了价值、测试还在保它"。
+ * 这两个只在测试里活着的函数已退休；它们的判据搬到真实行为上：
+ *   - 字幕/截图/音频的取舍 → capture-bridge 与 evidence-builder 的用例；
+ *   - "模型不支持图片就不发图" → logic.preflightReason（启动时唯一拦截点）。
+ */
+module.exports = { FollowSession, recordInterval, MIN_ADAPTIVE_SECONDS };

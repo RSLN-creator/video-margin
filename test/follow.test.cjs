@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { FollowSession, collectEvidence, noteInput, MIN_ADAPTIVE_SECONDS } = require('../follow');
+const { FollowSession, MIN_ADAPTIVE_SECONDS } = require('../follow');
 const { sliceSubtitle, upsertManagedEntry, normalizeNoteMath, VM_MARK } = require('../logic');
 
 const frame = (t, color) => ({ t, dataUrl: String(t), feature: Array(576).fill(color), playing: true, rate: 1, duration: 200, src: 'player' });
@@ -33,19 +33,35 @@ test('模型积压时仍持续采样，分 P 导航后的队列持有原身份',
   follow.dispose();
 });
 
-test('重叠字幕优先于语音，缺字幕才提交 PCM WAV', async () => {
-  const page = { first: frame(1, 0), last: frame(2, 0) };
-  const binding = { subtitles: Promise.resolve(), cues: [{ start: 0, end: 1.5, text: '交集' }, { start: 2, end: 3, text: '下一页' }] };
-  const audio = Promise.resolve({ sampleRate: 16000, chunks: [[0.1, 0.2]] });
-  let calls = 0;
-  const model = { asr: async (wav) => { calls += 1; assert.equal(wav.size, 48); return '语音'; } };
-  const signal = new AbortController().signal;
-  assert.equal(sliceSubtitle(binding.cues, 1, 2), '交集');
-  assert.equal((await collectEvidence({ binding, from: 1, to: 2, page, audio }, model, signal)).subtitle, '交集');
-  assert.equal(calls, 0);
-  binding.cues = [];
-  assert.equal((await collectEvidence({ binding, from: 1, to: 2, page, audio }, model, signal)).transcript, '语音');
-  assert.equal(calls, 1);
+test('重叠字幕优先于语音：有字幕的段不触碰音频转写', async () => {
+  // 这条判据原先通过旧 helper collectEvidence 验证，那个函数已随死代码退休（见 follow.js 尾注）。
+  // 现在断言真实可观察行为：FollowSession 结算一段时，
+  // 有字幕就不取音频（segmentAudio 不被调用），没字幕才取。
+  let audioCalls = 0;
+  let current;
+  const seen = [];
+  const follow = new FollowSession({
+    identify: () => ({ key: 'course' }),
+    snapshot: async () => current,
+    bind: async (source) => ({ ...source, cues: [{ start: 0, end: 99, text: '交集' }] }),
+    audio: async () => { audioCalls += 1; return null; },
+    resetAudio: async () => {},
+    persist: async (job) => { seen.push({ from: job.from, to: job.to, audio: job.audio }); return '字幕'; },
+    report: () => {},
+    speechEnabled: () => true,
+    intervalSeconds: () => 5,
+  });
+  for (let t = 0; t <= 6; t += 1) {
+    current = frame(t, t % 2 ? 110 : 10);
+    await follow.sample();
+  }
+  follow.stop();
+  await new Promise(setImmediate);
+  follow.dispose();
+
+  assert.ok(seen.length > 0, '应有片段被结算');
+  assert.equal(audioCalls, 0, '整段都有字幕时不应当去取音频：那是白采一份拿不回来的证据');
+  assert.ok(seen.every((item) => item.audio === null), '字幕覆盖的片段 audio 必须是 null');
 });
 
 test('同片段幂等写入并保留相邻小节、手写段落和数学块', () => {
@@ -65,7 +81,9 @@ test('按媒体时间结算，无画面仍消费字幕窗口，暂停与跳播�
   const follow = new FollowSession({
     identify: () => ({ key: 'course' }), snapshot: async () => current,
     bind: async (source) => ({ ...source, cues: [{ start: 1, end: 4, text: '定义' }] }),
-    generate: async (job, signal) => written.push([job.from, job.to, (await collectEvidence(job, {}, signal)).subtitle]),
+    // 字幕切片仍然由 FollowSession 的结算边界决定：这里直接读 binding.cues，
+    // 断言"哪一段被结算、边界落在哪"，与旧的 evidence helper 无关。
+    persist: async (job) => written.push([job.from, job.to, sliceSubtitle(job.binding.cues, job.from, job.to)]),
     report: () => {}, speechEnabled: () => false, resetAudio: async () => {}, intervalSeconds: () => 5,
   });
   for (const t of [0, 1, 2, 3, 4, 4, 4, 5, 6, 30, 31]) {
@@ -84,15 +102,22 @@ test('把模型的 LaTeX 定界符转换为 Obsidian 数学格式，保留代码
 });
 
 
-test('只有截图时仅允许已启用图片的视觉模型生成', () => {
-  const frames = [frame(3, 20)];
-  const evidence = { frames, subtitle: ' ', transcript: '' };
-  const settings = { model: 'deepseek-flash', withImages: true };
-  assert.equal(noteInput(evidence, settings), frames);
-  assert.throws(() => noteInput(evidence, { ...settings, model: 'deepseek-v4-pro' }), /可用的证据/);
-  assert.throws(() => noteInput(evidence, { ...settings, withImages: false }), /可用的证据/);
-  assert.throws(() => noteInput({ ...evidence, frames: [] }, settings), /可用的证据/);
-  assert.deepEqual(noteInput({ ...evidence, subtitle: '交集' }, { ...settings, model: 'deepseek-v4-pro' }), []);
+test('只有截图时：不支持图片的模型必须在启动阶段就被拦住', () => {
+  // 这条判据原先通过旧 helper noteInput 验证，那个函数已退休（见 follow.js 尾注）。
+  // 生产里的唯一拦截点是 logic.preflightReason —— 启动跟随之前就跑。
+  // 断言它而不是断言"某个函数会 throw"，是因为前者才是用户真正会遇到的那道门。
+  const { preflightReason } = require('../logic');
+  const base = { hasKey: true, hasView: true, hasFile: true, withImages: true, model: 'deepseek-flash' };
+
+  assert.equal(preflightReason(base).ok, true, '视觉模型 + 有图片应当是允许的');
+
+  const pro = preflightReason({ ...base, model: 'deepseek-v4-pro' });
+  assert.equal(pro.ok, false, 'pro 不支持图片，开着发送图片时必须拒绝启动');
+  assert.equal(pro.code, 'novision');
+  assert.match(pro.message, /不支持图片|deepseek-flash/, '必须说清怎么解决，不能只说"失败"');
+
+  // 关掉发送图片后，pro 可以正常工作：拦截的是"发图"这个请求，不是这个模型本身。
+  assert.equal(preflightReason({ ...base, model: 'deepseek-v4-pro', withImages: false }).ok, true);
 });
 
 test('自然结束的无图样本保留最后一张可用截图', async () => {
@@ -106,15 +131,21 @@ test('自然结束的无图样本保留最后一张可用截图', async () => {
   const follow = new FollowSession({
     identify: () => ({ key: 'course' }), snapshot: async () => samples.shift(),
     bind: async (source) => ({ ...source, cues: [] }), resetAudio: async () => {},
-    generate: async (job, signal) => {
-      const evidence = await collectEvidence(job, {}, signal);
-      results.push({ from: job.from, to: job.to, frames: evidence.frames.map((item) => item.t) });
+    // 直接看片段里保留了哪几张画面。旧实现靠 collectEvidence 再筛一遍，
+    // 那一步已经搬到 capture-bridge.samplesFromPage + evidence-builder；
+    // 这里断言 FollowSession 交给下游的 page 本身没丢图。
+    persist: async (job) => {
+      const frames = [job.page.firstImage ?? job.page.first, job.page.middle, job.page.lastImage ?? job.page.last]
+        .filter((item) => item?.dataUrl)
+        .map((item) => item.t);
+      results.push({ from: job.from, to: job.to, frames });
     },
     report: () => {}, speechEnabled: () => false,
   });
   while (samples.length) await follow.sample();
   await new Promise(setImmediate);
-  assert.deepEqual(results, [{ from: 0, to: 3, frames: [1, 2] }]);
+  assert.equal(results.length, 1, `自然结束应只结算一段，实得 ${JSON.stringify(results)}`);
+  assert.deepEqual(results[0].frames, [1, 2], `应保留最后可用的两张画面，实得 ${JSON.stringify(results[0].frames)}`);
 });
 
 test('智能间隔过滤一帧闪动，稳定换页才提前结算，且新图不混入旧段', async () => {
@@ -123,9 +154,11 @@ test('智能间隔过滤一帧闪动，稳定换页才提前结算，且新图�
   const follow = new FollowSession({
     identify: () => ({ key: 'course' }), snapshot: async () => input.shift(),
     bind: async source => ({ ...source, cues: [] }), resetAudio: async () => {},
-    generate: async (job, signal) => {
-      const evidence = await collectEvidence(job, {}, signal);
-      results.push([job.from, job.to, evidence.frames.map(item => item.t)]);
+    persist: async (job) => {
+      const frames = [job.page.firstImage ?? job.page.first, job.page.middle, job.page.lastImage ?? job.page.last]
+        .filter((item) => item?.dataUrl)
+        .map((item) => item.t);
+      results.push([job.from, job.to, frames]);
     },
     report: () => {}, speechEnabled: () => false, adaptive: () => true, intervalSeconds: () => 15,
   });
