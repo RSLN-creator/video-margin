@@ -22,6 +22,7 @@ const https = require('node:https');
 
 const promptLib = require('../ai/prompts/follow-note');
 const evidenceLib = require('../ai/evidence-builder');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { parseDraft } = require('../ai/response-parser');
 
 const API_BASE = 'api.deepseek.com';
@@ -151,7 +152,7 @@ async function main() {
         // 上限必须够：真实课堂段落常写到 3–5k token，
         // 设 3000 会频繁 finish_reason=length，截断的 JSON 一律解析失败，
         // 于是"模型没请求配图"与"响应被截断"会混成同一个假结论（实测踩过）。
-        max_tokens: 8000,
+        max_tokens: resolveModelRequestConfig({ task: 'goldenVisual' }).maxTokens,
       }, { apiKey, model });
       raw = resp?.choices?.[0]?.message?.content ?? null;
       finishReason = resp?.choices?.[0]?.finish_reason ?? null;

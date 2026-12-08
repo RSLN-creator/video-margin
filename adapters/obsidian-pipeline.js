@@ -50,6 +50,7 @@ const deepseekTextImageSearch = require('../adapters/deepseek-text-image-search'
 const frameLayoutLib = require('../adapters/frame-layout');
 const frameCropperLib = require('../adapters/frame-cropper');
 const { courseAssetKey } = require('../domain/asset-key');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
@@ -358,18 +359,20 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
       }
 
+      // 输出预算来自 ai/model-request-config 的 follow 档位，不再写在这里。
+      // 历史（该档位的依据也记在那里）：1200 曾让两类情况触顶——
+      //   1. effort=high 时 reasoning 的 token 也计入，思考一长正文就没空间；
+      //   2. 即使关闭思考，一段 12–13 条字幕的课程内容 + JSON 外壳也会超过 1200。
+      // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
+      // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
+      const requestConfig = resolveModelRequestConfig({ task: 'follow', settings });
       const body = {
         model: settings.model || 'deepseek-flash',
         messages: [
           { role: 'system', content: system || '' },
           { role: 'user', content },
         ],
-        // 输出预算是硬上限，不是"期望值"。1200 曾让两类情况都触顶：
-        //   1. effort=high 时 reasoning 的 token 也计入，思考一长正文就没空间；
-        //   2. 即使关闭思考，一段 12–13 条字幕的课程内容 + JSON 外壳也会超过 1200。
-        // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
-        // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
-        max_tokens: 4000,
+        max_tokens: requestConfig.maxTokens,
         stream: false,
       };
       if (settings.effort === 'none') {

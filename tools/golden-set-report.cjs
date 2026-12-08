@@ -27,6 +27,7 @@ const path = require('node:path');
 const { GOLDEN_SAMPLES, provenanceSummary, CATEGORIES } = require('../ai/golden-set');
 const { buildAll, requestStats } = require('../ai/golden-set-runner');
 const { compareGoldenSet, evaluateNote } = require('../ai/note-quality-rubric');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { PROMPT_VERSION } = require('../ai/prompts/follow-note');
 
 function parseArgs(argv) {
@@ -70,7 +71,7 @@ function buildReport({ pairs = null } = {}) {
   const maxMsg = stats.reduce((m, s) => Math.max(m, s.messageChars), 0);
   lines.push(`- 系统提示词恒定 ${systemChars} 字符（缓存命中的前提）`);
   lines.push(`- 用户消息最大 ${maxMsg} 字符（样本 ${stats.find((s) => s.messageChars === maxMsg)?.sampleKey}）`);
-  lines.push('- 运行时输出预算 `max_tokens: 4000`；输入过长会挤压有效正文，这条要看真实调用日志，不是靠估算。');
+  lines.push(`- 运行时输出预算 ``max_tokens: ${resolveModelRequestConfig({ task:'golden' }).maxTokens}``（来自 ai/model-request-config 的 golden 档位）；输入过长会挤压有效正文，这条要看真实调用日志，不是靠估算。`);
   lines.push('');
 
   lines.push('## 三、机器判据（可审计部分）');

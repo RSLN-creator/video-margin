@@ -24,6 +24,7 @@ const os = require('node:os');
 const https = require('node:https');
 
 const ROOT = path.resolve(__dirname, '..');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const r = (p) => require(path.join(ROOT, p));
 
 const { PipelineCoordinator } = r('application/pipeline-coordinator');
@@ -89,7 +90,7 @@ function makeModel(apiKey) {
           { role: 'user', content },
         ],
         temperature: 0.3,
-        max_tokens: 4000,
+        max_tokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
         response_format: { type: 'json_object' },
       };
       if (signal?.aborted) throw Object.assign(new Error('cancelled'), { kind: 'CANCELLED' });

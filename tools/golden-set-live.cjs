@@ -24,6 +24,7 @@ const { GOLDEN_SAMPLES } = require('../ai/golden-set');
 const { buildAll, requestStats } = require('../ai/golden-set-runner');
 const { evaluateNote, NOTE_QUALITY_DIMENSIONS } = require('../ai/note-quality-rubric');
 const { PROMPT_VERSION } = require('../ai/prompts/follow-note');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 
 const API_BASE = 'https://api.deepseek.com';
 const DEFAULT_MODEL = 'deepseek-flash';
@@ -62,8 +63,9 @@ async function callModel({ key, model, system, message, signal }) {
         { role: 'system', content: system },
         { role: 'user', content: message },
       ],
-      // 与真实链路同一预算：2.0 的 modelAdapter 用 4000
-      max_tokens: 4000,
+      // 输出预算来自统一配置（ai/model-request-config 的 golden 档位），
+      // 与生产链路同源：改预算只改那一处，评测才不会悄悄用另一套数字。
+      max_tokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
       stream: false,
       thinking: { type: 'disabled' },
       temperature: 0.3,

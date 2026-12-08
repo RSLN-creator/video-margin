@@ -30,6 +30,7 @@ const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
 const { rebuildFromMarkdown: rebuildContextFromMarkdown } = require('./domain/course-context');
+const { resolveModelRequestConfig } = require('./ai/model-request-config');
 const { JOB_STATUS } = require('./contracts');
 const subtitleVerify = require('./domain/subtitle-verify');
 const { PRICING_URL, modelCost, speechCost } = require('./pricing');
@@ -1090,9 +1091,16 @@ class ModelAdapter {
 
   async ping() {
     this.requireKey();
+    // 预算与思考开关都来自 ping 档位：探测只要极小响应，写在这里会让两处探针各自漂移。
+    const config = resolveModelRequestConfig({ task: 'ping' });
     const d = await this.post(
       '/chat/completions',
-      { model: 'deepseek-flash', messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, thinking: { type: 'disabled' } },
+      {
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: config.maxTokens,
+        thinking: config.thinking,
+      },
       15000,
     );
     return d.usage || {};
@@ -1105,9 +1113,16 @@ class ModelAdapter {
   async probe() {
     try {
       if (!this.key()) return { ok: false, code: 'nokey', message: '未配置 API Key' };
+      const config = resolveModelRequestConfig({ task: 'ping' });
       await this.post(
         '/chat/completions',
-        { model: 'deepseek-flash', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, thinking: { type: 'disabled' } },
+        {
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: 'ping' }],
+          // 探针与 ping 共用同一档位：两者的区别只在超时，不在预算。
+          max_tokens: config.maxTokens,
+          thinking: config.thinking,
+        },
         5000,
       );
       return { ok: true, code: 'ok', message: '' };
@@ -2821,7 +2836,7 @@ class VideoMarginPlugin extends Plugin {
 ${payload}`,
           },
         ],
-        max_tokens: 4000,
+        max_tokens: resolveModelRequestConfig({ task: 'tidy' }).maxTokens,
         thinking: { type: 'disabled' },
         temperature: 0.2,
       });
