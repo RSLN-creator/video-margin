@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
@@ -114,4 +114,33 @@ test('Home view prefers a left workspace leaf while reusing an existing Home vie
     getRightLeaf: () => right,
     getLeaf: () => right,
   }, 'video-margin-home'), left);
+});
+
+
+test('Home status reads real follow and Pipeline counts without inventing progress', () => {
+  const ready = homeStatusViewModel({
+    activeFollowCount: 1,
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: { pipeline: { generating: 1, pending: 3, blocked: 1, failed: 2, committed: 8 } },
+  });
+  assert.equal(ready.followText, '正在跟随 1 路媒体');
+  assert.match(ready.queueText, /生成中/);
+  assert.match(ready.queueText, /待处理 3/);
+  assert.match(ready.queueText, /阻塞 1/);
+  assert.match(ready.queueText, /失败 2/);
+  assert.match(ready.queueText, /已提交 8/);
+  assert.equal(ready.warning, true);
+
+  const empty = homeStatusViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: { pipeline: { generating: 0, pending: 0, blocked: 0, failed: 0, committed: 0 } },
+  });
+  assert.equal(empty.queueText, '队列为空');
+  assert.equal(empty.warning, false);
+
+  const unavailable = homeStatusViewModel({
+    pipelineLink: { kind: 'failed', detail: 'store unavailable' },
+  });
+  assert.match(unavailable.queueText, /store unavailable/);
+  assert.equal(unavailable.warning, true);
 });
