@@ -2118,7 +2118,13 @@ class VideoMarginPlugin extends Plugin {
     const parent = bar.parentElement;
     if (!parent) return;
     const avail = parent.clientWidth || parent.getBoundingClientRect().width || 0;
-    if (!avail) return;
+    if (avail <= 0) {
+      // A hidden/zero-width host has no valid measurements to cache. Keep the
+      // toolbar in its smallest state and measure again when the pane is visible.
+      bar.dataset.fit = 'micro';
+      s.fit = 'micro';
+      return;
+    }
 
     // 宽度测量只在首次挂载 / CSS 变化时进行一次；ResizeObserver 后续只做纯数值比较。
     // 旧实现每次容器变化都执行 5 轮写 data-fit + 读 offsetWidth，造成反复同步布局。
