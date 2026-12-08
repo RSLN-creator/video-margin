@@ -476,7 +476,7 @@ test('playback checkpoint store validates paths and serializes saves without los
   await Promise.all([store.save(first), store.save(second)]);
   assert.deepEqual(await store.load(), second);
   assert.equal(writes.length, 2);
-  await assert.rejects(store.save({ ...second, path: '../outside.mp4' }), /无效的 Vault 路径/);
+  assert.throws(() => store.save({ ...second, path: '../outside.mp4' }), /无效的 Vault 路径/);
   assert.equal(writes.length, 2, 'invalid paths must never reach disk');
   await store.clear();
   assert.equal(await store.load(), null);
