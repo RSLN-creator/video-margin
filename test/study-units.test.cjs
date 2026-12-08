@@ -386,7 +386,7 @@ test('旧 Markdown 重建的章节 ID 由章节路径稳定生成', () => {
     '',
     '### 电介质',
     '**极化强度**是单位体积内电偶极矩的矢量和。',
-  ].join('\\n');
+  ].join('\n');
   const first = rebuildFromMarkdown(markdown);
   const second = rebuildFromMarkdown(markdown);
   const byName = (context, name) => context.concepts.find((item) => item.name === name);
@@ -394,6 +394,25 @@ test('旧 Markdown 重建的章节 ID 由章节路径稳定生成', () => {
   assert.equal(byName(first, '电通量').sectionId, byName(second, '电通量').sectionId);
   assert.equal(byName(first, '极化强度').sectionId, byName(second, '极化强度').sectionId);
   assert.notEqual(byName(first, '电通量').sectionId, byName(first, '极化强度').sectionId);
+});
+
+test('没有旧版单元 ID 时生成按课程/章节稳定的回退 ID', () => {
+  const context = emptyContext();
+  context.concepts.push({
+    name: '电通量',
+    definitionSummary: '电场强度在某个面上的面积分',
+    sectionPath: ['静电场'],
+  });
+  const first = toStudyUnits(context, { courseId: 'course-a' })[0];
+  const second = toStudyUnits(context, { courseId: 'course-a' })[0];
+  const otherCourse = toStudyUnits(context, { courseId: 'course-b' })[0];
+  assert.match(first.sectionId, /^sec-[a-f0-9]{16}$/);
+  assert.match(first.conceptId, /^concept-[a-f0-9]{16}$/);
+  assert.equal(first.unitId, first.conceptId);
+  assert.equal(second.sectionId, first.sectionId);
+  assert.equal(second.unitId, first.unitId);
+  assert.notEqual(otherCourse.sectionId, first.sectionId);
+  assert.notEqual(otherCourse.unitId, first.unitId);
 });
 
 test('复习单元保留原图、真实时间和课程来源 URL', () => {
