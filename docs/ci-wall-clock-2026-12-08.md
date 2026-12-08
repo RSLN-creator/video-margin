@@ -2,7 +2,7 @@
 
 ## 口径
 
-从 GitHub Actions API 读取当前主线 `main` 的成功 `push` 工作流运行，时间区间为 2026-12-08 18:03:37Z 至 21:15:25Z。每个样本取 `run_started_at` 到 `updated_at` 的秒数；不是本机计时，也不是仅取 Core tests 的耗时。
+从 GitHub Actions API 读取当前主线 `main` 的成功 `push` 工作流运行，时间区间为 2026-12-08 18:03:37Z 至 21:33:31Z。每个样本取 `run_started_at` 到 `updated_at` 的秒数；不是本机计时，也不是仅取 Core tests 的耗时。
 
 - 样本数：14 次成功的 main push verify
 - 中位数：20 秒
