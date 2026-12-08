@@ -258,24 +258,25 @@ function safeCardImagePaths(card) {
 }
 
 function deckTagForSection(deck, sectionPath) {
-  const root = String(deck || '').trim();
+  const cleanPart = (value) => String(value || '').trim()
+    .replace(/[\\/:*?"<>|#^[\]]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48);
+  const root = cleanPart(deck);
   if (!root) return '#flashcards';
   const parts = (Array.isArray(sectionPath) ? sectionPath : [])
-    .map((part) => String(part || '').trim())
-    .filter(Boolean)
-    .map((part) => part
-      .replace(/[\\/:*?"<>|#^[\\]]/g, '-')
-      .replace(/\\s+/g, '-')
-      .replace(/-{2,}/g, '-')
-      .replace(/^[-.]+|[-.]+$/g, '')
-      .slice(0, 48))
+    .map(cleanPart)
     .filter(Boolean);
-  return '#flashcards/' + [root, ...(parts.length ? parts : ['待归类'])].join('/');
+  const courseTag = '#flashcards/' + root;
+  if (!parts.length) return courseTag;
+  // One tag line assigns each following card to both its course deck and its chapter subdeck.
+  return courseTag + ' #flashcards/' + [root, ...parts].join('/');
 }
 
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
-  const rootTag = deck ? '#flashcards/' + deck : '#flashcards';
-  const lines = [rootTag, ''];
+  const lines = [];
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
   if (notePath) lines.push('> 来源笔记：[[' + notePath + ']]', '');
   lines.push('共 ' + cards.length + ' 张。课程牌组包含所有章节子牌组；可按章节单独复习，也可在课程总牌组复习。', '');
