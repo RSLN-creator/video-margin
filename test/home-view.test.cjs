@@ -585,6 +585,33 @@ test('local PlayerView persists paused position and clears the checkpoint after 
   }
 });
 
+test('pausing a local video at zero seconds replaces an older resume position', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { PlayerView } = require('../player');
+    const file = { path: '课程/电磁场.mp4', extension: 'mp4' };
+    const saved = [];
+    const view = Object.create(PlayerView.prototype);
+    Object.assign(view, {
+      contentEl: makeHomeTestElement(),
+      source: { kind: 'file', path: file.path },
+      app: { vault: { getFileByPath: () => file, getAbstractFileByPath: () => file, getResourcePath: () => 'app://local-video' } },
+      plugin: { savePlaybackCheckpoint: async (checkpoint) => { saved.push(checkpoint); } },
+      lastPlaybackSaved: { positionMs: 180000, updatedAtMs: 0 },
+    });
+    view.renderPlayer();
+    const video = findHomeElements(view.contentEl, (item) => item.tagName === 'VIDEO')[0];
+    video.currentTime = 0;
+    video.duration = 300;
+    await view.persistPlaybackCheckpoint(true);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].positionMs, 0);
+    await view.onClose();
+  } finally {
+    loaded.uninstall();
+  }
+});
+
 test('local PlayerView clamps a restored position to the media duration', () => {
   const loaded = loadSettingTab();
   try {
