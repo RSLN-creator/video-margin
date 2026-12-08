@@ -103,3 +103,16 @@ test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', ()
     assert.match(defaults, new RegExp(`${field}:\\s*false`), `${field} 默认必须是 false`);
   }
 });
+
+
+test('高级设置分区默认折叠，并能从顶部分类导航定位', () => {
+  const { container } = render();
+  const advanced = container.findAll((el) => el.tagName === 'DETAILS');
+  const labels = advanced.map((el) => el.children.find((child) => child.tagName === 'SUMMARY')?.text);
+  assert.deepEqual(labels, ['模型（高级）', '上下文（高级）', '其他（高级）', '写作偏好（高级）']);
+  for (const details of advanced) {
+    assert.equal(Object.hasOwn(details.attrs, 'open'), false, '高级分区不能带 open 属性');
+  }
+  const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => el.text);
+  for (const label of labels) assert.ok(nav.includes(label), `导航缺少高级分区：${label}`);
+});
