@@ -251,3 +251,20 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   assert.ok(buttons.some((button) => button.text === '隐私与高级'));
   assert.ok(buttons.some((button) => button.text === '诊断'));
 });
+
+
+test('设置主题是真正的独立面板：切换后只显示所选主题', () => {
+  const { container } = render();
+  const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  assert.ok(tabs.length >= 8);
+  assert.equal(panels.length, tabs.length, '每个导航主题都必须有独立内容面板');
+  assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1,
+    '首次进入只显示一个主题面板');
+  const reviewTab = tabs.find((tab) => tab.text === '复习');
+  assert.ok(reviewTab);
+  reviewTab.onclick();
+  assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1);
+  assert.equal(panels[tabs.indexOf(reviewTab)].style.display, '');
+  assert.equal(panels.some((panel, index) => index !== tabs.indexOf(reviewTab) && panel.style.display !== 'none'), false);
+});
