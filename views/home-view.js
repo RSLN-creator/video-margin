@@ -6,12 +6,13 @@ const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require(
 const HOME_VIEW_TYPE = 'video-margin-home';
 
 class VideoMarginHomeView extends ItemView {
-  constructor(leaf, plugin) {
+  constructor(leaf, plugin, viewType) {
     super(leaf);
     this.plugin = plugin;
+    this.viewType = viewType;
   }
 
-  getViewType() { return HOME_VIEW_TYPE; }
+  getViewType() { return this.viewType; }
   getDisplayText() { return 'Video Margin'; }
   getIcon() { return 'home'; }
 
