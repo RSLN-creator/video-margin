@@ -45,6 +45,9 @@ const imageDownloadLib = require('../adapters/image-download');
 const imageSearchProviderLib = require('../adapters/image-search-provider');
 const deepseekImageSearch = require('../adapters/deepseek-image-search');
 const deepseekTextImageSearch = require('../adapters/deepseek-text-image-search');
+const frameLayoutLib = require('../adapters/frame-layout');
+const frameCropperLib = require('../adapters/frame-cropper');
+const { courseAssetKey } = require('../domain/asset-key');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
@@ -60,29 +63,51 @@ const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest(
  * 只有**整条能力都就绪**时才返回 bridge，否则返回 null。
  *
  * 为什么坚持"全有或全无"：视觉链路需要两个宿主侧组件——
- * 版面线索提取器（OCR 文本框、图形连通块、播放器 UI 遮挡区）
- * 与 canvas 裁剪器。这两件都还没实现。
+ * 版面线索提取器（帧像素 → 文本块/图形块/播放器 UI 遮挡区）
+ * 与裁剪器（归一化区域 → 图片字节）。
  * 若硬接一个缺件版本，`enabled` 会是 true 但每次 materialize 都失败，
  * 于是**每一段笔记都多出一行"待补充图示"**——那比不接更糟，因为它污染正文。
  *
- * 所以这里显式检查两个注入点是否都在，缺一个就返回 null，
- * 让 coordinator 的 enrichVisuals 走"零改动"分支（行为与未引入视觉能力前一致）。
+ * 为什么适配器在这里创建、而不是从 settings 读函数（第一轮审查 P1 之问题 B）：
+ *   设置对象必须可序列化（要写进 data.json）。把 `visualLayoutExtractor`
+ *   当作 settings 上的函数引用保存，只有两个结局：序列化时被丢掉，
+ *   或者读回来是一个丢失了闭包的空壳。两种都会让"开启视觉能力"变成
+ *   "enabled=true 但永远不产出图"。
+ *   正确做法是：settings 只存**参数**（是否开启、裁剪策略、质量、上限），
+ *   运行时能力在适配器层创建，再作为依赖注入。
  *
  * @param {object} deps
- * @param {object} deps.settings 插件设置
+ * @param {object} deps.settings 插件设置（只读参数）
  * @param {() => object|null} deps.getModel 模型适配器
  * @param {object} deps.assetStore
+ * @param {(input:object) => Promise<Uint8ClampedArray>} [deps.decodeFrame] 平台解码能力
+ * @param {(input:object) => Promise<object>} [deps.decodeCrop] 平台解码+裁剪能力
+ * @param {(input:object) => Promise<Buffer>} [deps.encodeImage] 平台编码能力
  * @returns {VisualPipelineBridge|null}
  */
-function createVisualBridge({ settings, getModel, assetStore, onState = null } = {}) {
+function createVisualBridge({
+  settings, getModel, assetStore, onState = null,
+  decodeFrame = null, decodeCrop = null, encodeImage = null,
+} = {}) {
   if (settings?.visualAssets !== true) return null;
 
-  // 两个宿主侧注入点：未提供就整层停用（见上方注释）。
-  const layoutExtractor = settings?.visualLayoutExtractor || null;
-  const cropper = settings?.visualCropper || null;
-  if (typeof layoutExtractor !== 'function' || typeof cropper !== 'function') {
-    return null;
-  }
+  // 裁剪器：有平台解码能力就用它（能解 JPEG/WebP），否则退回内置 PNG 实现。
+  // 两种都不可用（例如既没有 canvas 又遇到 JPEG 帧）时，裁剪会明确报
+  // UNSUPPORTED_FORMAT，而不是静默返回原图。
+  const cropper = frameCropperLib.createFrameCropper({ decodeCrop, encode: encodeImage });
+
+  /**
+   * 版面提取器：注入平台的帧解码能力。
+   *
+   * 没有解码能力时**仍然返回提取函数**，但每次调用都会返回
+   * `{ok:false, code:'NO_DECODER'}`。这比"直接不创建"更好：
+   * 桥能启动，失败原因会经 onError 上报到诊断，用户看到的是
+   * "这一帧无法分析版面"而不是"视觉功能没有生效"这种无从下手的状态。
+   */
+  const layoutExtractor = async ({ buffer, mime }) => {
+    const gridWidth = Number(settings?.visualGridWidth ?? 192);
+    return frameLayoutLib.extractLayout({ buffer, mime, gridWidth, decode: decodeFrame });
+  };
 
   const visualCoordinator = new visualCoordinatorLib.VisualAssetCoordinator({
     assetStore,
@@ -90,6 +115,7 @@ function createVisualBridge({ settings, getModel, assetStore, onState = null } =
     completeness: visualCompleteness,
     cropper,
     onState,
+    onError: typeof onState === 'function' ? null : null,
   });
 
   return new VisualPipelineBridge({
@@ -97,6 +123,9 @@ function createVisualBridge({ settings, getModel, assetStore, onState = null } =
     embedder: visualEmbedder,
     assetStore,
     onState,
+    // 版面提取器交给桥：它负责"先取版面、再规划"这一顺序，
+    // 协调器只吃纯数据（见 VisualAssetCoordinator.plan 的 layouts 参数）。
+    layoutExtractor,
     // 配图尝试上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
     maxAttemptsPerTopic: Number(settings?.visualMaxAttempts ?? 3),
   });
@@ -396,6 +425,125 @@ function obsidianReadBytes(app) {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* 平台图像能力（Obsidian canvas）                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把一个 ImageBitmap / HTMLImageElement 画到离屏 canvas。
+ *
+ * 为什么用 `createImageBitmap` 优先：它能在后台线程解码，不阻塞主线程——
+ * 跟随流程里每次要处理 1–2 帧，用 `<img>` 解码会让 UI 卡顿可见。
+ * 不支持时退回 Blob + Image，两种都能拿到可绘制源。
+ *
+ * @param {Buffer} buffer 图片字节
+ * @param {string|null} mime 真实 MIME（魔数嗅探得到的，不信声明）
+ */
+async function toDrawable(buffer, mime) {
+  const blob = new Blob([buffer], { type: mime || 'image/png' });
+  if (typeof createImageBitmap === 'function') {
+    return { source: await createImageBitmap(blob), close: () => {} };
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('图片解码失败（浏览器 Image 无法解析该字节）'));
+      element.src = url;
+    });
+    return { source: image, close: () => URL.revokeObjectURL(url) };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function makeCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  return canvas;
+}
+
+/**
+ * 版面分析用解码器：解成指定栅格尺寸的 RGBA。
+ *
+ * 缩放交给 canvas 的 `drawImage` 一次完成（自带双线性/双三次），
+ * 比先解整图再在 JS 里降采样快一个量级。
+ */
+function canvasFrameDecoder() {
+  return async ({ buffer, mime, gridWidth, gridHeight }) => {
+    const drawable = await toDrawable(buffer, mime);
+    try {
+      const canvas = makeCanvas(gridWidth, gridHeight);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('无法获取 2D 上下文');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(drawable.source, 0, 0, canvas.width, canvas.height);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      // 必须复制：ImageData.data 是池化视图，异步使用前可能被覆盖
+      return new Uint8ClampedArray(data);
+    } finally {
+      drawable.close();
+    }
+  };
+}
+
+/**
+ * 解码 + 裁剪器：一次拿到原图尺寸，直接裁出子矩形。
+ *
+ * 为什么不复用 canvasFrameDecoder 再在 JS 里切：JPEG/WebP 的解码只有 canvas
+ * 能做，而裁剪坐标是**原图**像素，必须先知道原始尺寸才能夹取。
+ * 一次 drawImage 到目标尺寸即得到裁剪结果，也顺带做了缩放。
+ */
+function canvasCropDecoder() {
+  return async ({ buffer, mime, rect }) => {
+    const drawable = await toDrawable(buffer, mime);
+    try {
+      const source = drawable.source;
+      const sourceWidth = source.width || source.naturalWidth || 0;
+      const sourceHeight = source.height || source.naturalHeight || 0;
+      if (!sourceWidth || !sourceHeight) throw new Error('拿不到原图尺寸');
+      const x = Math.max(0, Math.min(sourceWidth - 1, Math.floor(rect.x)));
+      const y = Math.max(0, Math.min(sourceHeight - 1, Math.floor(rect.y)));
+      const width = Math.max(1, Math.min(sourceWidth - x, Math.round(rect.width)));
+      const height = Math.max(1, Math.min(sourceHeight - y, Math.round(rect.height)));
+
+      const canvas = makeCanvas(width, height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('无法获取 2D 上下文');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, x, y, width, height, 0, 0, width, height);
+      const data = ctx.getImageData(0, 0, width, height).data;
+      return { width, height, data: new Uint8ClampedArray(data) };
+    } finally {
+      drawable.close();
+    }
+  };
+}
+
+/**
+ * 编码器：RGBA → PNG 字节。
+ *
+ * 用 PNG 而不是 JPEG：裁剪图要保留细笔划（公式、公式下标、线稿），
+ * JPEG 在文字边缘的振铃会随二次压缩放大。体积代价由 AssetStore 的
+ * 配额统一管理，不在编码层做有损妥协。
+ */
+async function canvasImageEncoder({ width, height, data }) {
+  const canvas = makeCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法获取 2D 上下文');
+  const imageData = ctx.createImageData(width, height);
+  imageData.data.set(data);
+  ctx.putImageData(imageData, 0, 0);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('canvas.toBlob 没有返回数据');
+  return Buffer.from(await blob.arrayBuffer());
+}
+
 /**
  * 创建 2.0 链路。返回 null 表示未启用或当前库不允许。
  *
@@ -461,12 +609,24 @@ function createPipeline2({ app, settings, getModel, onState = null }) {
     // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
     embedSanitizer,
     assetPrefix: ASSET_DIR,
-    // 视觉素材（Q2/Q4）。默认停用，因为它的两个宿主侧提取器尚未实现：
-    // 版面线索提取（OCR/连通域/UI 遮挡区）与 canvas 裁剪器。
-    // 传一个 cropper 为 null 的协调器会让 enabled=true 却在 materialize 阶段
-    // 每段都失败、每段都写"待补充图示"——那比不接更糟。详见
-    // docs/q4-visual-integration.md §6.1。
-    visualBridge: createVisualBridge({ settings, getModel, assetStore, onState: null }),
+    // 视觉素材（Q2/Q4）：默认停用（settings.visualAssets）。
+    // 开启后版面提取与裁剪都在这里注入的平台能力上跑：
+    //   - decodeFrame：解一帧成 RGBA 栅格（版面分析用）
+    //   - decodeCrop ：解一帧并裁出子矩形（一次完成，能解 JPEG/WebP）
+    //   - encodeImage：把裁剪结果编码成 PNG
+    // 三者都来自 Obsidian 的 canvas，缺了也能装配——那时提取器会明确报
+    // NO_DECODER，而不是让"视觉功能开着却没效果"变成无从排查的状态。
+    visualBridge: createVisualBridge({
+      settings,
+      getModel,
+      assetStore,
+      onState: null,
+      decodeFrame: canvasFrameDecoder(),
+      decodeCrop: canvasCropDecoder(),
+      encodeImage: (input) => canvasImageEncoder(input),
+    }),
+    // 联网搜图（Q3）：未启用时返回 null，coordinator 走"无外部补充"分支。
+    externalImages: createExternalImageRuntime({ settings, getModel, assetStore, onState: null }),
     onState: (snapshot) => {
       // 状态出口只有一个：coordinator 的快照推给 StudySessionState，UI 再订阅它。
       // update() 对未知分组会抛错，这里只写 pipeline 这一组。

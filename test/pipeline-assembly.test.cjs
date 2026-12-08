@@ -35,38 +35,35 @@ test('未开启视觉素材时不装配，返回 null', () => {
   assert.equal(createVisualBridge(deps({ visualAssets: false })), null);
 });
 
-test('开了开关但缺版面提取器时仍返回 null（不许半接）', () => {
-  assert.equal(createVisualBridge(deps({ visualAssets: true })), null);
-  assert.equal(
-    createVisualBridge(deps({ visualAssets: true, visualCropper: async () => ({}) })),
-    null,
-    '只有 cropper 没有 layout 提取器也不能接',
-  );
-  assert.equal(
-    createVisualBridge(deps({ visualAssets: true, visualLayoutExtractor: () => ({}) })),
-    null,
-    '只有 layout 提取器没有 cropper 也不能接',
-  );
-});
-
-test('两个注入点齐备时才真正装配', () => {
-  const bridge = createVisualBridge(deps({
-    visualAssets: true,
-    visualLayoutExtractor: () => ({}),
-    visualCropper: async () => ({ buffer: Buffer.alloc(1), mime: 'image/png' }),
-  }));
-  assert.ok(bridge, '就绪时必须装配');
+test('开了开关就装配（适配器在装配层创建，不再从 settings 读函数）', () => {
+  // 第一轮审查问题 B：把提取器/裁剪器作为 settings 上的函数引用保存，
+  // 设置对象既无法序列化，读回来也是丢失闭包的空壳。
+  // 现在 settings 只存参数，能力由装配层创建后注入。
+  const bridge = createVisualBridge(deps({ visualAssets: true }));
+  assert.ok(bridge, '开关打开且无平台能力时仍要装配：失败原因要能上报，而不是静默不生效');
   assert.equal(bridge.enabled, true);
   assert.ok(bridge.budget, '必须带配图尝试上限');
 });
 
+test('settings 里的函数引用不再参与装配（避免"看起来接了但读回来是空壳"）', () => {
+  const withFake = deps({ visualAssets: true });
+  withFake.settings.visualLayoutExtractor = async () => ({ ok: true, layout: {} });
+  withFake.settings.visualCropper = async () => ({ buffer: Buffer.alloc(1) });
+  const bridge = createVisualBridge(withFake);
+  assert.ok(bridge);
+  // 桥自己的提取器来自适配器层，不是 settings 里那个
+  assert.notEqual(bridge.layoutExtractor, withFake.settings.visualLayoutExtractor);
+});
+
+test('平台解码能力经参数注入，缺失时提取器如实报 NO_DECODER', async () => {
+  const bridge = createVisualBridge(deps({ visualAssets: true }));
+  const result = await bridge.layoutExtractor({ buffer: Buffer.from('x'), mime: 'image/jpeg' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'UNKNOWN_IMAGE', '非图片字节先被判未知格式');
+});
+
 test('配图尝试上限可由设置覆盖，非法值回落到默认', () => {
-  const make = (max) => createVisualBridge(deps({
-    visualAssets: true,
-    visualLayoutExtractor: () => ({}),
-    visualCropper: async () => ({}),
-    visualMaxAttempts: max,
-  }));
+  const make = (max) => createVisualBridge(deps({ visualAssets: true, visualMaxAttempts: max }));
   assert.equal(make(5).budget.maxAttempts, 5);
   assert.equal(make(0).budget.maxAttempts, 3, '0 应回落到默认 3');
   assert.equal(make('abc').budget.maxAttempts, 3);

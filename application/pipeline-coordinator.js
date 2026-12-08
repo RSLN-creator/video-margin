@@ -25,6 +25,7 @@
  */
 
 const { createHash } = require('node:crypto');
+const { courseAssetKey } = require('../domain/asset-key');
 
 const {
   JOB_STATUS,
@@ -258,16 +259,13 @@ class PipelineCoordinator {
 
     const picked = this.evidence.selectFrames(samples);
     const frames = [];
-    // 附件目录名：保留中文，只替换文件系统不安全的字符。
+    // 附件目录名：**全链路唯一来源**是 domain/asset-key。
     //
-    // 原先用 `replace(/[^\w.-]+/g, '_')`，它把中文整段清成下划线——
-    // 中文课程目录会变成 `vault_.mp4`，所有中文名的课都挤进同一个目录，
-    // 用户无法从附件路径认出自哪个视频，删除时也容易误伤别的课。
-    const courseKey = String(media.sourceKey)
-      .replace(/[\\/:*?"<>|\s]+/g, '_')
-      .replace(/_{2,}/g, '_')
-      .replace(/^_+|_+$/g, '')
-      || 'course';
+    // 在这里生成一次，写进任务对象（job.courseAssetKey），后续截图裁剪、
+    // 视觉资产、外部图片全部用它。上一版在这里清洗一次、在视觉桥里用
+    // 原始 `courseId` 又清洗一次、外部图片更是直接传 `courseId`，
+    // 三处对冒号/斜杠/空格的处置不一致，同一门课的图可能落进不同目录。
+    const courseKey = courseAssetKey(media.sourceKey);
     for (const frame of picked) {
       if (!frame.dataUrl) continue;
       // 先落盘，再进任务。资产哈希与证据 ID 由 AssetStore 分开返回。
@@ -344,6 +342,9 @@ class PipelineCoordinator {
       media,
       range,
       targetPath,
+      // 资产身份在这里定一次、随任务持久化：后续所有落盘（截图/裁剪/外部图）
+      // 都用它做目录名。不放在各模块各自推导，是因为那正是上一版目录分裂的成因。
+      courseAssetKey: courseKey,
       evidence: {
         bundle,
         subtitleIds: bundle.subtitles.map((c) => c.id),
@@ -958,7 +959,10 @@ class PipelineCoordinator {
     try {
       const result = await this.visualBridge.enrich(job, draft, {
         bundle,
-        courseKey: job.courseId,
+        // 用任务上已定好的资产身份，不用原始 courseId：
+        // 原始值是 `bilibili:BV1xx#p3`，直接当目录名会产生多层目录
+        // 或与整帧截图落进不同目录（第一轮审查 P1 之问题 C）。
+        courseKey: job.courseAssetKey || courseAssetKey(job.courseId),
         signal,
       });
       return result?.draft ?? draft;

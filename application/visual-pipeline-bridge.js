@@ -51,7 +51,7 @@ const VISUAL_OUTCOME = Object.freeze({
 class VisualPipelineBridge {
   constructor({
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
-    budget = null, maxAttemptsPerTopic = 3,
+    budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null,
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -61,6 +61,17 @@ class VisualPipelineBridge {
     this.assetStore = assetStore;
     this.onState = typeof onState === 'function' ? onState : () => {};
     this.onError = typeof onError === 'function' ? onError : null;
+    /**
+     * 版面提取器：`({buffer, mime}) => Promise<{ok, layout?, code?, reason?}>`
+     *
+     * 为什么由桥来调、而不是让协调器自己取帧再分析：
+     *   协调器是纯数据层（拿到的必须是已提取好的版面线索），
+     *   取帧字节与平台解码是适配器能力。桥正好夹在两者之间。
+     *   少了这一层，`plan()` 的 `layouts` 永远是空对象，
+     *   规划器会为每一帧记"缺少该帧的版面线索"并全部跳过——
+     *   这正是上一版"视觉链路逻辑就绪但一帧也裁不出图"的真因。
+     */
+    this.layoutExtractor = typeof layoutExtractor === 'function' ? layoutExtractor : null;
     /**
      * 配图尝试上限。产品要求：一个知识点试 N 次还拿不到图，就不再试，
      * 转为简洁文字讲解——而不是无限重试或留一个空洞。
@@ -134,7 +145,13 @@ class VisualPipelineBridge {
     let assets = [];
     let planInfo = null;
     try {
-      planInfo = await this.visualCoordinator.plan(job, bundle, { signal });
+      // 先提版面，再规划：顺序不能反。
+      // 规划器需要每帧的 textBlocks/figureBlocks/exclusions 才能产出候选；
+      // 直接调 plan() 会让它认为"所有帧都缺版面线索"并全部跳过，
+      // 表面上是"这段没有值得裁的内容"，实际是一帧都没分析过。
+      const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
+      planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
+      planInfo.layoutNotes = notes;
       assets = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
     } catch (error) {
       // 视觉整段失败：正文照原样提交，但必须留痕并标缺图
@@ -257,6 +274,78 @@ class VisualPipelineBridge {
     return this.record({ ...draft, markdown }, {
       outcome, requests, topic, attempts, reason, planned,
     });
+  }
+
+  /**
+   * 逐帧提版面线索，产出规划器要的两本索引。
+   *
+   * 两本索引的键都必须与 `bundle.frames[].evidenceId` 一致：
+   * 规划器用 `layouts[evidenceId]` 查版面，用 `evidence[evidenceId]` 查完整性判定
+   * 要用的内容证据。键对不上时的表现是"所有帧都缺版面线索"，与"这一帧没内容"
+   * 无法区分——所以这里宁可把原因写进 notes 也不能默默跳过。
+   *
+   * @returns {Promise<{layouts:Object, evidence:Object, notes:Array}>}
+   */
+  async extractLayouts(bundle, { signal = null } = {}) {
+    const layouts = {};
+    const evidence = {};
+    const notes = [];
+    const frames = Array.isArray(bundle?.frames) ? bundle.frames : [];
+    if (!frames.length) return { layouts, evidence, notes };
+
+    if (!this.layoutExtractor) {
+      notes.push('未接入版面提取器，全部帧跳过视觉规划');
+      return { layouts, evidence, notes };
+    }
+
+    for (const frame of frames) {
+      if (signal?.aborted) {
+        notes.push('已取消，剩余帧未提版面');
+        break;
+      }
+      const evidenceId = frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}`;
+      const buffer = await this.readFrameBytes(frame);
+      if (!buffer) {
+        notes.push(`${evidenceId}：读不到帧字节，跳过`);
+        continue;
+      }
+      let analyzed;
+      try {
+        analyzed = await this.layoutExtractor({ buffer, mime: frame.mime ?? null, evidenceId, atMs: frame.atMs });
+      } catch (error) {
+        this.report(error);
+        notes.push(`${evidenceId}：版面提取抛错（${error?.message ?? error}）`);
+        continue;
+      }
+      if (!analyzed || analyzed.ok !== true || !analyzed.layout) {
+        notes.push(`${evidenceId}：版面提取失败（${analyzed?.code ?? 'UNKNOWN'}）${analyzed?.reason ? `：${analyzed.reason}` : ''}`);
+        continue;
+      }
+      layouts[evidenceId] = analyzed.layout;
+      // 完整性判定只用到帧尺寸这一项内容证据；
+      // 文本行覆盖率等更强证据留给后续版本，这里不伪造。
+      evidence[evidenceId] = {
+        frameWidth: analyzed.layout.frameWidth ?? null,
+        frameHeight: analyzed.layout.frameHeight ?? null,
+      };
+    }
+
+    return { layouts, evidence, notes };
+  }
+
+  /** 取一帧的原始字节：优先用 bundle 里已缓存的，否则按路径从资产存储读回。 */
+  async readFrameBytes(frame) {
+    if (Buffer.isBuffer(frame?.bytes) && frame.bytes.length) return frame.bytes;
+    if (!frame?.path) return null;
+    if (!this.assetStore || typeof this.assetStore.readBytes !== 'function') return null;
+    try {
+      const buffer = await this.assetStore.readBytes(frame.path);
+      return Buffer.isBuffer(buffer) && buffer.length ? buffer : null;
+    } catch (error) {
+      // 读不到帧不是"这一帧没有板书"，必须留痕让人能查
+      this.report(error);
+      return null;
+    }
   }
 
   /**

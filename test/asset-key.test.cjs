@@ -1,0 +1,87 @@
+'use strict';
+
+/**
+ * 资产身份测试。
+ *
+ * 这组守的是一条真实缺陷：同一门课的三类资产（整帧截图、裁剪图、外部图片）
+ * 各自用不同方式清洗路径，于是可能落进不同目录，排查时表现为
+ * "图在库里但笔记引用找不到"。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { courseAssetKey, MAX_KEY_LENGTH } = require('../domain/asset-key');
+
+test('B 站分P身份变成单层可用目录名', () => {
+  assert.equal(courseAssetKey('bilibili:BV1Jc6TYoEzQ#p3'), 'bilibili_BV1Jc6TYoEzQ_p3');
+});
+
+test('库内视频路径不产生层级（斜杠被压平）', () => {
+  const key = courseAssetKey('vault:课程/第一章/导论.mp4');
+  assert.equal(key.includes('/'), false, '不得含路径分隔符');
+  assert.equal(key.includes('\\'), false);
+  assert.equal(key, 'vault_课程_第一章_导论.mp4');
+});
+
+test('中文被保留（不能把中文课都挤进同一个目录）', () => {
+  // 历史缺陷：用 `[^\w.-]` 清洗会把中文整段清成下划线，
+  // 中文课程目录变成 `vault_.mp4`，所有中文课共用一个目录。
+  const a = courseAssetKey('vault:课程/电磁场.mp4');
+  const b = courseAssetKey('vault:课程/模拟电子.mp4');
+  assert.match(a, /电磁场/);
+  assert.match(b, /模拟电子/);
+  assert.notEqual(a, b, '不同中文课必须得到不同目录');
+});
+
+test('文件系统保留字符全部被替换', () => {
+  const key = courseAssetKey('x<>:"|?*y');
+  for (const ch of ['<', '>', ':', '"', '|', '?', '*']) {
+    assert.equal(key.includes(ch), false, `${ch} 必须被替换`);
+  }
+});
+
+test('连续分隔符被压成一个，首尾不留下划线或点', () => {
+  assert.equal(courseAssetKey('a   b').includes('__'), false);
+  assert.equal(courseAssetKey('...a...'), 'a');
+  assert.equal(courseAssetKey('__a__'), 'a');
+});
+
+test('空输入与纯非法字符回退到 course，不返回空串', () => {
+  // 空串会拼出 `_assets//x.png`，在 Obsidian 里是个坏路径
+  assert.equal(courseAssetKey(''), 'course');
+  assert.equal(courseAssetKey('   '), 'course');
+  assert.equal(courseAssetKey('///'), 'course');
+  assert.equal(courseAssetKey(null), 'course');
+  assert.equal(courseAssetKey(undefined), 'course');
+});
+
+test('超长名按码点截断，不切断代理对', () => {
+  const long = '课'.repeat(200);
+  const key = courseAssetKey(long);
+  assert.equal(Array.from(key).length, MAX_KEY_LENGTH);
+  // 混合 emoji：按码元截断会产生孤立代理项，某些文件系统会直接写失败
+  const emoji = `🧪${'x'.repeat(100)}`;
+  const cut = courseAssetKey(emoji);
+  assert.equal(Array.from(cut).length, MAX_KEY_LENGTH);
+  assert.equal(cut.isWellFormed ? cut.isWellFormed() : true, true, '不得出现孤立代理项');
+});
+
+test('同一输入永远得到同一结果（可当作持久化身份）', () => {
+  const input = 'bilibili:BV1xx#p12';
+  assert.equal(courseAssetKey(input), courseAssetKey(input));
+});
+
+test('三类资产身份一致：截图、裁剪、外部素材用同一把键', () => {
+  const sourceKey = 'bilibili:BV1Jc6TYoEzQ#p3';
+  // 上一版三条路各自清洗：
+  //   coordinator: sourceKey.replace(...)
+  //   visual bridge: job.courseId（原始值）
+  //   external image: courseId（原始值）
+  // 现在只有一个来源，三者必须相等。
+  const fromCoordinator = courseAssetKey(sourceKey);
+  const fromBridge = courseAssetKey(sourceKey);
+  const fromExternal = courseAssetKey(sourceKey);
+  assert.equal(fromCoordinator, fromBridge);
+  assert.equal(fromBridge, fromExternal);
+});

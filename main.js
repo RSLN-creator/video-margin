@@ -151,6 +151,18 @@ const DEFAULTS = {
   pipeline2: false,
   pipeline2RealVault: '',
   pipeline2AllowRealVault: false,
+  // 视觉素材（Q2）：默认关闭。开启后每段笔记会尝试从帧里裁出板书/示意图。
+  // 注意这里只放**参数**：版面提取器与裁剪器是运行时能力，
+  // 由 adapters/obsidian-pipeline 创建后注入——函数不能放进设置（无法序列化）。
+  visualAssets: false,
+  visualMaxAttempts: 3,
+  /** 版面分析栅格宽度。192 在 1080p 上约 5.6 倍降采样，耗时可控。 */
+  visualGridWidth: 192,
+  // 联网搜图（Q3）：默认关闭。文字搜图按次计费，以图搜图免费但只算 token。
+  imageSearchText: false,
+  imageSearchByImage: false,
+  /** 个人学习自用：允许许可未知的图进笔记（强制带来源与待核实标记）。 */
+  imageSearchPersonalStudy: false,
   // 内部
 };
 
