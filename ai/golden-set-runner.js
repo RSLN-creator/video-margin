@@ -14,9 +14,12 @@
  *   - 只用真实模块构建消息，不用手拼字符串。手拼的话，对照结论不适用于真实链路。
  *   - 不在这里调模型。这一层不联网，才能被单测覆盖。
  *   - 缺失证据（如 frames 的 dataUrl）不得被伪造填上；构建不出来就报错。
+ *   - **偏好注入位置必须与生产链路一致**（F-02）：都走 buildUserMessage，
+ *     system 恒定。评测若从 system 注入偏好，两条链路对"同一份偏好"给出
+ *     不同的请求体，对照结论就不再适用于生产——这正是 F-02 的成因。
  */
 
-const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION } = require('./prompts/follow-note');
+const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash } = require('./prompts/follow-note');
 const { buildSequence } = require('./evidence-builder');
 
 /**
@@ -66,12 +69,15 @@ function buildEvidenceMessages(sample, { customPrompt = '' } = {}) {
     title: sample.title ?? '',
     rangeText: `${Math.round(range.startMs / 1000)}s – ${Math.round(range.endMs / 1000)}s`,
     speechGap: sample.speechGap ?? '',
+    // 偏好走用户消息，与生产链路同一位置（F-02）；system 因此保持恒定
+    customPrompt,
   });
 
   return {
     sampleKey: sample.key,
     promptVersion: PROMPT_VERSION,
-    system: buildSystemPrompt({ customPrompt }),
+    preferenceHash: preferenceHash(customPrompt),
+    system: buildSystemPrompt(),
     message,
     range,
     frameCount: frames.length,

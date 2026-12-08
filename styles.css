@@ -850,6 +850,36 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
   font-size: 12px;
 }
 
+/* ---- 写作偏好生效预览（F-02）----
+ * 只读展示"真正会注入请求的那一段"。用可滚动的 pre 而不是只截一段：
+ * 用户要判断的是全文有没有被带上，截断反而让人怀疑。
+ */
+.vm-preference-preview {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 13px;
+}
+
+.vm-preference-text {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .vm-key-warn {
   color: var(--text-warning, #b26b00);
   font-size: 12px;
