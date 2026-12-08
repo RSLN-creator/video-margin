@@ -264,3 +264,53 @@ test('从例题小节恢复题干、解题步骤、章节路径、原图和时�
   assert.equal(example.firstSeenMs, 671000);
   assert.deepEqual(example.imagePaths, ['Video Notes/_assets/BV1xx/question.png']);
 });
+
+test('contextDelta 用证据时间映射和视觉资产关联知识单元', () => {
+  const { applyDelta, emptyContext } = require('../domain/course-context');
+  const context = emptyContext();
+  const result = applyDelta(context, {
+    concepts: [{
+      name: '极化强度',
+      definitionSummary: '单位体积内电偶极矩的矢量和',
+      parentConceptName: '电介质',
+      evidenceRefs: ['subtitle-1', 'frame-1'],
+    }],
+  }, {
+    segmentId: 'segment-1',
+    sectionPath: ['静电场', '电介质'],
+    allowedEvidenceRefs: new Set(['subtitle-1', 'frame-1']),
+    evidenceAtMs: { 'subtitle-1': 682000, 'frame-1': 671000 },
+    visualAssets: [{
+      path: 'Video Notes/_assets/BV1xx/polarization.png',
+      sourceEvidenceRefs: ['frame-1'],
+      relatedTopic: '极化强度',
+    }],
+  });
+  assert.equal(result.ids.concepts.length, 1);
+  const concept = context.concepts[0];
+  assert.deepEqual(concept.sectionPath, ['静电场', '电介质']);
+  assert.equal(concept.parentConceptName, '', '不存在的上位概念不得凭空写入');
+  assert.equal(concept.firstSeenMs, 671000, '取最早的可信证据时间');
+  assert.deepEqual(concept.imagePaths, ['Video Notes/_assets/BV1xx/polarization.png']);
+});
+
+test('同名概念在不同章节分别保留，同章节重复出现合并证据', () => {
+  const { applyDelta, emptyContext } = require('../domain/course-context');
+  const context = emptyContext();
+  const apply = (sectionPath, evidenceRef, atMs) => applyDelta(context, {
+    concepts: [{ name: '电势', definitionSummary: '某点单位正电荷的电势能', evidenceRefs: [evidenceRef] }],
+  }, {
+    segmentId: evidenceRef,
+    sectionPath,
+    atMs,
+    allowedEvidenceRefs: new Set([evidenceRef]),
+  });
+  apply(['静电场'], 'e1', 1000);
+  apply(['电介质'], 'e2', 2000);
+  apply(['静电场'], 'e3', 3000);
+  assert.equal(context.concepts.length, 2);
+  const electrostatic = context.concepts.find((item) => item.sectionPath[0] === '静电场');
+  assert.deepEqual(electrostatic.evidenceRefs, ['e1', 'e3']);
+  assert.equal(electrostatic.firstSeenMs, 1000);
+  assert.equal(electrostatic.lastSeenMs, 3000);
+});
