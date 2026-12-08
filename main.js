@@ -1172,11 +1172,23 @@ class VideoMarginPlugin extends Plugin {
    * 具体的证据/模型/写入逻辑全在 adapters/obsidian-pipeline.js 与 application/ 里，
    * 不往本文件搬运业务逻辑——否则 main.js 会重新变成巨型文件。
    *
-   * 默认不启用：设置里没有打开 pipeline2 时 setupPipeline2 直接返回，
-   * 旧链路行为一字不变。
+   * **它现在是唯一链路，不再是可选开关。** 收口前这里是
+   * `generate: pipeline2 ? ingestIntoSegment : generateSegment`，
+   * 两套架构长期并存；删掉旧分支后必须保证新链路一定会被装上，
+   * 否则"跟随"会在没有执行入口的情况下静默失败。
+   * 两条硬边界仍然保留：
+   *   - 正式库仍需 settings.pipeline2AllowRealVault 显式授权（vaultAllowed 判定）；
+   *   - 装配失败要明确告知，不悄悄退回另一套系统。
    */
   async setupPipeline2() {
     if (this.pipeline2) return;
+    // 装配层仍认 settings.pipeline2 这个开关，但调用方不再需要用户手动打开它：
+    // 产品只有一条链路，"是否启用"不再是用户的选择。首次装配时置为 true，
+    // 让设置对象与真实行为一致（否则设置页会显示"未启用"而实际在跑）。
+    if (this.settings.pipeline2 !== true) {
+      this.settings.pipeline2 = true;
+      await this.saveData(this.settings);
+    }
     try {
       const created = createPipeline2({
         app: this.app,
@@ -1185,8 +1197,11 @@ class VideoMarginPlugin extends Plugin {
         onState: (snapshot) => { this.lastPipelineState = snapshot; },
       });
       if (!created.enabled) {
-        // 未启用是正常状态，不是错误；只在调试信息里留痕
+        // 到这里只剩一种可能：当前库被判为正式库且未显式授权。
+        // 那是安全边界，不是错误——但必须让用户知道"跟随不会写笔记"，
+        // 而不是让他点开始跟随之后看到一串无从解释的失败。
         this.pipeline2Status = created.reason;
+        new Notice(`Video Margin：${created.reason}。跟随不会写入笔记，请在设置里确认库授权。`);
         return;
       }
       this.pipeline2 = created;
@@ -1196,10 +1211,14 @@ class VideoMarginPlugin extends Plugin {
       this.pipeline2Resume = resumed;
       if (resumed.errors?.length) {
         console.warn('[video-margin] 2.0 恢复异常', resumed.errors);
+        new Notice(`Video Margin：有 ${resumed.errors.length} 项恢复异常，已有笔记未受影响。`);
       }
     } catch (error) {
       this.pipeline2Status = `装配失败：${error.message}`;
       console.error('[video-margin] 2.0 装配失败', error);
+      // 唯一链路装配失败时用户必须当场知道：否则他会以为插件在正常工作，
+      // 直到发现一整节课都没写进笔记。
+      new Notice(`Video Margin 启动失败：${error.message}。跟随将无法写入笔记。`);
     }
   }
 
@@ -2094,11 +2113,16 @@ class VideoMarginPlugin extends Plugin {
         // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
         // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
         onBeforeSample: () => this.refreshPlayedPart(view),
-        // 采集事件在这里分岔，两条链路**互斥**，同一段绝不重复生成或写入。
-        // pipeline2 关闭 → 旧链路原样工作；开启 → 只走新 Pipeline。
-        generate: (job, signal) => (this.pipeline2
-          ? this.ingestIntoSegment(job, signal)
-          : this.generateSegment(job, signal)),
+        // 采集事件只有一条去向：新 Pipeline。
+        //
+        // 这里曾经是 `pipeline2 ? ingestIntoSegment : generateSegment` 的三元分支，
+        // 也就是"两套产品架构长期并存"。收口后的约定是：
+        //   - 只有一个执行入口（本方法），不再按开关切链路；
+        //   - 旧链路里真正在用的两项能力（每日笔记关联、朗读）已迁进
+        //     ingestIntoSegment 的落笔后收尾，没有功能随旧代码一起消失；
+        //   - pipeline2 不再是"可选链路"，而是唯一链路——setupPipeline2 失败时
+        //     问题会明确报在启动阶段，而不是悄悄退回另一套系统。
+        generate: (job, signal) => this.ingestIntoSegment(job, signal),
         report: (state) => {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
@@ -2299,7 +2323,8 @@ class VideoMarginPlugin extends Plugin {
    * 证据校验、草稿持久化、并发编辑拦截、提交幂等全部由 coordinator 负责，
    * 不在本文件重复实现——否则两套规则会各自漂移。
    *
-   * 与旧链路严格互斥：本方法**不**调用 generateSegment，也不直接写 Markdown。
+   * 整条 2.0 链路已收口为**唯一执行路径**：本方法不直接写 Markdown，
+   * 也不再有第二条旧链路可选。
    *
    * @returns {Promise<string>} 证据来源标签，供界面显示
    */
@@ -2340,12 +2365,60 @@ class VideoMarginPlugin extends Plugin {
     // 只处理这一段：drain 会按 createdAtMs 取最早的待处理任务。
     // 已经排空过的历史任务不会重复处理（状态已不在 queued）。
     const result = await this.pipeline2.coordinator.process(queued.jobId, { signal });
-    if (result.ok) return this.evidenceLabel(segment, bundle);
+    if (result.ok) {
+      // 落笔成功后的两项收尾曾只存在于旧链路，收口时必须迁到这里。
+      //
+      // 为什么放在这里而不是 coordinator 内部：它们都要碰 Obsidian 的
+      // 插件 API（每日笔记、Web Audio），属于宿主能力；
+      // coordinator 是无宿主依赖的 application 层，不该被迫认识它们。
+      this.afterSegmentCommitted(queued.jobId ?? queued.job?.jobId, signal);
+      return this.evidenceLabel(segment, bundle);
+    }
     if (result.status === JOB_STATUS.BLOCKED) {
       new Notice(`本段已保留待处理：${this.short({ message: result.reason || '' })}`);
       return this.evidenceLabel(segment, bundle);
     }
     throw new Error(result.reason || '新链路处理失败');
+  }
+
+  /**
+   * 一段笔记落笔成功后的收尾：每日笔记关联与朗读。
+   *
+   * 这两项功能原先只挂在旧 `generateSegment` 上，删除旧分支时必须先迁过来，
+   * 否则"删掉旧代码"会顺带删掉用户实际在用的功能。
+   *
+   * 两条共同约束：
+   *   - **不阻塞**：两者都是副作用，失败了不该让"这段已写入"变成失败；
+   *   - **留痕**：失败要提示，不能静默——否则用户以为设置没生效。
+   */
+  afterSegmentCommitted(jobId, signal) {
+    if (signal?.aborted || this.unloading) return;
+    if (!jobId) return;
+    // 两项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
+    // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
+    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled) return;
+    void this.pipeline2.jobStore.get(jobId).then((record) => {
+      const targetPath = record?.targetPath ?? null;
+      if (!targetPath) return;
+      const file = this.app.vault.getAbstractFileByPath(targetPath);
+      if (!file) return;
+
+      if (this.settings.linkDailyNotes) {
+        void this.linkToDailyNote(file, signal).catch((error) => {
+          if (!signal?.aborted && !this.unloading) new Notice(`每日笔记关联失败：${error.message}`);
+        });
+      }
+      if (this.settings.ttsEnabled) {
+        void this.app.vault.cachedRead(file)
+          .then((raw) => this.speak(raw))
+          .catch((error) => {
+            if (!this.unloading) new Notice(`朗读失败：${error.message}`);
+          });
+      }
+    }).catch((error) => {
+      // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
+      if (!this.unloading) new Notice(`落笔后收尾失败：${error.message}`);
+    });
   }
 
   /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */
@@ -2372,33 +2445,6 @@ class VideoMarginPlugin extends Plugin {
     if (hasFrames && segment?.audio) return '截图 · 语音转写未完成';
     if (hasFrames) return '截图';
     return '无证据';
-  }
-
-  async generateSegment(job, signal) {
-    const { binding, from, to } = job;
-    const evidence = await collectEvidence(job, this.model, signal);
-    noteInput(evidence, this.settings);
-    const context = await this.contextOf(binding.file, from);
-    const request = { ...evidence, from, at: to, context, title: binding.meta.title, signal };
-    let text;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try { text = await this.model.generate(request); break; }
-      catch (error) {
-        signal.throwIfAborted();
-        if (attempt || !/HTTP (429|5\d\d)\b|Failed to fetch|network/i.test(error.message)) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-      }
-    }
-    signal.throwIfAborted();
-    await this.write(binding, from, to, text, signal);
-    if (!signal.aborted && this.settings.linkDailyNotes && !binding.dailyLinkPending) {
-      binding.dailyLinkPending = true;
-      void this.linkToDailyNote(binding.file, signal).catch((error) => {
-        if (!signal.aborted && !this.unloading) new Notice(`每日笔记关联失败：${error.message}`);
-      });
-    }
-    if (!signal.aborted) this.speak(text).catch(() => {});
-    return evidence.source;
   }
 
 
@@ -2432,33 +2478,6 @@ class VideoMarginPlugin extends Plugin {
   }
 
   editorFor(file) { return this.editorViewFor(file)?.editor; }
-
-  async contextOf(file, at) {
-    const count = Number(this.settings.contextEntries);
-    if (!count) return '';
-    const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.cachedRead(file);
-    const { blocks, lines } = L.scanBlocks(raw);
-    return blocks.filter((block) => block.managed && block.sec < at).slice(-count)
-      .map((block) => lines.slice(block.start, block.bodyEnd).join('\n')).join('\n\n');
-  }
-
-  async write(binding, from, to, markdown, signal) {
-    const { file, meta } = binding;
-    const link = meta.video.startsWith('vault:')
-      ? `obsidian://video-margin?${new URLSearchParams({ vault: this.app.vault.getName(), path: meta.video.slice(6), t: String(Math.max(0, Math.floor(from))) })}`
-      : L.timestampUrl(meta.video, from);
-    const media = createHash('sha256').update(binding.key).digest('hex').slice(0, 16);
-    const id = `${media}-${Math.round(from * 10)}-${Math.round(to * 10)}`;
-    const head = L.timestampHead(this.settings.timestampTemplate, from, link);
-    await this.noteLedger.commit(() => file.path, () => this.readNote(file),
-      (raw, text, currentSignal) => this.updateNote(file, raw, text, currentSignal),
-      (raw, note) => {
-        if (Object.hasOwn(note.segments, id) || L.legacyNoteMarkers(raw, this.settings.noteHeading || L.NOTE_HEADING).segments.includes(id)) return null;
-        const text = L.upsertManagedEntry(raw, this.settings.noteHeading || L.NOTE_HEADING, from, markdown, { head, insertOnly: true });
-        const block = [head, '', ...L.indentBody(markdown)].join('\n');
-        return { text, segments: [id], blocks: [digest(block)] };
-      }, signal);
-  }
 
   async linkToDailyNote(file, signal) {
     signal?.throwIfAborted();

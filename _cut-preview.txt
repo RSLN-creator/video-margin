@@ -1,0 +1,27 @@
+  async contextOf(file, at) {
+    const count = Number(this.settings.contextEntries);
+    if (!count) return '';
+    const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.cachedRead(file);
+    const { blocks, lines } = L.scanBlocks(raw);
+    return blocks.filter((block) => block.managed && block.sec < at).slice(-count)
+      .map((block) => lines.slice(block.start, block.bodyEnd).join('\n')).join('\n\n');
+  }
+
+  async write(binding, from, to, markdown, signal) {
+    const { file, meta } = binding;
+    const link = meta.video.startsWith('vault:')
+      ? `obsidian://video-margin?${new URLSearchParams({ vault: this.app.vault.getName(), path: meta.video.slice(6), t: String(Math.max(0, Math.floor(from))) })}`
+      : L.timestampUrl(meta.video, from);
+    const media = createHash('sha256').update(binding.key).digest('hex').slice(0, 16);
+    const id = `${media}-${Math.round(from * 10)}-${Math.round(to * 10)}`;
+    const head = L.timestampHead(this.settings.timestampTemplate, from, link);
+    await this.noteLedger.commit(() => file.path, () => this.readNote(file),
+      (raw, text, currentSignal) => this.updateNote(file, raw, text, currentSignal),
+      (raw, note) => {
+        if (Object.hasOwn(note.segments, id) || L.legacyNoteMarkers(raw, this.settings.noteHeading || L.NOTE_HEADING).segments.includes(id)) return null;
+        const text = L.upsertManagedEntry(raw, this.settings.noteHeading || L.NOTE_HEADING, from, markdown, { head, insertOnly: true });
+        const block = [head, '', ...L.indentBody(markdown)].join('\n');
+        return { text, segments: [id], blocks: [digest(block)] };
+      }, signal);
+  }
+
