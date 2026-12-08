@@ -4,7 +4,7 @@
 
 从 GitHub Actions API 读取当前主线 `main` 的成功 `push` 工作流运行，时间区间为 2026-12-08 18:03:37Z 至 21:15:25Z。每个样本取 `run_started_at` 到 `updated_at` 的秒数；不是本机计时，也不是仅取 Core tests 的耗时。
 
-- 样本数：13 次成功的 main push verify
+- 样本数：14 次成功的 main push verify
 - 中位数：20 秒
 - 最小值：17 秒
 - 最近秩 P95：34 秒
@@ -28,6 +28,7 @@
 | [48162434784](https://github.com/RSLN-creator/video-margin/actions/runs/48162434784) | `5d4e8e10` | 19s | success |
 | [48163007539](https://github.com/RSLN-creator/video-margin/actions/runs/48163007539) | `c1fca3fe` | 22s | success |
 | [48163096323](https://github.com/RSLN-creator/video-margin/actions/runs/48163096323) | `55cb07b6` | 20s | success |
+| [48166447349](https://github.com/RSLN-creator/video-margin/actions/runs/48166447349) | `293784d0` | 32s | success |
 
 ## 解读与限制
 
@@ -35,6 +36,6 @@
 2. 34 秒样本是本组最大值，必须保留在统计中，不能因它是异常值而删除。
 3. 这些数据不包括开发者本机 npm install、Obsidian 启动时间、用户 Vault 扫描、Electron RSS/heap、GPU、WebView 截图、模型/网络耗时。
 4. 不能将 CI 的 20 秒中位数解释为用户操作速度提升 100x，也不能代表真实 Obsidian 运行时性能。
-5. 后续需要继续采集每个步骤（Install / Core / Future / docs gate / Build）的独立耗时，并对关键步骤做同 runner 3 次以上重复测量。
+5. 目前只记录整条 workflow 的 wall-clock；本轮可用的 GitHub Jobs 结果只返回 step 状态，没有 step 起止时间，因此 Install / Core / Future / docs gate / Build 的独立耗时仍未测量。后续需补可复现的 step timer，并在同 runner 上至少重复 3 次。
 
 该报告仅补充 Issue #18 / #40 的 CI wall-clock 观测，不作为关闭性能总目标的证据。
