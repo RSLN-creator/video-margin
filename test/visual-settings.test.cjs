@@ -146,3 +146,51 @@ test('高级设置分区默认折叠，并能从顶部分类导航定位', () =>
   const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => el.text);
   for (const label of labels) assert.ok(nav.includes(label), `导航缺少高级分区：${label}`);
 });
+
+
+test('设置主题导航具有完整 tab/tabpanel ARIA 关联和 roving tabindex', () => {
+  const { container } = render();
+  const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  assert.ok(tabs.length >= 7, '应覆盖常规、采集/播放、课程、视觉、复习、AI、隐私/高级和诊断主题');
+  assert.equal(tabs.length, panels.length);
+  for (const [index, tab] of tabs.entries()) {
+    const panel = panels[index];
+    assert.equal(tab.attrs.role, 'tab');
+    assert.equal(tab.attrs['aria-controls'], panel.id);
+    assert.equal(panel.attrs.role, 'tabpanel');
+    assert.equal(panel.attrs['aria-labelledby'], tab.id);
+    assert.equal(tab.attrs['aria-selected'], index === 0 ? 'true' : 'false');
+    assert.equal(tab.tabIndex, index === 0 ? 0 : -1);
+    assert.equal(panel.hidden, index !== 0);
+  }
+});
+
+test('设置主题导航支持左右方向键、Home 和 End，且每次只显示一个面板', () => {
+  const { container } = render();
+  const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  let prevented = 0;
+
+  tabs[0].onkeydown({ key: 'ArrowRight', preventDefault() { prevented += 1; } });
+  assert.equal(prevented, 1);
+  assert.equal(tabs[1].focused, true);
+  assert.equal(tabs[1].attrs['aria-selected'], 'true');
+  assert.equal(tabs[1].tabIndex, 0);
+  assert.equal(panels[1].hidden, false);
+  assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
+
+  tabs[1].onkeydown({ key: 'ArrowLeft', preventDefault() { prevented += 1; } });
+  assert.equal(tabs[0].attrs['aria-selected'], 'true');
+  assert.equal(panels[0].hidden, false);
+  assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
+
+  tabs[0].onkeydown({ key: 'End', preventDefault() { prevented += 1; } });
+  assert.equal(tabs[tabs.length - 1].focused, true);
+  assert.equal(tabs[tabs.length - 1].attrs['aria-selected'], 'true');
+
+  tabs[tabs.length - 1].onkeydown({ key: 'Home', preventDefault() { prevented += 1; } });
+  assert.equal(tabs[0].attrs['aria-selected'], 'true');
+  assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
+  assert.equal(prevented, 4);
+});
