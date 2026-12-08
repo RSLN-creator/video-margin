@@ -473,11 +473,17 @@ class VMSettingTab extends PluginSettingTab {
     const renderVisualStatus = () => {
       const bits = [];
       bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
-      const search = [this.plugin.settings.imageSearchText, this.plugin.settings.imageSearchByImage].some(Boolean);
-      bits.push(search ? '联网搜图：已开启（按次计费）' : '联网搜图：未开启');
+      const searchConfigured = this.plugin.settings.imageSearchText === true || this.plugin.settings.imageSearchByImage === true;
+      bits.push(searchConfigured
+        ? '外部搜图配置：已打开（真实 Provider 网络可用性未验证）'
+        : '外部搜图配置：未打开');
       if (this.plugin.pipelineLink?.kind === LINK_KIND.UNAUTHORIZED) bits.push('链路未授权，跟随不会写入');
       visualStatus.setText(bits.join(' · '));
     };
+    const notifyVisualRuntimeReload = () => new Notice(
+      '视觉与外部搜图配置已保存；运行时在插件装配时读取，启用或关闭后都需重载插件后生效。Provider 真实网络可用性尚未验证。',
+      9000,
+    );
 
     new Setting(sectionContainer)
       .setName('保存视频板书与例题截图')
@@ -487,9 +493,8 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.visualAssets = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
-        // 视觉能力在装配时读取：改完必须重载插件才真的生效。
-        // 不说这句，用户会以为打开开关就开始出图，然后认定功能坏了。
-        if (value) new Notice('已开启本地裁图。重载插件后生效（设置页顶部有重载按钮的命令面板项）。', 8000);
+        // 视觉桥在 Pipeline 装配时创建；开启和关闭都要重载才能替换已装配的依赖。
+        notifyVisualRuntimeReload();
       }));
 
     new Setting(sectionContainer)
@@ -500,6 +505,7 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.imageSearchText = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
+        notifyVisualRuntimeReload();
       }));
 
     new Setting(sectionContainer)
@@ -509,6 +515,7 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.imageSearchByImage = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
+        notifyVisualRuntimeReload();
       }));
 
     new Setting(sectionContainer)
@@ -519,6 +526,7 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.imageSearchPersonalStudy = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
+        notifyVisualRuntimeReload();
       }));
     renderVisualStatus();
 
