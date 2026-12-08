@@ -2165,7 +2165,12 @@ ${payload}`,
       if (!file) { new Notice('请先打开课程笔记，或在视频页绑定目标笔记'); return; }
       if (this.app.vault.getFileByPath(file.path) !== file) { new Notice('目标笔记已移走或删除'); return; }
       const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
-      const context = rebuildContextFromMarkdown(raw);
+      const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      const sourceUrl = String(frontmatter.video || frontmatter.media || frontmatter.src || frontmatter.bvid || '').trim();
+      const courseId = String(frontmatter.courseId || frontmatter.course_id || sourceUrl || file.path).trim();
+      // Pass the same stable course identity used by the generated card file so
+      // Markdown-rebuilt concept/formula/example IDs remain stable per course.
+      const context = rebuildContextFromMarkdown(raw, { courseId });
       // 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
       for (const collection of [context.concepts, context.formulas, context.examples]) {
         for (const unit of collection || []) {
@@ -2177,9 +2182,6 @@ ${payload}`,
           unit.imagePath = unit.imagePaths[0] || '';
         }
       }
-      const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
-      const sourceUrl = String(frontmatter.video || frontmatter.media || frontmatter.src || frontmatter.bvid || '').trim();
-      const courseId = String(frontmatter.courseId || frontmatter.course_id || sourceUrl || file.path).trim();
       const units = studyUnits.toStudyUnits(context, {
         courseTitle: file.basename,
         courseId,
