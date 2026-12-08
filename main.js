@@ -27,6 +27,7 @@ const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
+const { chooseHomeLeaf } = require('./ui/home-model');
 const { chooseFitStep } = require('./ui/toolbar-layout');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
@@ -482,7 +483,7 @@ class VideoMarginPlugin extends Plugin {
   async activateHomeView() {
     const { workspace } = this.app;
     const existing = workspace.getLeavesOfType(HOME_VIEW_TYPE);
-    const leaf = existing[0] || workspace.getRightLeaf(false) || workspace.getLeaf('tab');
+    const leaf = chooseHomeLeaf(workspace, HOME_VIEW_TYPE);
     if (!existing.length) await leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
     workspace.revealLeaf(leaf);
     return leaf;
