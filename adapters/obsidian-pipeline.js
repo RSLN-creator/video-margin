@@ -13,7 +13,9 @@
  *   coordinator.drain()         → 生成 → 校验 → 提交
  *
  * 不可违反的约束：
- *   - 默认**不启用**：settings.pipeline2 !== true 时本模块返回 null，旧链路照常工作。
+ *   - settings.pipeline2 是**内部装配标志**，不是用户开关：它只用来挡住
+ *     "还没完成迁移就装配"的调用方。装配层在它不为 true 时返回 disabled，
+ *     文案必须说清是配置问题，不能说成"用户没打开开关"——设置页已经没有那个开关了。
  *   - 只写 settings.pipeline2VaultScope 允许的库；正式库需要显式开关，隔离库默认放行。
  *   - 所有 Obsidian API 调用集中在本文件，下层模块仍然不依赖 Obsidian。
  *   - 模型密钥从 Settings 读，本模块不落盘、不打印。
@@ -581,7 +583,13 @@ async function canvasImageEncoder({ width, height, data }) {
  * @param {(state:object) => void} [options.onState]
  */
 function createPipeline2({ app, settings, getModel, onState = null }) {
-  if (settings?.pipeline2 !== true) return { enabled: false, reason: '设置中未开启 2.0 链路' };
+  // 这个分支是 F-06 收口的后果：设置页不再有"启用链路"的开关，所以
+  // settings.pipeline2 为假只可能来自两种情况——旧 data.json 还没走过 setupPipeline2
+  // 的迁移，或调用方漏了那一步。两种都是**配置没就绪**，不是"用户关掉了功能"。
+  // 文案必须这样说，否则用户会去设置里找那个已经被删掉的开关。
+  if (settings?.pipeline2 !== true) {
+    return { enabled: false, reason: '链路配置未就绪：settings.pipeline2 未迁移完成' };
+  }
 
   const allowed = vaultAllowed(app, settings);
   if (!allowed.ok) return { enabled: false, reason: allowed.reason, scope: allowed.scope };

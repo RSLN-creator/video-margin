@@ -38,12 +38,15 @@ function makeApp({ vaultName = 'isolated-vault', files = new Map() } = {}) {
   };
 }
 
-test('默认不启用：没打开开关时装配层返回 null 且不构造任何存储', () => {
+test('装配层在没有迁移标志时拒绝装配，且不说成"用户没打开开关"', () => {
   const app = makeApp();
   const settings = {};
   const result = createPipeline2({ app, settings, getModel: () => null });
   assert.equal(result.enabled, false);
-  assert.match(result.reason, /未开启/);
+  // F-06：设置页已经删掉"启用 2.0 链路"开关，所以这里不能再把原因说成
+  // "设置中未开启"——那会把用户引到一个不存在的设置项上。
+  assert.doesNotMatch(result.reason, /设置中未开启|未开启 2\.0/, '不得再声称用户可以在设置里开启它');
+  assert.match(result.reason, /未就绪|未迁移/, '原因必须指向配置迁移，而不是用户选择');
   // 不得创建任何文件
   assert.equal(app.files.size, 0, '未启用时不得写盘');
 });
@@ -225,15 +228,16 @@ test('图片路径读不到时跳过该帧，不让整段失败', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 新旧链路互斥：同一段绝不能两次生成或两次写入                         */
+/* 收口后只剩一条链路：未装配时采集无处可去，不能假装还能落到别处        */
 /* ------------------------------------------------------------------ */
 
-test('互斥：pipeline2 关闭时不装配，采集只能落到旧链路', () => {
+test('未装配时不产出 coordinator，避免调用方拿到半接对象', () => {
   const app = makeApp();
   const off = createPipeline2({ app, settings: { pipeline2: false }, getModel: () => fakeModel() });
   assert.equal(off.enabled, false);
-  // main.js 的分岔条件是 this.pipeline2 是否存在：
-  // 未装配 → undefined → 走 generateSegment（旧链路）
+  // F-06 之后 main.js 的 generate 只有一个入口（ingestIntoSegment），
+  // 不再按"this.pipeline2 是否存在"分岔到旧链路。所以这里只需要保证：
+  // 未装配时不得给出 coordinator，否则调用方会拿到一个半接对象去双写。
   assert.equal(off.coordinator, undefined, '未启用时不得给出 coordinator，否则会双写');
 });
 

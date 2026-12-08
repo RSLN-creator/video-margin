@@ -24,6 +24,7 @@ const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require(
 const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
+const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 const captureBridge = require('./adapters/capture-bridge');
 const { JOB_STATUS } = require('./contracts');
 const subtitleVerify = require('./domain/subtitle-verify');
@@ -1097,6 +1098,8 @@ class VideoMarginPlugin extends Plugin {
     this.sessions = new Map();
     this.audio = null;
     this.usage = Object.create(null);
+    // 链路还没装配完就打开设置页时，如实说"正在装配"，而不是留空或谎称已启用。
+    this.pipelineLink = { kind: LINK_KIND.PENDING };
 
     this.addSettingTab(new VMSettingTab(this));
     this.registerObsidianProtocolHandler('video-margin', (params) => this.openLocalTimestamp(params));
@@ -1115,6 +1118,26 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
+   * 静默迁移内部装配标志 `settings.pipeline2`。
+   *
+   * 这个字段**不是用户开关**，设置页也没有对应的控件。它存在只为一件事：
+   * 让装配层（`adapters/obsidian-pipeline`）能拒绝"迁移还没跑就装配"的调用方。
+   *
+   * 历史：它曾经是"新旧二选一"的开关，旧 data.json 里可能是 `false`。
+   * 旧链路写入口删除后，`false` 不再表示"用另一条路"，只表示"还没迁移"。
+   * 因此读到 `false` 时静默升为 `true` 并落盘——不弹提示，因为对用户来说
+   * 什么都没发生（他本来就只有这一条链路）。
+   *
+   * 幂等：已经是 `true` 时不写盘，避免每次启动都多做一次 IO。
+   */
+  async migratePipelineFlag() {
+    if (this.settings.pipeline2 === true) return false;
+    this.settings.pipeline2 = true;
+    await this.saveData(this.settings);
+    return true;
+  }
+
+  /**
    * 2.0 链路的组装与生命周期。
    *
    * 这里只做三件事：创建、恢复状态、把排空时机交给用户操作。
@@ -1128,16 +1151,14 @@ class VideoMarginPlugin extends Plugin {
    * 两条硬边界仍然保留：
    *   - 正式库仍需 settings.pipeline2AllowRealVault 显式授权（vaultAllowed 判定）；
    *   - 装配失败要明确告知，不悄悄退回另一套系统。
+   *
+   * 装配结果写进 `this.pipelineLink`（结构化），而不是一句拼好的中文串：
+   * 设置页要按种类区分"未授权（安全边界）／装配失败／已就绪"，
+   * 这三种情况的用户动作完全不同，用字符串前缀去分辨迟早出错。
    */
   async setupPipeline2() {
     if (this.pipeline2) return;
-    // 装配层仍认 settings.pipeline2 这个开关，但调用方不再需要用户手动打开它：
-    // 产品只有一条链路，"是否启用"不再是用户的选择。首次装配时置为 true，
-    // 让设置对象与真实行为一致（否则设置页会显示"未启用"而实际在跑）。
-    if (this.settings.pipeline2 !== true) {
-      this.settings.pipeline2 = true;
-      await this.saveData(this.settings);
-    }
+    await this.migratePipelineFlag();
     try {
       const created = createPipeline2({
         app: this.app,
@@ -1149,12 +1170,12 @@ class VideoMarginPlugin extends Plugin {
         // 到这里只剩一种可能：当前库被判为正式库且未显式授权。
         // 那是安全边界，不是错误——但必须让用户知道"跟随不会写笔记"，
         // 而不是让他点开始跟随之后看到一串无从解释的失败。
-        this.pipeline2Status = created.reason;
+        this.pipelineLink = { kind: LINK_KIND.UNAUTHORIZED, detail: created.reason };
         new Notice(`Video Margin：${created.reason}。跟随不会写入笔记，请在设置里确认库授权。`);
         return;
       }
       this.pipeline2 = created;
-      this.pipeline2Status = `已启用（${created.scope}）`;
+      this.pipelineLink = { kind: LINK_KIND.READY, scope: created.scope };
       // 只恢复状态，不在这里自动发请求：打开 Obsidian 不该立刻烧 API
       const resumed = await created.resume();
       this.pipeline2Resume = resumed;
@@ -1163,7 +1184,7 @@ class VideoMarginPlugin extends Plugin {
         new Notice(`Video Margin：有 ${resumed.errors.length} 项恢复异常，已有笔记未受影响。`);
       }
     } catch (error) {
-      this.pipeline2Status = `装配失败：${error.message}`;
+      this.pipelineLink = { kind: LINK_KIND.FAILED, detail: error.message };
       console.error('[video-margin] 2.0 装配失败', error);
       // 唯一链路装配失败时用户必须当场知道：否则他会以为插件在正常工作，
       // 直到发现一整节课都没写进笔记。
@@ -1179,8 +1200,9 @@ class VideoMarginPlugin extends Plugin {
    */
   async drainPipeline2() {
     if (!this.pipeline2) {
-      const why = this.settings?.pipeline2 ? (this.pipeline2Status || '2.0 未就绪') : '设置中未开启 2.0 链路';
-      new Notice(why);
+      // 这里曾经写"设置中未开启 2.0 链路"：收口后设置里已经没有这个开关，
+      // 那句话会把用户引到一个不存在的设置项上。只说真实原因。
+      new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
       return;
     }
     try {
@@ -1194,6 +1216,31 @@ class VideoMarginPlugin extends Plugin {
     } catch (error) {
       new Notice(`2.0 处理失败：${this.short(error)}`);
     }
+  }
+
+  /** 正在跟随的视频路数。设置页用它决定"停止跟随"是否可用。 */
+  activeFollowCount() {
+    let count = 0;
+    for (const s of this.sessions.values()) if (s.enabled && s.follow) count += 1;
+    return count;
+  }
+
+  /**
+   * 停止所有正在跟随的视频。
+   *
+   * 与"关闭链路"不是一回事：链路仍然装着，已入队片段仍在账本里等下一次排空。
+   * 设置页提供它，是因为排空按钮旁边需要一个真实可用的止血动作——
+   * 用户发现队列在涨时，最先想做的就是"先别再记了"。
+   */
+  stopAllFollows() {
+    let stopped = 0;
+    for (const s of this.sessions.values()) {
+      if (!s.enabled) continue;
+      this.stop(s);
+      stopped += 1;
+    }
+    new Notice(stopped ? `已停止 ${stopped} 路跟随；已排队片段仍保留` : '当前没有正在跟随的视频');
+    return stopped;
   }
 
   /**
@@ -2971,35 +3018,46 @@ class VMSettingTab extends PluginSettingTab {
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
     });
 
-    /* ---- 2.0 链路：默认关闭，且正式库需二次授权 ---- */
-    el.createEl('h3', { text: '2.0 链路（实验）' });
-    el.createEl('p', {
-      cls: 'setting-item-description',
-      text: '新架构：证据与草稿先落盘，崩溃/断网后可恢复，不重复写入。默认关闭，旧链路不受影响。',
+    /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
+    //
+    // 这里曾经是一个「启用 2.0 链路」开关，说明写"关闭时完全走旧链路"。
+    // 旧链路写入口删除后那句话已经不成立：关掉开关不会回到旧做法，
+    // 而是跟随一段都写不进来。产品只有一条写入链路，所以这里不再提供
+    // "是否启用"的选择，只如实显示它现在处于什么状态、能做什么。
+    const linkView = pipelineSettingsView({
+      link: this.plugin.pipelineLink,
+      vaultName: this.plugin.app?.vault?.getName?.() ?? '',
+      activeFollows: this.plugin.activeFollowCount(),
     });
+    el.createEl('h3', { text: linkView.heading });
 
-    new Setting(el)
-      .setName('启用 2.0 链路')
-      .setDesc('关闭时完全走旧链路；开启后新架构接管任务持久化与恢复。')
-      .addToggle((toggle) => toggle
-        .setValue(this.plugin.settings.pipeline2 === true)
-        .onChange(async (value) => {
-          this.plugin.settings.pipeline2 = value;
-          await this.plugin.saveData(this.plugin.settings);
-          if (value) {
-            this.plugin.pipeline2 = null;
-            await this.plugin.setupPipeline2();
-          } else if (this.plugin.pipeline2) {
-            this.plugin.pipeline2.dispose();
-            this.plugin.pipeline2 = null;
-            this.plugin.pipeline2Status = '已关闭';
-          }
-          this.display();
-        }));
+    const linkBox = el.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
+    linkBox.createDiv({ cls: 'vm-link-label', text: linkView.statusLabel });
+    const linkLine = linkBox.createDiv({ cls: 'vm-link-line' });
+    linkLine.createSpan({ cls: 'vm-link-dot' });
+    linkLine.createSpan({ cls: 'vm-link-title', text: linkView.status.title });
+    linkBox.createDiv({ cls: 'vm-link-detail', text: linkView.status.detail });
+
+    const linkButtons = linkBox.createDiv({ cls: 'vm-link-btns' });
+    for (const action of linkView.actions) {
+      const button = linkButtons.createEl('button', { text: action.label, cls: 'vm-btn' });
+      button.disabled = !action.enabled;
+      button.title = action.hint;
+      button.onclick = async (event) => {
+        event.preventDefault();
+        if (!action.enabled) {
+          new Notice(action.hint);
+          return;
+        }
+        if (action.effect === 'drain') await this.plugin.drainPipeline2();
+        else if (action.effect === 'stop-follows') this.plugin.stopAllFollows();
+        this.display();
+      };
+    }
 
     new Setting(el)
       .setName('正式库名称')
-      .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝 2.0 自动写入。')
+      .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝自动写入。')
       .addText((text) => text
         .setPlaceholder('留空表示不标记')
         .setValue(this.plugin.settings.pipeline2RealVault || '')
@@ -3010,18 +3068,18 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(el)
       .setName('允许在正式库自动写入')
-      .setDesc('高风险：开启后 2.0 会直接写你的课程笔记。建议先在隔离库验证。')
+      // 授权只在装配时读取，所以必须说清生效时机：否则用户打开开关、
+      // 发现跟随还是不写笔记，会以为开关坏了。
+      .setDesc('高风险：开启后跟随会直接写你的课程笔记。开启后立即重试装配；关闭需重载插件才停止写入。')
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.pipeline2AllowRealVault === true)
         .onChange(async (value) => {
           this.plugin.settings.pipeline2AllowRealVault = value;
           await this.plugin.saveData(this.plugin.settings);
+          // 未装配时才重试：已装配的链路不在这里拆，避免打断在途写入。
+          if (value && !this.plugin.pipeline2) await this.plugin.setupPipeline2();
+          this.display();
         }));
-
-    el.createEl('p', {
-      cls: 'setting-item-description',
-      text: `当前状态：${this.plugin.pipeline2Status || '未启用'}`,
-    });
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */
     el.createEl('h3', { text: 'DeepSeek 密钥' });
