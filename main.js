@@ -148,7 +148,9 @@ const DEFAULTS = {
   prompt: DEFAULT_PROMPT,
   ttsEnabled: false,
   ttsVoice: 'stella',
-  // 2.0 链路：默认关闭；正式库默认拒写，需显式授权
+  // 跟随链路：`pipeline2` 不是用户开关，只是"迁移是否已跑"的内部标志。
+  // 装配入口 setupPipeline2 会先把它静默升为 true（见 migratePipelineFlag），
+  // 这里的 false 只代表"还没迁移过的旧配置"。正式库默认拒写，需显式授权。
   pipeline2: false,
   pipeline2RealVault: '',
   pipeline2AllowRealVault: false,

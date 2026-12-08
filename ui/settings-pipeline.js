@@ -37,6 +37,16 @@ const TONE = Object.freeze({ OK: 'ok', WARN: 'warn', BAD: 'bad', MUTED: 'muted' 
 const SCOPE_LABEL = Object.freeze({ isolated: '隔离库', real: '正式库 · 已授权' });
 
 /**
+ * 所有合法的 kind 取值。
+ *
+ * 为什么不写成 `Object.hasOwn(LINK_KIND, kind.toUpperCase())`：
+ * 那个写法依赖"键大写、值小写"这个巧合，任何一个键改了名就会静默失效
+ * 并把所有状态判成 unknown——而 unknown 的文案是"跟随可能不会写入笔记"，
+ * 恰好是最吓人的那一条。改成按值集合判断，键名怎么改都不会失准。
+ */
+const VALID_KINDS = new Set(Object.values(LINK_KIND));
+
+/**
  * 把链路状态翻译成设置页可显示的一段文字。
  *
  * @param {{kind?:string, detail?:string, scope?:string}|null|undefined} link
@@ -44,9 +54,7 @@ const SCOPE_LABEL = Object.freeze({ isolated: '隔离库', real: '正式库 · �
  * @returns {{kind:string, tone:string, title:string, detail:string}}
  */
 function describePipelineLink(link, { vaultName = '' } = {}) {
-  const kind = Object.hasOwn(LINK_KIND, String(link?.kind ?? '').toUpperCase())
-    ? link.kind
-    : LINK_KIND.UNKNOWN;
+  const kind = VALID_KINDS.has(link?.kind) ? link.kind : LINK_KIND.UNKNOWN;
 
   if (kind === LINK_KIND.READY) {
     const scope = SCOPE_LABEL[link?.scope] || '当前库';
