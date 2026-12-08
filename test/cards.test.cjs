@@ -240,10 +240,9 @@ test('牌组按课程/章节使用层级标签，标签切换只影响后续卡�
   const file = buildCardsFile({ cards, deck: '电磁场与电磁波', courseTitle: '电磁场与电磁波' });
   const tags = file.split('\n').filter((line) => line.startsWith('#flashcards/'));
   assert.deepEqual(tags, [
-    '#flashcards/电磁场与电磁波',
-    '#flashcards/电磁场与电磁波/静电场',
-    '#flashcards/电磁场与电磁波/静电场/电介质',
-    '#flashcards/电磁场与电磁波/恒定磁场',
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场',
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场/电介质',
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/恒定磁场',
   ]);
   assert.ok(file.indexOf('#flashcards/电磁场与电磁波/静电场') < file.indexOf('电通量'));
   assert.ok(file.indexOf('#flashcards/电磁场与电磁波/静电场/电介质') < file.indexOf('极化强度'));
