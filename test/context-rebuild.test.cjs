@@ -227,3 +227,40 @@ test('太短的残句不作为定义（真实笔记里的「共同产生」）',
   assert.ok(concept);
   assert.equal(concept.definitionSummary, '', '少于 8 字的残句不足以作为定义');
 });
+
+
+test('从缩进 Markdown 章节恢复章节路径和视频时间戳', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  const free = context.concepts.find((item) => item.name === '自由电荷');
+  const bound = context.concepts.find((item) => item.name === '极化电荷');
+  assert.deepEqual(free.sectionPath, ['电介质中的高斯定理与电位移矢量', '1. 物理背景与电荷分类']);
+  assert.equal(free.firstSeenMs, 671000);
+  assert.equal(bound.firstSeenMs, 671000);
+});
+
+test('从例题小节恢复题干、解题步骤、章节路径、原图和时间戳', () => {
+  const note = [
+    '## 随堂笔记',
+    '',
+    '- **11:11** [跳转](https://www.bilibili.com/video/BV1xx411c7mD?t=671) · <!-- vm -->',
+    '  ### 静电场',
+    '  #### 例题 1',
+    '  题目：求点电荷在距离 r 处的电场强度。',
+    '',
+    '  解题步骤：',
+    '  1. 利用球对称性选择以点电荷为球心的球面。',
+    '  2. 使用高斯定理计算电通量并求得场强。',
+    '  ![[Video Notes/_assets/BV1xx/question.png]]',
+    '  #### 后续知识',
+    '  **电通量**是电场强度在某个面上的面积分。',
+  ].join('\\n');
+  const context = rebuildFromMarkdown(note);
+  assert.equal(context.examples.length, 1);
+  const example = context.examples[0];
+  assert.match(example.questionSummary, /点电荷.*电场强度/);
+  assert.match(example.currentStep, /球对称性/);
+  assert.match(example.currentStep, /高斯定理/);
+  assert.deepEqual(example.sectionPath, ['静电场']);
+  assert.equal(example.firstSeenMs, 671000);
+  assert.deepEqual(example.imagePaths, ['Video Notes/_assets/BV1xx/question.png']);
+});
