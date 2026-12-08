@@ -328,9 +328,9 @@ function cardSectionIdentity(sectionId, sectionLabel) {
   return sectionId ? 'id:' + sectionId : 'label:' + String(sectionLabel || '待归类').trim();
 }
 
-function cardStateFingerprint(record) {
+function cardStateFingerprint(record, useLabelFallback = false) {
   return [
-    record.sectionKey,
+    useLabelFallback ? ('label:' + String(record.sectionLabel || '').trim()) : record.sectionKey,
     record.unitKind,
     record.kind,
     String(record.front || '').trim(),
@@ -349,7 +349,7 @@ function parseExistingGeneratedCards(markdown) {
     const blockEnd = index + 1 < markers.length ? markers[index + 1].index : text.length;
     const body = text.slice(blockStart, blockEnd);
     const lines = body.split(/\r?\n/);
-    const ownerIndex = lines.findIndex((line) => /^\\s*\\*\\*/.test(line));
+    const ownerIndex = lines.findIndex((line) => /^\s*\*\*/.test(line));
     if (ownerIndex < 0) continue;
 
     const ownerLine = lines[ownerIndex].trim();
@@ -388,6 +388,7 @@ function parseExistingGeneratedCards(markdown) {
       kind: cardKind,
       unitKind,
       sectionKey,
+      sectionLabel,
       front,
       unitId,
       sourceUnitId,
@@ -421,6 +422,7 @@ function preserveExistingCardState(cards, existingMarkdown) {
 
   const oldBySource = new Map();
   const oldByFingerprint = new Map();
+  const oldByLabelFingerprint = new Map();
   const addUnique = (map, key, value) => {
     if (!key) return;
     const current = map.get(key);
@@ -433,12 +435,14 @@ function preserveExistingCardState(cards, existingMarkdown) {
       ? record.sourceUnitId + '\\u0000' + record.kind
       : '';
     const fingerprint = cardStateFingerprint(record);
+    const labelFingerprint = cardStateFingerprint(record, true);
     const state = {
       unitId: record.unitId,
       scheduleComments: record.scheduleComments,
     };
     addUnique(oldBySource, sourceKey, state);
     addUnique(oldByFingerprint, fingerprint, state);
+    addUnique(oldByLabelFingerprint, labelFingerprint, state);
   }
 
   const aliases = new Map();
@@ -446,16 +450,20 @@ function preserveExistingCardState(cards, existingMarkdown) {
   const selected = incoming.map((card) => {
     const sourceUnitId = String(card.sourceUnitId || card.unitId || '').trim();
     const lookupSource = sourceUnitId ? sourceUnitId + '\\u0000' + card.kind : '';
-    const fingerprint = cardStateFingerprint({
-      sectionKey: cardSectionIdentity(card.sectionId, (card.sectionPath || []).join(' / ')),
+    const sectionLabel = (card.sectionPath || []).join(' / ') || '待归类';
+    const fingerprintRecord = {
+      sectionKey: cardSectionIdentity(card.sectionId, sectionLabel),
+      sectionLabel,
       unitKind: card.unitKind,
       kind: card.kind,
       front: card.front,
-    });
+    };
+    const fingerprint = cardStateFingerprint(fingerprintRecord);
+    const labelFingerprint = cardStateFingerprint(fingerprintRecord, true);
     const sourceState = lookupSource ? oldBySource.get(lookupSource) : null;
     const matched = sourceState && !sourceState.ambiguous
       ? sourceState
-      : (oldByFingerprint.get(fingerprint) || null);
+      : (oldByFingerprint.get(fingerprint) || oldByLabelFingerprint.get(labelFingerprint) || null);
 
     if (matched?.ambiguous) {
       ambiguousAliases.add(sourceUnitId);
