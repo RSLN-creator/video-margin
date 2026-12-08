@@ -51,26 +51,35 @@ jobs:
         # 合并口径能由各组重建。文档数字被改错时会在这里失败。
         run: npm run check:stats
 
+      - name: Prepare test reports
+        run: mkdir -p .test-reports
+
       - name: Core tests
-        # 核心发布门槛：整理与闪卡（future）不阻塞跟随功能。
-        run: npm run test:core
-
-      - name: Test counts self-consistent
-        # 数量与文件清单必须自洽：文档里的测试数抄自这里，
-        # 而手抄过一次就漏过 53 项（logic.test.cjs 不在 node --test 的汇总里）。
-        run: node tools/test-counts.cjs
-
-      - name: Docs test-counts gate
-        # --check-docs 在上面同一份实测值之上再校验文档：
-        # 不许出现手抄测试数（哪怕当下数值恰好正确——那就是下一次漂移的起点），
-        # 每份被扫文档必须留下取数指针，ARCHITECTURE.md 的 1.x 编号必须单调不重复。
-        # 规则自带正反样本自测；自定义样本见 test/test-counts-docs.test.cjs。
-        run: node tools/test-counts.cjs --check-docs
+        # 每个套件只执行一次；统计与文档门禁只读取这次执行留下的报告。
+        shell: bash
+        run: |
+          set +e
+          npm run test:core > .test-reports/core.log 2>&1
+          status=$?
+          printf '%s\n' "$status" > .test-reports/core.exit
+          cat .test-reports/core.log
+          exit 0
 
       - name: Future feature tests
-        # 单独跑，失败不阻塞核心门槛；保留可见性以便及时发现回归。
+        # Future 是可见但非阻断套件；失败状态会记录，不能被统计门禁升级为阻断。
         continue-on-error: true
-        run: npm run test:future
+        shell: bash
+        run: |
+          set +e
+          npm run test:future > .test-reports/future.log 2>&1
+          status=$?
+          printf '%s\n' "$status" > .test-reports/future.exit
+          cat .test-reports/future.log
+          exit 0
+
+      - name: Test counts and docs gate
+        # 只解析已执行的 stdout/exit code，不再启动任何测试子进程。
+        run: node tools/test-counts.cjs --report-dir .test-reports --check-docs
 
       - name: Build
         run: npm run build
