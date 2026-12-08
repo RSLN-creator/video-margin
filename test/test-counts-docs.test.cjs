@@ -238,5 +238,22 @@ test('CI report reader parses the single execution and keeps future failures non
   assert.equal(result.coreTotal, 940);
   assert.equal(result.future.fail, 2);
   assert.equal(result.exitCodes.future, 1);
+  assert.equal(result.exitCodes.logic, 0);
   assert.equal(result.ok, true, 'future failure must remain diagnostic, not blocking');
+
+  // A Node Core failure must block the aggregate gate without being mislabeled
+  // as a failure in the separately reported logic suite.
+  fs.writeFileSync(path.join(dir, 'core.log'), [
+    '53 passed, 0 failed, 53 total',
+    'ℹ tests 887',
+    'ℹ pass 886',
+    'ℹ fail 1',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'core.exit'), '1\n');
+  const nodeFailure = readTestReports(dir);
+  assert.equal(nodeFailure.logic.fail, 0);
+  assert.equal(nodeFailure.node.fail, 1);
+  assert.equal(nodeFailure.exitCodes.logic, 0);
+  assert.equal(nodeFailure.exitCodes.core, 1);
+  assert.equal(nodeFailure.ok, false, 'Core failure must still block the aggregate gate');
 });

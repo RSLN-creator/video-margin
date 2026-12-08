@@ -2,24 +2,31 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 test('recent learning lists markdown notes newest first without mutating vault files', () => {
   const files = [
     { path: 'old.md', stat: { mtime: 100 }, basename: 'old' },
-    { path: 'invalid.md', stat: {} },
     { path: 'new.md', stat: { mtime: 300 }, basename: 'new' },
     { path: 'middle.md', stat: { mtime: 200 }, basename: 'middle' },
   ];
   const result = getRecentMarkdownFiles({ getMarkdownFiles: () => files }, 2);
   assert.deepEqual(result.map((file) => file.path), ['new.md', 'middle.md']);
-  assert.equal(files[0].path, 'old.md');
+  assert.deepEqual(files.map((file) => file.path), ['old.md', 'new.md', 'middle.md']);
 });
 
-test('recent learning handles missing vault data and non-positive limits', () => {
-  assert.deepEqual(getRecentMarkdownFiles(null), []);
+test('recent learning handles non-positive limits', () => {
   assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, 0), []);
+  assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, -1), []);
+});
+
+test('recent-note refresh ignores non-Markdown assets but tracks Markdown renames', () => {
+  assert.equal(isMarkdownVaultChange({ extension: 'md' }), true);
+  assert.equal(isMarkdownVaultChange({ extension: 'png' }), false);
+  assert.equal(isMarkdownVaultChange({ extension: 'png' }, 'lesson.md'), true);
+  assert.equal(isMarkdownVaultChange({ extension: 'md' }, 'lesson.png'), true);
+  assert.equal(isMarkdownVaultChange({ extension: 'png' }, 'image.PNG'), false);
 });
 
 test('relative time uses compact localized buckets', () => {

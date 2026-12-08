@@ -27,7 +27,8 @@ const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
-const HOME_VIEW_TYPE = 'video-margin-home';const { chooseFitStep } = require('./ui/toolbar-layout');
+const HOME_VIEW_TYPE = 'video-margin-home';
+const { chooseFitStep } = require('./ui/toolbar-layout');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -1231,7 +1232,7 @@ class VideoMarginPlugin extends Plugin {
     this.followers = new Set();
     this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf));
     const { VideoMarginHomeView } = require('./views/home-view');
-    this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this));
+    this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       const bindings = this.settings.noteBindings || {};
@@ -2117,7 +2118,13 @@ class VideoMarginPlugin extends Plugin {
     const parent = bar.parentElement;
     if (!parent) return;
     const avail = parent.clientWidth || parent.getBoundingClientRect().width || 0;
-    if (!avail) return;
+    if (avail <= 0) {
+      // A hidden/zero-width host has no valid measurements to cache. Keep the
+      // toolbar in its smallest state and measure again when the pane is visible.
+      bar.dataset.fit = 'micro';
+      s.fit = 'micro';
+      return;
+    }
 
     // 宽度测量只在首次挂载 / CSS 变化时进行一次；ResizeObserver 后续只做纯数值比较。
     // 旧实现每次容器变化都执行 5 轮写 data-fit + 读 offsetWidth，造成反复同步布局。
