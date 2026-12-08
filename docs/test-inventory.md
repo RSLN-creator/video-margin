@@ -40,8 +40,9 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | --- | --- |
 | `logic.test.cjs` | 时间轴、条目解析、Markdown 拼接等纯函数 |
 | `note-naming.test.cjs` | 命名规则：模板占位符、非法字符、多P归属、撞名不静默 |
+| `cards.test.cjs` | 卡片保留稳定身份与章节/概念层级元数据；HTML 注释字段不能注入注释闭合标记 |
 | `context-rebuild.test.cjs` | 从正文重建上下文；**真实笔记上的五类垃圾卡**（时间戳/结构词/元信息/张冠李戴/公式被吞） |
-| `study-units.test.cjs` | 上下文→复习单元：字段不加工、空内容丢弃、跨片段去重、截断优先例题 |
+| `study-units.test.cjs` | 上下文→复习单元：保留 course/section/concept/parent/unit ID、章节稳定 ID、显式父子关系消歧；空内容丢弃、去重、截断优先例题 |
 | `visual-question-figure-pair.test.cjs` | 题干+图形必须裁成一张；左右分栏/跨题不误并 |
 | `visual-region-planner` / `visual-completeness` / `frame-layout` / `frame-cropper` | 视觉几何与完整性判定 |
 | `audio-wav-equivalence.test.cjs` | WAV 编码字节级等价（性能优化不得改变结果） |
