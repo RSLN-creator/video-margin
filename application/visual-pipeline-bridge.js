@@ -132,10 +132,14 @@ class VisualPipelineBridge {
     // visualRequests.kind 是来源意图，不是优先级提示：
     // external 明确表示本段课堂画面里没有目标图，绝不能裁一张无关视频帧来替代。
     // 旧版本没有 kind 的请求按 video_crop 处理，兼容此前生成的任务。
-    const requestKind = requests[0]?.kind || VISUAL_SOURCE.VIDEO_CROP;
+    const declaredKind = requests[0]?.kind || null;
+    const legacyRequest = !declaredKind;
     const videoReady = Boolean(this.visualCoordinator
       && typeof this.visualCoordinator.plan === 'function'
       && typeof this.visualCoordinator.materialize === 'function');
+    // 兼容旧任务：没有 kind 的历史请求维持 video-first，裁不到时再外搜。
+    // 新模型显式声明来源后才启用严格来源语义，不允许跨来源兜底。
+    const requestKind = declaredKind || (videoReady ? 'legacy-video-first' : VISUAL_SOURCE.EXTERNAL);
 
     if (requestKind === VISUAL_SOURCE.EXTERNAL && !this.externalImages) {
       return this.recordWithPendingNote(draft, {
@@ -151,7 +155,14 @@ class VisualPipelineBridge {
         reason: '本段请求裁取课堂原图，但本地视频裁图未开启或宿主解码能力不可用',
       });
     }
-    if (requestKind !== VISUAL_SOURCE.VIDEO_CROP && requestKind !== VISUAL_SOURCE.EXTERNAL) {
+    if (requestKind === 'legacy-video-first' && !videoReady && !this.externalImages) {
+      return this.recordWithPendingNote(draft, {
+        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
+        requests: requests.length,
+        reason: '未接入课堂截图或外部图片补充能力',
+      });
+    }
+    if (!legacyRequest && requestKind !== VISUAL_SOURCE.VIDEO_CROP && requestKind !== VISUAL_SOURCE.EXTERNAL) {
       return this.recordWithPendingNote(draft, {
         outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
         requests: requests.length,
@@ -185,12 +196,12 @@ class VisualPipelineBridge {
     let planInfo = null;
     let external = null;
     if (requestKind === VISUAL_SOURCE.EXTERNAL) {
-      // external 只走联网补充链，不读取/分析课堂帧，避免把现场无关画面混成原题图。
+      // 显式 external 只走联网补充链，不读取/分析课堂帧。
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
       if (external.ok && external.assets.length) assets = external.assets;
     } else {
       try {
-        // video_crop 只从课堂帧规划：先提版面，再规划候选并落盘。
+        // video_crop 与无 kind 的旧任务都从课堂帧规划；后者保留历史外搜回退。
         const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
         planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
         planInfo.layoutNotes = notes;
@@ -202,16 +213,22 @@ class VisualPipelineBridge {
       }
     }
 
+    // 仅对没有声明来源的旧草稿保留 video-first → external 的历史行为。
+    if (!assets.length && requestKind === 'legacy-video-first' && this.externalImages && !signal?.aborted) {
+      external = await this.resolveExternal(draft, requests, { courseKey, signal });
+      if (external.ok && external.assets.length) assets = external.assets;
+    }
+
     if (!assets.length) {
-      let reason;
-      if (requestKind === VISUAL_SOURCE.EXTERNAL) {
-        reason = '外部图片补充失败：' + (external?.reason || '未产出可用资产');
-      } else {
-        reason = planInfo
+      const parts = [];
+      if (requestKind !== VISUAL_SOURCE.EXTERNAL) {
+        parts.push(planInfo
           ? '视频裁切未产出图片（计划 ' + (planInfo.frames?.length ?? planInfo.planned?.length ?? 0)
             + ' 帧，跳过原因：' + ((planInfo.layoutNotes || []).slice(0, 2).join('；') || '无') + '）'
-          : '视频裁切阶段失败：' + (this.lastError || '视觉处理未能完成');
+          : '视频裁切阶段失败：' + (this.lastError || '视觉处理未能完成'));
       }
+      if (external) parts.push('外部图片补充失败：' + (external.reason || '未产出可用资产'));
+      const reason = parts.join('；') || '没有产出任何可用的图片资产';
       return this.recordFailureOrFallback(draft, topicKey, {
         requests: requests.length,
         reason,
