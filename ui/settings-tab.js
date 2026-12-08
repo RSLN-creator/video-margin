@@ -481,7 +481,7 @@ class VMSettingTab extends PluginSettingTab {
       visualStatus.setText(bits.join(' · '));
     };
     const notifyVisualRuntimeReload = () => new Notice(
-      '视觉与外部搜图配置已保存；运行时在插件装配时读取，启用或关闭后都需重载插件生效。Provider 真实网络可用性尚未验证。',
+      '视觉与外部搜图配置已保存；运行时在插件装配时读取，启用或关闭后都需重载插件后生效。Provider 真实网络可用性尚未验证。',
       9000,
     );
 
