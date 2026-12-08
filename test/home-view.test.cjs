@@ -168,6 +168,12 @@ test('Bilibili URL canonicalization accepts normal BV links and rejects non-Bili
       'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=45',
     );
     assert.equal(biliURL('https://example.com/video/BV1xx411c7mD/'), '');
+    assert.equal(
+      biliURL('https://m.bilibili.com/video/BV1xx411c7mD/?p=3'),
+      'https://www.bilibili.com/video/BV1xx411c7mD/?p=3',
+    );
+    assert.equal(biliURL('https://b23.tv/AbC123x?share_source=copy_web'), 'https://b23.tv/AbC123x');
+    assert.equal(biliURL('https://b23.tv/'), '');
   } finally {
     loaded.uninstall();
   }
