@@ -34,7 +34,7 @@ class PlaybackCheckpointStore {
 
   run(operation) {
     const task = this.tail.then(operation);
-    this.tail = task.catch(() => {});
+    this.tail = task.catch((error) => { this.lastError = error; });
     return task;
   }
 
