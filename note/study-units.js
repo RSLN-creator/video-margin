@@ -251,7 +251,9 @@ function toStudyUnits(context, options = {}) {
   // explicit parentConceptName; same-name concepts in multiple chapters remain unlinked.
   for (const unit of units) {
     if (!unit.parentConceptId) {
-      unit.parentConceptId = uniqueParentConceptId(unit.parentConceptName, context.concepts, unit.conceptId);
+      unit.parentConceptId = keyOf(unit.name) === keyOf(unit.parentConceptName)
+        ? ''
+        : uniqueParentConceptId(unit.parentConceptName, context.concepts, unit.conceptId);
     }
   }
 
