@@ -107,6 +107,28 @@ test('host saveKey/clearKey persist the legacy fallback instead of erasing it', 
   }
 });
 
+test('migrateKey does not erase plaintext credentials on hosts without SecretStorage', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const snapshots = [];
+    const plugin = Object.create(loaded.PluginClass.prototype);
+    Object.assign(plugin, {
+      app: {},
+      settings: { apiKey: 'sk-still-usable' },
+      saveData: async (settings) => { snapshots.push({ ...settings }); },
+    });
+    plugin.secrets = new Secrets(plugin);
+
+    await plugin.migrateKey();
+
+    assert.equal(plugin.settings.apiKey, 'sk-still-usable');
+    assert.equal(snapshots.length, 0, 'no migration was performed, so do not erase or rewrite the legacy key');
+    assert.equal(plugin.secrets.current(), 'sk-still-usable');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
 test('settings clear button shows failure without claiming the key was cleared', async () => {
   const rendered = render({
     plugin: {
