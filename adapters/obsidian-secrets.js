@@ -9,8 +9,8 @@
  * 兼容策略：Obsidian 1.11.4+ 使用公开的 SecretStorage get/set API；
  * 更早版本没有该 API，回退到插件设置 data.json，并在设置页明确提示明文风险。
  *
- * SecretStorage 的公开 API 没有删除操作：清除时把插件专属条目的值设为空，
- * 再回读确认。条目名会保留在 SecretStorage 列表中，但不会再保存或返回凭证。
+ * deleteSecret / isEncryptionAvailable 在目标桌面运行时存在，并被内置密钥库 UI 使用；
+ * 官方 obsidian.d.ts 暂未声明它们，因此使用时做能力检查，并对失败如实返回。
  *
  * @param {{ app?: object, settings?: { apiKey?: string } }} plugin 宿主，只为读密钥库与明文回落
  */
@@ -35,6 +35,16 @@ class Secrets {
     return Boolean(this.store);
   }
 
+  encrypted() {
+    const ss = this.store;
+    if (!ss || typeof ss.isEncryptionAvailable !== 'function') return false;
+    try {
+      return ss.isEncryptionAvailable() === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /** 读密钥库；结果缓存，供同步调用（fetch 头需要同步值） */
   load() {
     let v = '';
@@ -53,9 +63,12 @@ class Secrets {
     return L.resolveKey({ secret, legacy: this.plugin.settings?.apiKey }) || '';
   }
 
-  /** 当前值的实际来源。调用方应先通过 current() 确保密钥库缓存已刷新。 */
+  /** 当前值的实际来源；不以空缓存推断存储类型。 */
   storageKind() {
-    return this.cached ? 'secret-storage' : 'settings';
+    const secret = this.load();
+    if (secret) return 'secret-storage';
+    if (String(this.plugin.settings?.apiKey || '').trim()) return 'settings';
+    return this.store ? 'secret-storage' : 'settings';
   }
 
   /**
@@ -93,25 +106,30 @@ class Secrets {
    * @returns {{ok: boolean, storage?:'secret-storage'|'settings', error?: string}}
    */
   async clear() {
-    this.cached = '';
     const ss = this.store;
     if (!ss) {
+      this.cached = '';
       this.plugin.settings.apiKey = '';
       return { ok: true, storage: 'settings' };
     }
 
+    if (typeof ss.deleteSecret !== 'function') {
+      return { ok: false, error: '当前 Obsidian 密钥库没有提供 deleteSecret，未执行清除' };
+    }
+
     try {
-      // SecretStorage 的公开契约没有 deleteSecret。清空插件专属条目的值，
-      // 并回读确认；不能把“调用了某个未公开方法”当成清除成功。
-      ss.setSecret(SECRET_ID, '');
+      ss.deleteSecret(SECRET_ID);
       const back = ss.getSecret(SECRET_ID);
-      if (back !== null && String(back).trim() !== '') {
-        this.cached = String(back).trim();
-        return { ok: false, error: '清除后回读仍有密钥内容' };
+      if (back !== null) {
+        this.cached = String(back || '').trim();
+        return { ok: false, error: 'deleteSecret 执行后仍能读取到密钥条目' };
       }
+      this.cached = '';
       return { ok: true, storage: 'secret-storage' };
     } catch (error) {
-      return { ok: false, error: `清空密钥库条目失败：${error?.message || error}` };
+      // 删除失败时不伪造成功；后续 current() 会从密钥库重新读取仍存在的值。
+      this.cached = '';
+      return { ok: false, error: `删除密钥库条目失败：${error?.message || error}` };
     }
   }
 }
