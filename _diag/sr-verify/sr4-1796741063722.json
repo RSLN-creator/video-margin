@@ -1,0 +1,38 @@
+{
+  "at": "2026-12-08T14:44:23.722Z",
+  "r": {
+    "hasDataManager": true,
+    "hasCore": true,
+    "coreKeys": [
+      "osrNoteGraph",
+      "fullDeckTree",
+      "_reviewableDeckTree",
+      "_remainingDeckTree",
+      "_cardStats",
+      "settings",
+      "osrNoteLinkInfoFinder",
+      "dataChangedHandler",
+      "_noteReviewQueue",
+      "_questionPostponementList",
+      "_dueDateFlashcardHistogram",
+      "_dueDateNoteHistogram",
+      "defaultTextDirection"
+    ],
+    "type_osrNoteGraph": "object:3",
+    "type_fullDeckTree": "object:5",
+    "type__reviewableDeckTree": "object:5",
+    "type__remainingDeckTree": "object:5",
+    "type__cardStats": "object:6",
+    "type_settings": "object:75",
+    "type_osrNoteLinkInfoFinder": "object:1",
+    "type__noteReviewQueue": "object:2",
+    "type__questionPostponementList": "object:3",
+    "type__dueDateFlashcardHistogram": "object:1",
+    "type__dueDateNoteHistogram": "object:1",
+    "collected": {
+      "decks": [],
+      "totalCards": 0,
+      "ourCards": []
+    }
+  }
+}

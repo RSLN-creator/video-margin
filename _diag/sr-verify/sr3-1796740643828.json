@@ -1,0 +1,169 @@
+{
+  "at": "2026-12-08T14:37:23.828Z",
+  "shape": {
+    "props": [
+      {
+        "key": "_loaded",
+        "type": "Boolean"
+      },
+      {
+        "key": "_events",
+        "type": "Array",
+        "len": 19
+      },
+      {
+        "key": "_children",
+        "type": "Array",
+        "len": 9
+      },
+      {
+        "key": "_lastDataModifiedTime",
+        "type": "Number"
+      },
+      {
+        "key": "settingTab",
+        "type": "Object",
+        "keys": [
+          "app",
+          "setting",
+          "navEl",
+          "settingItems",
+          "renderedItems",
+          "containerEl",
+          "plugin",
+          "name"
+        ]
+      },
+      {
+        "key": "_userDisabled",
+        "type": "Boolean"
+      },
+      {
+        "key": "onConfigFileChange",
+        "type": "Function"
+      },
+      {
+        "key": "app",
+        "type": "Object",
+        "keys": [
+          "appMenuBarManager",
+          "embedRegistry",
+          "viewRegistry",
+          "nextFrameEvents",
+          "nextFrameTimer",
+          "isMobile",
+          "mobileToolbar",
+          "mobileNavbar"
+        ]
+      },
+      {
+        "key": "manifest",
+        "type": "Object",
+        "keys": [
+          "id",
+          "name",
+          "version",
+          "minAppVersion",
+          "description",
+          "author",
+          "authorUrl",
+          "helpUrl"
+        ]
+      },
+      {
+        "key": "_uiManager",
+        "type": "Object",
+        "keys": [
+          "uiState",
+          "isSRInFocus",
+          "contentManager",
+          "ribbonIcon",
+          "externalModalObserver",
+          "plugin",
+          "settingsManager",
+          "tabViewManager"
+        ]
+      },
+      {
+        "key": "_dataManager",
+        "type": "Object",
+        "keys": [
+          "_osrCore",
+          "_syncLock",
+          "plugin",
+          "pluginDataManager",
+          "settingsManager"
+        ]
+      },
+      {
+        "key": "_nextNoteReviewHandler",
+        "type": "Object",
+        "keys": [
+          "_lastSelectedReviewDeck",
+          "app",
+          "settings",
+          "_noteReviewQueue"
+        ]
+      },
+      {
+        "key": "_commandManager",
+        "type": "Object",
+        "keys": [
+          "plugin",
+          "settingsManager",
+          "uiManager"
+        ]
+      },
+      {
+        "key": "_reminderManager",
+        "type": "Object",
+        "keys": [
+          "reviewReminderTimer",
+          "isReviewReminderChecking",
+          "plugin",
+          "uiManager",
+          "dataManager"
+        ]
+      },
+      {
+        "key": "isInitialized",
+        "type": "Boolean"
+      }
+    ],
+    "candidates": [
+      {
+        "key": "_lastDataModifiedTime",
+        "type": "Number"
+      },
+      {
+        "key": "_dataManager",
+        "type": "Object",
+        "keys": [
+          "_osrCore",
+          "_syncLock",
+          "plugin",
+          "pluginDataManager",
+          "settingsManager"
+        ]
+      }
+    ]
+  },
+  "dom": {
+    "leaves": [
+      {
+        "textLen": 0,
+        "head": "",
+        "htmlLen": 0
+      }
+    ],
+    "domText": "",
+    "activeType": "file-explorer",
+    "activeText": "_regression\n课程\nVideo Notes\n_assets\nbilibili_BV1Jc6TYoEzQ_p3\nbilibili_BV1Jc6TYoEzQ_p5\nbilibili_BV1Jc6TYoEzQ_p6\nbilibili_BV1Jc6TYoEzQ_p7\nbilibili_BV1Jc6TYoEzQ_p8\nbilibili_BV1Jc6TYoEzQ_p9\nvault_课程_无字幕语音课.mp4\n测试视频B"
+  },
+  "inData": {
+    "searched": 0,
+    "hits": [],
+    "approach": [],
+    "totalLikeCards": 0
+  }
+}

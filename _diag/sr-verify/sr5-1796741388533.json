@@ -1,0 +1,41 @@
+{
+  "at": "2026-12-08T14:49:48.533Z",
+  "r": {
+    "treeKeys": [
+      "deckName",
+      "newRepItems",
+      "dueRepItems",
+      "subdecks",
+      "parent"
+    ],
+    "decks": [
+      {
+        "name": "__sr_probe",
+        "cards": 2
+      },
+      {
+        "name": "__sr_verify_结构化",
+        "cards": 4
+      },
+      {
+        "name": "__e2e_结构化笔记",
+        "cards": 3
+      }
+    ],
+    "totalCards": 9,
+    "ourCards": [
+      {
+        "deck": "__sr_probe",
+        "front": "特征阻抗 是什么？",
+        "backLen": 36,
+        "backHead": "传输线上行波电压与电流之比，等于 $\\sqrt{L/C}$，用于判断反射"
+      },
+      {
+        "deck": "__sr_probe",
+        "front": "驻波比 是什么？",
+        "backLen": 44,
+        "backHead": "沿线电压最大值与最小值之比，等于 $(1+|\\Gamma|)/(1-|\\Gamma|)$"
+      }
+    ]
+  }
+}

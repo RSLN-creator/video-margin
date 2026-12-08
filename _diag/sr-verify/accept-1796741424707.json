@@ -1,0 +1,149 @@
+{
+  "at": "2026-12-08T14:50:24.707Z",
+  "srVersion": {
+    "version": "1.15.4",
+    "loaded": true,
+    "hasCore": true
+  },
+  "made": {
+    "created": true,
+    "cardsPath": "课程/__sr_accept · 复习卡.md",
+    "deckLine": "#flashcards/__sr_accept",
+    "written": 2,
+    "seps": 2
+  },
+  "sync": {
+    "tried": [
+      "dm.sync:ok"
+    ]
+  },
+  "tree": {
+    "decks": [
+      {
+        "name": "__sr_accept",
+        "newCards": 2,
+        "dueCards": 0,
+        "total": 2,
+        "sample": [
+          {
+            "front": "特征阻抗 是什么？",
+            "backLen": 36,
+            "backHead": "传输线上行波电压与电流之比，等于 $\\sqrt{L/C}$，用于判断反射",
+            "hasLatex": true
+          },
+          {
+            "front": "驻波比 是什么？",
+            "backLen": 44,
+            "backHead": "沿线电压最大值与最小值之比，等于 $(1+|\\Gamma|)/(1-|\\Gamma|)$",
+            "hasLatex": true
+          }
+        ]
+      },
+      {
+        "name": "__sr_probe",
+        "newCards": 2,
+        "dueCards": 0,
+        "total": 2,
+        "sample": [
+          {
+            "front": "特征阻抗 是什么？",
+            "backLen": 36,
+            "backHead": "传输线上行波电压与电流之比，等于 $\\sqrt{L/C}$，用于判断反射",
+            "hasLatex": true
+          },
+          {
+            "front": "驻波比 是什么？",
+            "backLen": 44,
+            "backHead": "沿线电压最大值与最小值之比，等于 $(1+|\\Gamma|)/(1-|\\Gamma|)$",
+            "hasLatex": true
+          }
+        ]
+      },
+      {
+        "name": "__sr_verify_结构化",
+        "newCards": 4,
+        "dueCards": 0,
+        "total": 4,
+        "sample": [
+          {
+            "front": "电通量 是什么？",
+            "backLen": 27,
+            "backHead": "电场强度在某个面上的面积分，用来度量穿过该面的电场总量",
+            "hasLatex": false
+          },
+          {
+            "front": "用自己的话解释 电通量，并给出一个能说明它的例子。",
+            "backLen": 13,
+            "backHead": "适用条件：需明确面法向方向",
+            "hasLatex": false
+          },
+          {
+            "front": "高斯定理 是什么？",
+            "backLen": 33,
+            "backHead": "闭合面的电通量等于面内净电荷除以真空介电常数，是麦克斯韦方程组之一",
+            "hasLatex": false
+          }
+        ]
+      },
+      {
+        "name": "__e2e_结构化笔记",
+        "newCards": 3,
+        "dueCards": 0,
+        "total": 3,
+        "sample": [
+          {
+            "front": "电通量 是什么？",
+            "backLen": 27,
+            "backHead": "电场强度在某个面上的面积分，用来度量穿过该面的电场总量",
+            "hasLatex": false
+          },
+          {
+            "front": "用自己的话解释 电通量，并给出一个能说明它的例子。",
+            "backLen": 13,
+            "backHead": "适用条件：需明确面法向方向",
+            "hasLatex": false
+          },
+          {
+            "front": "高斯定理 是什么？",
+            "backLen": 33,
+            "backHead": "闭合面的电通量等于面内净电荷除以真空介电常数，是麦克斯韦方程组之一",
+            "hasLatex": false
+          }
+        ]
+      }
+    ],
+    "totalCards": 11
+  },
+  "results": [
+    {
+      "name": "Spaced Repetition 已加载且数据核心可用",
+      "ok": true,
+      "detail": "version=1.15.4"
+    },
+    {
+      "name": "Video Margin 生成了卡片文件",
+      "ok": true,
+      "detail": "课程/__sr_accept · 复习卡.md（写入 2 张，分隔符 2）"
+    },
+    {
+      "name": "SR 里出现了我们新建的 deck",
+      "ok": true,
+      "detail": "__sr_accept 共 2 张"
+    },
+    {
+      "name": "SR 解析出的卡数 = 我们写入的卡数",
+      "ok": true,
+      "detail": "SR=2 写入=2"
+    },
+    {
+      "name": "卡片问题面与答案面都非空",
+      "ok": true,
+      "detail": "[{\"f\":\"特征阻抗 是什么？\",\"backLen\":36},{\"f\":\"驻波比 是什么？\",\"backLen\":44}]"
+    },
+    {
+      "name": "答案里的 LaTeX 公式被完整保留",
+      "ok": true,
+      "detail": "含公式的样本数=2"
+    }
+  ]
+}

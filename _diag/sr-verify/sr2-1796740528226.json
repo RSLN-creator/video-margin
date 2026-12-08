@@ -1,0 +1,59 @@
+{
+  "at": "2026-12-08T14:35:28.226Z",
+  "cmds": {
+    "found": {
+      "srs-review-flashcards-in-note": "obsidian-spaced-repetition:srs-review-flashcards-in-note",
+      "srs-review-flashcards": "obsidian-spaced-repetition:srs-review-flashcards",
+      "srs-open-review-queue-view": "obsidian-spaced-repetition:srs-open-review-queue-view"
+    },
+    "total": 9
+  },
+  "made": {
+    "created": true,
+    "cardsPath": "课程/__sr_probe · 复习卡.md",
+    "written": 2,
+    "seps": 2,
+    "activePath": "课程/__sr_probe · 复习卡.md"
+  },
+  "triggered": {
+    "id": "obsidian-spaced-repetition:srs-review-flashcards-in-note",
+    "ok": true
+  },
+  "ui": {
+    "views": [
+      {
+        "type": "review-queue-list-view",
+        "textLen": 0,
+        "head": ""
+      }
+    ],
+    "textHead": "\n"
+  },
+  "results": [
+    {
+      "name": "SR 的复习命令已注册",
+      "ok": true,
+      "detail": "srs 命令共 9 条，复习本篇=obsidian-spaced-repetition:srs-review-flashcards-in-note"
+    },
+    {
+      "name": "卡片文件已生成并打开为当前文件",
+      "ok": true,
+      "detail": "written=2 active=课程/__sr_probe · 复习卡.md"
+    },
+    {
+      "name": "已触发 SR 的复习本篇命令",
+      "ok": true,
+      "detail": "obsidian-spaced-repetition:srs-review-flashcards-in-note"
+    },
+    {
+      "name": "SR 打开了复习视图",
+      "ok": true,
+      "detail": "views=review-queue-list-view"
+    },
+    {
+      "name": "复习界面里读到了我们卡片的内容",
+      "ok": false,
+      "detail": "命中 []；界面前 120 字： "
+    }
+  ]
+}

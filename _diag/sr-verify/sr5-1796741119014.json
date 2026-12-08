@@ -1,0 +1,31 @@
+{
+  "at": "2026-12-08T14:45:19.014Z",
+  "r": {
+    "treeKeys": [
+      "deckName",
+      "newRepItems",
+      "dueRepItems",
+      "subdecks",
+      "parent"
+    ],
+    "decks": [],
+    "totalCards": 0,
+    "ourCards": [],
+    "diagnostic": {
+      "rootKeys": [
+        "deckName",
+        "newRepItems",
+        "dueRepItems",
+        "subdecks",
+        "parent"
+      ],
+      "rootTypes": [
+        "deckName:string",
+        "newRepItems:array:0",
+        "dueRepItems:array:0",
+        "subdecks:array:1",
+        "parent:object"
+      ]
+    }
+  }
+}
