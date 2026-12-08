@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadSettingTab } = require('./helpers/settings-sandbox');
+const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 test('zero-width host selects micro without caching hidden measurements', () => {
   const { PluginClass } = loadSettingTab();
