@@ -540,12 +540,16 @@ function sectionPathAt(text, position) {
   const stack = [];
   const before = String(text || '').slice(0, Math.max(0, position));
   for (const line of before.split('\n')) {
-    const match = /^(#{2,4})\s+(.+?)\s*$/.exec(line);
+    const match = /^\s{0,3}(#{2,4})\s+(.+?)\s*$/.exec(line);
     if (!match) continue;
     const title = match[2].replace(/\s+#+\s*$/, '').trim();
     const depth = match[1].length;
+    if (depth === 2) {
+      stack.length = 0;
+      if (title !== '随堂笔记') continue;
+    }
     while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
-    if (title && title !== '随堂笔记') stack.push({ depth, title });
+    if (title && title !== '随堂笔记' && !/课程基本信息|课程信息/.test(title)) stack.push({ depth, title });
   }
   return stack.map((item) => item.title);
 }
