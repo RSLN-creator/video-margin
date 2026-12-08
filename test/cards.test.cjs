@@ -253,9 +253,51 @@ test('HTML 注释中的层级 ID 会被清理，不能提前终止卡片元数�
   const comment = file.split('\n').find((line) => line.includes('<!-- vm-card:'));
   assert.ok(comment);
   assert.equal((comment.match(/-->/g) || []).length, 1, '只能在完整注释结尾出现一次闭合符');
-  assert.match(comment, /sectionId:sec__dielectric/);
-  assert.match(comment, /conceptId:concept__7/);
-  assert.match(comment, /parentConceptId:parent__1/);
+  assert.match(comment, /sectionId:sec__dielectric_[a-f0-9]{16}/);
+  assert.match(comment, /conceptId:concept__7_[a-f0-9]{16}/);
+  assert.match(comment, /parentConceptId:parent__1_[a-f0-9]{16}/);
+});
+
+test('长课程 ID 和被清理成相同文本的课程 ID 不会生成碰撞 marker', () => {
+  const { cards } = renderCards([
+    {
+      kind: 'concept',
+      name: '电通量',
+      definition: '电场强度在某个面上的面积分',
+      courseId: '课程/甲',
+      unitId: 'concept-1',
+    },
+    {
+      kind: 'concept',
+      name: '磁通量',
+      definition: '磁感应强度在某个面上的面积分',
+      courseId: '课程/乙',
+      unitId: 'concept-1',
+    },
+    {
+      kind: 'concept',
+      name: '极化强度',
+      definition: '单位体积内电偶极矩的矢量和',
+      courseId: 'c'.repeat(96),
+      unitId: 'concept-1',
+    },
+    {
+      kind: 'concept',
+      name: '电容率',
+      definition: '描述介质极化与电场关系的物理量',
+      courseId: 'c'.repeat(96),
+      unitId: 'concept-2',
+    },
+  ]);
+  const file = buildCardsFile({ cards, deck: 'test' });
+  const markerIds = (content) => content.split('\n')
+    .filter((line) => line.includes('<!-- vm-card:'))
+    .map((line) => / id:([^ ]+)/.exec(line)?.[1] || '');
+  const ids = markerIds(file);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 4);
+  assert.ok(ids.every((id) => id.length <= 100));
+  assert.deepEqual(ids, markerIds(buildCardsFile({ cards, deck: 'test' })));
 });
 
 test('缺真实时间不伪造回看链接，非 Bilibili URL 不生成本站链接', () => {

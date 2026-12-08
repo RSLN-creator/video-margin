@@ -16,6 +16,7 @@
  */
 
 const { requireNonEmptyString } = require('../contracts');
+const { createHash } = require('node:crypto');
 
 /** 硬上限，防止一节课产出上百张卡。超出按权重截断并记入待补卡。 */
 const MAX_CARDS_PER_COURSE = 60;
@@ -281,11 +282,17 @@ function deckTagForSection(deck, sectionPath) {
 
 /** Values embedded in HTML comments must not be able to terminate the comment. */
 function safeCardIdentifier(value) {
-  return String(value || '').trim()
+  const raw = String(value || '').trim();
+  const normalized = raw
     .replace(/\s+/g, '_')
     .replace(/--+/g, '_')
-    .replace(/[^A-Za-z0-9_.:#-]/g, '_')
-    .slice(0, 100);
+    .replace(/[^A-Za-z0-9_.:#-]/g, '_');
+  // Preserve existing short ASCII IDs exactly. If sanitization or truncation is
+  // needed, append a digest of the original value so distinct IDs cannot collapse
+  // to the same 100-character prefix.
+  if (normalized === raw && normalized.length <= 100) return normalized;
+  const suffix = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  return normalized.slice(0, 83) + '_' + suffix;
 }
 
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
