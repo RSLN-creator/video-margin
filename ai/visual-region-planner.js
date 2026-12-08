@@ -55,6 +55,12 @@ const PLANNER_VERSION = 'visual-region-planner/1';
  *     再按图形裁会得到一张和整帧差不多的图，没有裁剪价值。
  *   - exclusionShrinkRatio 0.9：播放器 UI 条通常横贯整个宽度，
  *     用 0.9 判"横贯"既能削掉 UI 条，又不会把局部的角标误判成整条。
+ *   - pairMaxGapRatio 0.75：题干与图的间距通常小于一行字高，留到 0.75 倍
+ *     较矮者高度仍能配上；再大就跨到下一道题了。
+ *   - pairMinOverlapRatio 0.25：题干与图横向至少四分之一重叠才算同一道题。
+ *     左右分栏（一段文字、旁边一图）水平重叠常为 0，不该被并成一张。
+ *   - pairMargin 0.01：配对框本身已经包住两块，只需极小边距保住笔画。
+ *     用 0.02 会把相邻一行的开头带进来，反而制造"误含相邻题"。
  */
 const DEFAULTS = Object.freeze({
   margin: 0.02,
@@ -64,6 +70,9 @@ const DEFAULTS = Object.freeze({
   maxAreaRatio: 0.95,
   mergeGapRatio: 0.6,
   mergeOverlapRatio: 0.3,
+  pairMaxGapRatio: 0.75,
+  pairMinOverlapRatio: 0.25,
+  pairMargin: 0.01,
   minFigureArea: 0.02,
   maxFigureTextDensity: 0.25,
   exclusionShrinkRatio: 0.9,
@@ -318,8 +327,49 @@ function rowNeighbours(base, blocks) {
 }
 
 /**
- * 四个尺度。刻意都保留：哪一档"内容最完整"由完整性判定决定，
+ * 与一段文字同属"一道题"的图形块：题干与图必须一起裁。
+ *
+ * 为什么需要这一层（Issue #17 的核心缺陷）：
+ * 只沿"同一行"扩展时，典型板书布局（题干在上、电路图在下）会被拆成两个候选：
+ * 文字候选只有题干、图形候选只有图。二者单独看都"完整"，合起来却是两张
+ * 各自残缺的图——用户拿到一张只有干巴巴的图，或一段没有图的题干。
+ * 这比裁错更糟：它看起来是对的。
+ *
+ * 判据刻意保守（宁可少配对，也不要跨题配对）：
+ *   1. 垂直相邻：题干底到图顶的间距不超过二者高度的 pairMaxGapRatio 倍；
+ *   2. 水平相接：横向重叠至少占较窄者的 pairMinOverlapRatio，
+ *      左右分栏的"这里一段、那里一图"不算同一题；
+ *   3. 不跨到下一道题：中间不能夹着别的文字块（那说明图属于下一题）。
+ *
+ * 判错的代价：多带一点无关区域（用户仍能读懂），而不是少带图（读者会误解）。
+ */
+function figurePartnersFor(box, context, options) {
+  const partners = [];
+  for (const figure of context.figureBlocks) {
+    const gap = verticalGap(box, figure.bbox);
+    // 只认"上下相邻"，不认左右并排：并排时同排扩展（row 尺度）已经覆盖
+    if (gap > options.pairMaxGapRatio * Math.max(box.h, figure.bbox.h)) continue;
+    if (horizontalOverlapRatio(box, figure.bbox) < options.pairMinOverlapRatio) continue;
+    // 中间夹着别的文字块 → 这张图更可能属于下一道题
+    const blocker = context.textBlocks.some((line) => {
+      if (line.bbox === box) return false;
+      const lineGap = verticalGap(box, line.bbox);
+      if (lineGap <= 0) return false;
+      const between = line.bbox.y >= box.y + box.h - 1e-6 && line.bbox.y + line.bbox.h <= figure.bbox.y + 1e-6;
+      return between && horizontalOverlapRatio(box, line.bbox) >= options.pairMinOverlapRatio;
+    });
+    if (blocker) continue;
+    partners.push(figure);
+  }
+  return partners;
+}
+
+/**
+ * 尺度枚举。刻意都保留：哪一档"内容最完整"由完整性判定决定，
  * 规划层只负责把可能性摆全，不替下游拍板。
+ *
+ * 新增 `pair` 档：题干 + 属于它的图形块合成一个区域。
+ * 这是"题目原图"该有的形态——问题、已知条件、图、标注必须在同一张图里。
  */
 function scalesFor(base, context, options) {
   const { contentBox, textBlocks, figureBlocks } = context;
@@ -333,6 +383,21 @@ function scalesFor(base, context, options) {
     let rowBox = { ...base };
     for (const block of sameRow) rowBox = unionBox(rowBox, block.bbox);
     scales.push({ scale: 'row', box: rowBox });
+  }
+
+  // 题干 + 图形成一个整体。顺序放在 band 之前：
+  // band 是"整屏"，它一定更大更保守；pair 才是用户真正想要的题目原图。
+  const partners = figurePartnersFor(base, context, options);
+  if (partners.length) {
+    let pairBox = { ...base };
+    for (const figure of partners) pairBox = unionBox(pairBox, figure.bbox);
+    // 配对尺度的"支撑内容"必须包含图形块，否则评分把刚包进来的那块图
+    // 当成空白区域扣覆盖率——它明明就是这张图存在的理由。
+    scales.push({
+      scale: 'pair',
+      box: expandBox(pairBox, options.pairMargin),
+      support: partners.map((figure) => figure.bbox),
+    });
   }
 
   // 内容带用"纵向扩到内容带、横向也扩到内容带"：
@@ -600,7 +665,9 @@ function planCandidates({
     const kind = inferTextKind(group);
     const support = group.blocks.map((block) => block.bbox);
     for (const item of scalesFor(group.box, context, opts)) {
-      push(item.box, kind, item.scale, support);
+      // pair 尺度会带上"属于自己的图形块"，支撑内容必须一起并进去，
+      // 否则完整性只看文字、覆盖率把图当空白，配对候选永远排在纯图候选之后。
+      push(item.box, kind, item.scale, item.support ? support.concat(item.support) : support);
     }
   }
 
