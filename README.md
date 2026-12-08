@@ -18,7 +18,7 @@ Video Margin 是 Obsidian Desktop 视频笔记插件。B 站视频在 Obsidian �
 
 ## 架构
 
-Video Margin 2.0 采用六层架构，规范文档三份：
+Video Margin 2.0 采用七层架构，规范文档三份：
 
 - [系统架构](ARCHITECTURE.md)——模块边界、数据模型、状态机、数据流
 - [AI 实现约束](IMPLEMENTATION_RULES.md)——代码变更纪律（不遵守不合并）

@@ -15,7 +15,7 @@
 
 分层迁移是**渐进的**：新代码进入新目录，旧文件在功能真正被替换时才收缩。不以 `main.js` 行数作为完成标准。
 
-## 1. 六层架构
+## 1. 七层架构
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -96,7 +96,7 @@
 
 ### 1.3 多模态素材层（Q2/Q3/Q4，2026-12-08）
 
-新增能力全部**落在既有六层里**，没有另起平行管线。规范 §6.1 明确禁止"把新功能全写进 main.js"，
+新增能力全部**落在既有七层里**，没有另起平行管线。规范 §6.1 明确禁止"把新功能全写进 main.js"，
 这里遵守的方式是：纯规则进 domain/ai，顺序与失败语义进 application，宿主接口进 adapters。
 
 | 层 | 文件 | 职责 | 已实现 | 已测试 | 已接线 |
@@ -351,6 +351,83 @@ JobStore(queued) → bundleFromJob（校验证据与附件）→ buildContextVie
 | 短期 | 最近 2–5 段完整正文 | 已提交笔记 |
 
 `CourseContext` **不是第二套笔记**，只是可重建的上下文缓存。
+
+### 3.4 真实运行时的调用链（2026-12-08 按代码逐段核对）
+
+上面两节描述的是"数据应当怎么流"。这一节记的是**代码实际怎么调**，
+用于回答"每一段生产路径的 owner 是谁"。两者不一致时以本节为准并修上两节。
+
+```
+① Host：Obsidian 与工具栏
+   main.js  VMSettingTab / sync() / mount(s) / paint(s)
+     └─ 工具栏点击「开始跟随」→ Host.start(s)
+
+② 采集：main.js 的 Host 方法（不是 application 层）
+   Host.start(s)
+     ├─ model.probe()                      连通性预检（失败即拒绝启动）
+     ├─ media.noteFileFor()                绑定笔记：按 noteKey 匹配/自动建
+     └─ new FollowSession({ persist, ... })  follow.js
+          FollowSession.sample()            每 500ms 一拍（Host.tick 驱动）
+            ├─ onBeforeSample → media.refreshPlayedPart()   校正 B 站分P
+            ├─ snapshot()     → playerCapture.snapshot()    取帧/时钟
+            └─ enqueue()      → 进内存队列（水位只背压，不拒收）
+
+③ 落盘：采集与生成在此分界
+   FollowSession.drain() → persist(job) → Host.persistSegment()
+     ├─ captureBridge.toSegment()          秒→毫秒、形状转换（纯函数）
+     └─ coordinator.ingest()               application/pipeline-coordinator.js
+          ├─ evidence.selectFrames()        ai/evidence-builder.js
+          ├─ assetStore.saveFrame/saveAudio infrastructure/asset-store.js
+          ├─ jobStore.enqueue → PERSISTED → QUEUED   （目标已绑定才到 QUEUED）
+          ├─ coverage.find()                domain/coverage-index.js（重播去重）
+          └─ audio.wavFromPcmBase64()       domain/audio-evidence.js
+
+④ 生成：与采集完全解耦，由持久账本驱动
+   Host.pumpGeneration() → pipeline2.drain()      // 装配层对 coordinator.drain() 的薄包装
+     └─ coordinator.drain() → process(jobId)
+     ├─ bundleFromJob()                     从磁盘重建证据（重启也能续）
+     ├─ context.rebuildFromMarkdown()       每段现从正文重建，不维护长驻索引
+     ├─ prompt.buildUserMessage()           ai/prompts/follow-note.js
+     ├─ model.generate()                    adapters/obsidian-pipeline.js
+     │    └─ resolveModelRequestConfig()    ai/model-request-config.js（唯一预算来源）
+     ├─ parser.parseDraft()                 ai/response-parser.js（截断即拒）
+     ├─ formulaGuard.checkDifferentialEvidence()   ai/formula-guard.js
+     └─ → GENERATED（草稿与状态同一次原子写）
+
+⑤ 提交：唯一写入口
+   coordinator.commitDraft()
+     ├─ visualBridge.enrichVisuals()        application/visual-pipeline-bridge.js（可选）
+     ├─ assembler.assembleBlock / mergeIntoNote   note/markdown-assembler.js
+     ├─ embedSanitizer                      note/embed-sanitizer.js（引用白名单）
+     ├─ notes.commit() → NoteLedger.commit()  CAS：正文变过就拒绝
+     └─ jobStore.transition(COMMITTED)
+
+⑥ 收尾：宿主副作用，失败不回滚任务
+   Host.afterSegmentCommitted()
+     ├─ linkToDailyNote()  每日笔记链接
+     └─ speak()            TTS 朗读
+```
+
+**边界归属（不可混淆）**：
+
+| 职责 | owner | 不得下沉到 |
+| --- | --- | --- |
+| 读播放器 / 截图 / 取音 | `capture.js`、`player.js`（Host 适配） | domain、application |
+| 秒↔毫秒换算 | `adapters/capture-bridge.js` 唯一一处 | 各调用点各算 |
+| 任务状态机 | `infrastructure/job-store.js` + `contracts.js` | coordinator 内部自造状态 |
+| 何时生成 | `Host.pumpGeneration()` 触发的 `coordinator.drain()` | 采集回调内直接调模型 |
+| 输出预算 / 思考档位 | `ai/model-request-config.js` | 各链路字面量 |
+| Markdown 写入 | `NoteLedger` + `markdown-assembler` | 任何模块直接 `vault.modify` |
+| 复习卡生成 | `note/study-units.js` + `note/cards.js`，由 `Host` 命令触发 | coordinator 提交链 |
+
+两条容易看错的地方：
+
+1. **`main.js` 里有 `persistSegment` 与 `pumpGeneration`，它们是宿主适配，不是业务逻辑。**
+   业务（证据校验、状态推进、幂等提交）全在 coordinator；这两个方法只做
+   "把 FollowSession 的片段交给 coordinator"和"把账本里的任务推进一轮"。
+2. **`rebuildFromMarkdown` 同时服务模型上下文与复习卡。**
+   它只做确定性提取，不调模型；两处消费者对它的要求不同（前者只要术语清单，
+   后者要定义与条件），因此它必须同时给出内容，否则复习卡会得到空答案。
 
 ## 4. UI 与材质
 
