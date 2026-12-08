@@ -164,8 +164,12 @@ function questionFor(unit) {
       : `写出 ${unit.expression} 并说明它用在什么场合。`;
   }
   if (unit.kind === UNIT_KIND.EXAMPLE) {
-    const material = String(unit.question || unit.name || '').trim();
-    return `题目材料：${material}\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。`;
+    const title = String(unit.name || '').trim();
+    const statement = String(unit.question || '').trim();
+    const material = title && statement && title !== statement
+      ? title + '\n题干：' + statement
+      : (statement || title);
+    return '题目材料：' + material + '\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。';
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
   const scope = [unit.courseTitle, ...(Array.isArray(unit.sectionPath) ? unit.sectionPath : []), unit.parentConceptName]
@@ -187,8 +191,12 @@ function answerFor(unit) {
 function outputQuestionFor(unit) {
   if (unit.kind === UNIT_KIND.FORMULA) return `请推导或解释 ${unit.expression} 的成立过程，并说明适用条件。`;
   if (unit.kind === UNIT_KIND.EXAMPLE) {
-    const material = String(unit.question || unit.name || '').trim();
-    return `题目材料：${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
+    const title = String(unit.name || '').trim();
+    const statement = String(unit.question || '').trim();
+    const material = title && statement && title !== statement
+      ? title + '\n题干：' + statement
+      : (statement || title);
+    return '题目材料：' + material + '\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。';
   }
   return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
 }
