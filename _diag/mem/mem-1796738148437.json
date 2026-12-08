@@ -1,0 +1,146 @@
+{
+  "cycles": 3,
+  "work": {
+    "rounds": [
+      {
+        "i": 0,
+        "cards": "ok",
+        "visual": "ok"
+      },
+      {
+        "i": 1,
+        "cards": "ok",
+        "visual": "ok"
+      },
+      {
+        "i": 2,
+        "cards": "ok",
+        "visual": "ok"
+      }
+    ],
+    "errors": [],
+    "notePath": "课程/__e2e_结构化笔记.md"
+  },
+  "rows": [
+    {
+      "label": "baseline",
+      "at": "2026-12-08T13:55:44.442Z",
+      "cdpHeapUsedMB": 22.1,
+      "cdpHeapTotalMB": 27.4,
+      "cdpEmbedderHeapMB": 14.9,
+      "cdpMetrics": {
+        "Documents": 3,
+        "Frames": 2,
+        "Nodes": 8737,
+        "LayoutCount": 0,
+        "RecalcStyleCount": 0,
+        "JSHeapUsedSize": 23214604,
+        "JSHeapTotalSize": 28766208
+      },
+      "node": {
+        "rssMB": {},
+        "heapUsedMB": {},
+        "heapTotalMB": {},
+        "externalMB": {},
+        "arrayBuffersMB": {},
+        "electronPrivateMB": {},
+        "electronSharedMB": {},
+        "electronResidentMB": {},
+        "vaultFiles": 171,
+        "markdownFiles": 19,
+        "followers": 0,
+        "pipelinePending": 2
+      }
+    },
+    {
+      "label": "after-3-rounds",
+      "at": "2026-12-08T13:55:44.571Z",
+      "cdpHeapUsedMB": 21.1,
+      "cdpHeapTotalMB": 25.4,
+      "cdpEmbedderHeapMB": 6.5,
+      "cdpMetrics": {
+        "Documents": 3,
+        "Frames": 2,
+        "Nodes": 6835,
+        "LayoutCount": 4,
+        "RecalcStyleCount": 15,
+        "JSHeapUsedSize": 22935884,
+        "JSHeapTotalSize": 26669056
+      },
+      "node": {
+        "rssMB": {},
+        "heapUsedMB": {},
+        "heapTotalMB": {},
+        "externalMB": {},
+        "arrayBuffersMB": {},
+        "electronPrivateMB": {},
+        "electronSharedMB": {},
+        "electronResidentMB": {},
+        "vaultFiles": 171,
+        "markdownFiles": 19,
+        "followers": 0,
+        "pipelinePending": 2
+      }
+    },
+    {
+      "label": "after-gc",
+      "at": "2026-12-08T13:55:45.422Z",
+      "cdpHeapUsedMB": 20.7,
+      "cdpHeapTotalMB": 22.2,
+      "cdpEmbedderHeapMB": 7,
+      "cdpMetrics": {
+        "Documents": 3,
+        "Frames": 2,
+        "Nodes": 6830,
+        "LayoutCount": 6,
+        "RecalcStyleCount": 27,
+        "JSHeapUsedSize": 21667856,
+        "JSHeapTotalSize": 23261184
+      },
+      "node": {
+        "rssMB": {},
+        "heapUsedMB": {},
+        "heapTotalMB": {},
+        "externalMB": {},
+        "arrayBuffersMB": {},
+        "electronPrivateMB": {},
+        "electronSharedMB": {},
+        "electronResidentMB": {},
+        "vaultFiles": 171,
+        "markdownFiles": 19,
+        "followers": 0,
+        "pipelinePending": 2
+      }
+    },
+    {
+      "label": "after-idle-3s",
+      "at": "2026-12-08T13:55:48.437Z",
+      "cdpHeapUsedMB": 20.7,
+      "cdpHeapTotalMB": 22.2,
+      "cdpEmbedderHeapMB": 6.9,
+      "cdpMetrics": {
+        "Documents": 3,
+        "Frames": 2,
+        "Nodes": 6830,
+        "LayoutCount": 6,
+        "RecalcStyleCount": 38,
+        "JSHeapUsedSize": 21694428,
+        "JSHeapTotalSize": 23261184
+      },
+      "node": {
+        "rssMB": {},
+        "heapUsedMB": {},
+        "heapTotalMB": {},
+        "externalMB": {},
+        "arrayBuffersMB": {},
+        "electronPrivateMB": {},
+        "electronSharedMB": {},
+        "electronResidentMB": {},
+        "vaultFiles": 171,
+        "markdownFiles": 19,
+        "followers": 0,
+        "pipelinePending": 2
+      }
+    }
+  ]
+}
