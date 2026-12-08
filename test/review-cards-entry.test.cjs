@@ -27,27 +27,40 @@ const { installObsidianStub, purgeRepoModules } = require('./helpers/obsidian-st
 const NOTE_BODY = [
   '---',
   'video: "https://www.bilibili.com/video/BV1xx411c7mD?p=3"',
+  'courseId: "electromagnetics-101"',
   '---',
   '',
   '## 随堂笔记',
   '',
-  '### 电通量',
+  '- **11:11** [跳转](https://www.bilibili.com/video/BV1xx411c7mD?p=3&t=671) · <!-- vm -->',
+  '  ### 静电场',
   '',
-  '**电通量**是电场强度在某个面上的面积分。适用条件：需明确面法向方向。',
+  '  #### 电通量',
+  '  **电通量**是电场强度在某个面上的面积分。适用条件：需明确面法向方向。',
+  '  ![[Video Notes/_assets/BV1xx/electric-flux.png]]',
   '',
-  '### 高斯定理',
+  '  #### 高斯定理',
+  '  **高斯定理**：闭合面电通量等于面内净电荷除以真空介电常数。',
   '',
-  '**高斯定理**：闭合面电通量等于面内净电荷除以真空介电常数。',
+  '  #### 例题1',
+  '  题目：求点电荷在距离 r 处的电场强度。',
   '',
-  '### 例题1',
-  '',
-  '求点电荷的电场强度分布。',
-  '',
+  '  解题步骤：',
+  '  1. 利用球对称性选择以点电荷为球心的球面。',
+  '  2. 使用高斯定理计算电通量并求得场强。',
+  '  ![[Video Notes/_assets/BV1xx/point-charge.png]]',
   '',
 ].join('\n');
 
 function makeVault(files) {
   const store = new Map(Object.entries(files || {}));
+  // Wiki embeds in a fixture represent assets that exist in this isolated Vault.
+  for (const value of [...store.values()]) {
+    for (const match of String(value || '').matchAll(/!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
+      const assetPath = match[1].trim();
+      if (assetPath && !store.has(assetPath)) store.set(assetPath, 'binary-stub');
+    }
+  }
   const created = [];
   const processed = [];
   /**
@@ -61,7 +74,7 @@ function makeVault(files) {
     if (!nodes.has(p)) {
       nodes.set(p, {
         path: p,
-        extension: 'md',
+        extension: path.extname(p).replace(/^\./, '').toLowerCase() || 'md',
         basename: path.basename(p, '.md'),
         parent: { path: path.dirname(p) === '.' ? '/' : path.dirname(p) },
       });
@@ -72,7 +85,7 @@ function makeVault(files) {
     getName: () => 'test-vault',
     getAbstractFileByPath: nodeFor,
     getFileByPath: nodeFor,
-    getMarkdownFiles: () => [...store.keys()].map(nodeFor),
+    getMarkdownFiles: () => [...store.keys()].filter((p) => /\.md$/i.test(p)).map(nodeFor),
     read: async (file) => store.get(file.path),
     create: async (p, content) => {
       store.set(p, content);
@@ -132,8 +145,9 @@ function loadPlugin({ notes = {} } = {}) {
         const text = store.get(file?.path) || '';
         const m = /^---\n([\s\S]*?)\n---/.exec(text);
         if (!m) return { frontmatter: {} };
-        const video = /video:\s*"([^"]+)"/.exec(m[1])?.[1] ?? null;
-        return { frontmatter: video ? { video } : {} };
+        const video = /^video:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1])?.[1] ?? null;
+        const courseId = /^courseId:\s*["']?([^"'\n]+)["']?\s*$/m.exec(m[1])?.[1] ?? null;
+        return { frontmatter: { ...(video ? { video } : {}), ...(courseId ? { courseId } : {}) } };
       },
     },
   };
@@ -370,3 +384,15 @@ test('占用文件身份未知时保守地算撞名', () => {
   assert.equal(media.notePathCollision(meta), true,
     '不知道占用者是谁时不能猜，交给用户决定');
 });
+
+test('卡片自动带入 Vault 中存在的原题图片和精确课堂回看时间', async () => {
+  const { plugin, store } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
+  const content = store.get('课程/电磁场 · 复习卡.md');
+  assert.match(content, /!\[\[Video Notes\/_assets\/BV1xx\/electric-flux\.png\]\]/);
+  assert.match(content, /!\[\[Video Notes\/_assets\/BV1xx\/point-charge\.png\]\]/);
+  assert.match(content, /回看课堂 11:11/);
+  assert.match(content, /[?&]t=671/);
+  assert.match(content, /electromagnetics-101/);
+});
+

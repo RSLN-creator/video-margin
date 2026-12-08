@@ -105,7 +105,12 @@ function renderCards(units, options = {}) {
       sectionPath: Array.isArray(unit.sectionPath) ? unit.sectionPath.filter(Boolean) : [],
       parentConceptName: String(unit.parentConceptName || '').trim(),
       sourceMs: Number.isInteger(unit.atMs) ? unit.atMs : null,
+      lastSeenMs: Number.isInteger(unit.lastSeenMs) ? unit.lastSeenMs : null,
       imagePath: String(unit.imagePath || '').trim(),
+      imagePaths: Array.isArray(unit.imagePaths) ? unit.imagePaths.filter(Boolean).slice() : (unit.imagePath ? [unit.imagePath] : []),
+      courseId: String(unit.courseId || options.courseId || '').trim(),
+      sourceUrl: String(unit.sourceUrl || options.sourceUrl || '').trim(),
+      unitId: String(unit.unitId || '').trim(),
     };
 
     // 记忆卡：每个单元一张
@@ -166,9 +171,9 @@ function questionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    const material = title && statement && title !== statement
-      ? title + '\n题干：' + statement
-      : (statement || title);
+    // StudyUnit.name is often just the first 60 chars of questionSummary.
+    // Use the full statement once instead of printing its prefix a second time.
+    const material = statement || title;
     return '题目材料：' + material + '\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。';
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
@@ -193,9 +198,9 @@ function outputQuestionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    const material = title && statement && title !== statement
-      ? title + '\n题干：' + statement
-      : (statement || title);
+    // StudyUnit.name is often just the first 60 chars of questionSummary.
+    // Use the full statement once instead of printing its prefix a second time.
+    const material = statement || title;
     return '题目材料：' + material + '\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。';
   }
   return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
@@ -211,34 +216,78 @@ function outputAnswerFor(unit) {
  * 生成独立复习卡文件内容。
  * 首行牌组标签必须在 `#flashcards` 命名空间下，SR 才认。
  */
-function buildCardsFile({ cards, deck, courseTitle = '', notePath = null }) {
-  const deckTag = deck ? `#flashcards/${deck}` : '#flashcards';
+function formatTimestamp(ms) {
+  if (!Number.isInteger(ms) || ms < 0) return '';
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value) => String(value).padStart(2, '0');
+  return hours > 0 ? pad(hours) + ':' + pad(minutes) + ':' + pad(seconds) : pad(minutes) + ':' + pad(seconds);
+}
+
+/** Only build replay links for canonical Bilibili video URLs; local paths are not URLs. */
+function timestampUrlForCard(sourceUrl, sourceMs) {
+  if (!Number.isInteger(sourceMs) || sourceMs < 0 || !String(sourceUrl || '').trim()) return '';
+  const raw = String(sourceUrl).trim();
+  let url;
+  try {
+    if (/^BV[0-9A-Za-z]+(?:\?.*)?$/.test(raw)) {
+      url = new URL('/video/' + raw, 'https://www.bilibili.com');
+    } else {
+      url = new URL(raw.startsWith('http://') || raw.startsWith('https://') ? raw : ('https://www.bilibili.com/' + raw.replace(/^\/+/, '')));
+    }
+  } catch (_) {
+    return '';
+  }
+  if (!/(^|\.)bilibili\.com$/i.test(url.hostname) || !/^\/video\/BV[0-9A-Za-z]+/.test(url.pathname)) return '';
+  url.protocol = 'https:';
+  url.hostname = 'www.bilibili.com';
+  url.searchParams.set('t', String(Math.floor(sourceMs / 1000)));
+  return url.toString();
+}
+
+function safeCardImagePaths(card) {
+  const values = [
+    ...(Array.isArray(card.imagePaths) ? card.imagePaths : []),
+    card.imagePath,
+  ];
+  return [...new Set(values.map((value) => String(value || '').trim().replace(/\\/g, '/')).filter((path) => (
+    path && !path.startsWith('/') && !path.split('/').includes('..') && /\.(?:png|jpe?g|webp)$/i.test(path)
+  )))];
+}
+
+function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
+  const deckTag = deck ? '#flashcards/' + deck : '#flashcards';
   const lines = [deckTag, ''];
-  if (courseTitle) lines.push(`# ${courseTitle} · 复习卡`, '');
-  if (notePath) lines.push(`> 来源笔记：[[${notePath}]]`, '');
-  lines.push(`共 ${cards.length} 张。卡片按课程章节组织；记忆卡由 Spaced Repetition 排期，输出卡请在复习面板中完成。`, '');
+  if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
+  if (notePath) lines.push('> 来源笔记：[[' + notePath + ']]', '');
+  lines.push('共 ' + cards.length + ' 张。卡片按课程章节顺序组织；来源时间与原图只在笔记确实提供时附加。', '');
 
   let previousSection = '';
   for (const [index, card] of cards.entries()) {
     const sectionPath = Array.isArray(card.sectionPath) ? card.sectionPath.filter(Boolean) : [];
     const sectionLabel = sectionPath.length ? sectionPath.join(' / ') : '待归类';
     if (sectionLabel !== previousSection) {
-      lines.push(`## ${sectionLabel}`, '');
+      lines.push('## ' + sectionLabel, '');
       previousSection = sectionLabel;
     }
     const label = card.kind === 'output' ? '输出' : '记忆';
     const owner = [card.courseTitle || courseTitle, sectionLabel, card.parentConceptName].filter(Boolean).join(' · ');
-    const timestamp = Number.isInteger(card.sourceMs) && card.sourceMs >= 0 ? ` atMs:${card.sourceMs}` : '';
-    lines.push(`<!-- vm-card:${index + 1} kind:${card.kind}${timestamp} -->`);
-    lines.push(`**${owner || '未标记课程'} · ${label} · ${card.unitKind}**`);
-    if (card.imagePath) lines.push(`![[${card.imagePath}]]`);
+    const timestamp = Number.isInteger(card.sourceMs) && card.sourceMs >= 0 ? ' atMs:' + card.sourceMs : '';
+    const stableId = [card.courseId || courseId, card.unitId || ('unit-' + index), card.kind].filter(Boolean).join(':');
+    lines.push('<!-- vm-card:' + (index + 1) + ' id:' + stableId + ' kind:' + card.kind + timestamp + ' -->');
+    lines.push('**' + (owner || '未标记课程') + ' · ' + label + ' · ' + card.unitKind + '**');
+    for (const path of safeCardImagePaths(card)) lines.push('![[' + path + ']]');
+    const replay = timestampUrlForCard(card.sourceUrl || sourceUrl, card.sourceMs);
+    if (replay) lines.push('> [回看课堂 ' + formatTimestamp(card.sourceMs) + '](' + replay + ')');
     lines.push('');
     lines.push(card.front);
     lines.push('?');
     lines.push(card.back);
     lines.push('');
   }
-  return `${lines.join('\n').trimEnd()}\n`;
+  return lines.join('\n').trimEnd() + '\n';
 }
 
 /**
@@ -294,6 +343,8 @@ module.exports = {
   sanitizeCardText,
   renderCards,
   buildCardsFile,
+  timestampUrlForCard,
+  formatTimestamp,
   validateCards,
   pendingUnits,
   requireNonEmptyString,

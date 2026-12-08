@@ -248,7 +248,19 @@ class VisualPipelineBridge {
     });
     if (skippedCount > 0) outcome = VISUAL_OUTCOME.PARTIAL;
 
-    return this.record(embedded.draft, {
+    const visualAssets = embedded.inserted.map((item) => ({
+      path: item.path,
+      assetId: item.assetId,
+      visualId: item.visualId,
+      source: item.source,
+      kind: item.kind,
+      evidenceId: item.evidenceId,
+      atMs: item.atMs,
+      sourceEvidenceRefs: item.sourceEvidenceRefs,
+      relatedTopic: item.relatedTopic,
+      alt: item.alt,
+    }));
+    return this.record({ ...embedded.draft, visualAssets }, {
       outcome,
       requests: requests.length,
       inserted: insertedCount,

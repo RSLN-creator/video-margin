@@ -1179,9 +1179,20 @@ class PipelineCoordinator {
 
     // 提交成功后才更新课程上下文（索引用的是已提交内容）
     if (courseContext && normalized.contextDelta) {
+      const bundle = job.evidence?.bundle ?? {};
+      const evidenceAtMs = {};
+      for (const cue of Array.isArray(bundle.subtitles) ? bundle.subtitles : []) {
+        if (cue?.id && Number.isInteger(cue.startMs) && cue.startMs >= 0) evidenceAtMs[cue.id] = cue.startMs;
+      }
+      for (const frame of Array.isArray(bundle.frames) ? bundle.frames : []) {
+        if (frame?.evidenceId && Number.isInteger(frame.atMs) && frame.atMs >= 0) evidenceAtMs[frame.evidenceId] = frame.atMs;
+      }
       this.context.applyDelta(courseContext, normalized.contextDelta, {
         segmentId: job.segmentId,
-        allowedEvidenceRefs: evidenceIdsOf(job.evidence?.bundle ?? {}),
+        atMs: Number.isInteger(job.range?.startMs) ? job.range.startMs : null,
+        evidenceAtMs,
+        visualAssets: Array.isArray(normalized.visualAssets) ? normalized.visualAssets : [],
+        allowedEvidenceRefs: evidenceIdsOf(bundle),
         section: normalized.section,
       });
     }

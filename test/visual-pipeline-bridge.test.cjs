@@ -323,3 +323,26 @@ test('成功插入图片后不写任何缺图提示', async () => {
   assert.equal(result.draft.markdown.includes('已尝试'), false);
   assert.ok(result.draft.markdown.includes('![['));
 });
+
+test('成功嵌入的视觉资产保留来源证据、主题和时间，供课程知识索引关联', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [asset({ atMs: 671000 })] }),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest({
+    visualRequests: [{
+      kind: 'video_crop',
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: '极化强度',
+      alt: '介质极化示意图',
+    }],
+  });
+  const result = await bridge.enrich({ courseId: 'course-1' }, draft, { bundle: {} });
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.draft.visualAssets.length, 1);
+  assert.equal(result.draft.visualAssets[0].path, asset().path);
+  assert.equal(result.draft.visualAssets[0].atMs, 671000);
+  assert.deepEqual(result.draft.visualAssets[0].sourceEvidenceRefs, ['evidence-frame-120000']);
+  assert.equal(result.draft.visualAssets[0].relatedTopic, '极化强度');
+});

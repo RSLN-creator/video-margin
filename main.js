@@ -2046,7 +2046,25 @@ ${payload}`,
       if (this.app.vault.getFileByPath(file.path) !== file) { new Notice('目标笔记已移走或删除'); return; }
       const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
       const context = rebuildContextFromMarkdown(raw);
-      const units = studyUnits.toStudyUnits(context, { courseTitle: file.basename });
+      // 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
+      for (const collection of [context.concepts, context.formulas, context.examples]) {
+        for (const unit of collection || []) {
+          const candidates = [...new Set([...(Array.isArray(unit.imagePaths) ? unit.imagePaths : []), unit.imagePath].filter(Boolean))];
+          unit.imagePaths = candidates.filter((assetPath) => {
+            const asset = this.app.vault.getAbstractFileByPath(assetPath);
+            return Boolean(asset && /\.(?:png|jpe?g|webp)$/i.test(String(asset.path || assetPath)));
+          });
+          unit.imagePath = unit.imagePaths[0] || '';
+        }
+      }
+      const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      const sourceUrl = String(frontmatter.video || frontmatter.media || frontmatter.src || frontmatter.bvid || '').trim();
+      const courseId = String(frontmatter.courseId || frontmatter.course_id || sourceUrl || file.path).trim();
+      const units = studyUnits.toStudyUnits(context, {
+        courseTitle: file.basename,
+        courseId,
+        sourceUrl,
+      });
       if (!units.length) {
         // 空上下文不代表出错：可能是手写笔记、或还没有任何概念/公式/例题段落。
         // 如实说"没找到可考内容"，而不是生成一个空文件让用户以为插件坏了。
@@ -2066,12 +2084,12 @@ ${payload}`,
       }
 
       const deck = studyUnits.deckNameFor(file.basename);
-      const built = cards.renderCards(units, { deck });
+      const built = cards.renderCards(units, { deck, courseTitle: file.basename, courseId, sourceUrl });
       if (!built.cards.length) {
         new Notice(`有 ${units.length} 个知识单元，但都缺少足够内容出卡（没有定义/条件/步骤）`, 8000);
         return;
       }
-      const content = cards.buildCardsFile({ cards: built.cards, deck, courseTitle: file.basename, notePath: file.path });
+      const content = cards.buildCardsFile({ cards: built.cards, deck, courseTitle: file.basename, notePath: file.path, courseId, sourceUrl });
       const check = cards.validateCards(content, built.cards.length);
       if (!check.ok) {
         // 校验失败说明卡片格式会让复习插件解析错（多出的 `?` 行会变成空卡）。

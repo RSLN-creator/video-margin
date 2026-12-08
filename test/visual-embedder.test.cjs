@@ -348,3 +348,25 @@ test('截图来源不受外部图注影响（两种来源各自保留溯源方�
   assert.match(md, /\*板书\*/, '截图仍用斜体单行图注');
   assert.equal(/来源：https/.test(md), false, '截图不该出现外部来源行');
 });
+
+test('插入图片时保留可信来源证据、时间与知识主题元数据', async () => {
+  const result = await insertImages(
+    {
+      markdown: '极化强度描述介质的极化状态。',
+      matched: [{
+        asset: asset({ atMs: 671000, kind: 'circuit' }),
+        request: {
+          alt: '电路示意图',
+          relatedTopic: '极化强度',
+          sourceEvidenceRefs: ['subtitle-1', 'frame-1'],
+        },
+      }],
+    },
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 1);
+  assert.equal(result.inserted[0].evidenceId, 'evidence-frame-120000');
+  assert.equal(result.inserted[0].atMs, 671000);
+  assert.deepEqual(result.inserted[0].sourceEvidenceRefs, ['subtitle-1', 'frame-1']);
+  assert.equal(result.inserted[0].relatedTopic, '极化强度');
+});

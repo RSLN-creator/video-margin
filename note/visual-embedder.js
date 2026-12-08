@@ -169,7 +169,18 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
 
     text = appendParagraph(text, block);
     if (asset.assetId) already.add(asset.assetId);
-    inserted.push({ visualId: asset.visualId, assetId: asset.assetId, path: asset.path, alt: caption });
+    inserted.push({
+      visualId: asset.visualId,
+      assetId: asset.assetId,
+      path: asset.path,
+      alt: caption,
+      source: asset.source || null,
+      kind: asset.kind || null,
+      evidenceId: asset.evidenceId || null,
+      atMs: Number.isInteger(asset.atMs) ? asset.atMs : null,
+      sourceEvidenceRefs: Array.isArray(item.request?.sourceEvidenceRefs) ? item.request.sourceEvidenceRefs.slice() : [],
+      relatedTopic: String(item.request?.relatedTopic || '').trim(),
+    });
   }
 
   return { markdown: text, inserted, skipped };

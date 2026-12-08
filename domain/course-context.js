@@ -39,6 +39,7 @@ function emptyContext() {
     currentSectionId: null,
     currentSectionTitle: null,
     currentConceptId: null,
+    currentSectionPath: [],
     concepts: [],
     formulas: [],
     examples: [],
@@ -49,41 +50,65 @@ function emptyContext() {
 
 const keyOf = (name) => String(name || '').replace(/\s+/g, '').toLowerCase();
 
-/** 概念去重：同一名称只保留首次定义，后续出现只累加 evidenceRefs。 */
+function mergeUnitMetadata(found, delta, segmentId) {
+  const refs = Array.isArray(delta.evidenceRefs) ? delta.evidenceRefs : [];
+  found.evidenceRefs = [...new Set([...(found.evidenceRefs || []), ...refs])];
+  found.lastSeen = segmentId;
+  if (Number.isInteger(delta.atMs) && delta.atMs >= 0) {
+    if (!Number.isInteger(found.firstSeenMs)) found.firstSeenMs = delta.atMs;
+    found.lastSeenMs = Math.max(Number(found.lastSeenMs) || 0, delta.atMs);
+  }
+  if (Array.isArray(delta.sectionPath) && delta.sectionPath.length) found.sectionPath = delta.sectionPath.slice();
+  if (delta.parentConceptName) found.parentConceptName = String(delta.parentConceptName).trim();
+  const images = Array.isArray(delta.imagePaths) ? delta.imagePaths : (delta.imagePath ? [delta.imagePath] : []);
+  found.imagePaths = [...new Set([...(found.imagePaths || []), ...images.filter(Boolean)])];
+}
+
+/** Same concept in different chapters is a different learning context. */
 function upsertConcept(context, delta, segmentId) {
   if (!delta || !delta.name) return null;
-  const key = keyOf(delta.name);
-  const found = context.concepts.find((c) => keyOf(c.name) === key);
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const key = keyOf(delta.name) + ':' + sectionPath.map(keyOf).join('/');
+  const found = context.concepts.find((c) => keyOf(c.name) + ':' + (c.sectionPath || []).map(keyOf).join('/') === key);
   if (found) {
-    found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
-    found.lastSeen = segmentId;
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    if (delta.definitionSummary) found.definitionSummary = String(delta.definitionSummary).trim().slice(0, 200);
+    if (delta.conditions) found.conditions = String(delta.conditions).trim().slice(0, 200);
     return found.conceptId;
   }
   if (context.concepts.length >= DEFAULT_LIMITS.concepts) return null;
-  const conceptId = `concept-${context.concepts.length + 1}`;
+  const conceptId = 'concept-' + (context.concepts.length + 1);
   context.concepts.push({
     conceptId,
     name: String(delta.name).trim(),
     definitionSummary: String(delta.definitionSummary || '').trim().slice(0, 200),
     conditions: String(delta.conditions || '').trim().slice(0, 200),
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
     lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return conceptId;
 }
 
+
 /** 公式去重按表达式归一化；同一表达式不同适用条件视为同一条并合并条件。 */
 function upsertFormula(context, delta, segmentId) {
   if (!delta || !delta.expression) return null;
-  const key = keyOf(delta.expression);
-  const found = context.formulas.find((f) => keyOf(f.expression) === key);
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const key = keyOf(delta.expression) + ':' + sectionPath.map(keyOf).join('/');
+  const found = context.formulas.find((f) => keyOf(f.expression) + ':' + (f.sectionPath || []).map(keyOf).join('/') === key);
   if (found) {
     if (delta.conditions) {
       const merged = [found.conditions, String(delta.conditions).trim()].filter(Boolean).join('；');
       found.conditions = merged.slice(0, 240);
     }
-    found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    if (delta.symbols) found.symbols = String(delta.symbols).trim().slice(0, 200);
     return found.formulaId;
   }
   if (context.formulas.length >= DEFAULT_LIMITS.formulas) return null;
@@ -93,8 +118,14 @@ function upsertFormula(context, delta, segmentId) {
     expression: String(delta.expression).trim().slice(0, 200),
     conditions: String(delta.conditions || '').trim().slice(0, 240),
     symbols: String(delta.symbols || '').trim().slice(0, 200),
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
+    lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return formulaId;
 }
@@ -105,26 +136,32 @@ function upsertFormula(context, delta, segmentId) {
  */
 function upsertExample(context, delta, segmentId) {
   if (!delta || (!delta.questionSummary && !delta.exampleId)) return null;
-  if (delta.exampleId) {
-    const found = context.examples.find((e) => e.exampleId === delta.exampleId);
-    if (found) {
-      if (delta.currentStep) found.currentStep = String(delta.currentStep).slice(0, 200);
-      if (delta.status) found.status = delta.status;
-      found.evidenceRefs = [...new Set([...found.evidenceRefs, ...(delta.evidenceRefs || [])])];
-      found.lastSeen = segmentId;
-      return found.exampleId;
-    }
+  const sectionPath = Array.isArray(delta.sectionPath) ? delta.sectionPath : context.currentSectionPath;
+  const questionKey = keyOf(delta.questionSummary);
+  const found = context.examples.find((e) => (delta.exampleId && e.exampleId === delta.exampleId)
+    || (!delta.exampleId && questionKey && keyOf(e.questionSummary) === questionKey
+      && (e.sectionPath || []).map(keyOf).join('/') === sectionPath.map(keyOf).join('/')));
+  if (found) {
+    if (delta.currentStep) found.currentStep = String(delta.currentStep).trim().slice(-800);
+    if (delta.status) found.status = delta.status;
+    mergeUnitMetadata(found, { ...delta, sectionPath }, segmentId);
+    return found.exampleId;
   }
   if (context.examples.length >= DEFAULT_LIMITS.examples) return null;
-  const exampleId = delta.exampleId || `example-${context.examples.length + 1}`;
+  const exampleId = delta.exampleId || ('example-' + (context.examples.length + 1));
   context.examples.push({
     exampleId,
     questionSummary: String(delta.questionSummary || '').trim().slice(0, 200),
-    currentStep: String(delta.currentStep || '').trim().slice(0, 200),
+    currentStep: String(delta.currentStep || '').trim().slice(0, 800),
     status: delta.status === 'completed' ? 'completed' : 'open',
+    sectionPath: sectionPath.slice(),
+    parentConceptName: String(delta.parentConceptName || '').trim(),
     evidenceRefs: [...(delta.evidenceRefs || [])],
+    imagePaths: [...new Set([...(delta.imagePaths || []), ...(delta.imagePath ? [delta.imagePath] : [])])],
     firstSeen: segmentId,
     lastSeen: segmentId,
+    firstSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
+    lastSeenMs: Number.isInteger(delta.atMs) ? delta.atMs : null,
   });
   return exampleId;
 }
@@ -147,8 +184,54 @@ function applyDelta(context, delta, options = {}) {
 
   const allowed = options.allowedEvidenceRefs instanceof Set ? options.allowedEvidenceRefs : null;
   const segmentId = options.segmentId || 'unknown';
+  const evidenceAtMs = options.evidenceAtMs && typeof options.evidenceAtMs === 'object' ? options.evidenceAtMs : {};
+  const visualAssets = Array.isArray(options.visualAssets) ? options.visualAssets : [];
+  const fallbackAtMs = Number.isInteger(options.atMs) && options.atMs >= 0 ? options.atMs : null;
+  const section = options.section;
 
-  /** 证据引用必须全部合法；不合法整条丢弃，不做部分采纳。 */
+  if (section && section.action === 'start' && section.title) {
+    context.currentSectionPath = [String(section.title).trim()];
+  } else if (!Array.isArray(context.currentSectionPath)) {
+    context.currentSectionPath = [];
+  }
+  const sectionPath = Array.isArray(options.sectionPath) && options.sectionPath.length
+    ? options.sectionPath.filter(Boolean)
+    : context.currentSectionPath.slice();
+
+  const timestampFor = (entry) => {
+    const times = (Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : [])
+      .map((ref) => evidenceAtMs[ref])
+      .filter((value) => Number.isInteger(value) && value >= 0);
+    return times.length ? Math.min(...times) : fallbackAtMs;
+  };
+  const imagesFor = (entry) => {
+    const refs = new Set(Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : []);
+    const name = keyOf(entry?.name || entry?.expression || entry?.questionSummary || '');
+    return visualAssets
+      .filter((asset) => asset && typeof asset.path === 'string' && asset.path
+        && ((Array.isArray(asset.sourceEvidenceRefs) && asset.sourceEvidenceRefs.some((ref) => refs.has(ref)))
+          || (asset.evidenceId && refs.has(asset.evidenceId))
+          || (asset.relatedTopic && keyOf(asset.relatedTopic) === name)))
+      .map((asset) => asset.path)
+      .filter((path, index, all) => all.indexOf(path) === index);
+  };
+
+  const knownConcepts = new Set(context.concepts.map((item) => keyOf(item.name)));
+  for (const item of Array.isArray(delta.concepts) ? delta.concepts : []) {
+    if (item?.name) knownConcepts.add(keyOf(item.name));
+  }
+  const decorate = (entry) => {
+    const parent = String(entry?.parentConceptName || '').trim();
+    return {
+      ...entry,
+      sectionPath: sectionPath.slice(),
+      parentConceptName: parent && knownConcepts.has(keyOf(parent)) && keyOf(parent) !== keyOf(entry.name || '') ? parent : '',
+      atMs: timestampFor(entry),
+      imagePaths: imagesFor(entry),
+    };
+  };
+
+  /** Evidence refs must all belong to this committed bundle. */
   const guard = (entry, field) => {
     const refs = Array.isArray(entry?.evidenceRefs) ? entry.evidenceRefs : [];
     if (!refs.length) {
@@ -158,7 +241,7 @@ function applyDelta(context, delta, options = {}) {
     if (allowed) {
       for (const ref of refs) {
         if (!allowed.has(ref)) {
-          rejected.push({ field, reason: `UNKNOWN_EVIDENCE:${ref}` });
+          rejected.push({ field, reason: 'UNKNOWN_EVIDENCE:' + ref });
           return null;
         }
       }
@@ -169,30 +252,31 @@ function applyDelta(context, delta, options = {}) {
   for (const entry of Array.isArray(delta.concepts) ? delta.concepts : []) {
     const safe = guard(entry, 'concepts');
     if (!safe) continue;
-    const id = upsertConcept(context, safe, segmentId);
+    const id = upsertConcept(context, decorate(safe), segmentId);
     if (id) ids.concepts.push(id);
   }
   for (const entry of Array.isArray(delta.formulas) ? delta.formulas : []) {
     const safe = guard(entry, 'formulas');
     if (!safe) continue;
-    const id = upsertFormula(context, safe, segmentId);
+    const id = upsertFormula(context, decorate(safe), segmentId);
     if (id) ids.formulas.push(id);
   }
   for (const entry of Array.isArray(delta.examples) ? delta.examples : []) {
     const safe = guard(entry, 'examples');
     if (!safe) continue;
-    const id = upsertExample(context, safe, segmentId);
+    const id = upsertExample(context, decorate(safe), segmentId);
     if (id) ids.examples.push(id);
   }
 
-  const section = options.section;
   if (section && section.sectionId) {
     if (section.action === 'start') {
       context.currentSectionId = section.sectionId;
       context.currentSectionTitle = section.title || context.currentSectionTitle;
+      context.currentSectionPath = sectionPath.slice();
     } else if (!context.currentSectionId) {
-      // continue 但又没有当前章节 → 视为起始，避免标题永远为空
+      // continue without a known section becomes the first known section.
       context.currentSectionId = section.sectionId;
+      if (sectionPath.length) context.currentSectionPath = sectionPath.slice();
     }
   }
 
@@ -201,7 +285,6 @@ function applyDelta(context, delta, options = {}) {
 
   return { applied: true, rejected, ids };
 }
-
 /**
  * 生成提示词视图。分三层预算：
  *   长期：概念 + 公式（含适用条件）——只放必要字段
@@ -457,36 +540,150 @@ function sectionPathAt(text, position) {
   const stack = [];
   const before = String(text || '').slice(0, Math.max(0, position));
   for (const line of before.split('\n')) {
-    const match = /^(#{2,4})\s+(.+?)\s*$/.exec(line);
+    const match = /^\s{0,3}(#{2,4})\s+(.+?)\s*$/.exec(line);
     if (!match) continue;
     const title = match[2].replace(/\s+#+\s*$/, '').trim();
     const depth = match[1].length;
+    if (depth === 2) {
+      stack.length = 0;
+      if (title !== '随堂笔记') continue;
+    }
     while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
-    if (title && title !== '随堂笔记') stack.push({ depth, title });
+    if (title && title !== '随堂笔记' && !/课程基本信息|课程信息/.test(title)) stack.push({ depth, title });
   }
   return stack.map((item) => item.title);
 }
+
+function sourceMsAt(text, position) {
+  const before = String(text || '').slice(0, Math.max(0, position));
+  const marker = /^\s{0,3}[-*+]\s+\*\*(\d{1,3}:\d{2}(?::\d{2})?)\*\*(.*)$/gm;
+  let match;
+  let result = null;
+  while ((match = marker.exec(before)) !== null) {
+    // Prefer an exact URL timestamp; the visible marker is a fallback.
+    const queryTime = /[?&]t=(\d+)/.exec(match[2]);
+    if (queryTime) {
+      const seconds = Number(queryTime[1]);
+      if (Number.isFinite(seconds)) result = seconds * 1000;
+      continue;
+    }
+    const parts = match[1].split(':').map(Number);
+    const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+    if (Number.isFinite(seconds)) result = seconds * 1000;
+  }
+  return result;
+}
+
+function imagePathsIn(text) {
+  const paths = [];
+  const pattern = /!\[\[([^\]]+)\]\]/g;
+  let match;
+  while ((match = pattern.exec(String(text || ''))) !== null) {
+    const candidate = String(match[1]).split('|')[0].trim().replace(/\\/g, '/');
+    if (!candidate || candidate.startsWith('/') || candidate.split('/').some((part) => part === '..')
+      || !/\.(?:png|jpe?g|webp)$/i.test(candidate)) continue;
+    if (!paths.includes(candidate)) paths.push(candidate);
+  }
+  return paths;
+}
+
+function paragraphAround(text, position) {
+  const source = String(text || '');
+  const left = source.lastIndexOf('\n\n', Math.max(0, position - 1));
+  const right = source.indexOf('\n\n', position);
+  return source.slice(left < 0 ? 0 : left + 2, right < 0 ? source.length : right);
+}
+
+function cleanExampleText(text) {
+  return String(text || '').split('\n')
+    .filter((line) => !/^\s*[-*+]\s+\*\*\d{1,3}:\d{2}(?::\d{2})?\*\*/.test(line))
+    .filter((line) => !/^\s*<!--/.test(line) && !/!\[\[/.test(line))
+    .map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.、)）]\s*)/, '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+/** Recover only example headings that contain distinct question material and recorded solution steps. */
+function rebuildExamples(text, context) {
+  const headings = /^\s{0,3}(#{3,5})\s+(.+?)\s*$/gm;
+  const found = [];
+  let match;
+  while ((match = headings.exec(text)) !== null) {
+    const title = match[2].trim().replace(/\s+#+\s*$/, '');
+    if (!/^(?:例题|例|练习题|习题)\s*[\d一二三四五六七八九十百]*(?:[：:、.．-].*)?$/u.test(title)) continue;
+    found.push({ depth: match[1].length, title, start: match.index, bodyStart: headings.lastIndex });
+  }
+  for (const item of found) {
+    if (context.examples.length >= DEFAULT_LIMITS.examples) break;
+    let end = text.length;
+    const nextHeading = /^\s{0,3}(#{1,5})\s+/gm;
+    nextHeading.lastIndex = item.bodyStart;
+    let headingMatch;
+    while ((headingMatch = nextHeading.exec(text)) !== null) {
+      if (headingMatch[1].length <= item.depth) {
+        end = headingMatch.index;
+        break;
+      }
+    }
+    const body = text.slice(item.bodyStart, end);
+    const cleaned = cleanExampleText(body);
+    const paragraphs = cleaned.split(/\n\s*\n/).map((value) => value.trim()).filter(Boolean);
+    if (!paragraphs.length) continue;
+    let questionSummary = paragraphs[0].replace(/^(?:题目|问题|已知)\s*[：:]\s*/, '').trim();
+    let steps = paragraphs.slice(1).join('\n\n').trim();
+    if (!steps) {
+      const labeled = /(?:解题步骤|求解过程|解答步骤|解题思路|分析与求解|解答|解)\s*[：:]\s*([\s\S]+)/.exec(questionSummary);
+      if (labeled && labeled[1].trim().length >= 8) {
+        steps = labeled[1].trim();
+        questionSummary = questionSummary.slice(0, labeled.index).trim();
+      }
+    }
+    if (!questionSummary || questionSummary.length < 6) continue;
+    const headingName = item.title.replace(/^(?:例题|例|练习题|习题)\s*/, '').replace(/^[：:、.．-]+/, '').trim();
+    const name = headingName && !/^\d+$/.test(headingName) ? headingName : questionSummary.slice(0, 60);
+    const sectionPath = sectionPathAt(text, item.start);
+    const atMs = sourceMsAt(text, item.start);
+    context.examples.push({
+      exampleId: 'example-rebuilt-' + (context.examples.length + 1),
+      name,
+      questionSummary,
+      currentStep: steps,
+      status: 'open',
+      sectionPath,
+      sectionTitle: sectionPath[sectionPath.length - 1] || '',
+      evidenceRefs: [],
+      imagePaths: imagePathsIn(body),
+      firstSeen: 'rebuilt',
+      lastSeen: 'rebuilt',
+      firstSeenMs: atMs,
+      lastSeenMs: atMs,
+    });
+  }
+}
+
 function rebuildFromMarkdown(markdown) {
   const context = emptyContext();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
-  const heading = /^#{2,4}\s+(.+)$/;
+  const heading = /^\s{0,3}(#{2,4})\s+(.+)$/;
   for (const line of lines) {
     const match = heading.exec(line);
     if (!match) continue;
-    const title = match[1].trim();
-    if (!title || title === '随堂笔记') continue;
+    const title = match[2].trim();
+    if (!title || title === '随堂笔记' || /课程基本信息|课程信息/.test(title)) continue;
     context.currentSectionTitle = title;
     context.currentSectionId = `sec-rebuilt-${context.recentSegments.length + 1}`;
+    context.currentSectionPath = sectionPathAt(text, text.indexOf(line));
   }
 
   // 独立公式块：$$ ... $$。取块内容本身，不做数学化简。
-  const formulas = new Set();
+  const formulas = new Map();
   const blockMath = /\$\$\s*\n?([\s\S]*?)\n?\s*\$\$/g;
   let mathMatch;
   while ((mathMatch = blockMath.exec(text)) !== null) {
     const expression = mathMatch[1].replace(/\s+/g, ' ').trim();
-    if (expression) formulas.add(expression);
+    if (expression && !formulas.has(expression)) formulas.set(expression, mathMatch.index);
   }
 
   // 术语必须在"剥掉公式与行内代码"的副本里找：行内公式里的 `**`、
@@ -522,6 +719,8 @@ function rebuildFromMarkdown(markdown) {
     let definitionText = '';
     let conditions = '';
     let sectionPath = [];
+    let firstSeenMs = null;
+    let imagePaths = [];
     for (const from of positions) {
       // 定义必须从**原文**取（公式要保留）；只有术语名从遮罩副本里取。
       const definition = definitionFor(text, from);
@@ -538,6 +737,8 @@ function rebuildFromMarkdown(markdown) {
       definitionText = candidateDefinition;
       conditions = conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '';
       sectionPath = sectionPathAt(text, from);
+      firstSeenMs = sourceMsAt(text, from);
+      imagePaths = imagePathsIn(paragraphAround(text, from));
       break;
     }
     seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
@@ -550,14 +751,18 @@ function rebuildFromMarkdown(markdown) {
       sectionPath,
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
+      imagePaths,
       firstSeen: 'rebuilt',
       lastSeen: 'rebuilt',
+      firstSeenMs,
+      lastSeenMs: firstSeenMs,
     });
   }
 
-  for (const expression of formulas) {
+  for (const [expression, position] of formulas) {
     if (context.formulas.length >= DEFAULT_LIMITS.formulas) break;
-    const sectionPath = sectionPathAt(text, text.indexOf(expression));
+    const sectionPath = sectionPathAt(text, position);
+    const firstSeenMs = sourceMsAt(text, position);
     context.formulas.push({
       formulaId: `formula-${context.formulas.length + 1}`,
       expression: expression.slice(0, 200),
@@ -566,10 +771,14 @@ function rebuildFromMarkdown(markdown) {
       sectionPath,
       sectionTitle: sectionPath[sectionPath.length - 1] || '',
       evidenceRefs: [],
+      imagePaths: imagePathsIn(paragraphAround(text, position)),
       firstSeen: 'rebuilt',
+      firstSeenMs,
+      lastSeenMs: firstSeenMs,
     });
   }
 
+  rebuildExamples(text, context);
   return context;
 }
 

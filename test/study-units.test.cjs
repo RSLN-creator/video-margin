@@ -304,3 +304,28 @@ test('从 Markdown 重建时，为知识点保留所在章节，不用最后一�
   assert.deepEqual(rows['电通量'], ['静电场']);
   assert.deepEqual(rows['极化强度'], ['电介质']);
 });
+
+
+test('复习单元保留原图、真实时间和课程来源 URL', () => {
+  const context = emptyContext();
+  context.concepts.push({
+    conceptId: 'concept-image',
+    name: '电介质极化强度',
+    definitionSummary: '单位体积内电偶极矩的矢量和',
+    sectionPath: ['静电场', '电介质'],
+    imagePaths: ['Video Notes/_assets/diagram.png'],
+    firstSeenMs: 671000,
+    lastSeenMs: 720000,
+    evidenceRefs: ['frame-1'],
+  });
+  const units = toStudyUnits(context, {
+    courseTitle: '电磁场与电磁波',
+    courseId: 'course-1',
+    sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
+  });
+  assert.equal(units[0].courseId, 'course-1');
+  assert.equal(units[0].sourceUrl, 'https://www.bilibili.com/video/BV1xx411c7mD?p=3');
+  assert.deepEqual(units[0].imagePaths, ['Video Notes/_assets/diagram.png']);
+  assert.equal(units[0].atMs, 671000);
+  assert.equal(units[0].lastSeenMs, 720000);
+});
