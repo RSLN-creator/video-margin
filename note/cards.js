@@ -602,6 +602,7 @@ module.exports = {
   renderCards,
   buildCardsFile,
   preserveExistingCardState,
+  parseExistingGeneratedCards,
   deckTagForSection,
   timestampUrlForCard,
   formatTimestamp,
