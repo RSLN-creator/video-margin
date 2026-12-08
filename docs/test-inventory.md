@@ -27,6 +27,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
 | `review-cards-entry.test.cjs` | 生成/打开复习卡命令真的可用，卡不进正文，无内容不产空文件 |
+| `secrets-adapter.test.cjs` | SecretStorage 公开 get/set、清除回读、旧版明文回退与设置页失败反馈 |
 | `visual-settings.test.cjs` | 视觉开关真的在设置页、真的写设置、说明不撒谎 |
 | `settings-pipeline.test.cjs` | 设置页不再提供"关掉链路"的开关，状态只读且如实 |
 | `audio-pipeline` / `capture-audio` / `audio-evidence` | 语音证据从采集到转写，失败降级不丢段 |
