@@ -1362,3 +1362,46 @@ button.vm-mini-switch::after {
   .vm-bar[data-style="liquid"] :is(.vm-rec, .vm-ibtn, .vm-step-val) { transition: scale 220ms var(--vm-spring); }
   .vm-bar[data-style="liquid"] :is(.vm-rec, .vm-ibtn, .vm-step-val):active { scale: .88; transition-duration: 75ms; }
 }
+
+
+/* Stepper center value is an unboxed inline control, not a third pill. */
+.vm-step { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.vm-step button.vm-step-val {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.vm-step button.vm-step-val:hover,
+.vm-step button.vm-step-val:active {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.vm-step button.vm-step-val:focus-visible {
+  outline: 2px solid var(--vm-accent, var(--interactive-accent));
+  outline-offset: -2px;
+  border-radius: 5px;
+}
+.vm-bar .vm-status {
+  min-width: 0;
+  max-width: clamp(6ch, 18vw, 20ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+.vm-bar .vm-group { min-width: 0; }
+.vm-bar .vm-sub { min-width: 0; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

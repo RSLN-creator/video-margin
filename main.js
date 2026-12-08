@@ -26,6 +26,7 @@ const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
+const { chooseFitStep } = require('./ui/toolbar-layout');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -2080,6 +2081,7 @@ class VideoMarginPlugin extends Plugin {
   reapplyStyle() {
     for (const s of this.sessions.values()) {
       if (!s.bar || !s.bar.isConnected) continue;
+      s.fitWidths = null; // 主题字体 / CSS 变量变化后重新测量一次
       this.applyLayout(s);
       this.applyGlass(s);
       this.paint(s);
@@ -2103,18 +2105,19 @@ class VideoMarginPlugin extends Plugin {
     const avail = parent.clientWidth || parent.getBoundingClientRect().width || 0;
     if (!avail) return;
 
-    const steps = ['full', 'compact', 'tight', 'mini', 'micro'];
-    const budget = avail - 12; // 留出两侧呼吸位
-    let chosen = 'micro';
-    for (const step of steps) {
-      bar.dataset.fit = step;
-      // 读布局属性会强制 reflow，这里就是要它立刻反映当前级的真实宽度
-      const w = Math.max(bar.offsetWidth, bar.scrollWidth);
-      if (w <= budget) {
-        chosen = step;
-        break;
+    // 宽度测量只在首次挂载 / CSS 变化时进行一次；ResizeObserver 后续只做纯数值比较。
+    // 旧实现每次容器变化都执行 5 轮写 data-fit + 读 offsetWidth，造成反复同步布局。
+    if (!s.fitWidths) {
+      const previous = bar.dataset.fit || 'full';
+      const widths = Object.create(null);
+      for (const step of ['full', 'compact', 'tight', 'mini', 'micro']) {
+        bar.dataset.fit = step;
+        widths[step] = Math.max(bar.offsetWidth, bar.scrollWidth);
       }
+      bar.dataset.fit = previous;
+      s.fitWidths = widths;
     }
+    const chosen = chooseFitStep(avail, s.fitWidths, 12);
     bar.dataset.fit = chosen;
     s.fit = chosen;
   }
