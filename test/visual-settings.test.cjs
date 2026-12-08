@@ -95,6 +95,36 @@ test('联网搜图未开时状态行不得说成已开启', () => {
   assert.match(text, /联网搜图：未开启/, '只开了本地裁图时，搜图状态必须是未开启');
 });
 
+test('外部搜图状态只报告配置开关，不声称 Provider 已验证可用', () => {
+  const off = render();
+  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
+  assert.match(offText, /外部搜图配置：未打开/);
+
+  const textSearch = render({ settings: { imageSearchText: true } });
+  const imageSearch = render({ settings: { imageSearchByImage: true } });
+  for (const view of [textSearch, imageSearch]) {
+    const status = view.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
+    assert.match(status, /外部搜图配置：已打开（真实 Provider 网络可用性未验证）/);
+    assert.doesNotMatch(status, /联网搜图：已开启/);
+  }
+});
+
+test('外部搜图与许可设置的开启/关闭都提示重载后才会重建运行时依赖', async () => {
+  for (const field of ['imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+    const view = render();
+    const record = toggleFor(view.records, field);
+    assert.ok(record, `缺少设置项 ${field}`);
+    await toggleControl(record).onChange(true);
+    assert.equal(view.plugin.settings[field], true);
+    assert.ok(view.saved.length > 0, `${field} 必须保存`);
+    assert.ok(view.notices.some((notice) => /重载插件后生效/.test(String(notice))), `${field} 必须提示重载`);
+    await toggleControl(record).onChange(false);
+    assert.equal(view.plugin.settings[field], false);
+    assert.ok(view.notices.some((notice) => /重载插件后生效/.test(String(notice))), `${field} 关闭时也须提示旧运行时仍在`);
+    view.uninstall();
+  }
+});
+
 test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', () => {
   // 直接读真实 DEFAULTS 模块，而不是在测试里复述一份可能漂移的值，
   // 也不是按源码切片去找它——切片在文件拆分后会静默失效（Issue #19）。
