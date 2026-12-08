@@ -26,6 +26,7 @@ const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
+const { HOME_VIEW_TYPE, VideoMarginHomeView } = require('./ui/home-view');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -1228,6 +1229,8 @@ class VideoMarginPlugin extends Plugin {
     this.playerCapture = new PlayerCapture();
     this.followers = new Set();
     this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf));
+    this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this));
+    this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       const bindings = this.settings.noteBindings || {};
       let changed = false;
@@ -1538,8 +1541,18 @@ class VideoMarginPlugin extends Plugin {
     document.querySelectorAll('.vm-host').forEach((e) => e.classList.remove('vm-host'));
   }
 
+  async activateHomeView() {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(HOME_VIEW_TYPE);
+    const leaf = existing[0] || workspace.getRightLeaf(false);
+    if (!existing.length) await leaf.setViewState({ type: HOME_VIEW_TYPE, active: true });
+    workspace.revealLeaf(leaf);
+    return leaf;
+  }
+
   /* ---------------- 命令 ---------------- */
   registerCommands() {
+    this.addCommand({ id: 'open-home', name: '打开 Video Margin 工作台', callback: () => this.activateHomeView() });
     this.addCommand({ id: 'open-player', name: '打开视频', callback: () => {
       new PlayerPicker(this.app, async (source) => {
         await openVideo(this.app, source);
