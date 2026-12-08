@@ -197,3 +197,61 @@ test('外部协调器抛错时留痕，不影响正文', async () => {
   assert.ok(errors.some((error) => /联网炸了/.test(error.message)), '必须留痕');
   assert.ok(result.draft.markdown.includes('本段讲 PN 结。'));
 });
+
+/* ---------------- 字段名契约（实机缺陷回归） ---------------- */
+
+test('规划结果用真实协调器的 frames 字段时也能落盘', async () => {
+  // 实机缺陷：协调器 plan() 返回 { ok, frames, skipped, reasons }，
+  // 而桥原先读 planInfo.planned，读到 undefined 当空数组，
+  // 于是每段都报"计划 0 帧"，模块全对、数据流断在一个字段名上。
+  // 这里刻意用协调器**真实**返回形状（frames），而不是测试替身惯用的 planned。
+  const calls = [];
+  const coordinator = {
+    async plan() {
+      return {
+        ok: true,
+        frames: [{ frameEvidenceId: 'evidence-frame-120000', atMs: 120000, framePath: 'f.png', candidates: [] }],
+        skipped: [],
+        reasons: [],
+      };
+    },
+    async materialize({ frameEvidenceId }) {
+      calls.push(frameEvidenceId);
+      return { ok: true, assets: [cropAsset()] };
+    },
+  };
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: coordinator,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+
+  const result = await bridge.enrich(
+    job,
+    draft({ visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'], alt: '板书' }] }),
+    { bundle: { frames: [] }, courseKey: 'bilibili_BV1xx_p1' },
+  );
+  assert.equal(calls.length, 1, '必须按 frames 里的计划去落盘');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.ok(result.draft.markdown.includes('![['));
+});
+
+test('兼容 planned 形状的旧替身（不因一端改名就失效）', async () => {
+  const coordinator = {
+    async plan() {
+      return { planned: [{ frameEvidenceId: 'evidence-frame-120000', atMs: 120000, framePath: 'f.png', candidates: [] }] };
+    },
+    async materialize() { return { ok: true, assets: [cropAsset()] }; },
+  };
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: coordinator,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    job,
+    draft({ visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'], alt: '板书' }] }),
+    { bundle: { frames: [] }, courseKey: 'bilibili_BV1xx_p1' },
+  );
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+});

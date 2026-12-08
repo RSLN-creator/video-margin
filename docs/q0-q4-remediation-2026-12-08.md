@@ -76,7 +76,39 @@ npm run test:future              28 项  通过 28  失败 0
 - `main.js` 的 `generate` 直接指向 `ingestIntoSegment`，双链路分岔已删。
 - `setupPipeline2` 首次装配置 `settings.pipeline2 = true` 并落盘。
 
-## E. 已实机（Electron）
+## E2. 端到端实机验证（本轮新增，已通过）
+
+工具：`tools/visual-e2e-probe.cjs`。它调用 `coordinator.enrichVisuals` +
+`coordinator.commitDraft`，走**真实提交路径**，而不是逐段手动拼装。
+
+环境：隔离 Vault `vm-isolated-vault`，真实课程帧
+`Video Notes/_assets/bilibili_BV1Jc6TYoEzQ_p3/sha256-ef9e492816c00c24.jpg`（132,660 字节）。
+
+实测结果：
+
+```
+enrichVisuals  outcome: succeeded, inserted: 1, skipped: 0, pendingNote: false
+落盘资产        sha256-c967abe6bca1e124.png（1174×586，536,376 字节）
+commitDraft    ok: true, status: committed
+笔记            62 字节 → 231 字节，手写基线原样保留
+正文嵌入        ![[Video Notes/_assets/bilibili_BV1Jc6TYoEzQ_p3/sha256-c967abe6bca1e124.png]]
+                *高斯定律板书*
+嵌入文件存在    true
+```
+
+人眼确认插图内容：标题「2.2 电场的高斯定律」、积分形式的红笔圈画、微分形式与
+右侧两条结论完整；顶部广告横幅已去除。
+
+**这次端到端跑出的第 5 个真实缺陷：字段名接缝**
+
+协调器 `plan()` 返回 `{ ok, frames, skipped, reasons }`，而桥读的是
+`planInfo.planned` —— 读到 `undefined` 后当空数组处理，于是每一段都报
+「计划 0 帧」。模块全对、数据流断在一个字段名上。
+
+单测为什么没抓到：测试替身按 `planned` 造返回值，正好盖住缺陷。
+修法是两种形状都接受，并补一条用协调器**真实**返回形状（`frames`）的用例。
+
+## E. 分段实机验证（Electron）
 
 在隔离 Vault `vm-isolated-vault` + 真实 Obsidian 1.15.1 + `--remote-debugging-port=9333`
 里执行。新构建 `main.js` 641,139 字节，SHA256 与 `dist.main.js` 一致后复制进库。
@@ -110,10 +142,10 @@ npm run test:future              28 项  通过 28  失败 0
 
 **仍未实机验证：**
 
-- 视觉链路端到端（跟随 → 真实帧 → 裁剪 → 落盘 → 正文插图）；
-- 删掉旧分支后跟随是否仍能写笔记；
-- 迁入的两项收尾（每日笔记、朗读）；
-- 真实 Electron 重启后的任务恢复。
+- 完整跟随（点工具栏按钮 → 自动采集 → 自动落笔）尚未跑通；
+- 删掉旧分支后，真实跟随是否仍能写笔记未确认；
+- 迁入的两项收尾（每日笔记关联、朗读）未实机确认；
+- 真实 Electron 重启后的任务恢复未验证。
 
 ## F. Golden Set 真实模型对照（本轮新增实测）
 
@@ -155,11 +187,11 @@ npm run test:future              28 项  通过 28  失败 0
 
 | 级别 | 问题 | 现状 |
 | --- | --- | --- |
-| P1 | 视觉端到端未接通到真实笔记 | 链路每段都实机验证过，但没跑完整跟随 |
-| P1 | 跟随 + 新单链路未实机确认 | 删旧分支后未跑过一次真实跟随 |
+| P1 | 完整跟随未跑通 | 视觉链路每段与端到端都验过，但没跑过一次真实跟随 |
 | P2 | 33.3% 样本公式无推导 | 提示词短板，需下一轮改进 |
 | P2 | 外部图搜索未联调真实接口 | Provider 契约有，真实服务未跑；`externalImages: false` |
 | P2 | 资产去重仍主要靠内存 Map | 重启后的去重与配额未验证 |
+| P2 | 旧资产目录未迁移 | 库里 `bilibili…#p7` 与 `vault_.mp4` 仍存在，旧笔记坏图未修 |
 | P3 | 图片下载备用读取路径 | `arrayBuffer()` 分支仍在（平台路径用得到） |
 
 ## H2. 实机中发现的历史残留（修复前的证据）

@@ -215,7 +215,7 @@ class VisualPipelineBridge {
       return this.recordFailureOrFallback(draft, topicKey, {
         requests: requests.length,
         reason: parts.length ? parts.join('；') : '没有产出任何可用的图片资产',
-        planned: planInfo?.planned?.length ?? 0,
+        planned: (planInfo?.frames?.length ?? planInfo?.planned?.length ?? 0),
       });
     }
 
@@ -441,9 +441,17 @@ class VisualPipelineBridge {
    * 刻意逐帧 try/catch：一帧失败不该让整段失去已有图片。
    * 这与 coordinator 里"截断一律 BLOCKED"是不同层面的问题——
    * 截断丢的是知识，图片失败丢的是插图，严重程度不同。
+   *
+   * **字段名必须是 `frames`**：协调器的 plan() 返回 `{ ok, frames, skipped, reasons }`。
+   * 这里曾经读 `planInfo.planned`，读到 undefined 后当空数组处理，
+   * 于是每一段都表现为"计划 0 帧"——模块全对、数据流断在一个字段名上。
+   * 真机才发现（单测里喂的替身直接返回 planned，把缺陷盖住了）。
+   * 现在两种形状都接受，避免再因为一端改字段名而静默失效。
    */
   async materializePlanned(job, planInfo, { courseKey, bundle, signal }) {
-    const planned = Array.isArray(planInfo?.planned) ? planInfo.planned : [];
+    const planned = Array.isArray(planInfo?.frames)
+      ? planInfo.frames
+      : (Array.isArray(planInfo?.planned) ? planInfo.planned : []);
     if (!planned.length) return [];
     const key = courseKey || job?.courseId || 'unknown-course';
     const assets = [];
