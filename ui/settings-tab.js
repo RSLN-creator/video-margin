@@ -61,22 +61,50 @@ class VMSettingTab extends PluginSettingTab {
       }
       const first = settingsPanels.length === 0;
       panel.style.display = first ? '' : 'none';
+      panel.hidden = !first;
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-hidden', first ? 'false' : 'true');
+      panel.tabIndex = 0;
       const tab = settingsNav.createEl('button', {
         text: displayTitle,
         cls: `vm-settings-nav-link${first ? ' is-active' : ''}`,
-        attr: { type: 'button', role: 'tab', 'aria-controls': panel.id, 'aria-selected': first ? 'true' : 'false' },
       });
+      tab.id = `vm-settings-tab-${id}`;
       tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', panel.id);
+      tab.setAttribute('aria-selected', first ? 'true' : 'false');
+      tab.tabIndex = first ? 0 : -1;
+      panel.setAttribute('aria-labelledby', tab.id);
       tab.onclick = () => {
-        settingsPanels.forEach((item) => { item.style.display = item === panel ? '' : 'none'; });
-        settingsTabs.forEach((item) => {
-          if (typeof item.removeClass === 'function') item.removeClass('is-active');
-          else item.classes?.delete('is-active');
-          item.setAttribute?.('aria-selected', 'false');
+        settingsPanels.forEach((item, index) => {
+          const active = settingsTabs[index] === tab;
+          item.style.display = active ? '' : 'none';
+          item.hidden = !active;
+          item.setAttribute('aria-hidden', active ? 'false' : 'true');
         });
-        tab.addClass?.('is-active');
-        tab.setAttribute?.('aria-selected', 'true');
+        settingsTabs.forEach((item) => {
+          const active = item === tab;
+          if (active) item.addClass?.('is-active');
+          else if (typeof item.removeClass === 'function') item.removeClass('is-active');
+          else item.classes?.delete('is-active');
+          item.setAttribute('aria-selected', active ? 'true' : 'false');
+          item.tabIndex = active ? 0 : -1;
+        });
         if (advanced) target.open = true;
+      };
+      tab.onkeydown = (event) => {
+        const currentIndex = settingsTabs.indexOf(tab);
+        let nextIndex = currentIndex;
+        if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % settingsTabs.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + settingsTabs.length) % settingsTabs.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = settingsTabs.length - 1;
+        else return;
+        event.preventDefault();
+        const nextTab = settingsTabs[nextIndex];
+        nextTab.focus();
+        nextTab.click();
       };
       settingsPanels.push(panel);
       settingsTabs.push(tab);
