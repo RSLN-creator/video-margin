@@ -171,9 +171,9 @@ function questionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    const material = title && statement && title !== statement
-      ? title + '\n题干：' + statement
-      : (statement || title);
+    // StudyUnit.name is often just the first 60 chars of questionSummary.
+    // Use the full statement once instead of printing its prefix a second time.
+    const material = statement || title;
     return '题目材料：' + material + '\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。';
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
@@ -198,9 +198,9 @@ function outputQuestionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    const material = title && statement && title !== statement
-      ? title + '\n题干：' + statement
-      : (statement || title);
+    // StudyUnit.name is often just the first 60 chars of questionSummary.
+    // Use the full statement once instead of printing its prefix a second time.
+    const material = statement || title;
     return '题目材料：' + material + '\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。';
   }
   return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
