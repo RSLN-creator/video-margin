@@ -429,3 +429,69 @@ test('legacy schedule migration refuses ambiguous duplicate matches and changed 
   assert.equal(changed.preservedScheduleCards, 0);
   assert.ok(changed.cards.every((card) => card.scheduleComments.length === 0));
 });
+
+
+test('legacy cards without sectionId or sourceUnitId retain uniquely matched due comments', () => {
+  const unit = {
+    kind: 'formula',
+    name: 'F = ma',
+    expression: 'F = ma',
+    conditions: '惯性参考系中，质量保持不变。',
+    sectionPath: ['牛顿运动定律', '动力学'],
+    sectionId: 'section-dynamics',
+    unitId: 'formula-rebuilt-1111222233334444',
+    courseId: 'course-mechanics',
+  };
+  const current = renderCards([unit], { deck: '力学', courseTitle: '力学', courseId: 'course-mechanics' }).cards;
+  const legacy = current.map((card) => ({
+    ...card,
+    unitId: 'formula-1',
+    sourceUnitId: '',
+    scheduleComments: ['<!--SR:!2026-12-21,8,260-->'],
+  }));
+  let oldFile = buildCardsFile({
+    cards: legacy, deck: '力学', courseTitle: '力学', courseId: 'course-mechanics',
+  });
+  oldFile = oldFile
+    .replace(/ sectionId:[^\\s]+/g, '')
+    .replace(/ unitId:[^\\s]+/g, '')
+    .replace(/ sourceUnitId:[^\\s]+/g, '');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedScheduleCards, legacy.length);
+  assert.ok(migrated.cards.every((card) => card.unitId === 'formula-1'));
+  assert.ok(migrated.cards.every((card) => card.scheduleComments[0] === '<!--SR:!2026-12-21,8,260-->'));
+});
+
+test('legacy example IDs are recovered from the original card marker when metadata fields are absent', () => {
+  const unit = {
+    kind: 'example',
+    name: '点电荷场强计算',
+    question: '已知点电荷 q = 2 C，求 r = 3 m 处的场强。',
+    steps: '利用库仑定律，代入电荷量与距离，求出场强。',
+    sectionPath: ['静电场'],
+    unitId: 'example-rebuilt-aabbccddeeff0011',
+    courseId: 'course-em',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  const legacy = current.map((card) => ({
+    ...card,
+    unitId: 'example-rebuilt-1',
+    sourceUnitId: '',
+    scheduleComments: ['<!--SR:!2026-12-22,9,265-->'],
+  }));
+  let oldFile = buildCardsFile({
+    cards: legacy, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+  oldFile = oldFile
+    .replace(/ sectionId:[^\\s]+/g, '')
+    .replace(/ unitId:[^\\s]+/g, '')
+    .replace(/ sourceUnitId:[^\\s]+/g, '')
+    .replace(/ conceptId:[^\\s]+/g, '');
+  oldFile = oldFile.replace(/id:course-em:example-rebuilt-[^\\s]+:(recall|output)/g,
+    'id:course-em:example-rebuilt-1:$1');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedScheduleCards, legacy.length);
+  assert.ok(migrated.cards.every((card) => card.unitId === 'example-rebuilt-1'));
+});
