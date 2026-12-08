@@ -330,7 +330,19 @@ function stripEmphasis(text) {
   return String(text || '').replace(/\*{1,3}/g, '').trim();
 }
 
-/** 一个候选术语是否值得作为概念。 */
+/**
+ * 一个候选术语是否值得作为概念。
+ *
+ * 加粗在课程笔记里不只用于术语，也用于**强调整句结论**
+ * （`**只有 方向的分量**`、`**要求用高斯定律来做**`、`**一共有三个镜像电荷**`）。
+ * 这些是句子碎片，做成"XX 是什么？"必然是垃圾卡。
+ *
+ * 判据（真机三篇笔记的实测归纳）：
+ *   - 太长：超过 24 字的基本是句子，不是术语；
+ *   - 含疑问/动词短语开头（要求/需要/应当/一共有/只有…）：是论述不是名词；
+ *   - 以"的/了/呢/吗"结尾：是半句话；
+ *   - 含空白开头的"某 方向"这类被行内公式切断的残片（`只有 方向的分量`）。
+ */
 function isConceptName(name) {
   const raw = stripEmphasis(name);
   if (!raw || raw.length < 2 || raw.length > 24) return false;
@@ -339,6 +351,12 @@ function isConceptName(name) {
   if (META_NAME_RE.test(raw)) return false;
   // 纯数字/标点：不是术语
   if (!/[\u4e00-\u9fa5A-Za-z]/.test(raw)) return false;
+  // 论述式片段：以动词/副词短语开头，是"一句话"而不是"一个术语"
+  if (/^(?:要求|需要|应当|应该|可以|必须|一共有|只有|如果|当|由于|为了|注意|记住|老师)/.test(raw)) return false;
+  // 半句话：以虚词结尾
+  if (/[的了呢吗吧啊]$/.test(raw)) return false;
+  // 被行内公式切断的残片：`只有 方向的分量`（中间有空格且两侧不成词）
+  if (/[\u4e00-\u9fa5]\s+[\u4e00-\u9fa5]/.test(raw) && raw.length > 6) return false;
   return true;
 }
 
@@ -352,9 +370,43 @@ function isConceptName(name) {
  * 行内形态在并列句里会失效（`由**自由电荷**和**极化电荷**共同产生`），
  * 此时必须靠列表项形态拿到各自的定义，否则两个词都落空。
  */
+/**
+ * 一段文本"像不像定义"。
+ *
+ * 为什么要这道门（真机三篇真实笔记的实测）：`rebuildFromMarkdown` 只能确定性地
+ * 取"术语后面的第一句话"，而课程笔记里加粗术语后面紧跟的经常不是定义，而是：
+ *   - 并列项的另一半：`**线电荷密度**：…；如果是二维、三维空间，就有**面电荷密度**…`
+ *   - 讲解片段：`**电场的高斯定律**：老师强调表达式很简单：…`
+ *   - 动作指令：`**余弦定理** 把 R 和 R' 表示出来`
+ *   - 残句：`**无限长** 的。这意味着…`、`**体电荷密度** 画面上的定义式为`
+ *
+ * 这些都会被下游做成"XX 是什么？"→ 一句无关讲解 的垃圾复习卡。
+ * 判据刻意保守：**宁可少一张卡，也不出一张答非所问的卡**。
+ * 卡片是拿来背的，错一张就误导一次。
+ */
+function looksLikeDefinition(text) {
+  const s = String(text || '').replace(/\s+/g, '').trim();
+  if (s.length < 8) return false;
+  // 以标点开头 = 断句残片（"；如果是…"、"的。这意味着…"）
+  if (/^[；;，,。、）)】」』的]/.test(s)) return false;
+  // 以连接词开头 = 别人的后半句
+  if (/^(?:和|与|及|或|并且|而且|但是|而是)/.test(s)) return false;
+  // 题干 / 续句 / 动作句
+  if (/^(?:求|已知|设|解|试|请|——|--|—|所以|因此|于是|则|把|将|令|代入|利用|根据|通过|借助)/.test(s)) return false;
+  // 讲解口吻：不是"X 是/指/表示/定义为"这类判断，而是转述老师说了什么
+  if (/^(?:老师|画面|板书|视频|这里|接下来|下面|我们|大家)/.test(s)) return false;
+  // 断句特征：以"的。"之类的残尾开头已拦；再拦"…为。"这种只剩虚词
+  if (/^(?:画面上的|就是|也就是|这是)/.test(s)) return false;
+  // 讲解口吻的转述：`老师说…`、`并说明后面会讲到…`、`在讲这两个概念之前…`
+  // 这类句子描述"课堂发生了什么"，不是知识本身。
+  if (/^(?:并说明|并指出|并强调|接着说|然后说|顺便|此处|这里|上面|之前)/.test(s)) return false;
+  if (/说这是|会讲到|先提出|强调|提到/.test(s) && s.length > 20) return false;
+  return true;
+}
+
 function definitionFor(text, fromIndex) {
   const inline = definitionAfter(text, fromIndex);
-  if (inline) return inline;
+  if (inline) return looksLikeDefinition(inline) ? inline : '';
 
   // 回退：术语是否位于某个列表项/段首，取该行冒号（或破折号）之后的内容。
   const before = text.slice(0, fromIndex);
@@ -370,7 +422,7 @@ function definitionFor(text, fromIndex) {
   const m = /^\s*(?:：|:)\s*(.+)$/.exec(line) || /^\s*[-–—]+\s*(.+)$/.exec(line);
   if (!m) return '';
   const body = m[1].trim().replace(/[。；;]\s*$/, '');
-  if (body.replace(/\s+/g, '').length < 8) return '';
+  if (!looksLikeDefinition(body)) return '';
   return body.slice(0, 200);
 }
 function definitionAfter(text, fromIndex) {

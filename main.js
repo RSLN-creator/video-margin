@@ -1510,15 +1510,31 @@ class VideoMarginPlugin extends Plugin {
     // 复习闭环（Issue #16）：从课程上下文生成卡片文件，并打开复习入口。
     // 这两个命令是"卡片功能"第一次出现在用户可触达的位置——
     // 在此之前 note/cards.js 只有测试在调用。
+    //
+    // 为什么**不复用 when()**：when() 要求当前活动 leaf 是媒体视图。
+    // 但复习卡的真实使用场景恰好相反——用户是打开**课程笔记正文**来复习的，
+    // 那时活动叶子是 markdown 视图，媒体视图可能已经关掉。
+    // 用 when() 会让命令在"最该用它的时刻"直接消失（checkCallback 返回 false），
+    // 用户只看到命令面板里没这一项，无从查起。真机验证时正是这样失败的。
     this.addCommand({
       id: 'make-review-cards',
       name: '生成本课程的复习卡',
-      checkCallback: when((s) => this.makeReviewCards(s)),
+      checkCallback: (checking) => {
+        const file = this.reviewTargetFile();
+        if (!file) return false;
+        if (!checking) void this.makeReviewCards(file);
+        return true;
+      },
     });
     this.addCommand({
       id: 'review-cards',
       name: '打开本课程的复习卡',
-      checkCallback: when((s) => this.openReviewCards(s)),
+      checkCallback: (checking) => {
+        const file = this.reviewTargetFile();
+        if (!file) return false;
+        if (!checking) void this.openReviewCards(file);
+        return true;
+      },
     });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     // 2.0：手动排空待处理任务。不自动跑，避免打开库就消耗额度。
@@ -2935,6 +2951,74 @@ ${payload}`,
   }
 
   /**
+   * 这个文件是不是"复习卡"本身（而不是课程笔记）。
+   *
+   * 为什么必须判断：用户打开复习卡看完、再点一次「生成复习卡」是很自然的动作，
+   * 那时活动文件就是卡片文件。若不拦，会对卡片文件再生成一次卡片，
+   * 得到「… · 复习卡 · 复习卡.md」——而且里面有 `?` 分隔符，
+   * 下一次会被当成分隔符密集的脏笔记继续放大。
+   *
+   * 判据用后缀而不是"文件内容里有没有 #flashcards"：后者在用户手写
+   * 一篇带该标签的笔记时会误判，而文件命名规则是本插件自己定的。
+   */
+  isReviewCardsFile(file) {
+    return / · 复习卡$/.test(String(file?.basename || ''));
+  }
+
+  /**
+   * 复习卡命令作用在哪个笔记上。
+   *
+   * 三条来源，按"用户此刻在看什么"排序：
+   *   1. 当前活动的 Markdown 文件 —— 最符合直觉：用户打开课程笔记正文来复习；
+   *   2. 当前活动的媒体视图所绑定的笔记 —— 正在看视频时也能直接生成；
+   *   3. 都没有 → 返回 null，命令不出现在面板里（而不是点了没反应）。
+   *
+   * 为什么必须把 1 放在最前：真机验证时发现 `when()` 只认媒体视图，
+   * 而复习卡恰恰是在"看笔记"时用的，于是命令在最该出现的时刻消失。
+   */
+  reviewTargetFile() {
+    const active = this.app.workspace.getActiveFile?.();
+    if (active?.extension === 'md') {
+      // 活动文件本身是复习卡时不能拿它当来源：那会生成「卡 · 复习卡.md」，
+      // 而且卡里的 `?` 分隔符会被当成正文继续放大。
+      if (this.isReviewCardsFile(active)) return this.reviewCardsSourceOf(active);
+      return active;
+    }
+    const view = this.activeView();
+    if (!view) return null;
+    // 媒体视图已绑笔记就直接用；未绑定则给它一次绑定机会（choose=false 不弹窗）。
+    const meta = this.media.meta(view);
+    const key = this.media.identity(meta);
+    if (!key) return null;
+    const bound = this.media.noteBindings?.get?.(this.media.noteKey(meta));
+    if (bound && this.app.vault.getFileByPath(bound.path) === bound) return bound;
+    const explicit = this.settings.noteBindings?.[this.media.noteKey(meta)];
+    if (explicit) {
+      const file = this.app.vault.getFileByPath(explicit);
+      if (file?.extension === 'md') return file;
+    }
+    return null;
+  }
+
+  /**
+   * 从复习卡反查它对应的课程笔记。
+   *
+   * 两个来源，都只用**卡片文件里已有的确定性信息**：
+   *   1. 卡片正文里的 `> 来源笔记：[[路径]]`（buildCardsFile 写的）；
+   *   2. 文件名后缀：`X · 复习卡.md` → `X.md`（同目录）。
+   *
+   * 反查不到就返回 null，让命令不出现——而不是把卡片文件本身当成课程笔记。
+   */
+  reviewCardsSourceOf(cardsFile) {
+    const dir = cardsFile.parent?.path && cardsFile.parent.path !== '/' ? `${cardsFile.parent.path}/` : '';
+    const base = String(cardsFile.basename || '').replace(/ · 复习卡$/, '');
+    if (!base) return null;
+    const guessed = this.app.vault.getFileByPath(`${dir}${base}.md`);
+    if (guessed?.extension === 'md') return guessed;
+    return null;
+  }
+
+  /**
    * 从课程笔记正文重建课程上下文，再生成复习卡。
    *
    * 为什么从**正文**重建而不是读内存里的索引：
@@ -2942,18 +3026,30 @@ ${payload}`,
    * 它每次都 `rebuildFromMarkdown(rawSnapshot)`。复习卡若读内存索引，
    * 会与笔记正文成为两个事实来源——重启后索引为空，用户会看到"卡没了"。
    * 正文才是权威数据，这里跟它对齐。
+   *
+   * @param {TFile} file 目标课程笔记（由 reviewTargetFile 解析，不在这里猜）
    */
-  async makeReviewCards(s) {
+  async makeReviewCards(file) {
     try {
-      const view = s?.view;
-      const file = view ? await this.media.noteFileFor(view) : null;
-      if (!file) { new Notice('请先绑定这门课的笔记'); return; }
+      if (!file) { new Notice('请先打开课程笔记，或在视频页绑定目标笔记'); return; }
+      if (this.app.vault.getFileByPath(file.path) !== file) { new Notice('目标笔记已移走或删除'); return; }
       const raw = this.editorFor(file)?.getValue() ?? await this.app.vault.read(file);
       const context = rebuildContextFromMarkdown(raw);
       const units = studyUnits.toStudyUnits(context);
       if (!units.length) {
         // 空上下文不代表出错：可能是手写笔记、或还没有任何概念/公式/例题段落。
         // 如实说"没找到可考内容"，而不是生成一个空文件让用户以为插件坏了。
+        //
+        // 但**必须处理已有的卡片文件**：笔记内容可能被整理/删改到不再有可考单元，
+        // 而旧卡片还在。真机验证时正是这样——删掉旧卡重新生成才发现
+        // 那 10 张是过期文件、当前逻辑其实一张都不该出。
+        // 留着过期卡等于让用户背错内容，比没有卡更糟。
+        const stale = this.app.vault.getAbstractFileByPath(this.reviewCardsPath(file));
+        if (stale) {
+          await this.app.vault.delete(stale);
+          new Notice('这篇笔记没有可复习的知识单元，已删除过期的复习卡文件。', 8000);
+          return;
+        }
         new Notice('这篇笔记里没有找到可复习的概念、公式或例题。复习卡只从已写入的知识单元生成。', 8000);
         return;
       }
@@ -2996,12 +3092,12 @@ ${payload}`,
    * 不做"猜用户的复习插件叫什么"：Spaced Repetition / FSRS 的命令 id 各家不同，
    * 猜错就是"点了没反应"。这里只做能确定的事——把卡片文件打开，
    * 并在提示里说清楚下一步交给哪个插件。
+   *
+   * @param {TFile} file 课程笔记（由 reviewTargetFile 解析）
    */
-  async openReviewCards(s) {
+  async openReviewCards(file) {
     try {
-      const view = s?.view;
-      const file = view ? await this.media.noteFileFor(view) : null;
-      if (!file) { new Notice('请先绑定这门课的笔记'); return; }
+      if (!file) { new Notice('请先打开课程笔记，或在视频页绑定目标笔记'); return; }
       const path = this.reviewCardsPath(file);
       const target = this.app.vault.getAbstractFileByPath(path);
       if (!target) {

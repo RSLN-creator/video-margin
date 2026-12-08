@@ -38,18 +38,40 @@ const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
 /**
  * 概念 → 记忆/输出单元。
  *
- * `relations` 只从定义或条件里已有的事实合成，不做语义推断：
- * 例如"条件：仅适用于线性介质"会原样进 conditions，而"与 XX 的关系"
- * 只有上下文里真的记了 relation 才会出现。
+ * 真机数据（隔离库 P6）暴露的问题：从正文按"术语 + 紧跟其后的句子"提取定义时，
+ * 有些术语后面跟的**不是定义**，而是：
+ *   - 题目重述（`**例题1**：求…的镜像` → 卡问"例题1 是什么？"答"求…"）；
+ *   - 步骤残句（`**余弦定理**` 后面是"把 R 和 R' 表示出来"）；
+ *   - 以破折号/连接词开头的续句（"——所以这个镜像电荷应当放在球内"）。
+ *
+ * 这些卡问答同向或答非所问，是噪声。判据用确定性规则：
+ *   1. 术语本身是"例题/题目/练习"这类**容器名** → 不出概念卡（它由例题单元负责）；
+ *   2. 定义以"求 / 已知 / 设 / ——/ 所以"等开头 → 是题干或续句，不是定义；
+ *   3. 定义太短（<8 字）→ 不足以作为答案（与 course-context 的门槛一致）。
+ *
+ * `relations` 只从上下文已有事实合成，不做语义推断。
  */
 function conceptUnit(concept) {
   const name = String(concept.name || '').trim();
   if (!name) return null;
+  // 容器名：例题/题目/练习/思考 本身不是知识点，它们的内容由例题单元承载。
+  if (/^(?:例题|题目|练习|思考|习题|例)\s*\d*$/.test(name)) return null;
   const definition = String(concept.definitionSummary || '').trim();
   const conditions = String(concept.conditions || '').trim();
   // 定义与条件都空 = 只剩一个名字。这种单元只能出"XX 是什么"，
   // 而答案为空 → cards.js 会丢弃并记 EMPTY_RECALL_CARD。留在这里没有意义。
   if (!definition && !conditions) return null;
+  // 题干/续句不是定义：问答会同向或答非所问。
+  if (definition && /^(?:求|已知|设|解|试|请|——|--|—|所以|因此|于是|则)/.test(definition)) return null;
+  // 残句：以标点或连接词开头（`；如果是…`、`的。这意味着…`、`和…`）。
+  // 这类文本在正文里很常见——加粗术语常出现在句子中间，
+  // "术语后面的第一句"于是从半个句子的尾巴开始。course-context 已拦过一次，
+  // 但 study-units 也可能被直接喂上下文（例如别的调用方），这道门必须自己也有。
+  if (definition && /^[；;，,。、）)】」』的和与及或]/.test(definition)) return null;
+  if (definition && definition.replace(/\s+/g, '').length < 8) return null;
+  // 动作句不是定义：`把 R 和 R' 表示出来`、`令 …`、`代入 …` 是解题步骤，
+  // 回答"XX 是什么"会得到一句操作指令。真实笔记里「余弦定理」就落在这里。
+  if (definition && /^(?:把|将|令|代入|利用|根据|通过|借助)/.test(definition)) return null;
   return {
     kind: UNIT_KIND.CONCEPT,
     name,
@@ -61,19 +83,41 @@ function conceptUnit(concept) {
   };
 }
 
-/** 公式 → 单元。条件缺失时只出记忆卡（cards.js 的 deservesOutputCard 负责判断）。 */
+/**
+ * 公式 → 单元。
+ *
+ * 真机数据（隔离库 P6 的 10 张卡）暴露了三个只有真实笔记才会出现的问题：
+ *
+ * 1. **"中各项的含义是什么？"没内容可答。** `cards.js` 给公式出的记忆卡问
+ *    "各项的含义"，答案只能来自 `symbols`；正文重建拿不到符号说明，
+ *    于是卡背只剩公式本身——等于把问题原样还回去。
+ * 2. **"写出并说明用在什么场合"同样没内容。** 若 `conditions` 也空，
+ *    答案仍只有公式，问答同向，考不出东西。
+ * 3. **`\cdots` 截断的公式被收录。** 省略写法不是完整公式。
+ *
+ * 因此：公式只有**带符号说明或适用条件**之一时才成为可考单元。
+ * 宁可不出这张卡，也不要一张"问题有要求、答案只有原式"的卡。
+ */
 function formulaUnit(formula) {
   const expression = String(formula.expression || '').trim();
   if (!expression) return null;
+  // 省略式不算完整公式：`\cdots` / `...` 说明这一行本身就是残的。
+  if (/\\cdots|\\dots|\.\.\./.test(expression)) return null;
+  const symbols = String(formula.symbols || '').trim();
+  const conditions = String(formula.conditions || '').trim();
+  const derivation = String(formula.derivation || '').trim();
+  // 没有可解释内容就不出卡：问答同向的卡不算复习材料。
+  if (!symbols && !conditions && !derivation) return null;
+  // 公式的"名字"就是表达式本身：它是唯一的稳定标识，
+  // 用一句自然语言标题会让同一公式在不同片段被当成两张卡。
   return {
     kind: UNIT_KIND.FORMULA,
-    // 公式的"名字"就是表达式本身：它是唯一的稳定标识，
-    // 用一句自然语言标题会让同一公式在不同片段被当成两张卡。
     name: expression,
     expression,
-    conditions: String(formula.conditions || '').trim(),
-    derivation: String(formula.derivation || '').trim(),
-    answerNote: String(formula.symbols || '').trim() ? `物理量：${String(formula.symbols).trim()}` : '',
+    conditions,
+    derivation,
+    symbols,
+    answerNote: symbols ? `物理量：${symbols}` : '',
     atMs: Number.isInteger(formula.firstSeenMs) ? formula.firstSeenMs : null,
   };
 }

@@ -88,7 +88,7 @@ test('全仓受控源码里 max_tokens 数字字面量只出现在配置工厂�
   //
   // 排除范围都是"不是源码"的目录：依赖、构建产物、打包副本。
   // 测试文件本身也排除——它要引用这些数字才能断言（本文件里的 4000 是判据不是配置）。
-  const skip = new Set(['node_modules', 'dist.main.js', 'release', '.git', 'docs', 'test']);
+  const skip = new Set(['node_modules', 'dist.main.js', 'release', '.git', 'docs', 'test', '_backup', '_work', '_diag']);
   const offenders = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

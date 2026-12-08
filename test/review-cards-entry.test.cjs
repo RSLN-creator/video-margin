@@ -51,24 +51,45 @@ function makeVault(files) {
   const store = new Map(Object.entries(files || {}));
   const created = [];
   const processed = [];
+  /**
+   * 真实 Obsidian 的 `getAbstractFileByPath` 对同一路径返回**同一个 TFile 实例**，
+   * 而插件用引用相等（`getFileByPath(file.path) !== file`）判断"笔记是否已被移走"。
+   * 假 vault 每次 new 一个对象会让那条守卫误判为"已删除"，测出来全是假的失败。
+   */
+  const nodes = new Map();
+  const nodeFor = (p) => {
+    if (!store.has(p)) return null;
+    if (!nodes.has(p)) {
+      nodes.set(p, {
+        path: p,
+        extension: 'md',
+        basename: path.basename(p, '.md'),
+        parent: { path: path.dirname(p) === '.' ? '/' : path.dirname(p) },
+      });
+    }
+    return nodes.get(p);
+  };
   const vault = {
     getName: () => 'test-vault',
-    getAbstractFileByPath: (p) => {
-      if (!store.has(p)) return null;
-      return { path: p, extension: 'md', basename: path.basename(p, '.md'), parent: { path: path.dirname(p) === '.' ? '/' : path.dirname(p) } };
-    },
-    getMarkdownFiles: () => [...store.keys()].map((p) => vault.getAbstractFileByPath(p)),
+    getAbstractFileByPath: nodeFor,
+    getFileByPath: nodeFor,
+    getMarkdownFiles: () => [...store.keys()].map(nodeFor),
     read: async (file) => store.get(file.path),
     create: async (p, content) => {
       store.set(p, content);
       created.push(p);
-      return vault.getAbstractFileByPath(p);
+      return nodeFor(p);
     },
     process: async (file, fn) => {
       const next = fn(store.get(file.path));
       store.set(file.path, next);
       processed.push(file.path);
       return next;
+    },
+    delete: async (file) => {
+      store.delete(file.path);
+      nodes.delete(file.path);
+      created.splice(created.indexOf(file.path) >>> 0, 1);
     },
   };
   return { vault, store, created, processed };
@@ -161,14 +182,14 @@ function loadPlugin({ notes = {} } = {}) {
 
 test('能生成复习卡命令，且卡片落在笔记同目录', async () => {
   const { plugin, created } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   assert.deepEqual(created, ['课程/电磁场 · 复习卡.md'],
     `卡片文件应落在笔记同目录，实得 ${JSON.stringify(created)}`);
 });
 
 test('生成的卡片文件能被复习插件识别：牌组标签与分隔符一致', async () => {
   const { plugin, store } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   const content = store.get('课程/电磁场 · 复习卡.md');
 
   assert.ok(content, '必须真的写出文件');
@@ -181,25 +202,41 @@ test('生成的卡片文件能被复习插件识别：牌组标签与分隔符�
 
 test('卡片不进笔记正文（否则笔记里每个问句都会变成分隔符）', async () => {
   const { plugin, store } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   assert.equal(store.get('课程/电磁场.md'), NOTE_BODY, '课程笔记必须一字不动');
 });
 
 test('没有可考内容时如实提示，不产出空卡片文件', async () => {
   const { plugin, notices, created } = loadPlugin({ notes: { '课程/空.md': '# 只有标题\n\n手写感想。\n' } });
-  plugin.media.noteFileFor = async () => plugin.app.vault.getAbstractFileByPath('课程/空.md');
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/空.md'));
 
   assert.deepEqual(created, [], '没有可考内容时不得创建空文件');
   assert.ok(notices.some((n) => /没有找到可复习|知识单元/.test(n)), `必须说清原因，实得：${JSON.stringify(notices)}`);
 });
 
+test('笔记已无可考内容时，删除过期的复习卡（不能让人背错内容）', async () => {
+  // 真机发现的真实缺陷：笔记被整理到不再有可考单元后，旧卡片文件仍留在库里。
+  // 用户看到的是一份"生成成功过"的卡，内容却已经与笔记不一致。
+  // 我在真机上正是靠"删掉旧卡重新生成 → 什么都没产出"才发现它是过期文件。
+  const { plugin, notices, store } = loadPlugin({
+    notes: {
+      '课程/空.md': '# 只有标题\n\n手写感想。\n',
+      '课程/空 · 复习卡.md': '#flashcards/x\n\n旧的\n?\n过期答案\n',
+    },
+  });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/空.md'));
+
+  assert.equal(store.has('课程/空 · 复习卡.md'), false, '过期卡片必须被删除');
+  assert.ok(notices.some((n) => /已删除过期的复习卡/.test(n)),
+    `必须告知用户删了什么，实得：${JSON.stringify(notices)}`);
+});
+
 test('重复生成会覆盖而不是追加（同一门课只有一份卡组）', async () => {
   const { plugin, store, processed, created } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   const first = store.get('课程/电磁场 · 复习卡.md');
 
-  await plugin.makeReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   const second = store.get('课程/电磁场 · 复习卡.md');
 
   assert.equal(created.length, 1, '第二次不应创建第二个文件');
@@ -209,15 +246,15 @@ test('重复生成会覆盖而不是追加（同一门课只有一份卡组）',
 
 test('打开复习卡：文件不存在时提示先生成，而不是静默失败', async () => {
   const { plugin, notices } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.openReviewCards({ view: {} });
+  await plugin.openReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
   assert.ok(notices.some((n) => /还没有.*复习卡|先.*生成/.test(n)),
     `必须告诉用户下一步做什么，实得：${JSON.stringify(notices)}`);
 });
 
 test('打开复习卡：存在时打开文件，并说明调度交给外部插件', async () => {
   const { plugin, notices } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  await plugin.makeReviewCards({ view: {} });
-  await plugin.openReviewCards({ view: {} });
+  await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
+  await plugin.openReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
 
   assert.equal(plugin.__opened, '课程/电磁场 · 复习卡.md', '必须真的打开卡片文件');
   // 不谎称"FSRS 已启用"：Video Margin 只生成卡，不实现调度。
@@ -240,4 +277,62 @@ test('两个命令都真的注册到命令面板', () => {
   const ids = commands.map((c) => c.id);
   assert.ok(ids.includes('make-review-cards'), `缺少「生成复习卡」命令，实得 ${JSON.stringify(ids)}`);
   assert.ok(ids.includes('review-cards'), `缺少「打开复习卡」命令，实得 ${JSON.stringify(ids)}`);
+});
+
+test('命令在「看笔记」时可用，不要求活动视图是播放器', () => {
+  // 真机失败案例：命令用 when() 包装，而 when() 要求当前 leaf 是媒体视图。
+  // 复习卡的真实场景恰好相反——用户打开课程笔记正文来复习，
+  // 此时活动叶子是 markdown，命令于是直接消失（checkCallback 返回 false），
+  // 用户只看到面板里没这一项，无从查起。
+  const { plugin } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
+  plugin.app.workspace.getActiveFile = () => plugin.app.vault.getAbstractFileByPath('课程/电磁场.md');
+  plugin.activeView = () => null;   // 没有播放器
+  plugin.media = { ...plugin.media, identity: () => '' };
+
+  const file = plugin.reviewTargetFile();
+  assert.ok(file, '打开课程笔记时，复习卡命令必须能找到目标文件');
+  assert.equal(file.path, '课程/电磁场.md');
+});
+
+test('没有笔记也没有播放器时返回 null，命令不出现在面板（而不是点了没反应）', () => {
+  const { plugin } = loadPlugin({ notes: {} });
+  plugin.app.workspace.getActiveFile = () => null;
+  plugin.activeView = () => null;
+  plugin.media = { ...plugin.media, identity: () => '' };
+  assert.equal(plugin.reviewTargetFile(), null);
+});
+
+test('看非 md 文件时不会把它当成课程笔记', () => {
+  const { plugin } = loadPlugin({ notes: {} });
+  plugin.app.workspace.getActiveFile = () => ({ path: 'a.png', extension: 'png' });
+  plugin.activeView = () => null;
+  plugin.media = { ...plugin.media, identity: () => '' };
+  assert.equal(plugin.reviewTargetFile(), null, '图片等非笔记文件不能作为复习卡来源');
+});
+
+test('活动文件是复习卡时，反查到源笔记而不是对卡片再生成', () => {
+  // 真实场景：用户看完卡片、再点一次「生成复习卡」。
+  // 不拦的话会对卡片文件再生成一张卡，得到「… · 复习卡 · 复习卡.md」，
+  // 而卡里的 `?` 分隔符会被当正文继续放大。
+  const { plugin } = loadPlugin({
+    notes: {
+      '课程/电磁场.md': NOTE_BODY,
+      '课程/电磁场 · 复习卡.md': '#flashcards/x\n\n问题\n?\n答案\n',
+    },
+  });
+  const cardsFile = plugin.app.vault.getAbstractFileByPath('课程/电磁场 · 复习卡.md');
+  plugin.app.workspace.getActiveFile = () => cardsFile;
+  plugin.activeView = () => null;
+
+  const target = plugin.reviewTargetFile();
+  assert.ok(target, '应能反查到源笔记');
+  assert.equal(target.path, '课程/电磁场.md', `不该把卡片文件当成来源，实得 ${target?.path}`);
+});
+
+test('复习卡文件名判据只认本插件命名，不误判普通笔记', () => {
+  const { plugin } = loadPlugin({ notes: {} });
+  assert.equal(plugin.isReviewCardsFile({ basename: '电磁场 · 复习卡' }), true);
+  assert.equal(plugin.isReviewCardsFile({ basename: '电磁场' }), false);
+  // 用户手写一篇带 #flashcards 标签的笔记，不能因为标签就判成卡片文件
+  assert.equal(plugin.isReviewCardsFile({ basename: '我的闪卡笔记' }), false);
 });

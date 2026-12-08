@@ -131,9 +131,30 @@ function renderCards(units, options = {}) {
   return { cards: cards.slice(0, maxCards), skipped, truncated, deck };
 }
 
+/**
+ * 记忆卡的问题面。
+ *
+ * 三条规则都来自真机数据（隔离库 P6 的 10 张卡）：
+ *
+ * 1. **公式缺符号说明时不问"各项含义"。** 那会把问题原样还回去
+ *    （问"中各项的含义是什么？"，答"同一个公式"）。没有符号数据就问
+ *    "写出并说明适用条件"，答案由表达式与条件组成，问题与答案不同向。
+ * 2. **例题不问"是什么"。** `例题1 是什么？` 不是可考问题；
+ *    应该问它的条件与求解要点。
+ * 3. 概念仍是"XX 是什么"，因为答案来自定义句，问答是不同向的。
+ */
 function questionFor(unit) {
-  if (unit.kind === UNIT_KIND.FORMULA) return `${unit.expression} 中各项的含义是什么？`;
-  if (unit.kind === UNIT_KIND.EXAMPLE) return `这道例题${unit.name ? `（${unit.name}）` : ''}的条件是什么？${unit.question || ''}`.trim();
+  if (unit.kind === UNIT_KIND.FORMULA) {
+    const hasSymbols = Boolean(String(unit.symbols || unit.answerNote || '').trim());
+    if (hasSymbols) return `${unit.expression} 中各项的含义是什么？`;
+    // 没有符号说明：问"适用条件/用途"，答案有内容且与问题不同向
+    return unit.conditions
+      ? `${unit.expression} 在什么条件下成立？`
+      : `写出 ${unit.expression} 并说明它用在什么场合。`;
+  }
+  if (unit.kind === UNIT_KIND.EXAMPLE) {
+    return `这道例题${unit.name ? `（${unit.name}）` : ''}的已知条件与求解思路是什么？${unit.question || ''}`.trim();
+  }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？`;
   return `${unit.name} 是什么？`;
 }

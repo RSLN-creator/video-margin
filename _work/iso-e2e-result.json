@@ -1,0 +1,126 @@
+{
+  "at": "2026-12-08T13:00:21.481Z",
+  "results": [
+    {
+      "name": "插件已加载",
+      "ok": true,
+      "detail": "version=0.4.12 link={\"kind\":\"ready\",\"scope\":\"isolated\"}"
+    },
+    {
+      "name": "运行的是本轮之后的代码（reviewTargetFile / persist / pump 都在）",
+      "ok": true,
+      "detail": "{\"loaded\":true,\"version\":\"0.4.12\",\"hasMakeCards\":true,\"hasOpenCards\":true,\"hasTarget\":true,\"hasPersist\":true,\"hasPump\":true,\"link\":{\"kind\":\"ready\",\"scope\":\"isolated\"}}"
+    },
+    {
+      "name": "命令已注册到面板",
+      "ok": true,
+      "detail": "{\"make-review-cards\":true,\"review-cards\":true,\"pipeline2-drain\":true,\"total\":13}"
+    },
+    {
+      "name": "视觉四个字段在真实设置里存在（不是 undefined）",
+      "ok": true,
+      "detail": "{\"visualAssets\":true,\"imageSearchText\":false,\"imageSearchByImage\":false,\"imageSearchPersonalStudy\":false,\"noteGrouping\":\"per-part\",\"noteNameTemplate\":\"\",\"autoCreateNotes\":false,\"noteFolder\":\"Video Notes\"}"
+    },
+    {
+      "name": "命名与归属字段在真实设置里存在",
+      "ok": true,
+      "detail": "grouping=per-part template=\"\""
+    },
+    {
+      "name": "隔离库里有真实课程笔记（讲解式）",
+      "ok": true,
+      "detail": "bytes=2792"
+    },
+    {
+      "name": "讲解式笔记不出卡（无法可靠提取定义时宁可不给）",
+      "ok": true,
+      "detail": "cardsFileExists=false"
+    },
+    {
+      "name": "结构化笔记能出卡（该出时必须出）",
+      "ok": true,
+      "detail": "marks=3"
+    },
+    {
+      "name": "卡片被复习插件识别（#flashcards + 分隔符数=卡数）",
+      "ok": true,
+      "detail": "deck=true seps=3 marks=3"
+    },
+    {
+      "name": "没有空答案卡",
+      "ok": true,
+      "detail": "emptyAnswers=0"
+    },
+    {
+      "name": "课程笔记一字未动（卡片不写进正文）",
+      "ok": true,
+      "detail": "162 → 162"
+    },
+    {
+      "name": "重复生成是覆盖（卡数不变，不是翻倍）",
+      "ok": true,
+      "detail": "第一次 3 → 第二次 3"
+    },
+    {
+      "name": "看复习卡时命令仍指向源笔记（不生成卡 · 复习卡）",
+      "ok": true,
+      "detail": "resolved=课程/__e2e_结构化笔记.md"
+    },
+    {
+      "name": "打开复习卡后它成为当前文件",
+      "ok": true,
+      "detail": "active=课程/__e2e_结构化笔记 · 复习卡.md"
+    }
+  ],
+  "out": {
+    "loaded": {
+      "loaded": true,
+      "version": "0.4.12",
+      "hasMakeCards": true,
+      "hasOpenCards": true,
+      "hasTarget": true,
+      "hasPersist": true,
+      "hasPump": true,
+      "link": {
+        "kind": "ready",
+        "scope": "isolated"
+      }
+    },
+    "cmds": {
+      "make-review-cards": true,
+      "review-cards": true,
+      "pipeline2-drain": true,
+      "total": 13
+    },
+    "settings": {
+      "visualAssets": true,
+      "imageSearchText": false,
+      "imageSearchByImage": false,
+      "imageSearchPersonalStudy": false,
+      "noteGrouping": "per-part",
+      "noteNameTemplate": "",
+      "autoCreateNotes": false,
+      "noteFolder": "Video Notes"
+    },
+    "note": {
+      "exists": true,
+      "bytes": 2792
+    },
+    "cards": {
+      "created": true,
+      "bytes": 401,
+      "hasDeck": true,
+      "seps": 3,
+      "marks": 3,
+      "emptyAnswers": 0
+    },
+    "again": {
+      "exists": true,
+      "marks": 3
+    },
+    "nested": {
+      "resolved": "课程/__e2e_结构化笔记.md"
+    },
+    "active": "课程/__e2e_结构化笔记 · 复习卡.md"
+  }
+}

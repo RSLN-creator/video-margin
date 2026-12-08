@@ -147,9 +147,11 @@ test('同一概念跨片段只出一个单元（重播不让卡组膨胀）', ()
 
 test('名字只差空白的同一概念也被去重', () => {
   const context = emptyContext();
+  // 定义要用"像定义"的句子：太短的残句会被质量门槛拦掉（见 conceptUnit 的注释），
+  // 那样测的就不是去重而是"内容够不够"了。
   context.concepts.push(
-    { name: '电 通 量', definitionSummary: 'A', evidenceRefs: ['s'], firstSeen: 'a', lastSeen: 'a' },
-    { name: '电通量', definitionSummary: 'B', evidenceRefs: ['s'], firstSeen: 'b', lastSeen: 'b' },
+    { name: '电 通 量', definitionSummary: '电场强度在某个面上的面积分', evidenceRefs: ['s'], firstSeen: 'a', lastSeen: 'a' },
+    { name: '电通量', definitionSummary: '电场强度对某个面的面积分', evidenceRefs: ['s'], firstSeen: 'b', lastSeen: 'b' },
   );
   assert.equal(toStudyUnits(context).length, 1, '排版差异不该产生两张重复卡');
 });
@@ -184,5 +186,90 @@ test('转出的单元能被 cards.renderCards 直接渲染出卡', () => {
   for (const card of built.cards) {
     assert.ok(card.front.length > 0, '卡片问题不能为空');
     assert.ok(card.back.length > 0, '卡片答案不能为空');
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* 真机数据校正：什么样的内容不该出卡                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 这一组全部来自隔离库真实课程笔记的实测（E1 首次播放、真实课程P3 验证、
+ * 最终验证 P6、B站P7 无字幕ASR 等 17 篇）。
+ *
+ * 首版在这些笔记上产出 10 张卡里有 8 张是垃圾：
+ *   「例题1 是什么？→ 求…的镜像」            （题干重述）
+ *   「余弦定理 是什么？→ 把 R 和 R' 表示出来」 （动作指令）
+ *   「…中各项的含义是什么？→ 同一个公式」      （问答同向）
+ *   「只有 方向的分量 是什么？→ 据此按高斯定律…」（被公式切断的残片）
+ *
+ * 判据只有一个方向：**宁可少一张卡，也不出一张答非所问的卡**。
+ * 卡片是拿来背的，错一张就误导一次，而且用户无从发现。
+ */
+
+test('例题这类容器名不出概念卡（内容由例题单元承载）', () => {
+  assert.equal(conceptUnit({ name: '例题1', definitionSummary: '求点电荷的电场强度分布' }), null);
+  assert.equal(conceptUnit({ name: '例题 2', definitionSummary: '求无限长带电直线的场' }), null);
+});
+
+test('题干不是定义：以「求/已知/设/解」开头的内容不出卡', () => {
+  assert.equal(conceptUnit({ name: '镜像电荷', definitionSummary: '求两个导体平面间点电荷的镜像' }), null);
+  assert.equal(conceptUnit({ name: '电势', definitionSummary: '已知两点间的电场分布' }), null);
+});
+
+test('动作指令不是定义：以「把/将/令/代入」开头的内容不出卡', () => {
+  // 真机原句：`**余弦定理**` 后面是"把 R 和 R' 表示出来"
+  assert.equal(conceptUnit({ name: '余弦定理', definitionSummary: "把 R 和 R' 表示出来" }), null);
+  assert.equal(conceptUnit({ name: '边界条件', definitionSummary: '代入上式即可得到结果' }), null);
+});
+
+test('残句不是定义：以标点或连接词开头的片段不出卡', () => {
+  assert.equal(conceptUnit({ name: '面电荷密度', definitionSummary: '；如果是二维、三维空间，就有面电荷密度' }), null);
+  assert.equal(conceptUnit({ name: '无限长', definitionSummary: '的。这意味着在 P 点下方还能找到对称的一段' }), null);
+});
+
+test('太短的定义不出卡（与 course-context 的门槛一致）', () => {
+  assert.equal(conceptUnit({ name: '某术语', definitionSummary: '共同产生' }), null);
+});
+
+test('像定义的内容照常出卡（不能因为收紧而把正常内容也拦掉）', () => {
+  const unit = conceptUnit({
+    name: '电通量',
+    definitionSummary: '电场强度在某个面上的面积分',
+    conditions: '需明确面法向方向',
+  });
+  assert.ok(unit, '正常定义必须仍能出卡');
+  assert.equal(unit.name, '电通量');
+});
+
+test('公式缺符号与条件时不出卡：否则问答同向', () => {
+  // 真机现象：「\varphi=… 中各项的含义是什么？→ \varphi=…」，
+  // 问题问含义、答案还是那个公式，考不出任何东西。
+  assert.equal(formulaUnit({ expression: 'E=mc^2' }), null, '没有符号/条件/推导的公式不该出卡');
+  // 有任一可解释内容就可以出
+  assert.ok(formulaUnit({ expression: 'E=mc^2', conditions: '静止质量参照系' }), '有适用条件应出卡');
+  assert.ok(formulaUnit({ expression: 'E=mc^2', symbols: 'E 能量，m 质量' }), '有符号说明应出卡');
+});
+
+test('省略式公式不出卡（\\cdots 说明这一行本身是残的）', () => {
+  assert.equal(
+    formulaUnit({ expression: "R'^2=r^2+d'^2-\\cdots", conditions: '某条件' }),
+    null,
+    '被省略号截断的公式不是完整知识，没法拿来考',
+  );
+});
+
+test('公式记忆卡在缺符号时不问「各项含义」', () => {
+  const { renderCards } = require('../note/cards');
+  const units = [formulaUnit({ expression: 'F=ma', conditions: '惯性系' })].filter(Boolean);
+  const built = renderCards(units, { deck: 't' });
+  assert.ok(built.cards.length >= 1, '应至少出一张卡');
+  // 记忆卡（kind=recall）是"问含义/问条件"的那张；输出卡是"请推导"的那张。
+  // 这里只拦记忆卡：缺符号说明时问"各项含义"必然问答同向。
+  const recall = built.cards.filter((c) => c.kind === 'recall');
+  assert.ok(recall.length >= 1, '应当有记忆卡');
+  for (const card of recall) {
+    assert.equal(/中各项的含义/.test(card.front), false,
+      `缺符号说明时不该问「各项含义」，实得：${card.front}`);
   }
 });
