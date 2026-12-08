@@ -1674,3 +1674,24 @@ button.vm-settings-nav-link:focus-visible {
     background: var(--background-primary);
   }
 }
+
+
+.vm-home-status-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.vm-home-queue-line {
+  min-inline-size: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.vm-home-queue-line.is-warning {
+  border-color: color-mix(in srgb, var(--text-error) 35%, var(--background-modifier-border));
+  color: var(--text-error);
+}
