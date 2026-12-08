@@ -171,7 +171,7 @@ function readTestReports(reportDir) {
   return {
     generatedAt: new Date().toISOString(), logic, node,
     coreTotal: (logic.tests ?? 0) + (node.tests ?? 0), future, fileCounts,
-    exitCodes: { logic: coreExit === 0 ? 0 : 1, core: coreExit, future: futureExit },
+    exitCodes: { logic: logic.fail === 0 ? 0 : 1, core: coreExit, future: futureExit },
     ok: failures.length === 0, failures,
     note: '由单次测试执行报告计算；future 为非阻断诊断套件。',
   };
