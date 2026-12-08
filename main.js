@@ -27,7 +27,8 @@ const { NoteLedger, digest } = require('./note-ledger');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { pipelineSettingsView, describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
-const HOME_VIEW_TYPE = 'video-margin-home';const { chooseFitStep } = require('./ui/toolbar-layout');
+const { HOME_VIEW_TYPE, VideoMarginHomeView } = require('./views/home-view');
+const { chooseFitStep } = require('./ui/toolbar-layout');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -1230,7 +1231,6 @@ class VideoMarginPlugin extends Plugin {
     this.playerCapture = new PlayerCapture();
     this.followers = new Set();
     this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf));
-    const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
