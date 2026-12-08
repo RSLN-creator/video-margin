@@ -227,3 +227,30 @@ test('卡片图片路径拒绝 vault 外部路径与路径穿越', () => {
   assert.match(file, /!\\[\\[Video Notes\/good\.webp\\]\\]/);
   assert.doesNotMatch(file, /outside\.png/);
 });
+
+
+test('牌组按课程/章节使用层级标签，标签切换只影响后续卡片', () => {
+  const { cards } = renderCards([
+    { kind: 'concept', name: '电通量', definition: '电场强度在某个面上的面积分', sectionPath: ['静电场'] },
+    { kind: 'concept', name: '高斯定理', definition: '闭合面电通量等于面内净电荷除以真空介电常数', sectionPath: ['静电场'] },
+    { kind: 'concept', name: '极化强度', definition: '单位体积内电偶极矩的矢量和', sectionPath: ['静电场', '电介质'] },
+    { kind: 'concept', name: '电容率', definition: '描述介质极化与电场关系的物理量', sectionPath: ['静电场', '电介质'] },
+    { kind: 'concept', name: '磁感应强度', definition: '描述磁场强弱和方向的矢量物理量', sectionPath: ['恒定磁场'] },
+  ]);
+  const file = buildCardsFile({ cards, deck: '电磁场与电磁波', courseTitle: '电磁场与电磁波' });
+  const tags = file.split('\n').filter((line) => line.startsWith('#flashcards/'));
+  assert.deepEqual(tags, [
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场',
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场/电介质',
+    '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/恒定磁场',
+  ]);
+  assert.ok(file.indexOf('#flashcards/电磁场与电磁波/静电场') < file.indexOf('电通量'));
+  assert.ok(file.indexOf('#flashcards/电磁场与电磁波/静电场/电介质') < file.indexOf('极化强度'));
+  assert.ok(file.indexOf('#flashcards/电磁场与电磁波/恒定磁场') < file.indexOf('磁感应强度'));
+});
+
+test('章节牌组标签清理路径分隔与空白，避免意外创建额外层级', () => {
+  const { deckTagForSection } = require('../note/cards');
+  assert.equal(deckTagForSection('课程-1', ['静电场 / 电介质', '电容率']), '#flashcards/课程-1 #flashcards/课程-1/静电场-电介质/电容率');
+  assert.equal(deckTagForSection('', ['静电场']), '#flashcards');
+});

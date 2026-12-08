@@ -257,20 +257,41 @@ function safeCardImagePaths(card) {
   )))];
 }
 
+function deckTagForSection(deck, sectionPath) {
+  const cleanPart = (value) => String(value || '').trim()
+    .replace(/[\\/:*?"<>|#^[\]]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48);
+  const root = cleanPart(deck);
+  if (!root) return '#flashcards';
+  const parts = (Array.isArray(sectionPath) ? sectionPath : [])
+    .map(cleanPart)
+    .filter(Boolean);
+  const courseTag = '#flashcards/' + root;
+  if (!parts.length) return courseTag;
+  // One tag line assigns each following card to both its course deck and its chapter subdeck.
+  return courseTag + ' #flashcards/' + [root, ...parts].join('/');
+}
+
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
-  const deckTag = deck ? '#flashcards/' + deck : '#flashcards';
-  const lines = [deckTag, ''];
+  const lines = [];
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
   if (notePath) lines.push('> 来源笔记：[[' + notePath + ']]', '');
-  lines.push('共 ' + cards.length + ' 张。卡片按课程章节顺序组织；来源时间与原图只在笔记确实提供时附加。', '');
+  lines.push('共 ' + cards.length + ' 张。课程牌组包含所有章节子牌组；可按章节单独复习，也可在课程总牌组复习。', '');
 
-  let previousSection = '';
+  let previousSection = null;
   for (const [index, card] of cards.entries()) {
     const sectionPath = Array.isArray(card.sectionPath) ? card.sectionPath.filter(Boolean) : [];
     const sectionLabel = sectionPath.length ? sectionPath.join(' / ') : '待归类';
-    if (sectionLabel !== previousSection) {
+    const sectionKey = sectionPath.join('/');
+    if (sectionKey !== previousSection) {
+      // Each tag applies to subsequent cards until the next deck tag.
+      // Hierarchical tags keep each chapter visible under its course parent.
+      lines.push(deckTagForSection(deck, sectionPath), '');
       lines.push('## ' + sectionLabel, '');
-      previousSection = sectionLabel;
+      previousSection = sectionKey;
     }
     const label = card.kind === 'output' ? '输出' : '记忆';
     const owner = [card.courseTitle || courseTitle, sectionLabel, card.parentConceptName].filter(Boolean).join(' · ');
@@ -343,6 +364,7 @@ module.exports = {
   sanitizeCardText,
   renderCards,
   buildCardsFile,
+  deckTagForSection,
   timestampUrlForCard,
   formatTimestamp,
   validateCards,
