@@ -396,7 +396,7 @@ test('external 请求只走联网外部图，不裁剪现场帧', async () => {
   assert.equal(externalCalls[0].query, '介质极化');
   assert.equal(externalCalls[0].limit, 1, '一条视觉请求只下载一张图');
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
-  assert.match(result.draft.markdown, /![[/);
+  assert.ok(result.draft.markdown.includes('![['));
   assert.equal(result.draft.visualAssets[0].source, 'external');
 });
 
