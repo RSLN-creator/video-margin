@@ -320,7 +320,7 @@ function legacyUnitIdFromCardId(cardId, unitKind, conceptId) {
   if (unitKind === UNIT_KIND.CONCEPT && conceptId) return conceptId;
   // Previous generated card IDs ended with courseId:unitId:recall|output.
   // Only reuse the known legacy shapes; do not guess arbitrary colon-delimited IDs.
-  const match = String(cardId || '').match(/:((?:concept-\\d+|formula-\\d+|example-rebuilt-\\d+)):(?:recall|output)$/);
+  const match = String(cardId || '').match(/:((?:concept-\d+|formula-\d+|example-rebuilt-\d+)):(?:recall|output)$/);
   return match ? match[1] : '';
 }
 
@@ -432,7 +432,7 @@ function preserveExistingCardState(cards, existingMarkdown) {
 
   for (const record of previous) {
     const sourceKey = record.sourceUnitId
-      ? record.sourceUnitId + '\\u0000' + record.kind
+      ? record.sourceUnitId + '\u0000' + record.kind
       : '';
     const fingerprint = cardStateFingerprint(record);
     const labelFingerprint = cardStateFingerprint(record, true);
@@ -449,7 +449,7 @@ function preserveExistingCardState(cards, existingMarkdown) {
   const ambiguousAliases = new Set();
   const selected = incoming.map((card) => {
     const sourceUnitId = String(card.sourceUnitId || card.unitId || '').trim();
-    const lookupSource = sourceUnitId ? sourceUnitId + '\\u0000' + card.kind : '';
+    const lookupSource = sourceUnitId ? sourceUnitId + '\u0000' + card.kind : '';
     const sectionLabel = (card.sectionPath || []).join(' / ') || '待归类';
     const fingerprintRecord = {
       sectionKey: cardSectionIdentity(card.sectionId, sectionLabel),
