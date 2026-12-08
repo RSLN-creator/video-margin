@@ -429,7 +429,9 @@ class VisualPipelineBridge {
       const result = await this.externalImages.resolve({
         courseKey,
         topicKey,
-        // 主题键里带有 `topic:` / `evidence:` 前缀，检索时去掉，只用可读主题
+        // 一条 visualRequest 只插一张图，避免为未被使用的候选多下载/多计费。
+        limit: 1,
+        // 主题键里带有 topic: / evidence: 前缀，检索时只用可读主题
         query,
         kind: first?.kind ?? undefined,
         signal,
@@ -437,7 +439,13 @@ class VisualPipelineBridge {
       if (!result || result.ok !== true) {
         return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产' };
       }
-      return { ok: true, assets: Array.isArray(result.assets) ? result.assets : [] };
+      // 将确切的 request-topic 保留在这次处理副本上。外部图片标题可能是英文，
+      // 不一定包含中文检索词；embedder 应按来源请求的主题确定性匹配，而非猜标题相似度。
+      const assets = Array.isArray(result.assets) ? result.assets : [];
+      return {
+        ok: true,
+        assets: assets.slice(0, 1).map((asset) => ({ ...asset, relatedTopic: query })),
+      };
     } catch (error) {
       // 联网是本层的可选能力，失败不能拖垮提交；但必须留痕
       this.report(error);
