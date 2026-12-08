@@ -125,25 +125,59 @@ class VisualPipelineBridge {
     if (!requests.length) {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_NO_REQUEST, requests: 0 });
     }
-    if (!this.enabled) {
-      // 有需求但没有协调器：不能假装图会有，要在正文里标出来
-      return this.recordWithPendingNote(draft, {
-        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
-        requests: requests.length,
-        reason: '未接入视觉处理能力',
-      });
-    }
     if (signal?.aborted) {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_DISABLED, requests: requests.length, reason: '已取消' });
     }
 
-    // 配额闸门必须在**发请求之前**：已经放弃的知识点不该再花一次搜索/下载，
-    // 而应直接把正文转成文字讲解。这是"上限"真正生效的位置。
+    // visualRequests.kind 是来源意图，不是优先级提示：
+    // external 明确表示本段课堂画面里没有目标图，绝不能裁一张无关视频帧来替代。
+    // 旧版本没有 kind 的请求按 video_crop 处理，兼容此前生成的任务。
+    const declaredKind = requests[0]?.kind || null;
+    const legacyRequest = !declaredKind;
+    const videoReady = Boolean(this.visualCoordinator
+      && typeof this.visualCoordinator.plan === 'function'
+      && typeof this.visualCoordinator.materialize === 'function');
+    // 兼容旧任务：没有 kind 的历史请求维持 video-first，裁不到时再外搜。
+    // 新模型显式声明来源后才启用严格来源语义，不允许跨来源兜底。
+    const requestKind = declaredKind || (videoReady ? 'legacy-video-first' : VISUAL_SOURCE.EXTERNAL);
+
+    if (requestKind === VISUAL_SOURCE.EXTERNAL && !this.externalImages) {
+      return this.recordWithPendingNote(draft, {
+        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
+        requests: requests.length,
+        reason: legacyRequest
+          ? '未接入视觉处理能力；历史视觉需求不会被其他来源的无关图片替代'
+          : '本段明确请求外部参考图，但联网搜图未开启；不会用无关课堂截图替代',
+      });
+    }
+    if (requestKind === VISUAL_SOURCE.VIDEO_CROP && !videoReady) {
+      return this.recordWithPendingNote(draft, {
+        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
+        requests: requests.length,
+        reason: '本段请求裁取课堂原图，但本地视频裁图未开启或宿主解码能力不可用',
+      });
+    }
+    if (requestKind === 'legacy-video-first' && !videoReady && !this.externalImages) {
+      return this.recordWithPendingNote(draft, {
+        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
+        requests: requests.length,
+        reason: '未接入课堂截图或外部图片补充能力',
+      });
+    }
+    if (!legacyRequest && requestKind !== VISUAL_SOURCE.VIDEO_CROP && requestKind !== VISUAL_SOURCE.EXTERNAL) {
+      return this.recordWithPendingNote(draft, {
+        outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
+        requests: requests.length,
+        reason: '视觉需求的来源类型无法识别；未尝试替换图片来源',
+      });
+    }
+
+    // 配额闸门必须在实际处理前：已达上限的知识点不再花搜索/下载额度，
+    // 而应直接把正文转为文字讲解。
     const topicKey = this.topicKeyOf(job, draft, requests);
     const gate = this.budget.canAttempt(topicKey);
     if (!gate.allowed) {
       if (gate.reason === 'already-succeeded') {
-        // 这个知识点已经有图了，本段不需要再取第二张
         return this.record(draft, {
           outcome: VISUAL_OUTCOME.SKIPPED_DISABLED,
           requests: requests.length,
@@ -163,59 +197,44 @@ class VisualPipelineBridge {
     let assets = [];
     let planInfo = null;
     let external = null;
-    // 视频裁切是可选的：只开了联网搜图时 coordinafor 为 null。
-    // 这里必须显式判空——上一版直接调 `this.visualCoordinator.plan`，
-    // 于是"只开联网搜图"的配置会在第一行就抛 TypeError，
-    // 被 catch 成"视觉处理失败"，用户看到的是一张图也拿不到。
-    const videoReady = Boolean(this.visualCoordinator
-      && typeof this.visualCoordinator.plan === 'function'
-      && typeof this.visualCoordinator.materialize === 'function');
-    if (videoReady) {
+    if (requestKind === VISUAL_SOURCE.EXTERNAL) {
+      // 显式 external 只走联网补充链，不读取/分析课堂帧。
+      external = await this.resolveExternal(draft, requests, { courseKey, signal });
+      if (external.ok && external.assets.length) assets = external.assets;
+    } else {
       try {
-        // 先提版面，再规划：顺序不能反。
-        // 规划器需要每帧的 textBlocks/figureBlocks/exclusions 才能产出候选；
-        // 直接调 plan() 会让它认为"所有帧都缺版面线索"并全部跳过，
-        // 表面上是"这段没有值得裁的内容"，实际是一帧都没分析过。
+        // video_crop 与无 kind 的旧任务都从课堂帧规划；后者保留历史外搜回退。
         const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
         planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
         planInfo.layoutNotes = notes;
         assets = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
       } catch (error) {
-        // 视觉整段失败：正文照原样提交，但必须留痕并标缺图
         this.report(error);
         this.lastError = error?.message ?? String(error);
         planInfo = null;
       }
     }
 
-    // 视频裁切没拿到图时补一张外部图。
-    //
-    // 为什么在这里补、而不是另开一条写作路径：
-    //   两种图产物形态相同（都是已落盘的 visualAsset），差别只在 provenance
-    //   与 license。让它们都经 embedVisuals 进正文，只需维护一套插入规则。
-    // 先视频、后外部是刻意的优先序：现场截图是**本课证据**，
-    // 外部图是**补充材料**，能用前者就不该用后者。
-    if (!assets.length && this.externalImages && !signal?.aborted) {
+    // 仅对没有声明来源的旧草稿保留 video-first → external 的历史行为。
+    if (!assets.length && requestKind === 'legacy-video-first' && this.externalImages && !signal?.aborted) {
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
       if (external.ok && external.assets.length) assets = external.assets;
     }
 
     if (!assets.length) {
-      // 视频路线失败、外部也没补上时，把两边的真实原因都带上：
-      // 只说"没有产出任何可用的图片资产"，排查时分不清是版面提不出来、
-      // 还是裁不出来、还是外部搜不到。
       const parts = [];
-      if (videoReady) {
+      if (requestKind !== VISUAL_SOURCE.EXTERNAL) {
         parts.push(planInfo
-          ? `视频裁切未产出图片（计划 ${planInfo.planned?.length ?? 0} 帧，跳过原因：${(planInfo.layoutNotes || []).slice(0, 2).join('；') || '无' }）`
-          : `视频裁切阶段失败（视觉处理失败）：${this.lastError || '未知原因'}`);
+          ? '视频裁切未产出图片（计划 ' + (planInfo.frames?.length ?? planInfo.planned?.length ?? 0)
+            + ' 帧，跳过原因：' + ((planInfo.layoutNotes || []).slice(0, 2).join('；') || '无') + '）'
+          : '视频裁切阶段失败（视觉处理失败）：' + (this.lastError || '未知原因'));
       }
-      if (external) parts.push(`外部补充：${external.reason || '未产出'}`);
-      if (!this.externalImages) parts.push('未接入外部图片补充');
+      if (external) parts.push('外部图片补充失败：' + (external.reason || '未产出可用资产'));
+      const reason = parts.join('；') || '没有产出任何可用的图片资产';
       return this.recordFailureOrFallback(draft, topicKey, {
         requests: requests.length,
-        reason: parts.length ? parts.join('；') : '没有产出任何可用的图片资产',
-        planned: (planInfo?.frames?.length ?? planInfo?.planned?.length ?? 0),
+        reason,
+        planned: planInfo?.frames?.length ?? planInfo?.planned?.length ?? 0,
       });
     }
 
@@ -230,15 +249,13 @@ class VisualPipelineBridge {
       this.report(error);
       return this.recordFailureOrFallback(draft, topicKey, {
         requests: requests.length,
-        reason: `图片插入失败：${error?.message ?? error}`,
+        reason: '图片插入失败：' + (error?.message ?? error),
       });
     }
 
     const insertedCount = embedded.inserted.length;
     const skippedCount = (embedded.skipped || []).length;
     let outcome = VISUAL_OUTCOME.SUCCEEDED;
-    // 只有真的插进了图才算成功。一张都没插进去却报 SUCCEEDED，
-    // 就是在"把未完成伪装成成功"（规范 §6.2 第 9 条）。
     if (insertedCount > 0) {
       this.budget.record(topicKey, { outcome: ATTEMPT_OUTCOME.SUCCEEDED });
     }
@@ -266,7 +283,7 @@ class VisualPipelineBridge {
       inserted: insertedCount,
       skipped: skippedCount,
       pendingNote: Boolean(embedded.pendingNote),
-      assetIds: embedded.inserted.map((i) => i.assetId).filter(Boolean),
+      assetIds: embedded.inserted.map((item) => item.assetId).filter(Boolean),
     });
   }
 
@@ -431,7 +448,9 @@ class VisualPipelineBridge {
       const result = await this.externalImages.resolve({
         courseKey,
         topicKey,
-        // 主题键里带有 `topic:` / `evidence:` 前缀，检索时去掉，只用可读主题
+        // 一条 visualRequest 只插一张图，避免为未被使用的候选多下载/多计费。
+        limit: 1,
+        // 主题键里带有 topic: / evidence: 前缀，检索时只用可读主题
         query,
         kind: first?.kind ?? undefined,
         signal,
@@ -439,7 +458,13 @@ class VisualPipelineBridge {
       if (!result || result.ok !== true) {
         return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产' };
       }
-      return { ok: true, assets: Array.isArray(result.assets) ? result.assets : [] };
+      // 将确切的 request-topic 保留在这次处理副本上。外部图片标题可能是英文，
+      // 不一定包含中文检索词；embedder 应按来源请求的主题确定性匹配，而非猜标题相似度。
+      const assets = Array.isArray(result.assets) ? result.assets : [];
+      return {
+        ok: true,
+        assets: assets.slice(0, 1).map((asset) => ({ ...asset, relatedTopic: query })),
+      };
     } catch (error) {
       // 联网是本层的可选能力，失败不能拖垮提交；但必须留痕
       this.report(error);

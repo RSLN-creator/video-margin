@@ -572,6 +572,39 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
       if (!allowedEvidenceIds.has(ref)) fail('evidenceRefs', `引用了不存在的证据：${ref}`);
     }
   }
+  if (draft.visualRequests !== undefined) {
+    if (!Array.isArray(draft.visualRequests)) fail('visualRequests', 'visualRequests 必须是数组');
+    if (draft.visualRequests.length > 1) {
+      fail('visualRequests', '每段最多只能请求一张图；请合并为一个自包含的图示需求');
+    }
+    draft.visualRequests.forEach((request, i) => {
+      const field = 'visualRequests[' + i + ']';
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        fail(field, field + ' 必须是对象');
+      }
+      if (request.kind !== undefined && request.kind !== null
+        && !Object.values(VISUAL_SOURCE).includes(request.kind)) {
+        fail(field + '.kind', field + '.kind 必须是 video_crop 或 external');
+      }
+      for (const key of ['relatedTopic', 'purpose', 'alt']) {
+        if (request[key] !== undefined && request[key] !== null) {
+          requireNonEmptyString(request[key], field + '.' + key);
+        }
+      }
+      if (request.sourceEvidenceRefs !== undefined) {
+        if (!Array.isArray(request.sourceEvidenceRefs)) {
+          fail(field + '.sourceEvidenceRefs', field + '.sourceEvidenceRefs 必须是数组');
+        }
+        if (allowedEvidenceIds) {
+          for (const ref of request.sourceEvidenceRefs) {
+            if (!allowedEvidenceIds.has(ref)) {
+              fail(field + '.sourceEvidenceRefs', '引用了不存在的证据：' + ref);
+            }
+          }
+        }
+      }
+    });
+  }
   if (draft.uncertainClaims !== undefined) {
     if (!Array.isArray(draft.uncertainClaims)) {
       fail('uncertainClaims', 'uncertainClaims 必须是数组');

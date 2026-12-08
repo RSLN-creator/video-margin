@@ -76,7 +76,7 @@ test('未接入视觉能力时在正文标缺图，不假装成功', async () =>
   const result = await bridge.enrich({}, draftWithRequest());
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
   assert.ok(result.draft.markdown.includes('待补充图示'));
-  assert.ok(result.draft.markdown.includes('未接入视觉处理能力'));
+  assert.ok(result.draft.markdown.includes('本地视频裁图未开启'));
   // 原文必须还在
   assert.ok(result.draft.markdown.includes('由虚短可得'));
 });
@@ -346,3 +346,97 @@ test('成功嵌入的视觉资产保留来源证据、主题和时间，供课�
   assert.deepEqual(result.draft.visualAssets[0].sourceEvidenceRefs, ['evidence-frame-120000']);
   assert.equal(result.draft.visualAssets[0].relatedTopic, '极化强度');
 });
+
+
+test('external 请求只走联网外部图，不裁剪现场帧', async () => {
+  const video = fakeCoordinator();
+  const externalAsset = asset({
+    visualId: 'external:polarization',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    region: null,
+    provenance: {
+      sourceUrl: 'https://example.edu/polarization',
+      imageUrl: 'https://cdn.example.edu/polarization.png',
+      retrievedAt: '2026-12-08T00:00:00.000Z',
+    },
+    license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+    alt: 'Dielectric polarization schematic',
+  });
+  const externalCalls = [];
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: {
+      async resolve(input) {
+        externalCalls.push(input);
+        return { ok: true, assets: [externalAsset] };
+      },
+    },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1', jobId: 'job-1' },
+    draftWithRequest({
+      visualRequests: [{
+        kind: 'external',
+        relatedTopic: '介质极化',
+        sourceEvidenceRefs: ['evidence-frame-120000'],
+        purpose: '课堂画面没有展示该结构图',
+        alt: '介质极化结构示意图',
+      }],
+    }),
+    { bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] }, courseKey: 'course-1' },
+  );
+  assert.equal(video.calls.plan, 0, 'external 请求不得先裁一张课堂帧');
+  assert.equal(video.calls.materialize, 0);
+  assert.equal(externalCalls.length, 1);
+  assert.equal(externalCalls[0].kind, 'external');
+  assert.equal(externalCalls[0].query, '介质极化');
+  assert.equal(externalCalls[0].limit, 1, '一条视觉请求只下载一张图');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.ok(result.draft.markdown.includes('![['));
+  assert.equal(result.draft.visualAssets[0].source, 'external');
+});
+
+test('video_crop 请求只从课堂帧取图，不在失败后用外部图替代', async () => {
+  const video = fakeCoordinator({ produce: [] });
+  let externalCalls = 0;
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: { async resolve() { externalCalls += 1; return { ok: true, assets: [asset({ source: 'external' })] }; } },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({ visualRequests: [{
+      kind: 'video_crop',
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: '电路图',
+      alt: '课堂原图',
+    }] }),
+    { bundle: {} },
+  );
+  assert.equal(video.calls.plan, 1);
+  assert.equal(externalCalls, 0, 'video_crop 明确表示图在课堂画面里，不得改用网图');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.draft.visualAssets, undefined);
+});
+
+test('external 需求未开启联网搜图时，不回退到现场截图或谎报成功', async () => {
+  const video = fakeCoordinator();
+  const bridge = new VisualPipelineBridge({ visualCoordinator: video, embedder });
+  const result = await bridge.enrich({}, draftWithRequest({ visualRequests: [{
+    kind: 'external',
+    relatedTopic: '介质极化',
+    alt: '外部结构示意图',
+  }] }), { bundle: {} });
+  assert.equal(video.calls.plan, 0);
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
+  assert.match(result.visual.reason, /联网搜图未开启/);
+  assert.ok(result.draft.markdown.includes('待补充图示'));
+});
+
