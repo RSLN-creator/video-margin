@@ -556,16 +556,22 @@ function sectionPathAt(text, position) {
 
 function sourceMsAt(text, position) {
   const before = String(text || '').slice(0, Math.max(0, position));
-  const matches = [...before.matchAll(/^\s{0,3}[-*+]\s+\*\*(\d{1,3}:\d{2}(?::\d{2})?)\*\*[^\n]*(?:[?&]t=(\d+))?/gm)];
-  const found = matches[matches.length - 1];
-  if (!found) return null;
-  if (found[2] !== undefined) {
-    const seconds = Number(found[2]);
-    return Number.isFinite(seconds) ? seconds * 1000 : null;
+  const marker = /^\s{0,3}[-*+]\s+\*\*(\d{1,3}:\d{2}(?::\d{2})?)\*\*(.*)$/gm;
+  let match;
+  let result = null;
+  while ((match = marker.exec(before)) !== null) {
+    // Prefer an exact URL timestamp; the visible marker is a fallback.
+    const queryTime = /[?&]t=(\d+)/.exec(match[2]);
+    if (queryTime) {
+      const seconds = Number(queryTime[1]);
+      if (Number.isFinite(seconds)) result = seconds * 1000;
+      continue;
+    }
+    const parts = match[1].split(':').map(Number);
+    const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+    if (Number.isFinite(seconds)) result = seconds * 1000;
   }
-  const parts = found[1].split(':').map(Number);
-  const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
-  return Number.isFinite(seconds) ? seconds * 1000 : null;
+  return result;
 }
 
 function imagePathsIn(text) {
