@@ -48,6 +48,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `visual-region-planner` / `visual-completeness` / `frame-layout` / `frame-cropper` | 视觉几何与完整性判定 |
 | `audio-wav-equivalence.test.cjs` | WAV 编码字节级等价（性能优化不得改变结果） |
 | `glass.test.cjs` | 玻璃折射 rim 的几何有界和中心透明；不替代真实 Electron 材质截图 |
+| `ci-step-timer.test.cjs` | CI 计时器只运行命令一次、记录 monotonic elapsed/真实退出码，并从已有记录生成摘要；不重跑测试 |
 | `formula-guard` / `note-quality-rubric` | 公式护栏与笔记质量评分 |
 | `image-license` / `image-download` / `image-search-provider` | 外部图的许可、下载安全、Provider 契约 |
 | `markdown-assembler` / `embed-sanitizer` | 组装与引用白名单 |
