@@ -155,13 +155,33 @@ class VideoMarginHomeView extends ItemView {
       return;
     }
     for (const file of files) {
-      const row = this.recentCoursesEl.createEl('button', { attr: { type: 'button' } });
-      row.createSpan({ cls: 'vm-home-recent-name', text: file.basename || file.path });
-      row.createSpan({ cls: 'vm-home-recent-time', text: relativeTime(file.stat.mtime) });
-      row.addEventListener('click', () => {
+      const row = this.recentCoursesEl.createDiv({ cls: 'vm-home-course-row' });
+      const open = row.createEl('button', { cls: 'vm-home-course-open', attr: { type: 'button' } });
+      open.createSpan({ cls: 'vm-home-recent-name', text: file.basename || file.path });
+      open.createSpan({ cls: 'vm-home-recent-time', text: relativeTime(file.stat.mtime) });
+      open.addEventListener('click', () => {
         const leaf = this.app.workspace.getLeaf(false);
         void leaf.openFile(file);
       });
+
+      // The course note is the source of truth. Reuse the plugin's existing
+      // review-card generation/open methods; do not guess an external SR command.
+      const cardsPath = this.plugin.reviewCardsPath?.(file);
+      const cardsFile = cardsPath ? this.app.vault.getAbstractFileByPath(cardsPath) : null;
+      const reviewAction = cardsFile ? '打开复习卡' : '生成复习卡';
+      const reviewHandler = cardsFile ? this.plugin.openReviewCards : this.plugin.makeReviewCards;
+      const review = row.createEl('button', {
+        cls: 'vm-home-course-review',
+        attr: { type: 'button' },
+      });
+      review.createSpan({ text: reviewAction });
+      review.title = reviewAction;
+      review.disabled = typeof reviewHandler !== 'function';
+      if (reviewHandler) {
+        review.addEventListener('click', () => {
+          void reviewHandler.call(this.plugin, file);
+        });
+      }
     }
   }
 
