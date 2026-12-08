@@ -105,7 +105,7 @@ function createVisualBridge({
    * "这一帧无法分析版面"而不是"视觉功能没有生效"这种无从下手的状态。
    */
   const layoutExtractor = async ({ buffer, mime }) => {
-    const gridWidth = Number(settings?.visualGridWidth ?? 192);
+    const gridWidth = Number(settings?.visualGridWidth ?? frameLayoutLib.DEFAULT_GRID_WIDTH);
     return frameLayoutLib.extractLayout({ buffer, mime, gridWidth, decode: decodeFrame });
   };
 

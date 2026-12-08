@@ -255,3 +255,51 @@ test('解码返回尺寸不符时明确失败（不能拿半张图当版面）',
   assert.equal(result.ok, false);
   assert.equal(result.code, 'DECODE_SIZE_MISMATCH');
 });
+
+/* ---------------- UI 条与文本块的相互作用（实机缺陷回归） ---------------- */
+
+test('顶部横幅不得把整块板书一起吃掉（实机缺陷）', async () => {
+  // 真机现象：红色横幅 + 下方板书被合并成同一块，整块因"与 UI 重叠"被删，
+  // 于是 textBlocks 归零、规划层回退整帧。这里复现那个布局。
+  const img = canvas(640, 360, 250);
+  fillRect(img, { x: 0, y: 0, width: 640, height: 26 }, 60); // 顶部横幅
+  // 紧贴横幅下方的板书行
+  for (let y = 30; y < 200; y += 18) {
+    let cursor = 40;
+    while (cursor < 600) {
+      fillRect(img, { x: cursor, y, width: 10, height: 9 }, 20);
+      cursor += 18;
+    }
+  }
+
+  const png = encodePng(img);
+  const result = await extractLayout({ buffer: png, decode: fakeDecode(img), gridWidth: 640 });
+  assert.equal(result.ok, true);
+  assert.ok(result.layout.exclusions.length >= 1, '顶部横幅应被识别为排除区');
+  assert.ok(result.layout.textBlocks.length >= 1,
+    '板书必须仍在；被横幅压住的部分只需裁剪，不能整块丢弃');
+  // 保留下来的块必须不与横幅重叠
+  const bar = result.layout.exclusions[0];
+  for (const block of result.layout.textBlocks) {
+    const overlapTop = Math.max(block.bbox.y, bar.bbox.y);
+    const overlapBottom = Math.min(block.bbox.y + block.bbox.h, bar.bbox.y + bar.bbox.h);
+    assert.ok(overlapBottom - overlapTop <= 0.02, `文本块仍与 UI 条重叠：${JSON.stringify(block.bbox)}`);
+  }
+});
+
+test('排除整块以外的裁剪不改变块的位置（不该乱动无关内容）', async () => {
+  const img = canvas(640, 360, 250);
+  for (let y = 120; y < 220; y += 18) {
+    let cursor = 40;
+    while (cursor < 600) {
+      fillRect(img, { x: cursor, y, width: 10, height: 9 }, 20);
+      cursor += 18;
+    }
+  }
+  const result = await extractLayout({ buffer: encodePng(img), decode: fakeDecode(img), gridWidth: 640 });
+  assert.equal(result.ok, true);
+  assert.ok(result.layout.textBlocks.length >= 1);
+  for (const block of result.layout.textBlocks) {
+    assert.ok(block.bbox.y > 0.2, '没有 UI 条时块位置不该被改动');
+  }
+});

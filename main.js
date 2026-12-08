@@ -156,8 +156,8 @@ const DEFAULTS = {
   // 由 adapters/obsidian-pipeline 创建后注入——函数不能放进设置（无法序列化）。
   visualAssets: false,
   visualMaxAttempts: 3,
-  /** 版面分析栅格宽度。192 在 1080p 上约 5.6 倍降采样，耗时可控。 */
-  visualGridWidth: 192,
+  /** 版面分析栅格宽度。640 的依据见 adapters/frame-layout.js 的 DEFAULT_GRID_WIDTH 注释。 */
+  visualGridWidth: 640,
   // 联网搜图（Q3）：默认关闭。文字搜图按次计费，以图搜图免费但只算 token。
   imageSearchText: false,
   imageSearchByImage: false,

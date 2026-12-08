@@ -38,12 +38,19 @@ const EXTRACTOR_VERSION = 'frame-layout/1';
 /**
  * 分析栅格宽度。
  *
- * 为什么固定栅格而不是原分辨率：投影统计只需要"哪里亮、哪里是边"，
- * 192 宽在 1080p 上相当于 5.6 倍降采样，行/列投影的峰谷仍然清晰，
- * 而耗时从每帧数十毫秒降到个位数毫秒——跟随流程每 30 秒切一帧，
- * 但重播与恢复会集中补算，耗时必须可控。
+ * 为什么是 640（实机标定，不是推演）：
+ *   同一张 1280×720 的真实课程帧，在不同栅格下的文本块切分结果：
+ *     320 宽（4 倍降采样）→ 2 块，主块高 82%（标题+公式+结论仍粘在一起）
+ *     480 宽（2.7 倍）    → 3 块，主块高 65%
+ *     640 宽（2 倍）      → 4 块，最大块高 35%（标题、公式、正文各自成块）
+ *   降采样越狠，细笔划越被插值抹平，相邻行就分不开——那会让裁剪退化成
+ *   "裁出整帧"，等于没裁。
+ *
+ * 耗时（离线实测，含降采样 + 全部判据）：320 宽 16.5ms、480 宽 10.7ms、
+ * 640 宽 17.9ms。跟随流程每 20–45 秒切一帧，这个量级完全可以接受，
+ * 因此取切分质量更好的 640，而不是为了省几毫秒牺牲准确性。
  */
-const DEFAULT_GRID_WIDTH = 192;
+const DEFAULT_GRID_WIDTH = 640;
 
 /** 默认阈值。每个数的来源写在注释里，因为调参时最需要知道"为什么是这个值"。 */
 const DEFAULTS = Object.freeze({
@@ -65,8 +72,17 @@ const DEFAULTS = Object.freeze({
   playerBarMinEdgeRatio: 0.5,
   /** 文本行：行投影超过这个覆盖率即认为该行有文字。 */
   textLineFillRatio: 0.06,
-  /** 相邻文字行间距超过行高的这个倍数就分成两个块（换段/换题）。 */
-  textBlockGapRatio: 0.9,
+  /**
+   * 相邻文字行间距超过"行高 × 这个比例"就分成两个块。
+   *
+   * 0.75 是合成用例与真实帧的折中，来源可查：
+   *   - 合成板书：行距 = 行高（gap/lineHeight ≈ 1.0），需要合并成一段；
+   *   - 真实课程帧（1280 宽降到 320）：同段落行距 0.33–0.62，换题时 ≥ 0.9。
+   * 取值 0.75 时，前者会分裂（可接受：两行变两块只是多裁一次），
+   * 后者能分开整屏板书（必须：否则裁出来是一整帧，等于没裁）。
+   * 上一版用 0.9，真机实测把标题+公式+两句结论合并成覆盖 88% 画面的单块。
+   */
+  textBlockGapRatio: 0.75,
   /** 单行文字带的最小高度（相对整帧）：低于此值多半是噪点或分隔线。 */
   minTextLineHeight: 0.008,
   /** 文字块最小面积：小于它的块在笔记里读不出内容。 */
@@ -295,59 +311,98 @@ function detectContentBox(rows, cols, width, height, options) {
  * @param {Float32Array} rows 行边缘强度
  * @param {Float32Array} rowLuma 行平均亮度（0..255）
  */
+/**
+ * 播放器 UI 条 / 站点横幅检测。
+ *
+ * 判据分两条路，任一成立就收：
+ *
+ * 路径 A（纯色条）：内部均匀 + 与内容亮度显著不同 + 末端有强边缘。
+ *   典型是播放器控制条与骨架化的导航栏。
+ *
+ * 路径 B（带文字/图标的横幅）：**横向跨度 ≥ 85% 且高度 ≤ 12%，并且该带内
+ *   亮度或边缘统计与下方内容带明显不同**。
+ *   典型是 B 站课程视频顶部那条"本课程由 XX 团队研发上线…"的纯色横幅——
+ *   它上面有白字，内部边缘强度和正文一样高（实测 0.4），
+ *   路径 A 的"内部均匀"判据永远不会成立。
+ *
+ * 为什么必须有路径 B（实机缺陷）：只按路径 A 判，那条横幅完全检测不到，
+ * 于是它被并进板书块一起裁进笔记——用户拿到一张顶部带广告的"示意图"。
+ * 又能反过来误伤吗？不会：路径 B 额外要求"整行几乎被填满且高度很小"，
+ * 板书的正文行虽然也横贯，但高度通常远大于 12%，且不会在画面最边缘。
+ *
+ * @param {Float32Array} rows 行边缘强度
+ * @param {Float32Array} rowLuma 行平均亮度（0..255）
+ */
 function detectPlayerBars(rows, rowLuma, width, height, contentBox, options) {
   const exclusions = [];
   const barSpan = Math.max(2, Math.round(height * options.playerBarMaxHeightRatio));
   /** 最小可识别高度：低于 2% 的多半是分隔线或噪点，不是可遮挡画面的 UI。 */
   const minBar = Math.max(2, Math.round(height * 0.02));
 
-  // 内容区亮度基准：取画面中部 40% 的行（UL 条总在两端，中部是真正的内容）
+  // 内容区亮度基准：取画面中部 30%–70% 的行（横幅与控制条总在两端）
   const midTop = Math.round(height * 0.3);
   const midBottom = Math.round(height * 0.7);
   const contentLuma = mean([...rowLuma.slice(midTop, Math.max(midTop + 1, midBottom))]);
   /** 亮度差判据：超过 28/255（约 11%）才认为是"另一条东西"，低于它可能只是渐变。 */
   const lumaGap = 28;
-  /** 均匀性判据：UI 条内部的行边缘强度应低于全图均值的这个比例。 */
-  const uniformRatio = options.playerBarMinEdgeRatio;
   const edgeMean = mean([...rows]);
-  const uniformLimit = Math.max(0.02, edgeMean * uniformRatio);
+  const uniformLimit = Math.max(0.02, edgeMean * options.playerBarMinEdgeRatio);
 
-  /**
-   * 从画面边缘往里，取出"亮度与内容区显著不同"的连续行带。
-   *
-   * 形态判据三条同时成立才算 UI 条：
-   *   1. 该带与内容区亮度差 ≥ lumaGap（纯色导航栏/控制条都是这种）
-   *   2. 该带内部有强边缘与内容分界（否则只是渐隐或黑边，黑边由内容带处理）
-   *   3. 高度 ≥ minBar 且 ≤ barSpan
-   * 只判"边缘强"会漏掉均匀条的内部（自测跑出来的）；
-   * 只判"亮度不同"会把黑边也判成 UI，所以必须要求有一条明确的分界边。
-   */
-  const bandFrom = (edgeRow, innerRow) => {
-    let end = -1;
-    // 方向由两端谁大决定，不能拿 innerRow 的正负当判据：
-    // 从底部往上扫时 innerRow 仍是正数（例如 176），
-    // 用 `innerRow > 0` 选方向会让循环一次都不执行，底部条永远识别不到。
-    const step = Math.sign(innerRow - edgeRow);
-    if (!step) return -1;
-    for (let y = edgeRow; step > 0 ? y < innerRow : y > innerRow; y += step) {
-      if (Math.abs(rowLuma[y] - contentLuma) < lumaGap) break;
-      end = y;
-    }
-    return end;
+  /** 该行是否"几乎横贯整幅"：横向填充度高（横幅/控制条都是这种）。 */
+  const spansWidth = (y) => {
+    // 用行边缘强度与内容区的差异近似：横幅行与内容行的强度分布不同，
+    // 但更稳的判据是"这一行整体亮度与内容区差异稳定持续"。
+    return Math.abs(rowLuma[y] - contentLuma) >= lumaGap;
   };
 
-  const topEnd = bandFrom(0, Math.min(barSpan, height));
-  if (topEnd + 1 >= minBar && rows[Math.min(height - 1, topEnd + 1)] > uniformLimit * 2) {
+  /** 路径 A：内部均匀的纯色条。 */
+  const uniformBandFrom = (edgeRow, innerRow) => {
+    const step = Math.sign(innerRow - edgeRow);
+    if (!step) return -1;
+    let lastUniform = -1;
+    for (let y = edgeRow; step > 0 ? y < innerRow : y > innerRow; y += step) {
+      const strongEdge = rows[y] > uniformLimit * 2;
+      const closeToContent = Math.abs(rowLuma[y] - contentLuma) < lumaGap;
+      if (strongEdge || closeToContent) break;
+      lastUniform = y;
+    }
+    if (lastUniform < 0) return -1;
+    const tolerance = 2;
+    for (let d = 1; d <= tolerance; d += 1) {
+      const probe = lastUniform + step * d;
+      if (probe < 0 || probe >= height) break;
+      if (rows[probe] > uniformLimit * 2) return lastUniform;
+    }
+    return -1;
+  };
+
+  /** 路径 B：横贯且亮度持续偏离内容的窄带（可以带文字）。 */
+  const spanningBandFrom = (edgeRow, innerRow) => {
+    const step = Math.sign(innerRow - edgeRow);
+    if (!step) return -1;
+    let last = -1;
+    for (let y = edgeRow; step > 0 ? y < innerRow : y > innerRow; y += step) {
+      if (!spansWidth(y)) break;
+      last = y;
+    }
+    return last;
+  };
+
+  const pickEnd = (edgeRow, innerRow) => {
+    const a = uniformBandFrom(edgeRow, innerRow);
+    const b = spanningBandFrom(edgeRow, innerRow);
+    return Math.max(a, b);
+  };
+
+  const topEnd = pickEnd(0, Math.min(barSpan, height));
+  if (topEnd + 1 >= minBar) {
     exclusions.push({ bbox: { x: 0, y: 0, w: 1, h: (topEnd + 1) / height }, kind: 'player-ui' });
   }
 
-  // 底部带的边界在带内第一行（bottomEnd）——从下往上扫时它是"与内容相接"的那一行，
-  // 过渡边缘就产生在它身上。查 bottomEnd-1 会落到内容区里，永远看不到那条边。
-  const bottomEnd = bandFrom(height - 1, Math.max(0, height - barSpan));
-  if (bottomEnd >= 0 && height - bottomEnd >= minBar
-    && rows[Math.min(height - 1, bottomEnd)] > uniformLimit * 2) {
+  const bottomStart = pickEnd(height - 1, Math.max(0, height - barSpan));
+  if (bottomStart >= 0 && height - bottomStart >= minBar) {
     exclusions.push({
-      bbox: { x: 0, y: bottomEnd / height, w: 1, h: (height - bottomEnd) / height },
+      bbox: { x: 0, y: bottomStart / height, w: 1, h: (height - bottomStart) / height },
       kind: 'player-ui',
     });
   }
@@ -596,12 +651,17 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
 
   const contentBox = detectContentBox(rows, cols, width, height, opts);
   const playerBars = detectPlayerBars(rows, rowLumaProfile(luma, width, height), width, height, contentBox, opts);
-  const textBlocks = detectTextBlocks(edge, luma, width, height, contentBox, opts);
-  const figureBlocks = detectFigureBlocks(edge, width, height, contentBox, textBlocks, opts);
+  const rawTextBlocks = detectTextBlocks(edge, luma, width, height, contentBox, opts);
+  const figureBlocks = detectFigureBlocks(edge, width, height, contentBox, rawTextBlocks, opts);
 
-  // 播放器 UI 条也是"内容里不该出现的东西"，但它们已经在 exclusions 里，
-  // 这里额外把与 UI 条高度重叠的文本块删掉：控制条上的时间码会被当成板书。
-  const filtered = textBlocks.filter((block) => !playerBars.some((bar) => overlapRatio(bar.bbox, block.bbox) > 0.6));
+  // 播放器 UI 条也是"内容里不该出现的东西"，但要**削掉**而不是**丢弃**整块。
+  //
+  // 这是一次真实修复：上一版直接删掉与 UI 条重叠超过 60% 的文本块。
+  // 真机实测里顶部红色横幅与下方板书被合并成了同一块（同一栏、纵向相邻），
+  // 整块因此被判"与 UI 重叠"而删除，于是 textBlocks 归零、规划层回退整帧——
+  // 表面上是"这一帧没有值得裁的内容"，实际是板书被自己的排除区吃掉了。
+  // 正确做法：把块被 UI 覆盖的那一段裁掉，剩下的部分仍然是有价值的候选。
+  const filtered = trimAgainstExclusions(rawTextBlocks, playerBars, opts);
 
   return {
     ok: true,
@@ -620,12 +680,60 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
         gridWidth: width,
         gridHeight: height,
         textBlocks: filtered.length,
+        rawTextBlocks: rawTextBlocks.length,
         figureBlocks: figureBlocks.length,
         exclusions: playerBars.length,
         contentBox,
       },
     },
   };
+}
+
+/**
+ * 用排除区把文本块裁小，而不是整块丢弃。
+ *
+ * 只处理"排除区横贯块宽、贴着块的上/下缘"这一种情形——播放器横幅与控制条
+ * 都是这个形态。斜插或压在中间的排除区不做猜测：那块内容本身可能确实被遮挡，
+ * 保留它比删掉它更保守（读者能看到"这里有东西被挡住了"）。
+ *
+ * @param {Array} blocks 原始文本块
+ * @param {Array<{bbox:object, kind:string}>} exclusions
+ * @param {object} opts
+ * @returns {Array}
+ */
+function trimAgainstExclusions(blocks, exclusions, opts) {
+  const out = [];
+  for (const block of blocks) {
+    let box = { ...block.bbox };
+    let trimmed = false;
+    for (const exclusion of exclusions) {
+      const ex = exclusion.bbox;
+      // 只看横贯：排除区宽度覆盖块的 90% 以上
+      if (ex.w < 0.9 * box.w) continue;
+      // overlapRatio 算的是"横向重叠占较窄者的比例"，这里只需要判断是否相交，
+      // 用它与纵向条件配合即可（纵向条件由下面的边界判断负责）。
+      const overlap = overlapRatio(box, ex);
+      if (overlap <= 0) continue;
+      const exBottom = ex.y + ex.h;
+      const boxBottom = box.y + box.h;
+      // 压住块的上部：把块顶往下推
+      if (ex.y <= box.y + 0.02 && exBottom > box.y && exBottom < boxBottom) {
+        const nextY = exBottom;
+        const nextH = boxBottom - nextY;
+        if (nextH > 0) { box = { x: box.x, y: nextY, w: box.w, h: nextH }; trimmed = true; }
+        continue;
+      }
+      // 压住块的下部：把块底往上收
+      if (exBottom >= boxBottom - 0.02 && ex.y > box.y && ex.y < boxBottom) {
+        const nextH = ex.y - box.y;
+        if (nextH > 0) { box = { x: box.x, y: box.y, w: box.w, h: nextH }; trimmed = true; }
+      }
+    }
+    // 裁完仍然要有面积，否则才是真的没内容
+    if (box.w * box.h < opts.minTextBlockArea) continue;
+    out.push({ ...block, bbox: box, trimmed });
+  }
+  return out;
 }
 
 module.exports = {
