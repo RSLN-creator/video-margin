@@ -17,69 +17,60 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Prepare test reports
+        run: mkdir -p .test-reports
+
       - name: Install
-        run: npm ci
+        run: node tools/ci-step-timer.cjs --name "Install" --report-dir .test-reports -- npm ci
 
       - name: Architecture boundaries
         # IMPLEMENTATION_RULES.md §2：domain 不得依赖 Obsidian/DOM，
         # ai 与 note 不得依赖 Obsidian。
-        #
-        # 空 catch 检查是独立脚本（tools/check-empty-catch.cjs），因为它必须覆盖
-        # `.catch(() => {})` 这种形态，且带正反样本自测——只靠一条 grep 无法证明规则有效。
-        run: |
-          set -e
-          fail=0
-          check() {
-            local label="$1"; shift
-            if "$@" > /tmp/out 2>&1 && [ -s /tmp/out ]; then
-              echo "❌ $label"; cat /tmp/out; fail=1
-            else
-              echo "✅ $label"
-            fi
-          }
-          hit_obsidian_domain() { grep -nE "require\('obsidian'\)|window\.|document\." domain/*.js; }
-          hit_obsidian_pure()   { grep -nE "require\('obsidian'\)" ai/*.js ai/prompts/*.js note/*.js application/*.js; }
-          check "domain 不依赖 Obsidian/DOM" hit_obsidian_domain
-          check "ai/note/application 不依赖 Obsidian" hit_obsidian_pure
-          exit $fail
+        # 空 catch 检查由独立脚本覆盖，且带正反样本自测。
+        run: node tools/ci-step-timer.cjs --name "Architecture boundaries" --report-dir .test-reports -- bash tools/check-architecture.sh
 
       - name: No empty catch
-        run: node tools/check-empty-catch.cjs
+        run: node tools/ci-step-timer.cjs --name "No empty catch" --report-dir .test-reports -- node tools/check-empty-catch.cjs
 
       - name: Replay stats self-consistency
         # 测量文档的数字必须自洽：跨度是极差、n=3 组的 SD 能由 min/max/mean 复现、
         # 合并口径能由各组重建。文档数字被改错时会在这里失败。
-        run: npm run check:stats
-
-      - name: Prepare test reports
-        run: mkdir -p .test-reports
+        run: node tools/ci-step-timer.cjs --name "Replay stats self-consistency" --report-dir .test-reports -- npm run check:stats
 
       - name: Core tests
-        # 每个套件只执行一次；统计与文档门禁只读取这次执行留下的报告。
+        # 每个套件只执行一次；计时包装器不复制/重跑测试。exit sidecar 记录真实 suite 状态。
         shell: bash
         run: |
-          set +e
-          npm run test:core > .test-reports/core.log 2>&1
-          status=$?
-          printf '%s\n' "$status" > .test-reports/core.exit
-          cat .test-reports/core.log
-          exit 0
+          node tools/ci-step-timer.cjs --name "Core tests" --report-dir .test-reports --exit-code-file .test-reports/core.exit -- bash -c '
+            set +e
+            npm run test:core > .test-reports/core.log 2>&1
+            status=$?
+            printf "%s\n" "$status" > .test-reports/core.exit
+            cat .test-reports/core.log
+            exit 0
+          '
 
       - name: Future feature tests
         # Future 是可见但非阻断套件；失败状态会记录，不能被统计门禁升级为阻断。
         continue-on-error: true
         shell: bash
         run: |
-          set +e
-          npm run test:future > .test-reports/future.log 2>&1
-          status=$?
-          printf '%s\n' "$status" > .test-reports/future.exit
-          cat .test-reports/future.log
-          exit 0
+          node tools/ci-step-timer.cjs --name "Future feature tests" --report-dir .test-reports --exit-code-file .test-reports/future.exit -- bash -c '
+            set +e
+            npm run test:future > .test-reports/future.log 2>&1
+            status=$?
+            printf "%s\n" "$status" > .test-reports/future.exit
+            cat .test-reports/future.log
+            exit 0
+          '
 
       - name: Test counts and docs gate
         # 只解析已执行的 stdout/exit code，不再启动任何测试子进程。
-        run: node tools/test-counts.cjs --report-dir .test-reports --check-docs
+        run: node tools/ci-step-timer.cjs --name "Test counts and docs gate" --report-dir .test-reports -- node tools/test-counts.cjs --report-dir .test-reports --check-docs
 
       - name: Build
-        run: npm run build
+        run: node tools/ci-step-timer.cjs --name "Build" --report-dir .test-reports -- npm run build
+
+      - name: CI step timing summary
+        if: always()
+        run: node tools/ci-step-timer.cjs --summary .test-reports
