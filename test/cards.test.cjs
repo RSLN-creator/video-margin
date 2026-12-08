@@ -251,6 +251,6 @@ test('牌组按课程/章节使用层级标签，标签切换只影响后续卡�
 
 test('章节牌组标签清理路径分隔与空白，避免意外创建额外层级', () => {
   const { deckTagForSection } = require('../note/cards');
-  assert.equal(deckTagForSection('课程-1', ['静电场 / 电介质', '电容率']), '#flashcards/课程-1/静电场---电介质/电容率');
+  assert.equal(deckTagForSection('课程-1', ['静电场 / 电介质', '电容率']), '#flashcards/课程-1 #flashcards/课程-1/静电场-电介质/电容率');
   assert.equal(deckTagForSection('', ['静电场']), '#flashcards');
 });
