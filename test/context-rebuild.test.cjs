@@ -68,6 +68,12 @@ test('独立公式块被提取成公式条目', () => {
   assert.match(context.formulas[0].expression, /oint|varepsilon/, '公式内容必须完整保留');
 });
 
+test('没有显式符号说明、适用条件或推导的裸公式不被猜测成可考卡片', () => {
+  const units = toStudyUnits(rebuildFromMarkdown(NOTE));
+  assert.equal(units.filter((unit) => unit.kind === 'formula').length, 0,
+    '正文只写一个裸公式时，不能臆造符号说明或适用条件');
+});
+
 test('章节标题仍然被记录（模型的上下文视图依赖它）', () => {
   const context = rebuildFromMarkdown(NOTE);
   assert.equal(context.currentSectionTitle, '高斯定理', '最后一个章节标题应被记录');
