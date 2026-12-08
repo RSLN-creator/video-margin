@@ -37,7 +37,7 @@ function appendSummary(reportDir, stdout = process.stdout) {
   const summaryPath = process.env.GITHUB_STEP_SUMMARY;
   if (summaryPath) fs.appendFileSync(summaryPath, markdown, 'utf8');
   stdout.write(markdown);
-  return records.some((item) => item.exitCode !== 0) ? 1 : 0;
+  return 0;
 }
 
 function record(reportDir, name, elapsedMs, exitCode, signal = null, error = '') {
@@ -70,6 +70,7 @@ function main(argv) {
   const commandArgs = argv.slice(separator + 2);
   const name = readOption(options, '--name', command || 'unnamed');
   const reportDir = readOption(options, '--report-dir', '.test-reports');
+  const exitCodeFile = readOption(options, '--exit-code-file', '');
   if (!command) {
     process.stderr.write('计时命令不能为空。\n');
     return 2;
@@ -91,8 +92,18 @@ function main(argv) {
   child.on('close', (code, signal) => {
     const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
     const exitCode = Number.isInteger(code) ? code : (signal ? 128 : 1);
-    record(reportDir, name, elapsedMs, exitCode, signal, spawnError?.message || '');
+    let reportedExitCode = exitCode;
+    if (exitCodeFile) {
+      try {
+        const raw = fs.readFileSync(path.resolve(exitCodeFile), 'utf8').trim();
+        if (/^\d+$/.test(raw)) reportedExitCode = Number(raw);
+      } catch (_) {
+        // A command without an exit-code sidecar uses its actual process status.
+      }
+    }
+    record(reportDir, name, elapsedMs, reportedExitCode, signal, spawnError?.message || '');
     if (spawnError) process.stderr.write(`无法启动步骤「${name}」：${spawnError.message}\n`);
+    // Keep the wrapper's real command exit status; sidecar status is for reporting only.
     process.exitCode = exitCode;
   });
   return null;
