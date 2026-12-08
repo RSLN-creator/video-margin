@@ -23,6 +23,7 @@ const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
 const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
+const { PlaybackCheckpointStore } = require('./infrastructure/playback-checkpoint-store');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
@@ -157,6 +158,26 @@ class VideoMarginPlugin extends Plugin {
       async () => await adapter.exists(ledgerPath) ? JSON.parse(await adapter.read(ledgerPath)) : { version: 1, notes: Object.create(null) },
       (data) => adapter.write(ledgerPath, JSON.stringify(data)),
     );
+
+    const playbackCheckpointPath = `${this.app.vault.configDir}/plugins/video-margin/playback-checkpoint.json`;
+    this.playbackCheckpointStore = new PlaybackCheckpointStore({
+      read: async () => await adapter.exists(playbackCheckpointPath)
+        ? adapter.read(playbackCheckpointPath)
+        : null,
+      write: (text) => adapter.write(playbackCheckpointPath, text),
+    });
+    this.playbackCheckpoint = null;
+    this.playbackCheckpointError = null;
+    this.playbackCheckpointStoreUnavailable = false;
+    this.playbackCheckpointListeners = new Set();
+    try {
+      this.playbackCheckpoint = await this.playbackCheckpointStore.load();
+    } catch (error) {
+      this.playbackCheckpointError = error;
+      this.playbackCheckpointStoreUnavailable = true;
+      console.error('[video-margin] 最近播放记录不可用，原文件未覆盖', error);
+      new Notice(`最近播放记录无法读取，原文件已保留：${error.message}`, 9000);
+    }
     this.secrets = new Secrets(this);
     await this.migrateKey();
     if (!saved) await this.saveData(this.settings);
@@ -165,11 +186,18 @@ class VideoMarginPlugin extends Plugin {
     this.capture = new CaptureAdapter(this);
     this.playerCapture = new PlayerCapture();
     this.followers = new Set();
-    this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf));
+    this.registerView(VIEW_TYPE, (leaf) => new PlayerView(leaf, this));
     const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      if (this.playbackCheckpoint?.path === oldPath) {
+        const checkpoint = { ...this.playbackCheckpoint, path: file.path, updatedAtMs: Date.now() };
+        const task = isVideoFile(file)
+          ? this.savePlaybackCheckpoint(checkpoint)
+          : this.clearPlaybackCheckpoint();
+        void task.catch((error) => this.reportPlaybackCheckpointError(error));
+      }
       const bindings = this.settings.noteBindings || {};
       let changed = false;
       for (const key of Object.keys(bindings)) {
@@ -179,6 +207,9 @@ class VideoMarginPlugin extends Plugin {
       if (file.extension === 'md') void this.noteLedger.rename(oldPath, file.path).catch((e) => new Notice(this.short(e)));
     }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
+      if (this.playbackCheckpoint?.path === file.path) {
+        void this.clearPlaybackCheckpoint().catch((error) => this.reportPlaybackCheckpointError(error));
+      }
       if (file.extension !== 'md') return;
       const bindings = this.settings.noteBindings;
       let changed = false;
@@ -330,6 +361,85 @@ class VideoMarginPlugin extends Plugin {
       new Notice(`2.0 · ${parts.join(' · ')}`);
     } catch (error) {
       new Notice(`2.0 处理失败：${this.short(error)}`);
+    }
+  }
+
+  subscribePlaybackCheckpoint(listener) {
+    if (typeof listener !== 'function') throw new Error('播放进度订阅者必须是函数');
+    this.playbackCheckpointListeners.add(listener);
+    listener(this.playbackCheckpoint, this.playbackCheckpointError);
+    return () => this.playbackCheckpointListeners.delete(listener);
+  }
+
+  notifyPlaybackCheckpoint() {
+    for (const listener of this.playbackCheckpointListeners) {
+      try { listener(this.playbackCheckpoint, this.playbackCheckpointError); }
+      catch (error) { console.error('[video-margin] Home 播放进度订阅者异常', error); }
+    }
+  }
+
+  async savePlaybackCheckpoint(checkpoint) {
+    if (this.playbackCheckpointStoreUnavailable) {
+      throw new Error('最近播放记录不可用；为保护原文件，本次未写入');
+    }
+    try {
+      const saved = await this.playbackCheckpointStore.save(checkpoint);
+      this.playbackCheckpoint = saved;
+      this.playbackCheckpointError = null;
+      this.notifyPlaybackCheckpoint();
+      return saved;
+    } catch (error) {
+      this.reportPlaybackCheckpointError(error);
+      throw error;
+    }
+  }
+
+  async clearPlaybackCheckpoint() {
+    if (this.playbackCheckpointStoreUnavailable) {
+      throw new Error('最近播放记录不可用；为保护原文件，本次未清除');
+    }
+    await this.playbackCheckpointStore.clear();
+    this.playbackCheckpoint = null;
+    this.playbackCheckpointError = null;
+    this.notifyPlaybackCheckpoint();
+    return true;
+  }
+
+  reportPlaybackCheckpointError(error) {
+    this.playbackCheckpointError = error instanceof Error ? error : new Error(String(error));
+    console.warn('[video-margin] 最近播放进度保存失败', this.playbackCheckpointError);
+    this.notifyPlaybackCheckpoint();
+    const now = Date.now();
+    if (!this.lastPlaybackCheckpointNoticeAt || now - this.lastPlaybackCheckpointNoticeAt > 60000) {
+      this.lastPlaybackCheckpointNoticeAt = now;
+      new Notice(`最近播放进度保存失败：${this.playbackCheckpointError.message}`, 9000);
+    }
+  }
+
+  async resumeLastPlayback() {
+    const checkpoint = this.playbackCheckpoint;
+    if (!checkpoint) {
+      const detail = this.playbackCheckpointError?.message || '还没有可恢复的本地视频播放记录';
+      new Notice(detail, 7000);
+      return false;
+    }
+    const file = this.app.vault.getAbstractFileByPath(checkpoint.path);
+    if (!isVideoFile(file)) {
+      new Notice(`上次播放的视频当前不可用：${checkpoint.path}`, 9000);
+      return false;
+    }
+    try {
+      await openVideo(this.app, {
+        kind: 'file',
+        path: checkpoint.path,
+        position: checkpoint.positionMs / 1000,
+        native: true,
+      });
+      this.sync();
+      return true;
+    } catch (error) {
+      new Notice(`无法恢复上次播放：${this.short(error)}`, 9000);
+      return false;
     }
   }
 
