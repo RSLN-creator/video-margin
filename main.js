@@ -2159,8 +2159,13 @@ ${payload}`,
 
   async clearKey() {
     const result = await this.secrets.clear();
-    // Secrets.clear() 在旧版兼容路径会先清空内存设置；即使如此也必须落盘，
-    // 否则重启后旧 data.json 密钥会重新出现。
+    if (!result.ok) {
+      new Notice(`密钥库清除失败：${result.error}。请检查 Obsidian 密钥库后重试。`, 9000);
+      return result;
+    }
+
+    // 仅在 SecretStorage 已成功删除，或旧版 data.json 回退已清空后，
+    // 才删除明文副本并持久化。
     if (this.settings.apiKey || result.storage === 'settings') {
       this.settings.apiKey = '';
       await this.saveData(this.settings);
