@@ -34,6 +34,7 @@
  *   node tools/test-counts.cjs --json             # 机器可读
  *   node tools/test-counts.cjs --check-docs       # 实测 + 文档口径门禁
  *   node tools/test-counts.cjs --check-docs --json
+ *   node tools/test-counts.cjs --report-dir <dir> --check-docs  # CI：只读取已有报告，不执行测试
  *   node tools/test-counts.cjs --self-test        # 只跑门禁规则的正反样本，不实测、不读文档
  *
  * 自测入口（CI 不传，仅供 test/test-counts-docs.test.cjs 断言退出码）：
@@ -126,6 +127,56 @@ function parseNodeTest(stdout) {
  * 默认模式与 `--check-docs` 共用同一次测量，避免"文档门禁校验的数字"
  * 与"CI 门槛校验的数字"来自两次不同的执行。
  */
+function readTestReports(reportDir) {
+  const dir = path.resolve(ROOT, reportDir);
+  const readLog = (name) => fs.readFileSync(path.join(dir, name), 'utf8');
+  const readExit = (name) => {
+    const raw = fs.readFileSync(path.join(dir, name), 'utf8').trim();
+    if (!/^\d+$/.test(raw)) throw new Error(`测试报告退出码无效：${name}`);
+    return Number(raw);
+  };
+  const coreOutput = readLog('core.log');
+  const futureOutput = readLog('future.log');
+  const logicMatch = /(\d+)\s+passed,\s+(\d+)\s+failed,\s+(\d+)\s+total/.exec(coreOutput);
+  const logic = logicMatch
+    ? { tests: Number(logicMatch[3]), pass: Number(logicMatch[1]), fail: Number(logicMatch[2]) }
+    : { tests: null, pass: null, fail: null };
+  const node = parseNodeTest(coreOutput);
+  const future = parseNodeTest(futureOutput);
+  const coreExit = readExit('core.exit');
+  const futureExit = readExit('future.exit');
+  const coreScript = readScript('test:core');
+  const futureScript = readScript('test:future');
+  const listed = new Set([
+    ...[...coreScript.matchAll(/test\/[\w-]+\.test\.cjs/g)].map((m) => m[0]),
+    ...[...futureScript.matchAll(/test\/[\w-]+\.test\.cjs/g)].map((m) => m[0]),
+  ]);
+  const onDisk = fs.readdirSync(path.join(ROOT, 'test'))
+    .filter((name) => name.endsWith('.test.cjs'))
+    .map((name) => `test/${name}`);
+  const missing = onDisk.filter((f) => !listed.has(f));
+  const phantom = [...listed].filter((f) => !onDisk.includes(f));
+  const fileCounts = {
+    inScripts: listed.size, onDisk: onDisk.length,
+    consistent: missing.length === 0 && phantom.length === 0, missing, phantom,
+  };
+  const failures = [];
+  if (coreExit !== 0) failures.push(`核心测试退出码为 ${coreExit}`);
+  if (!logicMatch) failures.push('无法从 core.log 解析逻辑测试输出');
+  if (node.tests === null) failures.push('无法从 core.log 解析 Node 测试输出');
+  if (logic.fail) failures.push(`逻辑测试失败 ${logic.fail} 项`);
+  if (node.fail) failures.push(`核心 Node 测试失败 ${node.fail} 项`);
+  if (!fileCounts.consistent) failures.push('测试文件清单与 package.json 不一致');
+  // Future 失败仅记录，不提升为核心门禁失败；与 workflow continue-on-error 一致。
+  return {
+    generatedAt: new Date().toISOString(), logic, node,
+    coreTotal: (logic.tests ?? 0) + (node.tests ?? 0), future, fileCounts,
+    exitCodes: { logic: coreExit === 0 ? 0 : 1, core: coreExit, future: futureExit },
+    ok: failures.length === 0, failures,
+    note: '由单次测试执行报告计算；future 为非阻断诊断套件。',
+  };
+}
+
 function measure() {
   // 1) 逻辑测试：脚本自己打印 "53 passed, 0 failed, 53 total"
   const logicRun = run(process.execPath, ['test/logic.test.cjs']);
@@ -570,9 +621,10 @@ function main() {
   }
 
   const checkDocsMode = argv.includes('--check-docs');
+  const reportDir = readFlag(argv, '--report-dir');
   if (!checkDocsMode) {
     // 默认路径：与引入门禁前完全一致，连打印顺序都不改。
-    const result = measure();
+    const result = reportDir ? readTestReports(reportDir) : measure();
     if (asJson) {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       process.exitCode = result.ok ? 0 : 1;
@@ -593,7 +645,7 @@ function main() {
   let overridden = null;
   try {
     overridden = readCountsOverride(argv);
-    counts = overridden ?? measure();
+    counts = overridden ?? (reportDir ? readTestReports(reportDir) : measure());
   } catch (error) {
     console.error(`❌ ${error.message}`);
     process.exitCode = 1;
@@ -662,6 +714,7 @@ if (require.main === module) main();
 module.exports = {
   parseNodeTest,
   formatSummary,
+  readTestReports,
   findHandCopiedCounts,
   checkSectionNumbering,
   resolveDocFiles,
