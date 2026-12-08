@@ -1386,3 +1386,67 @@ button.vm-mini-switch::after {
 .vm-home-recent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-home-recent-time { flex: 0 0 auto; color: var(--text-faint); font-size: .78em; }
 .vm-home-empty { color: var(--text-muted); padding: 14px; border: 1px dashed var(--background-modifier-border); border-radius: 10px; }
+
+
+/* Settings page: S2B-inspired hierarchy, implemented with native Obsidian theme tokens. */
+.vm-settings { max-width: 1040px; }
+.vm-settings > h2 { margin-bottom: 6px; font-size: 1.65em; font-weight: 650; }
+.vm-settings-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 10px 0 12px;
+  margin: 10px 0 22px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  scrollbar-width: thin;
+}
+.vm-settings-nav-link {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: .82em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.vm-settings-nav-link:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+.vm-settings-section-title {
+  margin: 28px 0 12px !important;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: 1.08em !important;
+  font-weight: 650;
+  scroll-margin-top: 72px;
+}
+.vm-settings .setting-item {
+  gap: 12px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+.vm-settings .setting-item-info { min-width: 0; }
+.vm-settings .setting-item-name { font-weight: 580; }
+.vm-settings .setting-item-description { max-width: 62ch; line-height: 1.45; }
+.vm-settings .setting-item-control { flex: 0 0 auto; max-width: 48%; }
+.vm-settings .vm-linkbox,
+.vm-settings .vm-keybox {
+  margin: 8px 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+@media (max-width: 600px) {
+  .vm-settings .setting-item { align-items: flex-start; flex-direction: column; }
+  .vm-settings .setting-item-control { max-width: 100%; justify-content: flex-start; }
+}
