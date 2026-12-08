@@ -501,7 +501,7 @@ function pinnedLookup(addresses) {
 }
 
 /**
- * 默认传输层：`node:https` + 钉死地址。
+ * 默认传输层：`node:https` + 钉死地址，**响应体按真流式交出**。
  *
  * 为什么不用 `globalThis.fetch` 作为默认实现：
  *   fetch 不允许覆盖 DNS 解析，等价于**无法钉死地址**，
@@ -509,8 +509,21 @@ function pinnedLookup(addresses) {
  *   与其默认走一条修不好的路径，不如默认走能修的路径；
  *   测试与特殊宿主仍可注入 `fetchImpl`。
  *
+ * 为什么响应体必须是流的、不能先 `Buffer.concat` 再交出（S6-B 修复）：
+ *   上一版把 `res.on('data')` 收到的块全部推进数组，`end` 时才拼成一个 Buffer，
+ *   再包装成只 yield 一次的生成器交给上层。
+ *   于是 `readBodyLimited` 的"流式超限中止"在默认路径上**从未生效**：
+ *   字节限制发生在整包已进内存之后，限制只挡住了"落盘"，
+ *   没挡住"内存被不可信外部资源撑爆"。
+ *   对没有 Content-Length 的 chunked 响应尤其危险——服务端可以一直发，
+ *   本进程就一直收，`maxBytes` 一次都不检查。
+ *   现在把 Node 的 `IncomingMessage` 直接作为异步可迭代交给上层，
+ *   每一块都被 `readBodyLimited` 计数，超限立刻 `destroy()` 断连接。
+ *
  * 返回对象与 fetch 响应对齐到本模块实际用到的部分：
  * `{ status, headers.get, body(异步可迭代), arrayBuffer, cancel }`。
+ * `arrayBuffer()` 仍保留（注入式 fetch 与少数调用方用得到），
+ * 但默认下载路径不再走它——走它就是回到整包缓冲。
  *
  * @param {object} [options]
  * @param {number} [options.timeoutMs] 连接与首字节超时（AbortSignal 之外的兜底）
@@ -575,33 +588,52 @@ function createPinnedHttpsTransport({
             Array.isArray(value) ? value.join(', ') : String(value ?? ''),
           ]),
         );
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        let settled = false;
-        const fail = (error) => {
-          if (settled) return;
-          settled = true;
-          reject(error);
-        };
-        res.on('error', fail);
-        res.on('aborted', () => {
-          const error = new Error('response aborted');
-          error.code = 'ECONNRESET';
-          fail(error);
-        });
-        res.on('end', () => {
-          if (settled) return;
-          settled = true;
-          const buffer = Buffer.concat(chunks);
-          resolve({
-            status: Number(res.statusCode) || 0,
-            headers: { get: (name) => headerMap.get(String(name).toLowerCase()) ?? null },
-            // 已完整读入内存：本模块仍会按 maxBytes 流式累计，
-            // 只是数据源换成了这一个小流，超限时照样在累计处中止。
-            body: (function* stream() { if (buffer.length) yield buffer; })(),
-            async arrayBuffer() { return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength); },
-            cancel: async () => { res.destroy(); },
-          });
+
+        /**
+         * 响应体以**真实流**交出。
+         *
+         * 不能直接 `for await (const c of res)` 交给多个消费方：异步迭代器
+         * 一旦被 `break`（超限中止就是 break，或者我们主动 destroy），
+         * Node 会调用 `res.destroy()`，这没问题；但若上层消费到一半抛错，
+         * 未消费的响应流会留在 socket 上，连接池被慢慢占满。
+         * 所以这里包一层：退出（正常结束或异常）都确保 res 被销毁。
+         */
+        async function* bodyStream() {
+          try {
+            for await (const chunk of res) yield chunk;
+          } finally {
+            // 正常读完时 res 已结束，destroy 是幂等的；
+            // 提前 break（超限/取消）时这一行才是真正断连接的地方。
+            if (!res.readableEnded) res.destroy();
+          }
+        }
+
+        // 只造一个生成器实例：`arrayBuffer()` 与流式消费共用它。
+        // 造两个就是两个消费者抢同一条 res，第二次读会拿到空流。
+        const body = bodyStream();
+
+        resolve({
+          status: Number(res.statusCode) || 0,
+          headers: { get: (name) => headerMap.get(String(name).toLowerCase()) ?? null },
+          body,
+          /**
+           * 整包读取。**仅供需要 Buffer 的调用方**，默认下载路径不走这里：
+           * 走它就是"先把不可信数据全部读进内存"，那正是 S6-B 修掉的问题。
+           * 保留它是因为注入式 fetch 的响应对齐面里可能有调用方用它。
+           */
+          async arrayBuffer() {
+            const chunks = [];
+            for await (const chunk of body) chunks.push(chunk);
+            const merged = Buffer.concat(chunks);
+            return merged.buffer.slice(merged.byteOffset, merged.byteOffset + merged.byteLength);
+          },
+          // 重定向响应体与错误响应体的释放入口。
+          // 不读空、直接 destroy：我们不需要那些字节，
+          // 但必须关掉，否则 keep-alive 连接会一直挂着；
+          // 更不能为了释放而把未知长度的响应体读进内存。
+          cancel: async () => {
+            if (!res.readableEnded) res.destroy();
+          },
         });
       });
 
@@ -630,12 +662,20 @@ function looksLikeSvg(buffer) {
  * 一个 2 GiB 的伪图片足以把进程打爆。这里每读一块就累加，
  * 一超限立刻返回，不等读完。
  *
+ * 超限时**必须主动掐连接**（S6-B 修复的一部分）：
+ *   `for await ... break` 会让生成器进入 finally、由传输层 destroy 收尾，
+ *   但注入式 fetchImpl 的 body 未必有同样的收尾。这里自己再 cancel 一次，
+ *   语义上是"我不读了，你也别再发"，不依赖上游实现是否体贴。
+ *   不掐的后果不是慢，而是服务端继续按自己的节奏发包、
+ *   进程继续收，超限检查形同虚设。
+ *
  * @returns {Promise<{ok:true, buffer:Buffer} | {ok:false, code:string, reason:string}>}
  */
 async function readBodyLimited(response, maxBytes, signal) {
   // Content-Length 只当提前预警：它可能缺失、也可能撒谎，绝不能因此跳过实际读取
   const declared = Number(response?.headers?.get?.('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
+    await abortResponse(response);
     return {
       ok: false,
       code: DOWNLOAD_CODE.TOO_LARGE,
@@ -649,11 +689,15 @@ async function readBodyLimited(response, maxBytes, signal) {
     let total = 0;
     for await (const chunk of body) {
       if (signal?.aborted) {
+        await abortResponse(response);
         return { ok: false, code: DOWNLOAD_CODE.CANCELLED, reason: '下载已取消' };
       }
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
+        // 超限的这块不再入账（不是"截断保留"，是整段放弃）
+        chunks.length = 0;
+        await abortResponse(response);
         return {
           ok: false,
           code: DOWNLOAD_CODE.TOO_LARGE,
@@ -679,6 +723,22 @@ async function readBodyLimited(response, maxBytes, signal) {
   }
 
   return { ok: false, code: DOWNLOAD_CODE.NETWORK, reason: '响应没有可读的响应体' };
+}
+
+/**
+ * 主动放弃一个响应：优先用 cancel()，没有就退回 destroy。
+ *
+ * 为什么单独抽出来：这条路径在"超限""取消""重定向"三处都要用，
+ * 而它最怕的不是失败、是**失败后没人知道**。所以释放失败往上抛，
+ * 由调用方的 catch 变成一条可查的警告，而不是静默吞掉。
+ */
+async function abortResponse(response) {
+  if (!response) return;
+  if (typeof response.cancel === 'function') {
+    await response.cancel();
+    return;
+  }
+  if (typeof response.destroy === 'function') response.destroy();
 }
 
 /* ------------------------------------------------------------------ */
@@ -970,4 +1030,5 @@ module.exports = {
   parseIpv6,
   looksLikeSvg,
   readBodyLimited,
+  abortResponse,
 };

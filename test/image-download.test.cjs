@@ -808,3 +808,225 @@ test('HTTPS 端口与请求路径按 URL 决定，不因钉死地址而改写', 
   assert.equal(seen[0].port, '8443', '端口必须来自 URL，不能被钉死地址改写');
   assert.equal(seen[0].path, '/x.png');
 });
+
+/* ------------------------------------------------------------------ */
+/* S6-B：默认传输层必须真流式，超限立即掐断，而不是先收完再说          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 这一组的对象是**默认生产路径**（`createPinnedHttpsTransport`），
+ * 不是注入的假 fetch。
+ *
+ * 上一版的缺陷：默认传输层把 `res.on('data')` 的块全推进数组、
+ * `end` 时 `Buffer.concat`，再包成只 yield 一次的生成器交给上层。
+ * 于是 `readBodyLimited` 的流式累计在默认路径上从未生效——
+ * 字节限制只挡住"落盘"，没挡住"整包进内存"。
+ *
+ * 用本地真实 HTTP 服务反而比 HTTPS 更适合这条测试：
+ * 我们验证的是"读流的方式"，不是 TLS。TLS 只改变字节怎么到 `res`，
+ * 不改变 `res` 是不是可读流。所以走 `httpImpl` 这条自测口，
+ * 断言仍然落在真实 socket 与真实 `IncomingMessage` 上。
+ */
+
+/** 起一个只发头、不发 Content-Length、持续发块的本地服务。 */
+async function startChunkedServer({ chunk, intervalMs = 5, chunks = 1000, tls = false }) {
+  const http = require('node:http');
+  const state = { sent: 0, closed: false, aborted: false, headersSentAt: 0 };
+  const onRequest = (req, res) => {
+    // 不设 content-length → Node 用 chunked 编码，长度在头部未知
+    res.writeHead(200, { 'content-type': 'image/png' });
+    state.headersSentAt = Date.now();
+    let timer = null;
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+    const tick = () => {
+      if (stopped || res.writableEnded) return;
+      try {
+        res.write(chunk);
+      } catch {
+        stop();
+        return;
+      }
+      state.sent += chunk.length;
+      if (state.sent >= chunk.length * chunks) {
+        res.end();
+        return;
+      }
+      timer = setTimeout(tick, intervalMs);
+    };
+    res.on('close', () => {
+      state.closed = true;
+      stop();
+      // close 早于 end 说明对端主动断了
+      if (!res.writableEnded) state.aborted = true;
+    });
+    tick();
+  };
+
+  let server;
+  if (tls) {
+    const https = require('node:https');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    server = https.createServer({
+      cert: fs.readFileSync(path.join(__dirname, 'fixtures', 'tls-cert.pem')),
+      key: fs.readFileSync(path.join(__dirname, 'fixtures', 'tls-key.pem')),
+    }, onRequest);
+  } else {
+    server = http.createServer(onRequest);
+  }
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: server.address().port,
+    state,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test('默认传输层是流式：首块到达即可消费，不等响应结束（真实 socket）', async () => {
+  // 反证法的另一面：如果传输层仍然先收完整包，这个 await 会一直卡到
+  // 服务端把 1000 块全部发完（≈5s）。流式下它应当几乎立刻返回。
+  const { createPinnedHttpsTransport } = require('../adapters/image-download');
+  const chunk = Buffer.alloc(64, 0x41);
+  const server = await startChunkedServer({ chunk, intervalMs: 2, chunks: 20000 });
+
+  try {
+    const transport = createPinnedHttpsTransport({ timeoutMs: 5000 });
+    const started = Date.now();
+    const response = await transport(`http://chunked.invalid:${server.port}/x.png`, {
+      pinned: ['127.0.0.1'],
+      headers: { accept: 'image/*' },
+    });
+    const headersMs = Date.now() - started;
+    assert.equal(response.status, 200);
+    assert.ok(headersMs < 400, `收到响应头就该返回，实际 ${headersMs}ms（整包缓冲会等到发完）`);
+
+    // 只读第一块就退出：这是"可消费的流"，不是"已经收好的 Buffer"
+    const iterator = response.body[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    assert.equal(Buffer.isBuffer(first.value), true);
+    assert.equal(first.value.length, chunk.length, '首块应当就是服务端发的那一块');
+    // 此刻服务端远没发完，证明数据是边到边给的
+    assert.ok(server.state.sent < chunk.length * 20000, '此时响应体远未发完');
+    // 主动放弃剩余部分，连接必须被掐断
+    await response.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(server.state.aborted, true, '取消后服务端连接必须被断开，不能继续发');
+  } finally {
+    await server.close();
+  }
+});
+
+
+/**
+ * S6-B 的核心证明：**默认传输层**（`createPinnedHttpsTransport`，不注入任何假 fetch）
+ * 把响应体当流交出，`readBodyLimited` 在超限那一刻中止并掐断连接。
+ *
+ * 为什么这一层而不是 downloader.download()：
+ *   下载器的 SSRF 防护**按设计**拒绝 localhost / 127.0.0.1 / 解析到内网的域名，
+ *   所以它永远连不到一台本机测试服务。要测"读流方式"就必须落在
+ *   传输层 + 读取层这一段，那里正是 S6-B 修掉的地方
+ *   （上一版在这里把 res 的 data 全收进数组，end 时才 Buffer.concat）。
+ *   为了跑通测试而放宽 SSRF 白名单，等于拿安全边界换覆盖率。
+ *   另有一条用例钉住"本地地址确实被拒"，两条合起来才完整。
+ */
+test('无 Content-Length 的 chunked 响应超限时立即中止（默认传输层，真实 TLS socket）', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createPinnedHttpsTransport, readBodyLimited } = require('../adapters/image-download');
+
+  const chunk = Buffer.alloc(16 * 1024, 0x41);
+  // 服务端准备 4 MiB（256 × 16 KiB），上限设 64 KiB
+  const server = await startChunkedServer({ chunk, intervalMs: 1, chunks: 256, tls: true });
+  try {
+    const ca = fs.readFileSync(path.join(__dirname, 'fixtures', 'tls-cert.pem'));
+    // 不注入 fetchImpl 的等价形态：直接调默认传输层工厂，参数与生产一致
+    const transport = createPinnedHttpsTransport({ timeoutMs: 5000, tlsOptions: { ca } });
+    const response = await transport(`https://rdr.invalid:${server.port}/big.png`, {
+      pinned: ['127.0.0.1'],
+      headers: { accept: 'image/*' },
+    });
+    // 服务端没给 content-length，所以"按头部提前拒绝"这条路在本例中不存在，
+    // 只能靠实际读流累计——这正是要验证的路径。
+    assert.equal(response.headers.get('content-length'), null,
+      '服务端不得声明长度，否则测不到 chunked 路径');
+
+    const started = Date.now();
+    const body = await readBodyLimited(response, 64 * 1024, null);
+    const elapsed = Date.now() - started;
+
+    assert.equal(body.ok, false);
+    assert.equal(body.code, DOWNLOAD_CODE.TOO_LARGE, `必须报超限，实际 ${body.code}`);
+    // 关键断言：不能等 4 MiB 发完。整包缓冲至少要接受完 256 块
+    assert.ok(elapsed < 2000, `超限必须在读满上限时立刻返回，实际 ${elapsed}ms`);
+    const sentAtAbort = server.state.sent;
+    assert.ok(sentAtAbort < chunk.length * 256,
+      `服务端不该被允许发完 4 MiB（实际已发 ${sentAtAbort} 字节）`);
+    // 超限后必须掐断连接，否则服务端会继续发、进程继续收，限制形同虚设
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(server.state.aborted, true, '超限后必须断开连接，不能继续接收');
+  } finally {
+    await server.close();
+  }
+});
+
+test('传输层交出的 body 是可增量消费的流，不是已收好的 Buffer', async () => {
+  // 上一版的形状是"end 事件后才 resolve，body 是一个只 yield 一次的生成器"。
+  // 那种形状下：拿到 response 时数据已经全部在内存里，第一块与最后一块同时到达。
+  // 这里用"首块到手时服务端远未发完"来区分两种形状。
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createPinnedHttpsTransport } = require('../adapters/image-download');
+
+  const chunk = Buffer.alloc(4 * 1024, 0x42);
+  const server = await startChunkedServer({ chunk, intervalMs: 3, chunks: 2000, tls: true });
+  try {
+    const ca = fs.readFileSync(path.join(__dirname, 'fixtures', 'tls-cert.pem'));
+    const transport = createPinnedHttpsTransport({ timeoutMs: 5000, tlsOptions: { ca } });
+    const response = await transport(`https://rdr.invalid:${server.port}/stream.png`, {
+      pinned: ['127.0.0.1'],
+      headers: { accept: 'image/*' },
+    });
+
+    const iterator = response.body[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    assert.equal(first.done, false);
+    assert.equal(Buffer.isBuffer(first.value), true, '流里的块必须是 Buffer');
+    const sentAtFirstChunk = server.state.sent;
+    assert.ok(sentAtFirstChunk < chunk.length * 2000,
+      `首块到手时服务端必须还在发（已发 ${sentAtFirstChunk} / ${chunk.length * 2000}）`);
+
+    // 再读一块：确认它连续产出，而不是"一次性 yield 完就结束"
+    const second = await iterator.next();
+    assert.equal(second.done, false, '必须还有后续块，证明是连续流');
+
+    await response.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(server.state.aborted, true, '主动取消后连接必须断开');
+  } finally {
+    await server.close();
+  }
+});
+
+test('下载器按设计拒绝本机地址（不能为了测试放宽 SSRF 边界）', async () => {
+  // 上面两条之所以落在传输层，是因为这一条：下载器根本不允许连本机。
+  // 这条用例同时钉住"这个边界没有被测试需求侵蚀"。
+  const { createImageDownloader } = require('../adapters/image-download');
+  const downloader = createImageDownloader({ limits: { maxBytes: 64 * 1024, timeoutMs: 1000 } });
+  for (const url of [
+    'https://127.0.0.1/x.png',
+    'https://localhost/x.png',
+    'https://[::1]/x.png',
+  ]) {
+    const result = await downloader.download({ url });
+    assert.equal(result.ok, false, `${url} 必须被拒`);
+    assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST, `${url} 应报 BLOCKED_HOST，实际 ${result.code}`);
+  }
+});
