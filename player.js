@@ -47,7 +47,14 @@ function biliURL(input) {
   try {
     const url = new URL(input);
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com'].includes(url.hostname)) return '';
+
+    // B 站分享短链：保留在官方短链域名内，让 Web Viewer/浏览器完成跳转。
+    if (url.hostname === 'b23.tv') {
+      const code = /^\/([a-z0-9_-]{4,32})\/?$/i.exec(url.pathname)?.[1];
+      return code ? `https://b23.tv/${code}` : '';
+    }
+
+    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return '';
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
     const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
