@@ -28,8 +28,16 @@ test('采集事件只有一条去向，不再按开关切链路', () => {
   const code = codeOnly(MAIN);
   assert.equal(/pipeline2\s*\n?\s*\?\s*this\.ingestIntoSegment/.test(code), false,
     '不得再保留 pipeline2 ? A : B 的双链路分岔');
-  assert.match(code, /generate:\s*\(job,\s*signal\)\s*=>\s*this\.ingestIntoSegment\(job,\s*signal\)/,
-    'generate 必须直接指向唯一入口');
+  // P1 起采集只负责"落盘入队"，生成由独立的后台账本泵负责（见下一条用例）。
+  // 断言方向因此从"采集链上有 generate"改成"采集链上只有 persist"：
+  // 把生成挂回采集链，就会重新出现"模型慢 → 队列满 → 丢段"的旧缺陷。
+  assert.match(code, /persist:\s*\(job\)\s*=>\s*this\.persistSegment\(job\)/,
+    '采集必须直接指向落盘入口');
+  assert.match(code, /async persistSegment\(job,\s*signal\)\s*\{/, '落盘入口必须存在');
+  // 落盘与生成都必须经过同一个 coordinator，不允许出现第二条写入口。
+  assert.match(code, /coordinator\.ingest\(/, '落盘必须走 coordinator.ingest');
+  assert.equal(/coordinator\.process\(/.test(code), false,
+    '不得在采集链上直接 process：那会把生成速度绑到采集速度上');
 });
 
 test('旧链路专用方法已删除，不留死代码', () => {
@@ -42,9 +50,13 @@ test('旧链路专用方法已删除，不留死代码', () => {
 
 test('旧链路的两项用户功能已迁到成功路径上（不能随旧代码一起消失）', () => {
   const code = codeOnly(MAIN);
-  // 迁入点必须是"commit 成功之后"
-  assert.match(code, /if\s*\(result\.ok\)\s*\{[\s\S]{0,400}afterSegmentCommitted/,
-    '落笔成功后必须调用收尾');
+  // 迁入点必须是"这一段真的写成功了"之后。
+  // P1 之后这个点从"采集链上 process 返回 ok"移到了生成泵里：
+  // 泵按 run 的结果逐个调用收尾。判据是"只有成功结果才收尾"。
+  const pumpIdx = code.indexOf('pumpGeneration(signal = null) {');
+  assert.ok(pumpIdx > 0, '必须有独立的后台生成泵');
+  const pump = code.slice(pumpIdx);
+  assert.match(pump, /if\s*\(result\.ok\)\s*this\.afterSegmentCommitted/, '只有成功的段才调用收尾');
   assert.match(code, /afterSegmentCommitted\(jobId, signal\)\s*\{/, '收尾入口必须存在');
   // 两项功能都要在里面被真正调用
   const body = code.slice(code.indexOf('afterSegmentCommitted(jobId, signal) {'));

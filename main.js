@@ -153,10 +153,20 @@ const DEFAULTS = {
   // 输出
   style: 'liquid',
   noteHeading: '## 随堂笔记',
-  autoCreateNotes: false,
+  // 一键跟随：默认按命名规则自动建笔记。
+  //
+  // 这里从 false 改成 true，是产品决策而不是"放宽安全边界"：
+  // 旧默认下每次开新视频都要在浮层里手选目标，否则跟随根本不启动——
+  // 那不是"谨慎"，那是把实现细节摊给用户。真正的边界仍在两处：
+  // 正式库需要显式授权（pipeline2AllowRealVault）；同一个视频出现多篇候选时仍弹选择器。
+  autoCreateNotes: true,
   linkDailyNotes: false,
   noteBindings: {},
   noteFolder: 'Video Notes',
+  /** 笔记文件名模板。空 = 用视频标题（默认行为）。占位符见 logic.NOTE_NAME_PLACEHOLDERS。 */
+  noteNameTemplate: '',
+  /** 多 P 归属：per-part 每集一篇（默认，与既有库一致）/ per-course 同课一篇。 */
+  noteGrouping: 'per-part',
   timestampTemplate: L.DEFAULT_TIMESTAMP_TEMPLATE,
   showTimeline: true,
   adaptiveInterval: false,
@@ -577,9 +587,36 @@ class MediaAdapter {
     return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
   }
 
-  async noteFileFor(view, { choose = false, meta = this.meta(view), force = false } = {}) {
+  /**
+   * 笔记身份：决定"哪一段内容进哪一篇笔记"，与"是哪个视频"分开。
+   *
+   * per-part 时等于视频身份（每集一篇）；per-course 时抹掉分P（同课一篇）。
+   *
+   * 为什么必须分开：noteBindings 是按笔记身份存的。若沿用视频身份，
+   * per-course 模式下 P1 写入总笔记后，P2 会因为查不到自己的绑定而再建一篇，
+   * 于是"一个课程一篇"的规则在第二集就失效了——而且失败得很安静，
+   * 用户只会看到一门课又多了几个文件。
+   */
+  noteKey(meta) {
     const key = this.identity(meta);
-    if (!key) return null;
+    if (!key) return '';
+    return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE ? L.courseGroupKey(key) : key;
+  }
+
+  /** 当前设置下的笔记命名规则（单一来源：默认值与设置页都读这里）。 */
+  noteNameOptions() {
+    return {
+      template: this.plugin.settings.noteNameTemplate || '',
+      grouping: this.plugin.settings.noteGrouping || L.NOTE_GROUPING.PER_PART,
+    };
+  }
+
+  async noteFileFor(view, { choose = false, meta = this.meta(view), force = false } = {}) {
+    // 身份分两层：视频身份（identify/去重）与笔记身份（绑定/命名）。
+    // per-course 模式下两者不同，见 noteKey 的注释。
+    const videoKey = this.identity(meta);
+    if (!videoKey) return null;
+    const key = this.noteKey(meta);
     const app = this.plugin.app;
     const bindings = this.plugin.settings.noteBindings;
     const hasExplicit = Object.hasOwn(bindings, key);
@@ -590,21 +627,28 @@ class MediaAdapter {
     const bound = this.noteBindings.get(key);
     if (!force && !hasExplicit && bound && app.vault.getFileByPath(bound.path) === bound) return bound;
     const files = app.vault.getMarkdownFiles();
+    // 候选按**笔记身份**匹配：per-course 下同课的其他分P笔记也算候选，
+    // 否则用户在 P3 手工创建的总笔记永远无法被 P4 认领。
+    const sameAsNote = (raw) => this.noteKey({ video: raw }) === key;
     const exact = files.filter((file) => {
       const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-      return this.identity({ video: fm?.video || fm?.media || fm?.src }) === key;
+      return sameAsNote(fm?.video || fm?.media || fm?.src);
     });
     let file = !force && !hasExplicit && exact.length === 1 ? exact[0] : null;
-    const select = choose && (force || hasExplicit || (!file && (exact.length || !this.plugin.settings.autoCreateNotes)));
+    // 除"有多篇候选"以外，**命名冲突**也要问：同目录已有同名文件时，
+    // 静默加 (2) 会造出一篇看起来一样、实际内容分裂的笔记。
+    const wouldCollide = !file && !exact.length && this.notePathCollision(meta);
+    const select = choose && (force || hasExplicit
+      || (!file && (exact.length || !this.plugin.settings.autoCreateNotes || wouldCollide)));
     if (select) {
       file = await this.pickNote(force || hasExplicit || !exact.length ? files : exact);
-      if (file === undefined || this.identity(this.meta(view)) !== key) return null;
+      if (file === undefined || this.identity(this.meta(view)) !== videoKey) return null;
       if (file && app.vault.getFileByPath(file.path) !== file) throw new Error('所选笔记已移走或删除');
     }
     if (!file && !choose) return null;
     if (!file || select) {
       file ??= await this.createMediaNote(meta, key);
-      if (this.identity(this.meta(view)) !== key && select) return null;
+      if (this.identity(this.meta(view)) !== videoKey && select) return null;
       const saved = this.plugin.settings.noteBindings;
       const previous = Object.getOwnPropertyDescriptor(saved, key);
       Object.defineProperty(saved, key, { value: file.path, configurable: true, enumerable: true, writable: true });
@@ -617,6 +661,23 @@ class MediaAdapter {
     }
     this.noteBindings.set(key, file);
     return file;
+  }
+
+  /** 按当前命名规则算出这篇笔记**应当**落在哪个路径（不含冲突序号）。 */
+  noteTargetPath(meta) {
+    const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
+    return L.notePathFor({ folder, key: this.noteKey(meta), title: meta.title }, this.noteNameOptions());
+  }
+
+  /** 目标路径是否已被别的文件占用（占用时不能静默改序号，要让用户知情）。 */
+  notePathCollision(meta) {
+    try {
+      const path = this.noteTargetPath(meta);
+      return Boolean(this.plugin.app.vault.getAbstractFileByPath(`${path}.md`));
+    } catch (_) {
+      // 目录配置非法不是这里的责任：交给 createMediaNote 报明确错误。
+      return false;
+    }
   }
 
   pickNote(files) {
@@ -638,10 +699,13 @@ class MediaAdapter {
   async createMediaNote(meta, key) {
     const { vault } = this.plugin.app;
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
+    // 命名走 logic.noteNameFor 这一处规则：默认值与设置页预览都读它，
+    // 不在本文件再写一遍字符清洗，否则"预览显示的名字"和"实际建出的文件"会漂移。
+    const base = L.notePathFor({ folder, key, title: meta.title }, this.noteNameOptions());
     const prefix = folder ? `${folder}/` : '';
-    const name = String(meta.title || 'Video').replace(/[\\/:*?"<>|#^[\]]/g, '-').trim().slice(0, 80) || 'Video';
+    const name = base.slice(prefix.length);
     let suffix = 1;
-    let path = `${prefix}${name}.md`;
+    let path = `${base}.md`;
     while (vault.getAbstractFileByPath(path)) path = `${prefix}${name} (${++suffix}).md`;
     let directory = '';
     for (const part of folder.split('/').filter(Boolean)) {
@@ -650,7 +714,9 @@ class MediaAdapter {
       try { await vault.createFolder(directory); }
       catch (error) { if (!vault.getFolderByPath(directory)) throw error; }
     }
-    return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(key)}\n---\n\n`);
+    // frontmatter 同时记视频身份（精确到分P）与笔记身份（可能跨分P）：
+    // 前者用于"这段是哪一集"，后者用于"应该写进哪一篇"。
+    return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(this.identity(meta))}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
   }
 
   /**
@@ -2012,6 +2078,12 @@ class VideoMarginPlugin extends Plugin {
     if (s.subEl) {
       const bits = [];
       if (Number.isFinite(s.lastWriteAt)) bits.push(`上次 ${L.formatTime(s.lastWriteAt)}`);
+      // 磁盘队列长度必须可见：它代表"这段课已经保存、只是还没写成笔记"。
+      // 用户看不到它时，会以为插件没在工作，从而重复点开始跟随。
+      const queued = this.lastPipelineState?.pipeline?.pending;
+      if (Number.isFinite(queued) && queued > 0) bits.push(`待整理 ${queued} 段`);
+      // 采集侧背压是唯一会让画质降级的情况，必须单独说出，不能混进"待整理"。
+      if (Number.isFinite(s.pendingSegments) && s.pendingSegments > 0) bits.push(`采集中断 ${s.pendingSegments} 段`);
       s.subEl.textContent = bits.join(' · ');
     }
   }
@@ -2139,7 +2211,9 @@ class VideoMarginPlugin extends Plugin {
         identify,
         bind: (next) => this.bindSource(view, next, true),
         snapshot: (force) => this.playerCapture.snapshot(view, {
-          frame: true, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
+          // 采集侧积压时不再取新帧：背压是"少拍几张图"，不是"丢掉已拍的段"。
+          // 时钟仍照常上报，因此片段边界与时间轴不受影响。
+          frame: !follow.backpressured, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
           maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
@@ -2147,20 +2221,21 @@ class VideoMarginPlugin extends Plugin {
         // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
         // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
         onBeforeSample: () => this.refreshPlayedPart(view),
-        // 采集事件只有一条去向：新 Pipeline。
+        // 采集只管一件事：把证据变成**已落盘任务**。
         //
-        // 这里曾经是 `pipeline2 ? ingestIntoSegment : generateSegment` 的三元分支，
-        // 也就是"两套产品架构长期并存"。收口后的约定是：
-        //   - 只有一个执行入口（本方法），不再按开关切链路；
-        //   - 旧链路里真正在用的两项能力（每日笔记关联、朗读）已迁进
-        //     ingestIntoSegment 的落笔后收尾，没有功能随旧代码一起消失；
-        //   - pipeline2 不再是"可选链路"，而是唯一链路——setupPipeline2 失败时
-        //     问题会明确报在启动阶段，而不是悄悄退回另一套系统。
-        generate: (job, signal) => this.ingestIntoSegment(job, signal),
+        // 这里曾经是 `generate`，也就是"采集 → 立刻请求模型 → 写笔记"串成一条。
+        // 那个形状有个不可接受的性质：模型慢会直接顶住采集队列，队列满了就丢段
+        // （旧实现 12 段上限，超出报"生成积压，当前片段未入队"）。
+        // 现在采集与生成解耦：落盘是不发网络请求的本地写，模型再慢也只影响
+        // "什么时候写完笔记"，不影响"这段课有没有被记下来"。
+        //
+        // 唯一链路不变：落盘与生成都走同一个 coordinator，没有第二条写入口。
+        persist: (job) => this.persistSegment(job),
         report: (state) => {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
         },
+
         // 语音补充的启用条件与"由哪条链路写笔记"无关。
         //
         // 这里曾经写成 `settings.asrFallback && !this.pipeline2`：一旦启用 2.0，
@@ -2207,8 +2282,8 @@ class VideoMarginPlugin extends Plugin {
    */
   needsNoteChoice(view, meta) {
     try {
-      const key = this.media.identity(meta);
-      if (!key) return false;
+      if (!this.media.identity(meta)) return false;
+      const key = this.media.noteKey(meta);
       const app = this.app;
       // settings.noteBindings 在旧配置里可能缺失；Object.hasOwn(undefined) 会抛错，
       // 而这里只是个"要不要改文案"的预判，绝不能因此把启动流程打断。
@@ -2221,9 +2296,11 @@ class VideoMarginPlugin extends Plugin {
         const files = app.vault.getMarkdownFiles();
         const exact = files.filter((file) => {
           const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-          return this.media.identity({ video: fm?.video || fm?.media || fm?.src }) === key;
+          return this.media.noteKey({ video: fm?.video || fm?.media || fm?.src }) === key;
         });
-        if (!exact.length) return false;
+        // 与 noteFileFor 保持一致：没有候选、也不撞名时应当自动建，不打扰用户。
+        // 少了 notePathCollision 这一条，就会"文案说自动建、实际弹选择器"。
+        if (!exact.length && !this.media.notePathCollision(meta)) return false;
       }
       return true;
     } catch (_) {
@@ -2325,6 +2402,14 @@ class VideoMarginPlugin extends Plugin {
     if (s.enabled) s.follow.captureNow();
   }
 
+  /**
+   * 跟随状态 → 工具栏文案。
+   *
+   * 采集与生成是两条独立链路（P1），因此这里必须分别显示：
+   *   - 采集侧背压（内存待落盘段数）意味着"正在丢画面"，要让用户看见；
+   *   - 生成侧积压（磁盘队列长度）意味着"笔记还没写完"，但不丢内容。
+   * 把两者说成一句话会掩盖前者，而前者是唯一可能损失课堂画面的情况。
+   */
   reportFollow(s, state) {
     if (state.position !== undefined) {
       s.now = state.position;
@@ -2334,13 +2419,20 @@ class VideoMarginPlugin extends Plugin {
         else if (s.phase === 'paused') { s.phase = 'armed'; s.label = '等待记录间隔'; }
       }
     }
+    if (state.backpressure !== undefined) s.pendingSegments = state.backpressure;
     if (state.generating) {
       s.phase = 'sending';
-      s.label = state.pending ? `生成中 · 待处理 ${state.pending}` : '生成中…';
+      s.label = state.pending ? `整理中 · 待处理 ${state.pending}` : '整理中…';
     }
     if (state.error) {
       s.phase = 'error';
-      s.label = state.error.message === '生成积压，当前片段未入队' ? state.error.message : `本段失败 · ${this.shortCode(L.errorCode(state.error))}`;
+      // 落盘失败与生成失败的用户动作完全不同：前者要立刻处理（否则丢证据），后者只需等。
+      s.label = `本段未保存 · ${this.shortCode(L.errorCode(state.error))}`;
+    }
+    if (state.persisted !== undefined) {
+      s.phase = s.enabled ? 'armed' : 'idle';
+      s.lastPersistAt = state.persisted;
+      s.label = `已保存 ${L.formatTime(state.persisted)} · ${state.source}`;
     }
     if (state.written !== undefined) {
       s.phase = s.enabled ? 'armed' : 'idle';
@@ -2351,18 +2443,21 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 把一段采集结果送进 2.0 Pipeline（pipeline2 开启时唯一入口）。
+   * 把一段采集结果**落盘入队**，不发模型请求。
    *
-   * 这里只做三件事：转换形状、落盘入队、立刻排空这一段。
-   * 证据校验、草稿持久化、并发编辑拦截、提交幂等全部由 coordinator 负责，
-   * 不在本文件重复实现——否则两套规则会各自漂移。
+   * 为什么拆成两步（P1 一键跟随）：
+   * 采集与生成串成一条时，模型慢会顶住采集队列；队列满就丢段。
+   * 而"这段课有没有被记下来"与"什么时候写成笔记"是两件事：
+   * 前者是证据完整性，后者是生成吞吐。把前者交给后者决定，等于让网络状况
+   * 决定课堂内容是否留存。
    *
-   * 整条 2.0 链路已收口为**唯一执行路径**：本方法不直接写 Markdown，
-   * 也不再有第二条旧链路可选。
+   * 因此本方法只做：转换形状 → 证据落盘（截图/音频）→ 入队。
+   * 生成由 pumpGeneration() 从持久账本取任务执行，慢也只是晚一点写完。
    *
    * @returns {Promise<string>} 证据来源标签，供界面显示
    */
-  async ingestIntoSegment(job, signal) {
+  async persistSegment(job, signal) {
+    if (!this.pipeline2) throw new Error(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
     // toSegment 是 async：它要解析 job.audio 这个 Promise。
     // 漏掉 await 会让 segment 变成 Promise，后续每一步都在拿 Promise 当对象用。
     const segment = await captureBridge.toSegment(job, {
@@ -2372,7 +2467,7 @@ class VideoMarginPlugin extends Plugin {
 
     if (signal?.aborted) throw new Error('用户取消');
     const ingested = await this.pipeline2.coordinator.ingest(segment);
-    const { bundle, job: queued, deduplicated } = ingested;
+    const { bundle, job: queued } = ingested;
 
     // 课程覆盖去重短路：这一段课程已经写过，本次不落盘、不入队、不调模型。
     // 这是"重播"的正常结果，不是失败；但必须让用户看得出来是"已记过"，
@@ -2383,36 +2478,58 @@ class VideoMarginPlugin extends Plugin {
       return '已覆盖 · 未重复写入';
     }
 
-    // 同一段重复投递：已完成就什么都不做。这不算失败，也不该触发第二次写盘。
-    if (deduplicated && queued?.status === JOB_STATUS.COMMITTED) {
-      return this.evidenceLabel(segment, bundle);
-    }
-
     // 目标笔记缺失时不猜路径：留在 persisted，由用户绑定
-    if (queued?.status !== 'queued') {
+    if (queued?.status === JOB_STATUS.PERSISTED) {
       new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');
-      return this.evidenceLabel(segment, bundle);
     }
 
-    if (signal?.aborted) return this.evidenceLabel(segment, bundle);
+    // 落盘后立刻让后台泵接手。泵与采集是两条独立的异步链：
+    // 泵慢只会让队列变长，不会顶住采集；队列本身在磁盘上，重启也还在。
+    this.pumpGeneration(signal);
+    return this.evidenceLabel(segment, bundle);
+  }
 
-    // 只处理这一段：drain 会按 createdAtMs 取最早的待处理任务。
-    // 已经排空过的历史任务不会重复处理（状态已不在 queued）。
-    const result = await this.pipeline2.coordinator.process(queued.jobId, { signal });
-    if (result.ok) {
-      // 落笔成功后的两项收尾曾只存在于旧链路，收口时必须迁到这里。
-      //
-      // 为什么放在这里而不是 coordinator 内部：它们都要碰 Obsidian 的
-      // 插件 API（每日笔记、Web Audio），属于宿主能力；
-      // coordinator 是无宿主依赖的 application 层，不该被迫认识它们。
-      this.afterSegmentCommitted(queued.jobId ?? queued.job?.jobId, signal);
-      return this.evidenceLabel(segment, bundle);
-    }
-    if (result.status === JOB_STATUS.BLOCKED) {
-      new Notice(`本段已保留待处理：${this.short({ message: result.reason || '' })}`);
-      return this.evidenceLabel(segment, bundle);
-    }
-    throw new Error(result.reason || '新链路处理失败');
+  /**
+   * 后台生成泵：从持久账本取到期任务，逐个生成并提交。
+   *
+   * 与采集完全解耦：它按账本（磁盘）而不是按内存队列工作，
+   * 因此插件重启、跟随停止、页面关闭都不会让它"忘掉"未写完的段。
+   *
+   * 单并发且幂等：同一时刻只有一个泵在跑；重复调用只是等同一个 Promise。
+   * 失败不抛给采集侧——采集已经成功，生成失败是另一件事，由任务状态记录。
+   */
+  pumpGeneration(signal = null) {
+    if (!this.pipeline2) return null;
+    if (this.generationPump) return this.generationPump;
+    const run = (async () => {
+      try {
+        // drain 会按 createdAtMs 取最早的可执行任务，REQUEUE 的等待时间也受尊重。
+        const summary = await this.pipeline2.drain({ signal: signal || undefined });
+        for (const result of summary.results || []) {
+          if (result.ok) this.afterSegmentCommitted(result.jobId, signal);
+          else if (result.status === JOB_STATUS.BLOCKED) {
+            new Notice(`有片段已保留待处理：${this.short({ message: result.reason || '' })}`, 6000);
+          }
+        }
+        return summary;
+      } catch (error) {
+        // 泵自身的异常必须留痕：它不再挂在采集链上，静默失败就等于"永远不写笔记"。
+        console.warn('[video-margin] 生成泵异常', error);
+        if (!this.unloading) new Notice(`生成队列处理失败：${this.short(error)}`, 8000);
+        return null;
+      } finally {
+        this.generationPump = null;
+      }
+    })();
+    this.generationPump = run;
+    return run;
+  }
+
+  /** 兼容旧调用的整段处理入口：落盘后等这一轮泵跑完。 */
+  async ingestIntoSegment(job, signal) {
+    const label = await this.persistSegment(job, signal);
+    await this.pumpGeneration(signal);
+    return label;
   }
 
   /**
@@ -3236,7 +3353,9 @@ class VMSettingTab extends PluginSettingTab {
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
     el.createEl('h3', { text: '随堂笔记' });
-    new Setting(el).setName('自动创建笔记').setDesc('开始跟随时，若没有匹配笔记，按视频标题创建。出现多个匹配时仍由你选择。')
+    new Setting(el).setName('自动创建笔记')
+      .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
+        + '同一个视频出现多篇候选、或目标文件名已被别的文件占用时，仍会问你。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCreateNotes).onChange(async (value) => {
         this.plugin.settings.autoCreateNotes = value;
         await this.plugin.saveData(this.plugin.settings);
@@ -3257,6 +3376,70 @@ class VMSettingTab extends PluginSettingTab {
         new Notice('笔记目录已保存');
       }));
     });
+
+    /* ---- 命名规则与多 P 归属（P1 一键跟随） ---- */
+
+    /**
+     * 命名模板与归属策略必须带**实时预览**。
+     *
+     * 文件名是最容易被误解的一项设置：用户写 `{{titel}}` 拼错占位符时，
+     * 如果只显示"已保存"，他会以为规则生效了，实际得到的是按标题兜底的名字。
+     * 预览用同一函数（logic.notePathFor）算给用户看，规则只有一处实现。
+     */
+    const namePreview = el.createDiv({ cls: 'setting-item-description' });
+    const renderNamePreview = () => {
+      const options = { template: this.plugin.settings.noteNameTemplate || '', grouping: this.plugin.settings.noteGrouping };
+      const sample = { key: 'bilibili:BV1xx411c7mD#p3', title: '3. 高斯定理与电通量' };
+      const samplePath = L.notePathFor({ folder: this.plugin.settings.noteFolder, ...sample }, options);
+      namePreview.setText(`示例：${samplePath}.md`);
+    };
+
+    const nameTemplate = new Setting(el).setName('文件名模板')
+      .setDesc('可留空（用视频标题）。可用占位符：{{title}} 视频标题、{{part}} 分P（如 P3）、{{course}} 课程号。');
+    nameTemplate.addText((input) => {
+      input.setPlaceholder('如 {{title}}');
+      input.setValue(this.plugin.settings.noteNameTemplate || '');
+      input.onChange((value) => {
+        this.plugin.settings.noteNameTemplate = String(value || '').trim();
+        renderNamePreview();
+      });
+      nameTemplate.addButton((button) => button.setButtonText('保存').onClick(async () => {
+        const raw = String(input.getValue() || '').trim();
+        // 只认已知占位符：拼错的占位符会被原样留在文件名里，
+        // 与其让用户拿到 "{{titel}}.md" 再回来查，不如保存时就说清楚。
+        const unknown = [...raw.matchAll(/\{\{\s*([^}]*)\s*\}\}/g)]
+          .map((m) => m[1].trim())
+          .filter((name) => !L.NOTE_NAME_PLACEHOLDERS.includes(name));
+        if (unknown.length) {
+          new Notice(`未知占位符：${unknown.join('、')}；可用 ${L.NOTE_NAME_PLACEHOLDERS.map((n) => `{{${n}}}`).join(' ')}`, 8000);
+          return;
+        }
+        this.plugin.settings.noteNameTemplate = raw;
+        await this.plugin.saveData(this.plugin.settings);
+        renderNamePreview();
+        new Notice(raw ? '文件名模板已保存' : '已恢复为「用视频标题」');
+      }));
+    });
+
+    new Setting(el).setName('多 P 课程的笔记归属')
+      .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
+        + '改动只影响之后新建的笔记，已绑定关系不会被改写。')
+      .addDropdown((dropdown) => {
+        dropdown.addOption(L.NOTE_GROUPING.PER_PART, '每集一篇（默认）');
+        dropdown.addOption(L.NOTE_GROUPING.PER_COURSE, '整门课一篇');
+        dropdown.setValue(this.plugin.settings.noteGrouping || L.NOTE_GROUPING.PER_PART);
+        dropdown.onChange(async (value) => {
+          this.plugin.settings.noteGrouping = value === L.NOTE_GROUPING.PER_COURSE ? L.NOTE_GROUPING.PER_COURSE : L.NOTE_GROUPING.PER_PART;
+          await this.plugin.saveData(this.plugin.settings);
+          renderNamePreview();
+          new Notice(this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE
+            ? '之后新建的课程会按「同一课程一篇」写入'
+            : '之后新建的课程会按「每集一篇」写入');
+        });
+      });
+    renderNamePreview();
+    // 目录或模板改动后预览要跟着变（目录那条保存按钮已改过 settings，这里补一次刷新）。
+    folder.addButton((button) => button.setButtonText('刷新预览').onClick(() => renderNamePreview()));
 
     const timestamp = new Setting(el).setName('时间插入模板').setDesc('以 **{{time}}** 开头，可插入 {{url}} 和 {{seconds}}。');
     timestamp.addText((input) => {

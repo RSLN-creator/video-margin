@@ -15,6 +15,20 @@ function recordInterval(value) {
 }
 
 /**
+ * 未落盘片段的内存上限（采集侧积压水位）。
+ *
+ * 为什么要有水位：每个待落盘片段都揣着若干帧 dataURL 与一段音频，无上限堆积就是 OOM。
+ *
+ * 为什么**不是**丢段：旧实现到 12 段直接拒收并报"生成积压，当前片段未入队"，
+ * 把模型的吞吐转嫁成课堂证据的永久损失——学生看完了课，回来发现少了三段。
+ * 模型慢是工程现实，丢内容是产品缺陷，两者不能互相抵消。
+ *
+ * 现在超过水位只做**背压**：停止取新帧（画面采样让位），已经结算的片段照常入队落盘；
+ * 落盘成功后即离开内存队列，交由 job-store 持久账本接管，重启后仍能继续处理。
+ */
+const DEFAULT_MAX_PENDING = 24;
+
+/**
  * 生成一次观看会话的身份。
  *
  * 为什么不能复用 sourceKey：同一视频的每次观看都应该是一个独立 Session。
@@ -30,8 +44,14 @@ function makeSessionId() {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null }) {
-    Object.assign(this, { snapshot, identify, bind, audio, resetAudio, generate, report, speechEnabled, intervalSeconds, adaptive });
+  constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, maxPending = DEFAULT_MAX_PENDING }) {
+    Object.assign(this, { snapshot, identify, bind, audio, resetAudio, report, speechEnabled, intervalSeconds, adaptive });
+    // persist：把片段变成**已落盘任务**（证据先持久化），不做模型请求。
+    // generate：旧形态（采集即生成）。有 persist 时 generate 不再由本类调用——
+    // 生成改由持久账本驱动的后台泵负责，这样模型慢不会反噬采集。
+    this.persist = typeof persist === 'function' ? persist : null;
+    this.generate = generate;
+    this.maxPending = Number.isFinite(maxPending) && maxPending > 0 ? Math.trunc(maxPending) : DEFAULT_MAX_PENDING;
     this.onBeforeSettle = typeof onBeforeSettle === 'function' ? onBeforeSettle : null;
     // 采样前钩子：用于刷新"当前真实播放的是哪一集"这类异步信息。
     // 必须在 identify() 之前跑完，否则本次采样拿到的仍是上一集的身份。
@@ -45,6 +65,12 @@ class FollowSession {
     // 于是"重看"与"同一次观看的续段"在数据上无法区分，覆盖去重也就无从判断。
     this.sessionId = sessionId || makeSessionId();
   }
+
+  /** 采集侧是否已经压到水位：是则暂停取新帧，但时钟继续走。 */
+  get backpressured() {
+    return this.jobs.length >= this.maxPending;
+  }
+
 
   async sample(force = false) {
     if (this.sampling || this.stopped || this.abort.signal.aborted) return;
@@ -195,10 +221,6 @@ class FollowSession {
     const from = page.first.t;
     const to = boundary;
     if (to - from < 0.5 && reason !== 'manual') return;
-    if (this.jobs.length >= 12) {
-      this.report({ error: new Error('生成积压，当前片段未入队') });
-      return;
-    }
     // 本次片段属于"这次观看"。
     //
     // 必须强制改写而不是"没有才写"：binding 是复用对象，重开跟随时可能带着
@@ -212,16 +234,28 @@ class FollowSession {
     // 之后无论换什么模型都补不回来。
     const audio = recorded || (includeAudio && this.speechEnabled() && !L.sliceSubtitle(binding.cues, from, to)
       ? this.segmentAudio(from, to) : null);
+    // 已结算的片段一律进队列，不再按长度拒收。
+    // 水位只影响"是否继续取新帧"（见 backpressured），不影响已经拿到的内容。
     this.jobs.push({ binding, from, to, page, audio });
+    if (this.backpressured) this.report({ backpressure: this.jobs.length });
     void this.drain();
   }
 
+  /**
+   * 排空队列。
+   *
+   * 两种形态，由构造参数决定，不按开关切换：
+   *   - 有 persist：只**落盘**（证据先入账），随后立刻让出队列位。
+   *     真正的模型生成由持久账本驱动的后台泵负责，因此模型再慢也不会把内存队列顶满，
+   *     更不会因此丢段。落盘成功即从内存移除——内容已经在磁盘上，重启也拿得回。
+   *   - 无 persist：保持旧行为的"入队即生成"，供纯逻辑测试与旧装配使用。
+   */
   async drain() {
     if (this.draining) return;
     this.draining = true;
     try {
       while (this.jobs.length && !this.abort.signal.aborted) {
-        const job = this.jobs.shift();
+        const job = this.jobs[0];
         this.report({ generating: true, pending: this.jobs.length });
         try {
           // 处理前补一次字幕：must be await 的，否则字幕还是在"已判定无字幕"
@@ -229,15 +263,31 @@ class FollowSession {
           if (this.onBeforeSettle) {
             await Promise.resolve().then(() => this.onBeforeSettle(job.binding)).catch(() => {});
           }
-          const source = await this.generate(job, this.abort.signal);
-          if (!this.abort.signal.aborted) this.report({ written: job.from, source });
+          if (this.persist) {
+            // 先落盘再出队。落盘失败必须留在队列里重试，
+            // 否则这一段的截图与音频只存在于内存，崩溃即永久消失。
+            const persisted = await this.persist(job);
+            this.jobs.shift();
+            if (!this.abort.signal.aborted) this.report({ persisted: job.from, source: persisted });
+          } else {
+            this.jobs.shift();
+            const source = await this.generate(job, this.abort.signal);
+            if (!this.abort.signal.aborted) this.report({ written: job.from, source });
+          }
         } catch (error) {
-          if (!this.abort.signal.aborted) this.report({ error });
+          if (this.abort.signal.aborted) break;
+          // 落盘路径的失败是可重试的：不弹出队列，等一下再试，并把积压量告诉用户。
+          if (this.persist) {
+            this.report({ error, backpressure: this.jobs.length });
+            break;
+          }
+          this.jobs.shift();
+          this.report({ error });
         }
       }
     } finally {
       this.draining = false;
-      this.report({ generating: false });
+      this.report({ generating: this.jobs.length > 0 });
     }
   }
 

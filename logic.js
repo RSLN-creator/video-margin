@@ -534,6 +534,115 @@ function noteFolderPath(value) {
   return parts.join('/');
 }
 
+/* ============================ 课程笔记命名 ============================ */
+
+/**
+ * 分集归属策略。
+ *
+ * 一个多 P 的课程是"一篇总笔记"还是"每 P 一篇"，不是实现细节而是产品决策：
+ *   - per-part：每个分P各自一篇。回看某集时上下文干净，但一门课会散成 N 个文件，
+ *     复习时要在多篇之间跳；
+ *   - per-course：同一 BV 号共用一篇，分P内容按顺序续写进同一篇。
+ *     复习时一个文件读完一门课，但单集笔记会很长、定位要靠时间戳。
+ *
+ * 两种都合理，所以做成显式设置（默认 per-part：与既有 Vault 里的 P3/P4 现状一致，
+ * 不能因为改默认值就把用户已有的多篇笔记变成孤儿）。
+ */
+const NOTE_GROUPING = Object.freeze({
+  PER_PART: 'per-part',
+  PER_COURSE: 'per-course',
+});
+
+/**
+ * 笔记文件名模板里的可用占位符。
+ * 刻意不提供日期/序号：文件名不稳定会导致同一门课每节课都新建一篇。
+ */
+const NOTE_NAME_PLACEHOLDERS = Object.freeze(['title', 'part', 'course']);
+
+/** 文件名里不能出现的字符（Obsidian/Windows 共用一套）。 */
+function safeFileName(value, { max = 80 } = {}) {
+  return String(value ?? '')
+    .replace(/[\\/:*?"<>|#^[\]]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    // 非法字符替换成 '-' 之后可能留下首尾或连续的连字符：
+    // "a/b:c" → "a-b-c"，但 "a/b/" → "a-b-"。文件名末尾的 '-' 是噪声，收掉。
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-. ]+|[-. ]+$/g, '')
+    .slice(0, max)
+    .replace(/[-. ]+$/, '') || '';
+}
+
+/**
+ * 视频身份 → 课程（可跨分P）身份。
+ *
+ * `bilibili:BV1xx#p3` 的课程身份是 `bilibili:BV1xx`；
+ * 库内视频没有分P概念，原样返回。
+ */
+function courseGroupKey(key) {
+  const value = String(key || '');
+  if (!value) return '';
+  if (value.startsWith('vault:')) return value;
+  return value.replace(/#p\d+$/, '');
+}
+
+/** 从身份里取分P号；没有分P返回 0。 */
+function partNumberFromKey(key) {
+  const m = /#p(\d+)$/.exec(String(key || ''));
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * 生成课程笔记的文件名（不含 `.md`）。
+ *
+ * @param {{key:string, title:string}} input
+ * @param {{template?:string, grouping?:string}} [options]
+ * @returns {string}
+ */
+function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = NOTE_GROUPING.PER_PART } = {}) {
+  const part = partNumberFromKey(key);
+  const course = courseGroupKey(key);
+  const values = {
+    title: safeFileName(title, { max: 60 }) || '未命名课程',
+    part: part ? `P${part}` : '',
+    course: safeFileName(course.split(':').pop() || course, { max: 40 }),
+  };
+
+  const raw = String(template ?? '').trim();
+  if (raw) {
+    // 只替换已知占位符。未知占位符（用户拼错）**整条模板都不采用**：
+    // 把它删掉会得到一个语义不明的文件名（"{{titel}} 课" → "课"），
+    // 而按标题兜底至少还能从名字找回这门课。设置页在保存时也会拦一次。
+    const unknown = [...raw.matchAll(/\{\{\s*([^}]*)\s*\}\}/g)]
+      .some((m) => !NOTE_NAME_PLACEHOLDERS.includes(m[1].trim()));
+    if (!unknown) {
+      const filled = raw.replace(/\{\{\s*(title|part|course)\s*\}\}/g, (_, name) => values[name]);
+      // 占位符替换成空串会留下孤立分隔符（"{{title}} · {{part}}" → "第1讲 ·"）。
+      // 清理规则：把两侧都被清空的常见分隔符一起收掉，再交给 safeFileName。
+      const cleaned = safeFileName(filled.replace(/\s*[·|\-–—/]\s*(?=$|\s*[·|\-–—/])/g, ' '));
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 默认规则：per-part 用标题本身（与历史行为一致）；per-course 追加课程号以便跨集找回。
+  if (grouping === NOTE_GROUPING.PER_COURSE && values.part) {
+    return safeFileName(`${values.title} · ${values.course}`) || values.title;
+  }
+  return values.title;
+}
+
+/**
+ * 完整的库内路径（不含扩展名）。目录由调用方先用 noteFolderPath 校验。
+ *
+ * @param {{folder?:string, key:string, title:string}} input
+ * @param {{template?:string, grouping?:string}} [options]
+ */
+function notePathFor({ folder = '', key = '', title = '' }, options = {}) {
+  const dir = String(folder || '');
+  const name = noteNameFor({ key, title }, options);
+  return dir ? `${dir}/${name}` : name;
+}
+
 function upsertFullTranscript(raw, cues) {
   const source = String(raw ?? '');
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
@@ -764,6 +873,13 @@ module.exports = {
   timestampUrl,
   timestampHead,
   noteFolderPath,
+  NOTE_GROUPING,
+  NOTE_NAME_PLACEHOLDERS,
+  safeFileName,
+  courseGroupKey,
+  partNumberFromKey,
+  noteNameFor,
+  notePathFor,
   addDailyNoteLink,
   upsertFullTranscript,
   DEFAULT_TIMESTAMP_TEMPLATE,
