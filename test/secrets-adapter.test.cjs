@@ -7,22 +7,29 @@ const { loadSettingTab, render } = require('./helpers/settings-sandbox.cjs');
 
 const SECRET_ID = 'video-margin-api-key';
 
-function makeStore(initial = '') {
+function makeStore(initial = '', { encrypted = true } = {}) {
   const values = new Map(initial ? [[SECRET_ID, initial]] : []);
   const writes = [];
+  const deletions = [];
   return {
     values,
     writes,
+    deletions,
     getSecret(id) { return values.has(id) ? values.get(id) : null; },
     setSecret(id, value) {
       writes.push([id, value]);
       values.set(id, value);
     },
+    deleteSecret(id) {
+      deletions.push(id);
+      values.delete(id);
+    },
+    isEncryptionAvailable() { return encrypted; },
     listSecrets() { return [...values.keys()]; },
   };
 }
 
-test('SecretStorage writes and reads through the public get/set contract', async () => {
+test('SecretStorage writes and reads using getSecret/setSecret', async () => {
   const store = makeStore();
   const plugin = { app: { secretStorage: store }, settings: { apiKey: '' } };
   const secrets = new Secrets(plugin);
@@ -32,10 +39,11 @@ test('SecretStorage writes and reads through the public get/set contract', async
   assert.deepEqual(result, { ok: true, storage: 'secret-storage' });
   assert.equal(store.getSecret(SECRET_ID), 'sk-live-value');
   assert.equal(secrets.current(), 'sk-live-value');
+  assert.equal(secrets.storageKind(), 'secret-storage');
   assert.deepEqual(store.writes, [[SECRET_ID, 'sk-live-value']]);
 });
 
-test('SecretStorage clear blanks and verifies the plugin-owned value without deleteSecret', async () => {
+test('SecretStorage clear calls deleteSecret and verifies the entry is gone', async () => {
   const store = makeStore('sk-old-value');
   const plugin = { app: { secretStorage: store }, settings: { apiKey: '' } };
   const secrets = new Secrets(plugin);
@@ -43,28 +51,54 @@ test('SecretStorage clear blanks and verifies the plugin-owned value without del
   const result = await secrets.clear();
 
   assert.deepEqual(result, { ok: true, storage: 'secret-storage' });
-  assert.equal(store.getSecret(SECRET_ID), '');
+  assert.deepEqual(store.deletions, [SECRET_ID]);
+  assert.equal(store.getSecret(SECRET_ID), null);
   assert.equal(secrets.current(), '');
-  assert.deepEqual(store.writes, [[SECRET_ID, '']]);
 });
 
-test('SecretStorage clear reports write failures and does not hide the retained credential', async () => {
+test('SecretStorage clear reports delete exceptions and leaves the credential readable', async () => {
   const store = makeStore('sk-still-there');
-  const originalSet = store.setSecret;
-  store.setSecret = (id, value) => {
-    if (value === '') throw new Error('read-only keychain');
-    originalSet(id, value);
-  };
+  store.deleteSecret = () => { throw new Error('keychain locked'); };
+  const secrets = new Secrets({ app: { secretStorage: store }, settings: { apiKey: '' } });
+
+  const result = await secrets.clear();
+
+  assert.deepEqual(result, { ok: false, error: '删除密钥库条目失败：keychain locked' });
+  assert.equal(secrets.current(), 'sk-still-there');
+});
+
+test('SecretStorage clear fails if deleteSecret returns without deleting the entry', async () => {
+  const store = makeStore('sk-still-there');
+  store.deleteSecret = () => {};
   const secrets = new Secrets({ app: { secretStorage: store }, settings: { apiKey: '' } });
 
   const result = await secrets.clear();
 
   assert.equal(result.ok, false);
-  assert.match(result.error, /read-only keychain/);
+  assert.match(result.error, /仍能读取到密钥条目/);
   assert.equal(secrets.current(), 'sk-still-there');
 });
 
-test('hosts without SecretStorage keep the legacy data.json credential path', async () => {
+test('SecretStorage encryption status reflects the host capability', () => {
+  const encryptedStore = makeStore('', { encrypted: true });
+  const unencryptedStore = makeStore('', { encrypted: false });
+  const encrypted = new Secrets({ app: { secretStorage: encryptedStore }, settings: {} });
+  const unencrypted = new Secrets({ app: { secretStorage: unencryptedStore }, settings: {} });
+
+  assert.equal(encrypted.encrypted(), true);
+  assert.equal(unencrypted.encrypted(), false);
+
+  unencryptedStore.isEncryptionAvailable = () => { throw new Error('native safeStorage unavailable'); };
+  assert.equal(unencrypted.encrypted(), false);
+});
+
+test('SecretStorage status does not mislabel an empty key as plaintext data.json', () => {
+  const store = makeStore('');
+  const secrets = new Secrets({ app: { secretStorage: store }, settings: { apiKey: '' } });
+  assert.equal(secrets.storageKind(), 'secret-storage');
+});
+
+test('hosts without SecretStorage preserve the legacy data.json credential path', async () => {
   const plugin = { app: {}, settings: { apiKey: '' } };
   const secrets = new Secrets(plugin);
 
@@ -72,6 +106,7 @@ test('hosts without SecretStorage keep the legacy data.json credential path', as
   assert.deepEqual(saved, { ok: true, storage: 'settings' });
   assert.equal(plugin.settings.apiKey, 'sk-legacy-value');
   assert.equal(secrets.current(), 'sk-legacy-value');
+  assert.equal(secrets.storageKind(), 'settings');
 
   const cleared = await secrets.clear();
   assert.deepEqual(cleared, { ok: true, storage: 'settings' });
@@ -79,7 +114,7 @@ test('hosts without SecretStorage keep the legacy data.json credential path', as
   assert.equal(secrets.current(), '');
 });
 
-test('host saveKey/clearKey persist the legacy fallback instead of erasing it', async () => {
+test('host saveKey/clearKey persist the legacy fallback', async () => {
   const loaded = loadSettingTab();
   try {
     const snapshots = [];
@@ -107,7 +142,32 @@ test('host saveKey/clearKey persist the legacy fallback instead of erasing it', 
   }
 });
 
-test('migrateKey does not erase plaintext credentials on hosts without SecretStorage', async () => {
+test('clearKey preserves legacy credentials if SecretStorage deletion fails', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const snapshots = [];
+    const store = makeStore('sk-in-secret');
+    store.deleteSecret = () => { throw new Error('keychain locked'); };
+    const plugin = Object.create(loaded.PluginClass.prototype);
+    Object.assign(plugin, {
+      app: { secretStorage: store },
+      settings: { apiKey: 'sk-legacy-copy' },
+      saveData: async (settings) => { snapshots.push({ ...settings }); },
+    });
+    plugin.secrets = new Secrets(plugin);
+
+    const result = await plugin.clearKey();
+
+    assert.equal(result.ok, false);
+    assert.equal(plugin.settings.apiKey, 'sk-legacy-copy');
+    assert.equal(snapshots.length, 0);
+    assert.equal(plugin.secrets.current(), 'sk-in-secret');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('migrateKey does not erase plaintext credentials when SecretStorage is unavailable', async () => {
   const loaded = loadSettingTab();
   try {
     const snapshots = [];
@@ -122,7 +182,7 @@ test('migrateKey does not erase plaintext credentials on hosts without SecretSto
     await plugin.migrateKey();
 
     assert.equal(plugin.settings.apiKey, 'sk-still-usable');
-    assert.equal(snapshots.length, 0, 'no migration was performed, so do not erase or rewrite the legacy key');
+    assert.equal(snapshots.length, 0);
     assert.equal(plugin.secrets.current(), 'sk-still-usable');
   } finally {
     loaded.uninstall();
@@ -133,13 +193,13 @@ test('settings clear button shows failure without claiming the key was cleared',
   const rendered = render({
     plugin: {
       model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, storageKind: () => 'secret-storage' },
+      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
       clearKey: async () => ({ ok: false, error: 'keychain unavailable' }),
     },
   });
   try {
     const clear = rendered.container.findAll((el) => el.tagName === 'BUTTON' && el.text === '清除')[0];
-    assert.ok(clear, 'clear action should be rendered');
+    assert.ok(clear);
     await clear.onclick({ preventDefault() {} });
 
     assert.ok(rendered.notices.some((notice) => notice.includes('清除失败：keychain unavailable')));
@@ -149,21 +209,29 @@ test('settings clear button shows failure without claiming the key was cleared',
   }
 });
 
-test('settings clear button describes a blank SecretStorage entry accurately', async () => {
-  const rendered = render({
+test('settings distinguishes encrypted SecretStorage from unavailable system encryption', async () => {
+  const encrypted = render({
     plugin: {
       model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, storageKind: () => 'secret-storage' },
-      clearKey: async () => ({ ok: true, storage: 'secret-storage' }),
+      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
+    },
+  });
+  const unencrypted = render({
+    plugin: {
+      model: { key: () => 'sk-existing-value' },
+      secrets: { available: () => true, encrypted: () => false, storageKind: () => 'secret-storage' },
     },
   });
   try {
-    const clear = rendered.container.findAll((el) => el.tagName === 'BUTTON' && el.text === '清除')[0];
-    await clear.onclick({ preventDefault() {} });
-
-    assert.ok(rendered.notices.some((notice) => notice.includes('SecretStorage 中保留空白条目')));
-    assert.equal(rendered.notices.some((notice) => notice === '密钥已清除'), false);
+    const encryptedText = encrypted.container.textContent;
+    const unencryptedText = unencrypted.container.textContent;
+    assert.match(encryptedText, /SecretStorage（系统加密可用）/);
+    assert.doesNotMatch(encryptedText, /明文保存于 data\.json/);
+    assert.match(unencryptedText, /SecretStorage（系统加密不可用\/未确认）/);
+    assert.match(unencryptedText, /未确认提供静态加密/);
+    assert.doesNotMatch(unencryptedText, /密钥以明文保存在 data\.json/);
   } finally {
-    rendered.uninstall();
+    encrypted.uninstall();
+    unencrypted.uninstall();
   }
 });
