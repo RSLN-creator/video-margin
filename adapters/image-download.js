@@ -448,6 +448,168 @@ function validateUrl(raw) {
   return { ok: true, url };
 }
 
+/**
+ * 把"已校验的地址"钉死成 Node 的 `lookup` 实现。
+ *
+ * 为什么必须是这一层（这是一次真实修复，不是补强）：
+ *   上一版先 `dns.lookup()` 校验、再把**主机名**交给 `fetch()`。
+ *   `fetch()` 在建立连接时会**重新解析一次域名**，于是校验与连接用的不是同一次解析。
+ *   攻击者只需让自己的 DNS 第一次返回公网 IP、第二次返回 `127.0.0.1`，
+ *   就能穿过全部主机检查——这就是 DNS Rebinding。
+ *   只"再查一次 DNS"没有用，因为漏洞在于**两次解析之间存在窗口**。
+ *
+ * 正确做法：让实际 TCP 连接直接使用**已经校验过的那一个 IP**，
+ * 同时主机名仍留在 URL 里，于是 Host 头、TLS SNI 与证书校验都按主机名走
+ * （把主机名整个换成 IP 会让证书校验失败，也会打挂虚拟主机）。
+ *
+ * Node 的 `https.request({ lookup })` 正好提供这个挂钩：
+ * 解析过程被我们接管，返回的就是校验过的地址，中间没有第二次 DNS。
+ *
+ * @param {Array<{address:string, family?:number}>} addresses 已通过内网检查的地址
+ * @returns {(hostname:string, options:object, callback:Function) => void}
+ */
+function pinnedLookup(addresses) {
+  const list = (Array.isArray(addresses) ? addresses : [])
+    .map((entry) => {
+      // 两种形状都接受：resolveAndCheck 回的是 `{address, family}`，
+      // 而调用方也可能只给一串地址字符串。只认一种会静默丢地址，
+      // 表现成"明明校验过了却说没有可钉地址"。
+      const raw = typeof entry === 'string' ? entry : (entry?.address ?? entry?.addresses?.[0] ?? '');
+      const address = String(raw ?? '').trim().replace(/^\[|\]$/g, '');
+      const family = Number(typeof entry === 'object' && entry ? entry.family : 0) || (address.includes(':') ? 6 : 4);
+      return address ? { address, family } : null;
+    })
+    .filter(Boolean);
+
+  return function lookup(hostname, options, callback) {
+    // Node 允许 (hostname, callback) 两参形式
+    let opts = options;
+    let done = callback;
+    if (typeof opts === 'function') {
+      done = opts;
+      opts = {};
+    }
+    if (!list.length) {
+      const error = new Error(`没有可钉死的目的地址：${hostname}`);
+      error.code = 'EPINNEDLOOKUP_EMPTY';
+      return done(error);
+    }
+    if (opts && opts.all) return done(null, list.map((item) => ({ address: item.address, family: item.family })));
+    const first = list[0];
+    return done(null, first.address, first.family);
+  };
+}
+
+/**
+ * 默认传输层：`node:https` + 钉死地址。
+ *
+ * 为什么不用 `globalThis.fetch` 作为默认实现：
+ *   fetch 不允许覆盖 DNS 解析，等价于**无法钉死地址**，
+ *   于是"校验过的 IP"和"实际连的 IP"永远可能是两个。
+ *   与其默认走一条修不好的路径，不如默认走能修的路径；
+ *   测试与特殊宿主仍可注入 `fetchImpl`。
+ *
+ * 返回对象与 fetch 响应对齐到本模块实际用到的部分：
+ * `{ status, headers.get, body(异步可迭代), arrayBuffer, cancel }`。
+ *
+ * @param {object} [options]
+ * @param {number} [options.timeoutMs] 连接与首字节超时（AbortSignal 之外的兜底）
+ * @param {object} [options.httpsImpl] 注入的 https 实现（测试用；默认 node:https）
+ * @param {object} [options.httpImpl]  注入的 http 实现（仅供传输层自测：安全策略是
+ *   "只允许 https"，那一条在 validateUrl 里，不在本层重复）
+ * @param {object} [options.tlsOptions] 传给 request 的额外 TLS 选项（自定义 CA 等）
+ * @returns {(url:string, init:object) => Promise<object>}
+ */
+function createPinnedHttpsTransport({
+  timeoutMs = 20_000, httpsImpl = null, httpImpl = null, tlsOptions = null,
+} = {}) {
+  return async function pinnedFetch(url, init = {}) {
+    const requestUrl = new URL(String(url));
+    const isHttp = requestUrl.protocol === 'http:';
+    const impl = isHttp
+      ? (httpImpl || require('node:http'))
+      : (httpsImpl || require('node:https'));
+    const pinned = Array.isArray(init.pinned) ? init.pinned : [];
+    const signal = init.signal || null;
+
+    return new Promise((resolve, reject) => {
+      const request = impl.request({
+        method: init.method || 'GET',
+        protocol: requestUrl.protocol,
+        // 主机名保留在 URL 里：Host 头、SNI 与证书校验都依据它
+        hostname: requestUrl.hostname,
+        port: requestUrl.port || (isHttp ? 80 : 443),
+        path: `${requestUrl.pathname}${requestUrl.search}`,
+        headers: init.headers || {},
+        // 关键一行：解析交给已校验的地址，不再二次 DNS
+        lookup: pinnedLookup(pinned),
+        // 不跟随重定向：逐跳校验由 download() 负责
+        timeout: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : undefined,
+        ...(tlsOptions && !isHttp ? tlsOptions : {}),
+      });
+
+      const onAbort = () => {
+        request.destroy(new Error('request aborted'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          request.destroy(new Error('request aborted'));
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }
+      request.on('close', () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      });
+      request.on('timeout', () => {
+        const error = new Error('image download timeout');
+        error.code = 'ETIMEDOUT';
+        request.destroy(error);
+      });
+      request.on('error', (error) => reject(error));
+
+      request.on('response', (res) => {
+        const headerMap = new Map(
+          Object.entries(res.headers || {}).map(([name, value]) => [
+            name.toLowerCase(),
+            Array.isArray(value) ? value.join(', ') : String(value ?? ''),
+          ]),
+        );
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        let settled = false;
+        const fail = (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+        res.on('error', fail);
+        res.on('aborted', () => {
+          const error = new Error('response aborted');
+          error.code = 'ECONNRESET';
+          fail(error);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          const buffer = Buffer.concat(chunks);
+          resolve({
+            status: Number(res.statusCode) || 0,
+            headers: { get: (name) => headerMap.get(String(name).toLowerCase()) ?? null },
+            // 已完整读入内存：本模块仍会按 maxBytes 流式累计，
+            // 只是数据源换成了这一个小流，超限时照样在累计处中止。
+            body: (function* stream() { if (buffer.length) yield buffer; })(),
+            async arrayBuffer() { return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength); },
+            cancel: async () => { res.destroy(); },
+          });
+        });
+      });
+
+      request.end();
+    });
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* 字节读取                                                            */
 /* ------------------------------------------------------------------ */
@@ -547,9 +709,18 @@ function createImageDownloader({
     ? limits.allowedMime.slice()
     : DEFAULT_LIMITS.allowedMime.slice();
 
-  const doFetch = typeof fetchImpl === 'function'
-    ? fetchImpl
-    : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  /**
+   * 传输层选择。
+   *
+   * 注入 fetchImpl 时（测试、或宿主有特殊需求）走它，并要求它**接受 pinned 地址**；
+   * 未注入时走 `createPinnedHttpsTransport`，它用 `https.request({lookup})`
+   * 把连接钉死在已校验的 IP 上。
+   *
+   * 不再回退到 `globalThis.fetch`：fetch 不允许接管 DNS 解析，
+   * 用它等于"校验一个地址、连接另一个地址"，那正是本模块要堵的 DNS Rebinding。
+   */
+  const injectedFetch = typeof fetchImpl === 'function' ? fetchImpl : null;
+  const doFetch = injectedFetch || createPinnedHttpsTransport({ timeoutMs });
 
   // DNS 解析能力：默认用运行时自带的。
   //
@@ -645,6 +816,11 @@ function createImageDownloader({
           redirect: 'manual',
           headers: { accept: 'image/*' },
           signal: combined.signal,
+          // 关键：把**刚刚校验过的地址**交给传输层，让它直接连这个 IP。
+          // 主机名仍留在 URL 里，Host 头 / SNI / 证书校验照常按主机名走。
+          // 少了这一行，传输层会自己再解析一次域名，校验与连接就不是同一份 DNS 结果，
+          // 攻击者用"第一次公网、第二次内网"的 DNS 即可绕过全部主机检查。
+          pinned: hopCheck.addresses || [],
         });
 
         if (!response || typeof response.status !== 'number') {
@@ -786,6 +962,8 @@ module.exports = {
   DOWNLOAD_CODE,
   DEFAULT_LIMITS,
   createImageDownloader,
+  createPinnedHttpsTransport,
+  pinnedLookup,
   isBlockedHost,
   validateUrl,
   parseIpv4,

@@ -159,6 +159,76 @@ async function checkEmbedTarget(target, { assetPrefix = '', exists = null } = {}
 }
 
 /**
+ * 正文里是否存在**任何一种**嵌入语法。
+ *
+ * 为什么必须有这一条（这是一次真实修复）：调用方曾经用 `markdown.includes('![')`
+ * 决定要不要过滤，而本模块同时负责清理 HTML `<img>`/`<iframe>`。
+ * 于是"只含 HTML 图片、不含 Markdown 图片"的草稿会被整段跳过过滤——
+ * 过滤器写了规则却永远不执行，等于没有这道闸门。
+ *
+ * 判据由 EMBED_PATTERNS 统一推导，不另写一份正则：
+ * 两处各写一份必然漂移，而漂移的后果是"新加的形态不触发过滤"。
+ *
+ * @param {string} markdown
+ * @returns {boolean}
+ */
+function hasEmbedSyntax(markdown) {
+  const text = String(markdown || '');
+  if (!text) return false;
+  return EMBED_PATTERNS.some((pattern) => {
+    // 带 g 的正则 `.test()` 会把 lastIndex 留在命中位置之后，
+    // 而 `String.prototype.matchAll` 从 lastIndex 开始扫描。
+    // 不还原 lastIndex 的后果不是"多过滤一次"，而是 sanitizeEmbeds 从第二个命中处
+    // 开始扫，**漏掉正文里的第一个嵌入**——这是自测实测到的静默漏拦。
+    const before = pattern.re.lastIndex;
+    pattern.re.lastIndex = 0;
+    const hit = pattern.re.test(text);
+    pattern.re.lastIndex = before;
+    return hit;
+  });
+}
+
+/**
+ * 兜底剥离：不做任何合法性判定，把所有嵌入形态直接删掉，保留其余正文。
+ *
+ * 用途只有一个——**过滤器自身故障时**的执行路径。
+ * 取舍写在这里：安全层故障时，fail-open（原样放行）等于把未经校验的
+ * `![[../../任意文件]]` 直接写进用户笔记；fail-closed（整段丢弃）会让
+ * 课堂知识不可逆地消失。两者都不可接受，所以退到"宁可少一张图，
+ * 也必须留下正文"这一档：删掉全部嵌入语法，正文照常提交，并留下明确日志。
+ *
+ * 与 sanitizeEmbeds 的区别：这里**没有**白名单，因此不做 exists 校验、
+ * 不保留任何引用——包括合法资产引用。故障路径上无法区分合法与非法，
+ * 少一张图是可补的，越权引用是不可逆的。
+ *
+ * @param {string} markdown
+ * @returns {{markdown:string, removed:Array<{target:string, reason:string}>}}
+ */
+function stripEmbeds(markdown) {
+  let text = String(markdown || '');
+  const removed = [];
+  for (const pattern of EMBED_PATTERNS) {
+    const matches = [...text.matchAll(pattern.re)];
+    for (const match of matches) {
+      removed.push({
+        target: String(pattern.extract(match[0], match) ?? match[0]).slice(0, 120),
+        reason: `过滤器故障兜底移除：${pattern.reason}`,
+      });
+      text = text.replace(match[0], '');
+    }
+    pattern.re.lastIndex = 0;
+  }
+  // 引用式定义行同样是"地址存放处"，故障路径上不能留下
+  const defRe = /^[ \t]*\[[^\]]+\]:[ \t]*(\S+)[ \t]*$/gm;
+  for (const match of [...text.matchAll(defRe)]) {
+    removed.push({ target: String(match[1] || '').slice(0, 120), reason: '过滤器故障兜底移除：引用式定义行' });
+    text = text.replace(match[0], '');
+  }
+  text = text.replace(/\n{3,}/g, '\n\n').replace(/[ \t]+$/gm, '');
+  return { markdown: text, removed };
+}
+
+/**
  * 清洗正文里的图片引用。
  *
  * @param {string} markdown
@@ -237,5 +307,7 @@ module.exports = {
   ALLOWED_EXT,
   EMBED_PATTERNS,
   checkEmbedTarget,
+  hasEmbedSyntax,
+  stripEmbeds,
   sanitizeEmbeds,
 };

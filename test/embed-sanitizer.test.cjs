@@ -11,7 +11,9 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { sanitizeEmbeds, checkEmbedTarget } = require('../note/embed-sanitizer');
+const {
+  sanitizeEmbeds, checkEmbedTarget, hasEmbedSyntax, stripEmbeds,
+} = require('../note/embed-sanitizer');
 
 const PREFIX = 'Video Notes/_assets';
 
@@ -312,4 +314,62 @@ test('多条混合形态并存时全部处理', async () => {
   assert.equal(result.markdown.includes('a.com'), false);
   assert.equal(result.markdown.includes('b.com'), false);
   assert.ok(result.markdown.includes('正文。'));
+});
+
+/* ---------------- 调用链级：过滤判据本身（第一轮审查的 P1-1） ---------------- */
+
+test('hasEmbedSyntax 认得出 HTML 嵌入，不只看 Markdown 图片语法', () => {
+  // 上一版调用方判据是 `markdown.includes('![')`，
+  // 于是"只含 HTML 图片"的草稿整段跳过过滤，过滤器里的 HTML 规则永不执行。
+  const cases = [
+    '<img src="../../Secret/x.png">',
+    '<iframe src="https://evil.com"></iframe>',
+    '<object data="../../Secret/x.png"></object>',
+    '![a](b.png)',
+    '![[a.png]]',
+    '![x][r]',
+    '<svg onload="alert(1)"></svg>',
+  ];
+  for (const md of cases) {
+    assert.equal(hasEmbedSyntax(md), true, `${md} 必须被认作嵌入语法`);
+  }
+});
+
+test('没有嵌入语法的正文不会被误判（不浪费过滤，也不改正文）', () => {
+  for (const md of ['', '普通正文。', '公式 $a^2+b^2=c^2$', '代码 `if (a<b)`', '列表\n- 一\n- 二']) {
+    assert.equal(hasEmbedSyntax(md), false, `${JSON.stringify(md)} 不该被判为嵌入`);
+  }
+});
+
+test('hasEmbedSyntax 不得留下 lastIndex 状态（否则下一次过滤会漏掉第一个命中）', () => {
+  // 带 g 的正则 `.test()` 会把 lastIndex 推后，而 sanitizeEmbeds 用 matchAll 从
+  // lastIndex 继续扫。若判据污染了状态，正文里的第一个嵌入就会被静默放过。
+  const md = '![[../../Secret/a.png]]\n\n![[../../Secret/b.png]]';
+  assert.equal(hasEmbedSyntax(md), true);
+  // 判据调用之后，过滤器必须仍然从第一个命中开始清
+  return sanitizeEmbeds(md, { assetPrefix: PREFIX, exists: assetExists }).then((result) => {
+    assert.equal(result.markdown.includes('Secret'), false, '判据污染状态会让第一个嵌入漏拦');
+    assert.equal(result.removed.length, 2);
+  });
+});
+
+test('stripEmbeds 兜底剥离：正文保留，所有嵌入与地址定义行清除', () => {
+  const md = [
+    '重要推导：$\\nabla \\cdot \\vec{D} = \\rho_f$。',
+    '',
+    '![[../../Secret/凭据笔记]]',
+    '![x](../../Secret/y.png)',
+    '<iframe src="https://evil.com"></iframe>',
+    '<img src="../../Secret/z.png">',
+    '',
+    '[r]: ../../Secret/def.png',
+    '',
+    '结论仍然成立。',
+  ].join('\n');
+  const result = stripEmbeds(md);
+  assert.equal(/Secret|evil\.com/.test(result.markdown), false, '故障路径上任何嵌入都不得留下');
+  assert.ok(result.markdown.includes('重要推导'), '正文必须保留');
+  assert.ok(result.markdown.includes('结论仍然成立'), '正文必须保留');
+  assert.ok(result.removed.length >= 4, '每条被移除的引用都要有记录');
+  assert.ok(result.removed.every((item) => /兜底移除/.test(item.reason)), '原因必须说明这是故障兜底');
 });

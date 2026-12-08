@@ -595,3 +595,216 @@ test('默认上限：8 MiB / 3 跳 / 15s，且允许格式与 asset-store 一致
   // 若这里多出 gif，下载能通过但落盘会失败，等于给用户一个假成功
   assert.deepEqual(DEFAULT_LIMITS.allowedMime.slice(), ['image/png', 'image/jpeg', 'image/webp']);
 });
+
+/* ---------------- DNS Rebinding：连接必须使用已校验的 IP ---------------- */
+
+test('每一跳都把已校验的地址交给传输层（校验与连接用同一份 DNS 结果）', async () => {
+  // 这是本轮修复的核心断言。上一版只校验主机名，fetch() 会自己再解析一次，
+  // 攻击者靠"第一次公网、第二次内网"即可穿过全部主机检查。
+  const a = 'https://a.example.com/1.png';
+  const b = 'https://b.example.com/2.png';
+  const fetchImpl = routedFetch({
+    [a]: response({ status: 302, headers: { location: b } }),
+    [b]: response({ body: streamBody(PNG_1x1) }),
+  });
+  const lookup = async (host) => (host === 'a.example.com'
+    ? [{ address: '93.184.216.34', family: 4 }]
+    : [{ address: '151.101.1.69', family: 4 }]);
+
+  const result = await createImageDownloader({ fetchImpl, dnsLookup: lookup }).download({ url: a });
+  assert.equal(result.ok, true);
+
+  const pinned = fetchImpl.calls.map((call) => call.options.pinned);
+  assert.deepEqual(pinned, [['93.184.216.34'], ['151.101.1.69']],
+    '首跳与重定向跳都必须带上各自校验过的地址');
+  // 主机名不能被换成 IP：Host / SNI / 证书校验都依赖它
+  assert.equal(fetchImpl.calls[0].url, a);
+  assert.equal(fetchImpl.calls[1].url, b);
+});
+
+test('解析出多个公网地址时全部钉死，按顺序交给传输层', async () => {
+  const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(PNG_1x1) }) });
+  const result = await createImageDownloader({
+    fetchImpl,
+    dnsLookup: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '151.101.1.69', family: 4 },
+    ],
+  }).download({ url: IMAGE_URL });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(fetchImpl.calls[0].options.pinned, ['93.184.216.34', '151.101.1.69']);
+});
+
+test('本身就是 IP 的地址同样被钉死（不给二次解析留机会）', async () => {
+  const fetchImpl = routedFetch({ 'https://93.184.216.34/x.png': response({ body: streamBody(PNG_1x1) }) });
+  const result = await createImageDownloader({ fetchImpl, dnsLookup: null })
+    .download({ url: 'https://93.184.216.34/x.png' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(fetchImpl.calls[0].options.pinned, ['93.184.216.34']);
+});
+
+test('pinnedLookup 只回已给地址，不回退到真实 DNS（重绑定窗口必须为零）', async () => {
+  const { pinnedLookup } = require('../adapters/image-download');
+  const lookup = pinnedLookup([{ address: '93.184.216.34', family: 4 }]);
+
+  const one = await new Promise((resolve, reject) => {
+    lookup('evil.example.com', { family: 4 }, (err, address, family) => (err ? reject(err) : resolve({ address, family })));
+  });
+  assert.deepEqual(one, { address: '93.184.216.34', family: 4 }, '主机名不再参与解析');
+
+  const all = await new Promise((resolve, reject) => {
+    lookup('evil.example.com', { all: true }, (err, list) => (err ? reject(err) : resolve(list)));
+  });
+  assert.deepEqual(all, [{ address: '93.184.216.34', family: 4 }]);
+});
+
+test('没有可钉地址时 pinnedLookup 明确报错，不静默放行', async () => {
+  const { pinnedLookup } = require('../adapters/image-download');
+  const lookup = pinnedLookup([]);
+  const error = await new Promise((resolve) => {
+    lookup('evil.example.com', {}, (err) => resolve(err));
+  });
+  assert.ok(error instanceof Error, '必须回错误而不是回 undefined 地址');
+  assert.equal(error.code, 'EPINNEDLOOKUP_EMPTY');
+});
+
+test('未注入 fetchImpl 时默认走可钉地址的 https 传输层，而不是 globalThis.fetch', async () => {
+  // 用 fetch 作为默认实现等于放弃钉死地址：它不允许接管 DNS 解析。
+  // 这里验证默认传输层真的把 lookup 挂钩设成 pinnedLookup，而不是让运行时自己解析。
+  const { createPinnedHttpsTransport } = require('../adapters/image-download');
+  const seen = [];
+  const fakeHttps = {
+    request(options, onResponse) {
+      seen.push(options);
+      const handlers = {};
+      const request = {
+        on(event, handler) { handlers[event] = handler; return request; },
+        end() {
+          // 立刻回一个 200，验证响应也被正确包成 fetch 形状
+          const res = {
+            statusCode: 200,
+            headers: { 'content-type': 'image/png' },
+            on(event, handler) { handlers[`res:${event}`] = handler; return res; },
+            destroy() {},
+            emitData() { handlers['res:data']?.(PNG_1x1); handlers['res:end']?.(); },
+          };
+          (onResponse || handlers.response)(res);
+          res.emitData();
+        },
+        destroy() {},
+      };
+      return request;
+    },
+  };
+  const transport = createPinnedHttpsTransport({ httpsImpl: fakeHttps });
+  const response = await transport(IMAGE_URL, { pinned: ['93.184.216.34'], headers: { accept: 'image/*' } });
+
+  assert.equal(seen.length, 1);
+  const options = seen[0];
+  assert.equal(typeof options.lookup, 'function', '必须装上自己的 lookup 才能钉死地址');
+  assert.equal(options.hostname, 'cdn.example.com', '主机名要保留，供 Host / SNI / 证书校验');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+
+  // 挂钩返回的必须是传入的那个已校验地址
+  const resolved = await new Promise((resolve, reject) => {
+    options.lookup('cdn.example.com', {}, (err, address, family) => (err ? reject(err) : resolve({ address, family })));
+  });
+  assert.deepEqual(resolved, { address: '93.184.216.34', family: 4 });
+});
+
+test('默认传输层不再回退到 globalThis.fetch（调用它就无法钉死地址）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'adapters', 'image-download.js'), 'utf8');
+  // 只看代码行，不看注释：注释里提到 fetch 是在解释为什么不用它。
+  const codeLines = source.split('\n').filter((line) => {
+    const t = line.trim();
+    return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
+  });
+  const code = codeLines.join('\n');
+  assert.equal(/globalThis\.fetch/.test(code), false,
+    'fetch 不允许接管 DNS 解析，作为默认实现等于留着 DNS Rebinding');
+  assert.ok(/createPinnedHttpsTransport/.test(code), '默认传输层必须是能钉死地址的实现');
+});
+
+/**
+ * 真实 socket 级证明：连接确实走的是"钉死的那个地址"，而不是主机名解析结果。
+ *
+ * 用 `.invalid`（RFC 6761 保证永不解析）当主机名：
+ *   - 带 pinned 时连接成功 → 说明地址来自 pin，主机名没有参与解析；
+ *   - 不带 pinned 时 ENOTFOUND → 说明这个主机名本身根本连不上。
+ * 两条一起才排除"碰巧能连"的解释。
+ */
+test('钉死地址时主机名完全不参与解析（真实 socket）', async () => {
+  const http = require('node:http');
+  const { createPinnedHttpsTransport } = require('../adapters/image-download');
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'image/png', connection: 'close' });
+    res.end(PNG_1x1);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const transport = createPinnedHttpsTransport({ timeoutMs: 3000 });
+    // 主机名不可解析（RFC 6761 保证 .invalid 永不解析），端口指向本机监听端口
+    const url = `http://rebind-host.invalid:${port}/a.png`;
+
+    const response = await transport(url, { pinned: ['127.0.0.1'], headers: { accept: 'image/*', connection: 'close' } });
+    assert.equal(response.status, 200, '连接必须成功：地址来自 pin，不是主机名');
+    const chunks = [];
+    for await (const chunk of response.body) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).length, PNG_1x1.length);
+
+    // 反证：同一个主机名不钉地址时必须失败，否则上一条证明不成立
+    const error = await transport(url, { headers: { connection: 'close' } })
+      .then(() => null)
+      .catch((err) => err);
+    assert.ok(error instanceof Error, '不钉地址时必须失败');
+    assert.match(String(error.code || error.message), /ENOTFOUND|EAI_AGAIN|getaddrinfo|EPINNEDLOOKUP_EMPTY/);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('HTTPS 端口与请求路径按 URL 决定，不因钉死地址而改写', async () => {
+  const { createPinnedHttpsTransport } = require('../adapters/image-download');
+  const seen = [];
+  const transport = createPinnedHttpsTransport({
+    httpsImpl: {
+      request(options) {
+        seen.push(options);
+        let onResponse = null;
+        const request = {
+          on(event, handler) {
+            if (event === 'response') onResponse = handler;
+            if (event === 'error') request.__onError = handler;
+            return request;
+          },
+          end() {
+            // 完整回一个空 200，让 promise 正常 settle
+            const res = {
+              statusCode: 200,
+              headers: {},
+              on(event, handler) { res.__h = res.__h || {}; res.__h[event] = handler; return res; },
+              destroy() {},
+            };
+            onResponse(res);
+            res.__h?.end?.();
+          },
+          destroy() {},
+        };
+        return request;
+      },
+    },
+  });
+  await transport('https://cdn.example.com:8443/x.png', { pinned: ['93.184.216.34'] });
+  assert.equal(seen[0].protocol, 'https:');
+  assert.equal(seen[0].hostname, 'cdn.example.com');
+  assert.equal(seen[0].port, '8443', '端口必须来自 URL，不能被钉死地址改写');
+  assert.equal(seen[0].path, '/x.png');
+});

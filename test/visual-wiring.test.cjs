@@ -415,3 +415,84 @@ test('sanitizer 自身抛错时保留原文，不丢知识', async () => {
   assert.ok(holder.text.includes('重要推导。'), '过滤器故障不得导致丢内容');
   assert.ok(coordinator.stateErrors.length >= 1, '必须留痕');
 });
+
+/* ---------------- 调用链级：只看 HTML 的草稿也必须过过滤器（P1-1） ---------------- */
+
+test('只含 HTML 图片、不含 Markdown 图片语法的草稿仍必须被过滤', async () => {
+  // 上一版调用方按 `markdown.includes('![')` 决定是否过滤，
+  // 于是这份草稿整段跳过过滤器，`<img src="../../Secret/x.png">` 会进成品。
+  const holder = { text: BEFORE };
+  const store = memoryJobStore();
+  const job = baseJob();
+  store.jobs.set(job.jobId, job);
+  const coordinator = makeCoordinatorWithSanitizer({ jobStore: store, notes: memoryNotes(BEFORE, holder) });
+
+  const draft = {
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '推导如下。\n\n<img src="../../Secret/凭据.png">\n\n继续。',
+    evidenceRefs: [],
+  };
+  const result = await coordinator.commitDraft(job, draft, { rawSnapshot: BEFORE });
+
+  assert.equal(result.ok, true);
+  assert.equal(holder.text.includes('Secret'), false, 'HTML 越界图片绝不能进成品');
+  assert.equal(/<img/i.test(holder.text), false, 'HTML 嵌入标签必须被清除');
+  assert.ok(holder.text.includes('推导如下。'), '正文其余内容必须保留');
+  assert.ok(coordinator.embedViolations.length >= 1, '越权尝试必须留痕');
+});
+
+test('只含 iframe 的草稿也走同一条过滤链', async () => {
+  const holder = { text: BEFORE };
+  const store = memoryJobStore();
+  const job = baseJob();
+  store.jobs.set(job.jobId, job);
+  const coordinator = makeCoordinatorWithSanitizer({ jobStore: store, notes: memoryNotes(BEFORE, holder) });
+
+  const draft = {
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '外链嵌入：\n\n<iframe src="https://evil.example/x"></iframe>\n\n正文结束。',
+    evidenceRefs: [],
+  };
+  await coordinator.commitDraft(job, draft, { rawSnapshot: BEFORE });
+
+  assert.equal(holder.text.includes('evil.example'), false, 'iframe 绝不能进成品');
+  assert.equal(/<\/iframe/i.test(holder.text), false, '不得留下闭合残渣');
+  assert.ok(holder.text.includes('正文结束。'));
+});
+
+test('过滤器故障时正文保留、嵌入剥离（不再原样放行）', async () => {
+  // 原样放行等于把未经校验的越界引用写进用户笔记；
+  // 整段丢弃会让知识不可逆消失。所以退到"留正文、剥嵌入"这一档。
+  const holder = { text: BEFORE };
+  const store = memoryJobStore();
+  const job = baseJob();
+  store.jobs.set(job.jobId, job);
+  const sanitizerLib = require('../note/embed-sanitizer');
+  const broken = {
+    hasEmbedSyntax: sanitizerLib.hasEmbedSyntax,
+    stripEmbeds: sanitizerLib.stripEmbeds,
+    sanitizeEmbeds: async () => { throw new Error('过滤器坏了'); },
+  };
+  const coordinator = new PipelineCoordinator({
+    jobStore: store,
+    model: { name: 'fake', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
+    assembler, context: contextLib, notes: memoryNotes(BEFORE, holder),
+    evidence: evidenceLib, parser: parserLib, retry: retryLib, prompt: promptLib,
+    embedSanitizer: broken,
+    assetStore: { has: async () => true },
+    assetPrefix: 'Video Notes/_assets',
+  });
+
+  const draft = {
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '关键推导保留。\n\n![[../../Secret/凭据笔记]]\n\n<img src="../../Secret/x.png">',
+    evidenceRefs: [],
+  };
+  const result = await coordinator.commitDraft(job, draft, { rawSnapshot: BEFORE });
+
+  assert.equal(result.ok, true);
+  assert.ok(holder.text.includes('关键推导保留。'), '知识必须写进去');
+  assert.equal(holder.text.includes('Secret'), false, '故障路径上越界引用也不得放行');
+  assert.ok(coordinator.stateErrors.length >= 1, '过滤器故障必须留痕');
+  assert.ok(coordinator.embedViolations.length >= 1, '兜底剥离的每一条都要留痕');
+});

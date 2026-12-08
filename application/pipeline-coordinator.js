@@ -873,15 +873,21 @@ class PipelineCoordinator {
   }
 
   /**
-   * 引用白名单过滤：模型正文里任何无法证明合法的图片引用都会被移除。
+   * 引用白名单过滤：模型正文里任何无法证明合法的嵌入都会被移除。
    *
    * 三条边界：
    *   - 只放行**资产目录下、真实存在、可渲染位图**，其余一律移除；
    *   - 移除必须留痕（进 embedViolations 供诊断），不能悄悄吞掉；
-   *   - 过滤本身出错时**保留原文并记录**，而不是让整段提交失败——
-   *     宁可这次少一层保护，也不能因为过滤器的 bug 丢课堂内容。
-   *     这条取舍写在这里，是因为"安全层故障该 fail-open 还是 fail-closed"
-   *     在笔记场景里没有唯一答案：丢知识不可逆，越权可事后发现。
+   *   - 过滤本身出错时**保留正文、剥离嵌入**，而不是让整段提交失败，
+   *     也不是原样放行（见下方 catch 分支的取舍）。
+   *
+   * 为什么不再按 `![` 决定是否过滤（这是一次真实修复）：
+   *   上一版在这里写了 `if (!markdown.includes('![')) return draft`，
+   *   而过滤器同时负责清理 HTML `<img>`/`<iframe>`/`<object>` 与内联 SVG。
+   *   于是一份**只含 HTML 图片、不含 Markdown 图片语法**的草稿会整段跳过过滤，
+   *   过滤器里的 HTML 规则永远不执行——写了闸门却不装上。
+   *   现在改为按"是否存在任何嵌入语法"判定（`hasEmbedSyntax`），
+   *   判据由过滤器自己的 EMBED_PATTERNS 推导，两处不会漂移。
    *
    * @param {object} draft
    * @returns {Promise<object>}
@@ -890,7 +896,11 @@ class PipelineCoordinator {
     const sanitizer = this.embedSanitizer;
     if (!sanitizer || typeof sanitizer.sanitizeEmbeds !== 'function') return draft;
     const markdown = String(draft?.markdown ?? '');
-    if (!markdown.includes('![')) return draft;
+    // 过滤器若提供了统一判据就用它的，避免本文件另写一份正则而漂移
+    const hasEmbeds = typeof sanitizer.hasEmbedSyntax === 'function'
+      ? sanitizer.hasEmbedSyntax(markdown)
+      : markdown.includes('![');
+    if (!hasEmbeds) return draft;
 
     try {
       const result = await sanitizer.sanitizeEmbeds(markdown, {
@@ -906,10 +916,26 @@ class PipelineCoordinator {
       }
       return { ...draft, markdown: result.markdown };
     } catch (error) {
-      // 过滤器自身出错：保留原文 + 留痕。理由见函数头注释。
+      // 过滤器自身出错：正文保留，嵌入剥离。理由见函数头注释与 stripEmbeds 的说明：
+      // 原样放行等于把未经校验的越界引用写进用户笔记，整段丢弃则让知识不可逆消失，
+      // 两者都不能选，所以退到"宁可少一张图，也必须留下正文"这一档，并明确留痕。
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
-      return draft;
+      if (typeof sanitizer.stripEmbeds !== 'function') {
+        // 拿不到兜底剥离能力时，只能报出去让上层知道这一段的嵌入没被校验过。
+        // 不静默放行：诊断里必须能看到这条失败。
+        const notice = new Error('嵌入过滤器故障且无兜底剥离能力，本段嵌入未经校验');
+        notice.cause = error;
+        this.stateErrors.push(notice);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+        return draft;
+      }
+      const stripped = sanitizer.stripEmbeds(markdown);
+      for (const item of stripped.removed) {
+        this.embedViolations.push(item);
+        if (this.embedViolations.length > 50) this.embedViolations.shift();
+      }
+      return { ...draft, markdown: stripped.markdown };
     }
   }
 
