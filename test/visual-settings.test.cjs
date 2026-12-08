@@ -92,12 +92,12 @@ test('视觉状态行如实反映当前开关，不谎称已启用', () => {
 test('联网搜图未开时状态行不得说成已开启', () => {
   const { container } = render({ settings: { visualAssets: true } });
   const text = container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
-  assert.match(text, /联网搜图：未开启/, '只开了本地裁图时，搜图状态必须是未开启');
+  assert.match(text, /外部搜图配置：未打开/, '只开了本地裁图时，外部搜图配置必须是关闭');
 });
 
 test('外部搜图状态只报告配置开关，不声称 Provider 已验证可用', () => {
   const off = render();
-  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
+  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
   assert.match(offText, /外部搜图配置：未打开/);
 
   const textSearch = render({ settings: { imageSearchText: true } });
