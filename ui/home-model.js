@@ -6,6 +6,52 @@ function getRecentMarkdownFiles(vault, limit = 8) {
     .slice(0, Math.max(0, limit));
 }
 
+const HOME_ACTIONS = Object.freeze([
+  { id: 'file-explorer:new-file', icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N · Obsidian 原生命令' },
+  { id: 'bases:create-new-base', icon: 'database', title: '新建数据库', description: '使用 Obsidian Bases' },
+  { id: 'canvas:new-file', icon: 'layout-dashboard', title: '新建白板', description: '使用 Obsidian Canvas' },
+  { id: 'app:open-file', icon: 'folder-open', title: '打开文件', description: '使用 Obsidian 文件打开器' },
+  { id: 'webviewer:open', icon: 'globe', title: '网页浏览器', description: '打开 Obsidian 网页浏览器' },
+  { id: 'video-margin:open-player', icon: 'play-square', title: '打开媒体', description: '本地视频或网页视频' },
+]);
+
+function getQuickActionStates(findCommand) {
+  return HOME_ACTIONS.map((action) => {
+    const available = typeof findCommand === 'function' && Boolean(findCommand(action.id));
+    return {
+      ...action,
+      available,
+      unavailableReason: available ? '' : unavailableReasonFor(action.id),
+    };
+  });
+}
+
+function unavailableReasonFor(id) {
+  if (id === 'bases:create-new-base') return '需要当前 Obsidian 版本提供 Bases 命令；请启用/更新 Bases。';
+  if (id === 'webviewer:open') return '需要启用 Obsidian 核心插件「网页浏览器」。';
+  if (id === 'canvas:new-file') return '需要当前 Obsidian 版本提供 Canvas 命令。';
+  if (id === 'video-margin:open-player') return 'Video Margin 媒体播放器命令尚未注册。';
+  return '当前 Obsidian 未注册此命令；可从命令面板检查对应核心功能。';
+}
+
+function getRecentCourseFiles(vault, metadataCache, noteBindings = {}, limit = 8) {
+  const boundPaths = new Set(Object.values(noteBindings || {}).filter((value) => typeof value === 'string'));
+  return [...vault.getMarkdownFiles()]
+    .filter((file) => {
+      if (!file || file.extension !== 'md') return false;
+      if (boundPaths.has(file.path)) return true;
+      const frontmatter = metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      return Boolean(frontmatter.video || frontmatter.media || frontmatter.src || frontmatter.courseId);
+    })
+    .sort((a, b) => b.stat.mtime - a.stat.mtime)
+    .slice(0, Math.max(0, limit));
+}
+
+function chooseHomeLeaf(workspace, viewType) {
+  const existing = workspace.getLeavesOfType(viewType);
+  return existing[0] || workspace.getLeftLeaf(false) || workspace.getRightLeaf(false) || workspace.getLeaf('tab');
+}
+
 function isMarkdownVaultChange(file, oldPath = '') {
   return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
@@ -20,4 +66,12 @@ function relativeTime(timestamp, now = Date.now()) {
   return days < 30 ? `${days} 天前` : new Date(timestamp).toLocaleDateString();
 }
 
-module.exports = { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime };
+module.exports = {
+  HOME_ACTIONS,
+  getQuickActionStates,
+  getRecentCourseFiles,
+  chooseHomeLeaf,
+  getRecentMarkdownFiles,
+  isMarkdownVaultChange,
+  relativeTime,
+};

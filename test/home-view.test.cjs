@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
@@ -64,4 +64,54 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
 
   assert.equal(detachCalls, 0, 'Obsidian should manage registered view leaves across plugin unload/reload');
   assert.equal(plugin.unloading, true);
+});
+
+
+test('Home lists all six quick actions and clearly disables unavailable host commands', () => {
+  const available = new Set(['file-explorer:new-file', 'video-margin:open-player']);
+  const states = getQuickActionStates((id) => available.has(id));
+  assert.deepEqual(states.map((item) => item.title), ['新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器', '打开媒体']);
+  assert.equal(states.length, 6);
+  assert.equal(states[0].available, true);
+  assert.equal(states[1].available, false);
+  assert.match(states[1].unavailableReason, /Bases/);
+  assert.equal(states[4].available, false);
+  assert.match(states[4].unavailableReason, /网页浏览器/);
+});
+
+test('recent courses only include bound course notes or files with media metadata', () => {
+  const files = [
+    { path: 'notes/random.md', extension: 'md', stat: { mtime: 500 }, basename: 'random' },
+    { path: 'courses/bound.md', extension: 'md', stat: { mtime: 400 }, basename: 'bound' },
+    { path: 'courses/media.md', extension: 'md', stat: { mtime: 300 }, basename: 'media' },
+    { path: 'courses/image.png', extension: 'png', stat: { mtime: 600 }, basename: 'image' },
+  ];
+  const cache = {
+    getFileCache(file) {
+      return file.path === 'courses/media.md' ? { frontmatter: { video: 'https://example.com/video' } } : { frontmatter: {} };
+    },
+  };
+  const result = getRecentCourseFiles(
+    { getMarkdownFiles: () => files.filter((file) => file.extension === 'md') },
+    cache,
+    { mediaKey: 'courses/bound.md' },
+    8,
+  );
+  assert.deepEqual(result.map((file) => file.path), ['courses/bound.md', 'courses/media.md']);
+});
+
+test('Home view prefers a left workspace leaf while reusing an existing Home view', () => {
+  const existing = { id: 'existing' }, left = { id: 'left' }, right = { id: 'right' };
+  assert.equal(chooseHomeLeaf({
+    getLeavesOfType: () => [existing],
+    getLeftLeaf: () => left,
+    getRightLeaf: () => right,
+    getLeaf: () => right,
+  }, 'video-margin-home'), existing);
+  assert.equal(chooseHomeLeaf({
+    getLeavesOfType: () => [],
+    getLeftLeaf: () => left,
+    getRightLeaf: () => right,
+    getLeaf: () => right,
+  }, 'video-margin-home'), left);
 });

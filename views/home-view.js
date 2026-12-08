@@ -1,7 +1,13 @@
 'use strict';
 
 const { ItemView, setIcon } = require('obsidian');
-const { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const {
+  getQuickActionStates,
+  getRecentCourseFiles,
+  getRecentMarkdownFiles,
+  isMarkdownVaultChange,
+  relativeTime,
+} = require('../ui/home-model');
 
 class VideoMarginHomeView extends ItemView {
   constructor(leaf, plugin, viewType) {
@@ -17,7 +23,10 @@ class VideoMarginHomeView extends ItemView {
   async onOpen() {
     this.render();
     const refreshRecentForMarkdown = (file, oldPath) => {
-      if (isMarkdownVaultChange(file, oldPath)) this.renderRecent();
+      if (isMarkdownVaultChange(file, oldPath)) {
+        this.renderRecent();
+        this.renderRecentCourses();
+      }
     };
     this.registerEvent(this.app.vault.on('create', refreshRecentForMarkdown));
     this.registerEvent(this.app.vault.on('modify', refreshRecentForMarkdown));
@@ -37,14 +46,17 @@ class VideoMarginHomeView extends ItemView {
     return this.app.commands.executeCommandById(id);
   }
 
-  action(parent, icon, title, description, callback) {
-    const button = parent.createEl('button', { cls: 'vm-home-action', attr: { type: 'button' } });
+  action(parent, action, callback) {
+    const button = parent.createEl('button', { cls: `vm-home-action${action.available ? '' : ' is-unavailable'}`, attr: { type: 'button' } });
+    button.disabled = !action.available;
+    button.title = action.available ? action.description : action.unavailableReason;
+    button.setAttribute('aria-disabled', action.available ? 'false' : 'true');
     const iconEl = button.createSpan({ cls: 'vm-home-action-icon' });
-    setIcon(iconEl, icon);
+    setIcon(iconEl, action.icon);
     const copy = button.createDiv({ cls: 'vm-home-action-copy' });
-    copy.createDiv({ cls: 'vm-home-action-title', text: title });
-    copy.createDiv({ cls: 'vm-home-action-desc', text: description });
-    button.addEventListener('click', callback);
+    copy.createDiv({ cls: 'vm-home-action-title', text: action.title });
+    copy.createDiv({ cls: 'vm-home-action-desc', text: action.available ? action.description : action.unavailableReason });
+    if (action.available) button.addEventListener('click', callback);
     return button;
   }
 
@@ -61,26 +73,51 @@ class VideoMarginHomeView extends ItemView {
     const quick = root.createDiv({ cls: 'vm-home-section' });
     quick.createEl('h3', { text: '快速操作' });
     const actions = quick.createDiv({ cls: 'vm-home-actions' });
-    const candidates = [
-      ['file-explorer:new-file', 'file-plus', '新建笔记', '使用 Obsidian 原生命令'],
-      ['canvas:new-file', 'layout-dashboard', '新建白板', '使用 Obsidian Canvas'],
-      ['bases:create-new-base', 'database', '新建数据库', '若当前 Obsidian 版本提供 Bases 命令'],
-      ['app:open-file', 'folder-open', '打开文件', '使用 Obsidian 原生文件打开器'],
-      ['webviewer:open', 'globe', '网页浏览器', '若当前版本提供 Web viewer 命令'],
-      ['video-margin:open-player', 'play-square', '打开媒体', '选择本地或网页视频'],
-    ];
-    let available = 0;
-    for (const [id, icon, title, desc] of candidates) {
-      if (!this.app.commands?.findCommand?.(id)) continue;
-      available += 1;
-      this.action(actions, icon, title, desc, () => this.runCommand(id));
+    const candidates = getQuickActionStates((id) => this.app.commands?.findCommand?.(id));
+    for (const action of candidates) {
+      this.action(actions, action, () => this.runCommand(action.id));
     }
-    if (!available) actions.createDiv({ cls: 'vm-home-empty', text: '当前版本未发现可用的快速操作命令。可通过命令面板执行 Obsidian 原生命令。' });
+
+    const courses = root.createDiv({ cls: 'vm-home-section' });
+    courses.createEl('h3', { text: '最近课程' });
+    this.recentCoursesEl = courses.createDiv({ cls: 'vm-home-recent' });
+    this.renderRecentCourses();
 
     const recent = root.createDiv({ cls: 'vm-home-section' });
     recent.createEl('h3', { text: '最近更新的笔记' });
     this.recentEl = recent.createDiv({ cls: 'vm-home-recent' });
     this.renderRecent();
+
+    const status = root.createDiv({ cls: 'vm-home-section vm-home-status' });
+    status.createEl('h3', { text: '当前学习状态' });
+    const active = Number(this.plugin.activeFollowCount?.() || 0);
+    status.createDiv({
+      cls: 'vm-home-status-line',
+      text: active > 0 ? `正在跟随 ${active} 路媒体` : '当前没有正在跟随的媒体',
+    });
+    status.createDiv({
+      cls: 'vm-home-empty',
+      text: '继续学习和待处理任务将在可读取到真实播放恢复状态与 Pipeline 队列数据后显示；当前不展示推测进度。',
+    });
+  }
+
+  renderRecentCourses() {
+    if (!this.recentCoursesEl?.isConnected) return;
+    this.recentCoursesEl.empty();
+    const files = getRecentCourseFiles(this.app.vault, this.app.metadataCache, this.plugin.settings?.noteBindings, 8);
+    if (!files.length) {
+      this.recentCoursesEl.createDiv({ cls: 'vm-home-empty', text: '还没有绑定课程。开始跟随或打开已有课程笔记后，会在这里显示。' });
+      return;
+    }
+    for (const file of files) {
+      const row = this.recentCoursesEl.createEl('button', { attr: { type: 'button' } });
+      row.createSpan({ cls: 'vm-home-recent-name', text: file.basename || file.path });
+      row.createSpan({ cls: 'vm-home-recent-time', text: relativeTime(file.stat.mtime) });
+      row.addEventListener('click', () => {
+        const leaf = this.app.workspace.getLeaf(false);
+        void leaf.openFile(file);
+      });
+    }
   }
 
   renderRecent() {
@@ -103,4 +140,4 @@ class VideoMarginHomeView extends ItemView {
   }
 }
 
-module.exports = { VideoMarginHomeView, getRecentMarkdownFiles, relativeTime };
+module.exports = { VideoMarginHomeView, getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, relativeTime };
