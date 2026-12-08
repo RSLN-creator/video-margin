@@ -116,3 +116,114 @@ test('重建出的上下文仍满足 validateContext 的结构约束', () => {
   const context = rebuildFromMarkdown(NOTE);
   assert.doesNotThrow(() => validateContext(context), '重建结果必须是合法上下文');
 });
+
+/* ------------------------------------------------------------------ */
+/* 真实笔记上跑出来的五类垃圾概念                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 这一组全部来自正式库里真实存在的课程笔记（`Video Notes/03 第二章 静电场…`、
+ * 04 第三章 恒定电流…）在真实流水线上的实测结果，不是构造的极值。
+ *
+ * 每一类都会直接变成一张垃圾复习卡：用户点"生成复习卡"，
+ * 得到的是"11:11 是什么？""课程主题 是什么？"——比没有卡更糟，
+ * 因为它看起来像插件正常工作。
+ */
+const REAL_NOTE = [
+  '## 随堂笔记',
+  '',
+  '- **11:11** [跳转](https://example.com?t=671) · <!-- vm -->',
+  '',
+  '  ### 电介质中的高斯定理与电位移矢量',
+  '',
+  '  #### 1. 物理背景与电荷分类',
+  '  在电介质中，电场由**自由电荷**和**极化电荷**共同产生。',
+  '  - **自由电荷**：由外部电荷或导体上的电荷产生。',
+  '  - **极化电荷**：由于电介质极化产生的束缚电荷。',
+  '',
+  '  #### 2. 电位移矢量的引入',
+  '  定义一个新的辅助物理量——**电位移矢量 $\\vec{D}$**：',
+  '  $$',
+  '  \\vec{D} = \\varepsilon_0 \\vec{E} + \\vec{P}',
+  '  $$',
+  '',
+  '  #### 4. 核心结论',
+  '  **有介质时的高斯定理**：引入 $\\vec{D}$ 后，高斯定理变为 $\\nabla \\cdot \\vec{D} = \\rho_f$。',
+  '',
+  '  **适用条件**：对各向同性线性介质成立。',
+  '',
+  '## 一、 课程基本信息',
+  '*   **课程主题**：第三章 恒定电流',
+  '*   **适用场景**：期末考前突击复习',
+  '',
+].join('\n');
+
+test('时间戳不被当成概念（真实笔记里的 `**11:11**`）', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  const stamps = context.concepts.filter((c) => /^\d{1,3}(:\d{1,2}){1,2}$/.test(c.name));
+  assert.deepEqual(stamps.map((c) => c.name), [],
+    '时间戳是插件自己写的条目头，收成概念会产出「11:11 是什么？」这种卡');
+});
+
+test('结构词不被当成概念（结论 / 适用条件 / 核心知识点）', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  for (const word of ['结论', '适用条件', '核心知识点', '定义式', '要点']) {
+    assert.equal(context.concepts.some((c) => c.name === word), false,
+      `「${word}」是段落小标题，不是知识点`);
+  }
+});
+
+test('元信息不被当成概念（课程主题 / 适用场景）', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  for (const word of ['课程主题', '适用场景']) {
+    assert.equal(context.concepts.some((c) => c.name === word), false,
+      `「${word}」描述的是笔记本身，不是知识`);
+  }
+});
+
+test('并列解释里两个词各拿到自己的定义，不张冠李戴', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  const free = context.concepts.find((c) => c.name === '自由电荷');
+  const bound = context.concepts.find((c) => c.name === '极化电荷');
+  assert.ok(free && bound, '两个概念都应被提取');
+
+  // "由**自由电荷**和**极化电荷**共同产生" 里，紧跟自由电荷后面的是并列项，
+  // 不是它的定义。宁可留空，也不能把"共同产生"或"**极化电荷**共同产生"当定义。
+  assert.equal(/共同产生/.test(free.definitionSummary), false,
+    `自由电荷的定义不该是并列项残句，实得 ${JSON.stringify(free.definitionSummary)}`);
+  // 第二行"极化电荷：由于…产生的束缚电荷"才是它的真正定义
+  assert.match(bound.definitionSummary, /束缚电荷/,
+    `极化电荷应拿到自己的定义，实得 ${JSON.stringify(bound.definitionSummary)}`);
+});
+
+test('定义里的公式必须保留，不能被遮罩吞掉', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  const gauss = context.concepts.find((c) => c.name === '有介质时的高斯定理');
+  assert.ok(gauss, '应提取到「有介质时的高斯定理」');
+  // 遮罩副本把 $...$ 换成空格，曾得到"引入 后，高斯定理变为"——公式正是定义核心
+  assert.match(gauss.definitionSummary, /\$|\\vec|\\nabla/, `定义里的公式被吞掉了：${JSON.stringify(gauss.definitionSummary)}`);
+});
+
+test('术语名里的公式与多余空白被清理（`电位移矢量 $\\vec{D}$`）', () => {
+  const context = rebuildFromMarkdown(REAL_NOTE);
+  const d = context.concepts.find((c) => c.name.startsWith('电位移矢量'));
+  assert.ok(d, '应提取到「电位移矢量」');
+  assert.equal(/\s{2,}/.test(d.name), false, `术语名不该有长串空格：${JSON.stringify(d.name)}`);
+});
+
+test('同一概念以「含公式」与「不含公式」两种形态出现时只收一个', () => {
+  const context = rebuildFromMarkdown([
+    '**电位移矢量 $\\vec{D}$**：辅助物理量。',
+    '',
+    '**电位移矢量** 的源仅为自由电荷。',
+  ].join('\n'));
+  const hits = context.concepts.filter((c) => c.name.startsWith('电位移矢量'));
+  assert.equal(hits.length, 1, `同一概念应收成一个，实得 ${JSON.stringify(hits.map((c) => c.name))}`);
+});
+
+test('太短的残句不作为定义（真实笔记里的「共同产生」）', () => {
+  const context = rebuildFromMarkdown('**某术语**共同产生');
+  const concept = context.concepts.find((c) => c.name === '某术语');
+  assert.ok(concept);
+  assert.equal(concept.definitionSummary, '', '少于 8 字的残句不足以作为定义');
+});

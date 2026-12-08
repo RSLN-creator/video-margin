@@ -282,15 +282,125 @@ function buildContextView(context, options = {}) {
 
 /**
  * 从已提交正文重建索引骨架。索引丢失或损坏时的唯一恢复路径。
- * 只做确定性提取（标题 + 加粗术语 + 其后的定义句 + 独立公式块），不调模型。
+ * 只做确定性提取（章节标题 + 加粗术语 + 其后的定义句 + 独立公式块），不调模型。
  *
  * 为什么必须带上定义句而不只是术语名：
  * 早期版本只把 `**加粗术语**` 收成概念，`definitionSummary` 恒为空。
  * 对"给模型当前讲到哪里"这件事没影响（模型只需要知道讲过哪些词），
  * 但对**复习卡**是致命的：只有名字没有内容的概念产出的卡答案是空的，
  * 下游只能整批丢弃——用户看到的是"生成了 0 张卡"，而笔记明明写着定义。
- * 因此这里按"术语 + 它所在段落"取定义，取不到就如实留空，不编。
+ *
+ * 真实笔记上跑出的五类假概念（每一类都会变成一张垃圾复习卡）：
+ *   1. 时间戳 `**11:11**` —— 是插件自己写的时间轴标记，不是知识；
+ *   2. `**结论**`、`**适用条件**`、`**定义式**` —— 是段落小标题，通称"结构词"；
+ *   3. `**自由电荷**` 后面跟着的是并列项的另一半，取到的"定义"其实是别人的；
+ *   4. 行内公式里的 `**` 被误当术语边界；
+ *   5. 同一概念在正文里以"电位移矢量 $\\vec{D}$"和"电位移矢量"两种形态出现。
+ * 处理方式：跳过标记与结构词、剥离公式与行内代码后再判断、取"紧跟术语的那一句"
+ * 而不是整段。全部是确定性规则，不引入模型。
  */
+
+/** 结构词：在课程笔记里是段落小标题或元信息，本身没有可考内容。 */
+const STRUCTURAL_TERMS = new Set([
+  '结论', '小结', '总结', '定义', '定义式', '公式', '条件', '适用条件', '前提',
+  '说明', '注意', '备注', '例', '例题', '题目', '解', '解答', '分析', '思路',
+  '要点', '关键', '重点', '难点', '易错点', '背景', '物理背景', '原理', '推导',
+  '步骤', '方法', '性质', '特点', '应用', '区别', '联系', '对比', '补充',
+  // 元信息：笔记开头的说明文字，描述这篇笔记本身而不是知识
+  // （真实笔记里"课程主题""适用场景"曾被收成概念，产出"课程主题是什么？"这类垃圾卡）
+  '课程主题', '课程信息', '课程基本信息', '适用场景', '适用范围', '基本信息',
+  '核心知识点', '知识点', '考点', '复习笔记', '学习目标', '摘要', '概览',
+]);
+
+/** 元信息小标题的形态：命中其一就不作为概念。 */
+const META_NAME_RE = /(?:基本信息|课程主题|适用场景|学习目标|复习笔记|知识点清单|本章预期)/;
+
+/** 时间戳形态：`11:11`、`1:02:03` —— 插件的条目头，不是概念。 */
+const TIMESTAMP_RE = /^\d{1,3}(?::\d{1,2}){1,2}$/;
+
+/** 去掉行内公式与行内代码，避免里面的 `**`、`$` 干扰术语与段落判断。 */
+function stripInlineMath(text) {
+  return String(text || '')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/\$[^$\n]*\$/g, ' ');
+}
+
+/** 去掉所有 Markdown 强调标记，避免 `**` 残留在术语名里。 */
+function stripEmphasis(text) {
+  return String(text || '').replace(/\*{1,3}/g, '').trim();
+}
+
+/** 一个候选术语是否值得作为概念。 */
+function isConceptName(name) {
+  const raw = stripEmphasis(name);
+  if (!raw || raw.length < 2 || raw.length > 24) return false;
+  if (TIMESTAMP_RE.test(raw)) return false;
+  if (STRUCTURAL_TERMS.has(raw)) return false;
+  if (META_NAME_RE.test(raw)) return false;
+  // 纯数字/标点：不是术语
+  if (!/[\u4e00-\u9fa5A-Za-z]/.test(raw)) return false;
+  return true;
+}
+
+/**
+ * 提取一个术语的定义。
+ *
+ * 两种形态，按优先级尝试（真实笔记里两种经常同时出现）：
+ *   1. 行内形态：`**术语**是/：…` —— 紧跟术语的那一句；
+ *   2. 列表项形态：`- **术语**：定义` —— 术语在列表项开头时，取该项冒号后的内容。
+ *
+ * 行内形态在并列句里会失效（`由**自由电荷**和**极化电荷**共同产生`），
+ * 此时必须靠列表项形态拿到各自的定义，否则两个词都落空。
+ */
+function definitionFor(text, fromIndex) {
+  const inline = definitionAfter(text, fromIndex);
+  if (inline) return inline;
+
+  // 回退：术语是否位于某个列表项/段首，取该行冒号（或破折号）之后的内容。
+  const before = text.slice(0, fromIndex);
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const lineHead = before.slice(lineStart);
+  // 只有"行首到术语之间除了列表符号与空白没别的东西"时才算列表项形态
+  if (!/^\s*(?:[-*+]|\d+[.、)])\s*$/.test(lineHead)) return '';
+
+  // 找本行剩余部分（到行尾），取第一个冒号/破折号之后
+  const restOfLine = text.slice(fromIndex);
+  const lineEnd = restOfLine.indexOf('\n');
+  const line = lineEnd >= 0 ? restOfLine.slice(0, lineEnd) : restOfLine;
+  const m = /^\s*(?:：|:)\s*(.+)$/.exec(line) || /^\s*[-–—]+\s*(.+)$/.exec(line);
+  if (!m) return '';
+  const body = m[1].trim().replace(/[。；;]\s*$/, '');
+  if (body.replace(/\s+/g, '').length < 8) return '';
+  return body.slice(0, 200);
+}
+function definitionAfter(text, fromIndex) {
+  const rest = text.slice(fromIndex);
+  // 段落边界：空行
+  const paragraph = rest.split(/\n\s*\n/)[0] || '';
+  const flattened = paragraph
+    .replace(/\s+/g, ' ')
+    .replace(/^\s*[：:，,。.\-–—]\s*/, '')
+    .replace(/^和\s*/, '')
+    .trim();
+  // 到第一个句末；行内公式里的分号不算句末，所以先按 $...$ 切段再取首句。
+  const withoutInline = flattened.replace(/\$[^$\n]*\$/g, '§');
+  const firstSentence = /^([^。！？!?\n]{2,200})/.exec(withoutInline);
+  let picked = (firstSentence ? firstSentence[1] : withoutInline).trim();
+  // 把占位符换回真实公式（按出现顺序取原句里的公式）
+  const inlineMath = flattened.match(/\$[^$\n]*\$/g) || [];
+  let cursor = 0;
+  picked = picked.replace(/§/g, () => inlineMath[cursor++] ?? '');
+  // 以并列连接词开头说明这是别人的后半句，不是它的定义
+  if (/^(?:和|与|及|或|、)/.test(picked)) return '';
+  // 以**另一个加粗术语**开头，说明这段解释的是那个词而非当前术语
+  // （真实笔记：`由**自由电荷**和**极化电荷**共同产生` → 自由电荷的定义取到
+  //  "**极化电荷**共同产生"，那是并列项，不是定义）。
+  if (/^\*\*/.test(picked)) return '';
+  // 太短的残句不是定义（真实笔记里"共同产生"被当成过定义）。
+  // 8 字是"一个能独立成立的短定义"的下限，例如"电场强度的面积分"。
+  if (picked.replace(/\s+/g, '').length < 8) return '';
+  return picked.replace(/[。；;，,]\s*$/, '').trim();
+}
 function rebuildFromMarkdown(markdown) {
   const context = emptyContext();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -305,7 +415,7 @@ function rebuildFromMarkdown(markdown) {
     context.currentSectionId = `sec-rebuilt-${context.recentSegments.length + 1}`;
   }
 
-  // 独立公式块：$$ ... $$ 或 \[ ... \]。取块内容本身，不做数学化简。
+  // 独立公式块：$$ ... $$。取块内容本身，不做数学化简。
   const formulas = new Set();
   const blockMath = /\$\$\s*\n?([\s\S]*?)\n?\s*\$\$/g;
   let mathMatch;
@@ -314,37 +424,62 @@ function rebuildFromMarkdown(markdown) {
     if (expression) formulas.add(expression);
   }
 
+  // 术语必须在"剥掉公式与行内代码"的副本里找：行内公式里的 `**`、
+  // `$...$` 会把一个术语切成两半（真实笔记里 `**电位移矢量 $\vec{D}$**` 曾变成
+  // 名字带 `$` 的怪东西）。剥离只替换为等长空格，索引位置保持一致。
+  const masked = text
+    .replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length))
+    .replace(/\$\$[\s\S]*?\$\$/g, (m) => ' '.repeat(m.length))
+    .replace(/\$[^$\n]*\$/g, (m) => ' '.repeat(m.length));
+
+  // 折叠多余空白：遮罩把公式换成等长空格，术语名里会留下长串空格
   const bold = /\*\*([^*\n]{2,24})\*\*/g;
   let match;
   const seen = new Set();
-  while ((match = bold.exec(text)) !== null) {
-    const name = match[1].trim();
-    if (!name || seen.has(keyOf(name))) continue;
-    // 公式的加粗标题（如 **高斯定理**）也可能命中这里；若它与某个公式块同段，
-    // 概念与公式各记一条是允许的（一个是"叫什么"、一个是"写成什么样"）。
-    seen.add(keyOf(name));
-    if (context.concepts.length >= DEFAULT_LIMITS.concepts) break;
+  // 术语可能在正文里出现多次，**只有第一次**带定义（真实笔记：`自由电荷` 先出现在
+  // 并列句里取不到定义，之后才有 `- **自由电荷**：…` 的正式定义）。
+  // 因此先收集同一个术语的所有出现位置，再取第一个能拿到定义/条件的位置。
+  const occurrences = new Map();
+  while ((match = bold.exec(masked)) !== null) {
+    const name = stripEmphasis(match[1]).replace(/\s{2,}/g, ' ').trim();
+    if (!isConceptName(name)) continue;
+    const key = keyOf(name.replace(/\$[^$]*\$/g, ''));
+    if (!key) continue;
+    if (!occurrences.has(key)) occurrences.set(key, { name, positions: [] });
+    occurrences.get(key).positions.push(match.index + match[0].length);
+  }
 
-    // 取该术语所在段落：从它出现的位置到下一个空行为止。
-    const after = text.slice(match.index + match[0].length);
-    const paragraph = after.split(/\n\s*\n/)[0] || '';
-    const cleaned = paragraph
-      .replace(/^\s*[：:，,。.\-–—]\s*/, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    // 段落里可能既含定义也含条件：形如 "…。适用条件：…"。
-    const conditionMatch = /(?:适用条件|条件)\s*[：:]\s*([^。\n]+)/.exec(cleaned);
-    const definition = cleaned
-      .replace(/(?:适用条件|条件)\s*[：:][^。\n]+/g, '')
-      .replace(/[。；;]\s*$/, '')
-      .trim()
-      .slice(0, 200);
+  for (const { name, positions } of occurrences.values()) {
+    if (context.concepts.length >= DEFAULT_LIMITS.concepts) break;
+    if (seen.has(keyOf(name.replace(/\$[^$]*\$/g, '')))) continue;
+
+    // 在所有出现处里挑"第一个真的取到内容"的：定义与条件二选一有其一即可。
+    let definitionText = '';
+    let conditions = '';
+    for (const from of positions) {
+      // 定义必须从**原文**取（公式要保留）；只有术语名从遮罩副本里取。
+      const definition = definitionFor(text, from);
+      // 适用条件常写在定义句**之后**的同一段里（"…面积分。适用条件：需明确面法向方向。"）。
+      // definitionFor 只取到第一个句末，因此条件必须从整段里找，否则会丢。
+      const paragraph = text.slice(from).split(/\n\s*\n/)[0] || '';
+      const conditionMatch = /(?:适用条件|条件)\s*[：:]\s*([^。\n]+)/.exec(paragraph.replace(/\s+/g, ' '));
+      const candidateDefinition = definition
+        .replace(/(?:适用条件|条件)\s*[：:][^。\n]+/g, '')
+        .replace(/[。；;]\s*$/, '')
+        .trim()
+        .slice(0, 200);
+      if (!candidateDefinition && !conditionMatch) continue;
+      definitionText = candidateDefinition;
+      conditions = conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '';
+      break;
+    }
+    seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
 
     context.concepts.push({
       conceptId: `concept-${context.concepts.length + 1}`,
       name,
-      definitionSummary: definition,
-      conditions: conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '',
+      definitionSummary: definitionText,
+      conditions,
       evidenceRefs: [],
       firstSeen: 'rebuilt',
       lastSeen: 'rebuilt',
