@@ -116,6 +116,7 @@ function renderCards(units, options = {}) {
       courseId: String(unit.courseId || options.courseId || '').trim(),
       sourceUrl: String(unit.sourceUrl || options.sourceUrl || '').trim(),
       unitId: String(unit.unitId || '').trim(),
+      sourceUnitId: String(unit.unitId || '').trim(),
     };
 
     // 记忆卡：每个单元一张
@@ -310,6 +311,186 @@ function safeCardIdentifier(value) {
   return normalized.slice(0, 83) + '_' + suffix;
 }
 
+function readCardCommentField(comment, field) {
+  const match = new RegExp('(?:^|\\s)' + field + ':([^\\s]+)').exec(String(comment || ''));
+  return match ? match[1] : '';
+}
+
+function legacyUnitIdFromCardId(cardId, unitKind, conceptId) {
+  if (unitKind === UNIT_KIND.CONCEPT && conceptId) return conceptId;
+  // Previous generated card IDs ended with courseId:unitId:recall|output.
+  // Only reuse the known legacy shapes; do not guess arbitrary colon-delimited IDs.
+  const match = String(cardId || '').match(/:((?:concept-\\d+|formula-\\d+|example-rebuilt-\\d+)):(?:recall|output)$/);
+  return match ? match[1] : '';
+}
+
+function cardSectionIdentity(sectionId, sectionLabel) {
+  return sectionId ? 'id:' + sectionId : 'label:' + String(sectionLabel || '待归类').trim();
+}
+
+function cardStateFingerprint(record) {
+  return [
+    record.sectionKey,
+    record.unitKind,
+    record.kind,
+    String(record.front || '').trim(),
+  ].join('\\u0000');
+}
+
+function parseExistingGeneratedCards(markdown) {
+  const text = String(markdown || '');
+  const markers = [...text.matchAll(/<!-- vm-card:[^\\r\\n]*-->/g)];
+  const records = [];
+
+  for (let index = 0; index < markers.length; index += 1) {
+    const marker = markers[index];
+    const comment = marker[0];
+    const blockStart = marker.index + comment.length;
+    const blockEnd = index + 1 < markers.length ? markers[index + 1].index : text.length;
+    const body = text.slice(blockStart, blockEnd);
+    const lines = body.split(/\\r?\\n/);
+    const ownerIndex = lines.findIndex((line) => /^\\s*\\*\\*/.test(line));
+    if (ownerIndex < 0) continue;
+
+    const ownerLine = lines[ownerIndex].trim();
+    const kindMatch = ownerLine.match(/·\\s*(concept|formula|example|contrast)\\s*\\*\\*$/);
+    const unitKind = kindMatch ? kindMatch[1] : '';
+    const cardKind = readCardCommentField(comment, 'kind');
+    if (!unitKind || !['recall', 'output'].includes(cardKind)) continue;
+
+    const sectionId = readCardCommentField(comment, 'sectionId');
+    const precedingText = text.slice(0, marker.index);
+    const headings = [...precedingText.matchAll(/^##\\s+(.+)$/gm)];
+    const sectionLabel = headings.length ? headings[headings.length - 1][1].trim() : '';
+    const sectionKey = cardSectionIdentity(sectionId, sectionLabel);
+
+    const separatorIndex = lines.findIndex((line, lineIndex) => lineIndex > ownerIndex && line.trim() === '?');
+    if (separatorIndex < 0) continue;
+    let frontStart = ownerIndex + 1;
+    while (frontStart < separatorIndex) {
+      const line = lines[frontStart].trim();
+      if (!line || line.startsWith('![[') || line.startsWith('> [回看课堂 ')) {
+        frontStart += 1;
+      } else {
+        break;
+      }
+    }
+    const front = lines.slice(frontStart, separatorIndex).join('\\n').trim();
+    if (!front) continue;
+
+    const scheduleComments = [...body.matchAll(/<!--SR:![^\\r\\n]*?-->/g)].map((match) => match[0]);
+    const stableCardId = readCardCommentField(comment, 'id');
+    const unitId = readCardCommentField(comment, 'unitId')
+      || legacyUnitIdFromCardId(stableCardId, unitKind, readCardCommentField(comment, 'conceptId'));
+    const sourceUnitId = readCardCommentField(comment, 'sourceUnitId');
+
+    records.push({
+      kind: cardKind,
+      unitKind,
+      sectionKey,
+      front,
+      unitId,
+      sourceUnitId,
+      scheduleComments,
+    });
+  }
+  return records;
+}
+
+/**
+ * Preserve Spaced Repetition's own scheduling annotation when a generated deck is
+ * rebuilt. The external plugin stores SM-2/FSRS due state in <!--SR:!...--> comments
+ * attached to individual cards; overwriting the file without carrying them forward
+ * silently turns reviewed cards into new cards.
+ *
+ * First migration matches old cards by section + unit kind + exact front. After this
+ * version writes sourceUnitId into the vm-card metadata, later rebuilds match by that
+ * stable identity even if display text changes. Ambiguous legacy matches are ignored.
+ */
+function preserveExistingCardState(cards, existingMarkdown) {
+  const incoming = Array.isArray(cards) ? cards : [];
+  const previous = parseExistingGeneratedCards(existingMarkdown);
+  if (!previous.length || !incoming.length) {
+    return {
+      cards: incoming.map((card) => ({ ...card, scheduleComments: [] })),
+      preservedUnitIds: 0,
+      preservedScheduleCards: 0,
+      ambiguousMatches: 0,
+    };
+  }
+
+  const oldBySource = new Map();
+  const oldByFingerprint = new Map();
+  const addUnique = (map, key, value) => {
+    if (!key) return;
+    const current = map.get(key);
+    if (!current) map.set(key, { value, ambiguous: false });
+    else if (JSON.stringify(current.value) !== JSON.stringify(value)) current.ambiguous = true;
+  };
+
+  for (const record of previous) {
+    const sourceKey = record.sourceUnitId
+      ? record.sourceUnitId + '\\u0000' + record.kind
+      : '';
+    const fingerprint = cardStateFingerprint(record);
+    const state = {
+      unitId: record.unitId,
+      scheduleComments: record.scheduleComments,
+    };
+    addUnique(oldBySource, sourceKey, state);
+    addUnique(oldByFingerprint, fingerprint, state);
+  }
+
+  const aliases = new Map();
+  const ambiguousAliases = new Set();
+  const selected = incoming.map((card) => {
+    const sourceUnitId = String(card.sourceUnitId || card.unitId || '').trim();
+    const lookupSource = sourceUnitId ? sourceUnitId + '\\u0000' + card.kind : '';
+    const fingerprint = cardStateFingerprint({
+      sectionKey: cardSectionIdentity(card.sectionId, (card.sectionPath || []).join(' / ')),
+      unitKind: card.unitKind,
+      kind: card.kind,
+      front: card.front,
+    });
+    const sourceState = lookupSource ? oldBySource.get(lookupSource) : null;
+    const matched = sourceState && !sourceState.ambiguous
+      ? sourceState
+      : (oldByFingerprint.get(fingerprint) || null);
+
+    if (matched?.ambiguous) {
+      ambiguousAliases.add(sourceUnitId);
+      return { ...card, sourceUnitId, scheduleComments: [] };
+    }
+    if (matched?.value?.unitId && sourceUnitId) {
+      const previousAlias = aliases.get(sourceUnitId);
+      if (previousAlias && previousAlias !== matched.value.unitId) ambiguousAliases.add(sourceUnitId);
+      else aliases.set(sourceUnitId, matched.value.unitId);
+    }
+    return {
+      ...card,
+      sourceUnitId,
+      scheduleComments: matched?.value?.scheduleComments || [],
+    };
+  });
+
+  let preservedUnitIds = 0;
+  let preservedScheduleCards = 0;
+  const result = selected.map((card) => {
+    const sourceUnitId = String(card.sourceUnitId || '').trim();
+    const ambiguous = ambiguousAliases.has(sourceUnitId);
+    const legacyUnitId = ambiguous ? '' : (aliases.get(sourceUnitId) || '');
+    if (legacyUnitId && legacyUnitId !== card.unitId) preservedUnitIds += 1;
+    if (card.scheduleComments.length) preservedScheduleCards += 1;
+    return {
+      ...card,
+      unitId: legacyUnitId || card.unitId,
+      scheduleComments: ambiguous ? [] : card.scheduleComments,
+    };
+  });
+
+  return { cards: result, preservedUnitIds, preservedScheduleCards, ambiguousMatches: ambiguousAliases.size };
+}
+
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
   const lines = [];
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
@@ -338,6 +519,8 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
       card.sectionId ? 'sectionId:' + safeCardIdentifier(card.sectionId) : '',
       card.conceptId ? 'conceptId:' + safeCardIdentifier(card.conceptId) : '',
       card.parentConceptId ? 'parentConceptId:' + safeCardIdentifier(card.parentConceptId) : '',
+      card.unitId ? 'unitId:' + safeCardIdentifier(card.unitId) : '',
+      card.sourceUnitId ? 'sourceUnitId:' + safeCardIdentifier(card.sourceUnitId) : '',
     ].filter(Boolean).join(' ');
     lines.push('<!-- vm-card:' + (index + 1) + ' id:' + stableId + ' kind:' + card.kind + timestamp + firstSeenTag + lastSeenTag + (hierarchy ? ' ' + hierarchy : '') + ' -->');
     lines.push('**' + (owner || '未标记课程') + ' · ' + label + ' · ' + card.unitKind + '**');
@@ -348,6 +531,10 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     lines.push(card.front);
     lines.push('?');
     lines.push(card.back);
+    for (const annotation of (Array.isArray(card.scheduleComments) ? card.scheduleComments : [])) {
+      // Keep Spaced Repetition's native SM-2/FSRS data byte-for-byte.
+      if (/^<!--SR:![^\\r\\n]*-->$/.test(String(annotation))) lines.push(annotation);
+    }
     lines.push('');
   }
   return lines.join('\n').trimEnd() + '\n';
@@ -406,6 +593,7 @@ module.exports = {
   sanitizeCardText,
   renderCards,
   buildCardsFile,
+  preserveExistingCardState,
   deckTagForSection,
   timestampUrlForCard,
   formatTimestamp,
