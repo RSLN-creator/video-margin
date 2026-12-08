@@ -240,34 +240,6 @@ test('重新生成课程卡片时，保留 Spaced Repetition 已写入的到期�
     '界面应明确报告本次保留了排期');
 });
 
-test('重新生成课程卡片时，保留 Spaced Repetition 已写入的到期排期注释', async () => {
-  const { plugin, store, notices } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
-  const sourceFile = plugin.app.vault.getAbstractFileByPath('课程/电磁场.md');
-  const cardsPath = '课程/电磁场 · 复习卡.md';
-
-  await plugin.makeReviewCards(sourceFile);
-  const original = store.get(cardsPath);
-  assert.ok(original, '首次生成必须真正写入复习卡文件');
-
-  // 模拟用户在 Spaced Repetition 中评分后写入的原生到期状态。
-  const reviewed = original.split(/(?=<!-- vm-card:)/).map((chunk) => {
-    if (!chunk.includes('<!-- vm-card:')) return chunk;
-    return chunk.trimEnd() + '\\n<!--SR:!2026-12-18,7,245-->\\n';
-  }).join('');
-  store.set(cardsPath, reviewed);
-
-  await plugin.makeReviewCards(sourceFile);
-  const rebuilt = store.get(cardsPath);
-  const cardBlocks = rebuilt.split(/(?=<!-- vm-card:)/).filter((block) => block.startsWith('<!-- vm-card:'));
-  assert.ok(cardBlocks.length > 0, '重新生成后必须仍然存在卡片');
-  assert.ok(cardBlocks.every((block) => block.includes('<!--SR:!2026-12-18,7,245-->')),
-    '每张匹配到的卡片必须原样保留其 SR 排期注释');
-  assert.equal((rebuilt.match(/<!--SR:!2026-12-18,7,245-->/g) || []).length, cardBlocks.length,
-    '一张卡只应保留一份排期，不重复累加');
-  assert.ok(notices.some((message) => /保留 .* 张卡的原复习排期/.test(message)),
-    '界面应明确报告本次保留了排期');
-});
-
 test('重复生成会覆盖而不是追加（同一门课只有一份卡组）', async () => {
   const { plugin, store, processed, created } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
   await plugin.makeReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
