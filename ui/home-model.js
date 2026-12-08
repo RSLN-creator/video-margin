@@ -1,10 +1,13 @@
 'use strict';
 
 function getRecentMarkdownFiles(vault, limit = 8) {
-  return (vault?.getMarkdownFiles?.() || [])
-    .filter((file) => Number.isFinite(file?.stat?.mtime))
+  return [...vault.getMarkdownFiles()]
     .sort((a, b) => b.stat.mtime - a.stat.mtime)
     .slice(0, Math.max(0, limit));
+}
+
+function isMarkdownVaultChange(file, oldPath = '') {
+  return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
 
 function relativeTime(timestamp, now = Date.now()) {
@@ -17,4 +20,4 @@ function relativeTime(timestamp, now = Date.now()) {
   return days < 30 ? `${days} 天前` : new Date(timestamp).toLocaleDateString();
 }
 
-module.exports = { getRecentMarkdownFiles, relativeTime };
+module.exports = { getRecentMarkdownFiles, isMarkdownVaultChange, relativeTime };
