@@ -62,9 +62,9 @@ test('任务落盘后可重新载入，重复 enqueue 幂等', async () => {
 test('summary 只暴露最新已提交目标与时间，并在同一次读取中返回队列计数', async () => {
   const fs = memoryFs();
   const store = new JobStore(fs);
-  await store.enqueue(makeJob('job-old', { targetPath: '课程/旧课.md', startMs: 0, nowMs: 0 }));
-  await store.enqueue(makeJob('job-new', { targetPath: '课程/新课.md', startMs: 45000, nowMs: 0 }));
-  await store.enqueue(makeJob('job-pending', { targetPath: '课程/待处理.md', startMs: 90000, nowMs: 0 }));
+  await store.enqueue(makeJob('job-old', { targetPath: '课程/旧课.md', startMs: 0, endMs: 45000, nowMs: 0 }));
+  await store.enqueue(makeJob('job-new', { targetPath: '课程/新课.md', startMs: 45000, endMs: 90000, nowMs: 0 }));
+  await store.enqueue(makeJob('job-pending', { targetPath: '课程/待处理.md', startMs: 90000, endMs: 135000, nowMs: 0 }));
 
   const commit = async (jobId, baseMs) => {
     const steps = [
