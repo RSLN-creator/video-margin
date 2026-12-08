@@ -75,7 +75,15 @@ function resolveRequests(requests, assets) {
       && asset.evidenceId
       && refs.includes(asset.evidenceId));
 
-    // 第 2 档：主题词命中（只在没有证据命中时兜底，且要求确实是同一类内容）
+    // 第 2 档：外部资产在 resolver 阶段绑定的 topicKey（不依赖图片标题语言）
+    if (!hit && request.relatedTopic) {
+      const topic = String(request.relatedTopic).trim();
+      hit = pool.find((asset) => !used.has(asset.visualId)
+        && asset.relatedTopic
+        && asset.relatedTopic === topic);
+    }
+
+    // 第 3 档：遗留视频裁图的主题词命中（仅作弱匹配）
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
