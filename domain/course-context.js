@@ -60,6 +60,20 @@ function rebuiltSectionId(sectionPath) {
 }
 
 /**
+ * Stable identity for entities rebuilt from the Markdown source of truth.
+ * Includes the owning course and chapter path so inserting earlier content
+ * cannot renumber existing concepts/formulas/examples or collide across courses.
+ */
+function rebuiltEntityId(kind, courseId, sectionPath, identity) {
+  const sections = Array.isArray(sectionPath) ? sectionPath.map(keyOf).join('/') : '';
+  const digest = createHash('sha256')
+    .update([kind, courseId, sections, keyOf(identity)].join('\u0000'))
+    .digest('hex')
+    .slice(0, 16);
+  return `${kind}-rebuilt-${digest}`;
+}
+
+/**
  * Resolve only explicit parent names that identify exactly one concept in this course.
  * Duplicate names across chapters remain unlinked rather than guessing the intended parent.
  */
@@ -693,7 +707,7 @@ function cleanExampleText(text) {
 }
 
 /** Recover only example headings that contain distinct question material and recorded solution steps. */
-function rebuildExamples(text, context) {
+function rebuildExamples(text, context, courseId = '') {
   const headings = /^\s{0,3}(#{3,5})\s+(.+?)\s*$/gm;
   const found = [];
   let match;
@@ -734,7 +748,7 @@ function rebuildExamples(text, context) {
     const sectionId = rebuiltSectionId(sectionPath);
     const atMs = sourceMsAt(text, item.start);
     context.examples.push({
-      exampleId: 'example-rebuilt-' + (context.examples.length + 1),
+      exampleId: rebuiltEntityId('example', courseId, sectionPath, questionSummary),
       name,
       questionSummary,
       currentStep: steps,
@@ -753,8 +767,9 @@ function rebuildExamples(text, context) {
   }
 }
 
-function rebuildFromMarkdown(markdown) {
+function rebuildFromMarkdown(markdown, options = {}) {
   const context = emptyContext();
+  const courseId = String(options?.courseId || '').trim();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const heading = /^\s{0,3}(#{2,4})\s+(.+)$/;
@@ -847,7 +862,7 @@ function rebuildFromMarkdown(markdown) {
     seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
 
     context.concepts.push({
-      conceptId: `concept-${context.concepts.length + 1}`,
+      conceptId: rebuiltEntityId('concept', courseId, sectionPath, name),
       name,
       definitionSummary: definitionText,
       conditions,
@@ -869,7 +884,7 @@ function rebuildFromMarkdown(markdown) {
     const firstSeenMs = sourceMsAt(text, position);
     const metadata = formulaMetadataAround(text, position, end);
     context.formulas.push({
-      formulaId: `formula-${context.formulas.length + 1}`,
+      formulaId: rebuiltEntityId('formula', courseId, sectionPath, expression),
       expression: expression.slice(0, 200),
       conditions: metadata.conditions,
       symbols: metadata.symbols,
@@ -886,7 +901,7 @@ function rebuildFromMarkdown(markdown) {
     });
   }
 
-  rebuildExamples(text, context);
+  rebuildExamples(text, context, courseId);
   return context;
 }
 
