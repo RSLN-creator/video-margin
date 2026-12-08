@@ -418,7 +418,7 @@ test('legacy schedule migration refuses ambiguous duplicate matches and changed 
   const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
 
   const ambiguous = preserveExistingCardState(current, first + '\\n' + duplicated);
-  assert.equal(ambiguous.ambiguousMatches, 2);
+  assert.equal(ambiguous.ambiguousMatches, 1, 'ambiguity is reported per source unit, not per recall/output card');
   assert.ok(ambiguous.cards.every((card) => card.unitId.startsWith('concept-rebuilt-')));
   assert.ok(ambiguous.cards.every((card) => card.scheduleComments.length === 0));
 
