@@ -439,3 +439,58 @@ test('复习单元保留原图、真实时间和课程来源 URL', () => {
   assert.equal(units[0].firstSeenMs, 671000);
   assert.equal(units[0].lastSeenMs, 720000);
 });
+
+
+test('distinct long example questions sharing the first 60 characters are not merged', () => {
+  const context = emptyContext();
+  const commonPrefix = '已知一均匀带电的长直导线处于真空中，要求根据给定边界条件计算空间某点的电场强度分布，其中需要注意观察点与导线的相对位置关系，并且';
+  assert.ok(commonPrefix.length > 60);
+  const firstQuestion = commonPrefix + '第一问：观察点位于导线外侧，求场强大小。';
+  const secondQuestion = commonPrefix + '第二问：观察点位于另一距离，比较场强变化。';
+  context.examples.push(
+    {
+      exampleId: 'example-long-a',
+      questionSummary: firstQuestion,
+      currentStep: '先根据第一问的距离条件选择圆柱形高斯面。',
+      sectionPath: ['静电场', '无限长带电导线'],
+    },
+    {
+      exampleId: 'example-long-b',
+      questionSummary: secondQuestion,
+      currentStep: '第二问应重新代入观察点距离并比较结果。',
+      sectionPath: ['静电场', '无限长带电导线'],
+    },
+  );
+
+  const units = toStudyUnits(context);
+  assert.equal(units.length, 2, '不同完整题干不能因展示名截断而误去重');
+  assert.equal(units[0].name, units[1].name, '展示名可以相同，但完整问题必须保留');
+  assert.equal(units[0].question, firstQuestion);
+  assert.equal(units[1].question, secondQuestion);
+  assert.notEqual(units[0].unitId, units[1].unitId, '完整题干生成的稳定 ID 必须区分两道题');
+});
+
+test('the same full example question repeated in a chapter is still deduplicated', () => {
+  const context = emptyContext();
+  const question = '求无限长带电直线在距导线 r 处的电场强度，并说明采用高斯面的理由。';
+  context.examples.push(
+    {
+      exampleId: 'example-repeat-a',
+      questionSummary: question,
+      currentStep: '根据圆柱对称性选取高斯面。',
+      sectionPath: ['静电场', '无限长带电导线'],
+      firstSeenMs: 1000,
+    },
+    {
+      exampleId: 'example-repeat-b',
+      questionSummary: question,
+      currentStep: '再次根据圆柱对称性选取高斯面。',
+      sectionPath: ['静电场', '无限长带电导线'],
+      firstSeenMs: 2000,
+    },
+  );
+
+  const units = toStudyUnits(context);
+  assert.equal(units.length, 1, '同一完整题干再次出现仍只保留一个单元');
+  assert.equal(units[0].question, question);
+});
