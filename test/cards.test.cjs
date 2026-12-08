@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  renderCards, validateCards, buildCardsFile, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
+  renderCards, validateCards, buildCardsFile, preserveExistingCardState, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
 } = require('../note/cards');
 
 const units = [
@@ -344,4 +344,88 @@ test('章节牌组标签清理路径分隔与空白，避免意外创建额外�
   const { deckTagForSection } = require('../note/cards');
   assert.equal(deckTagForSection('课程-1', ['静电场 / 电介质', '电容率']), '#flashcards/课程-1 #flashcards/课程-1/静电场-电介质/电容率');
   assert.equal(deckTagForSection('', ['静电场']), '#flashcards');
+});
+
+
+test('regenerating a reviewed card keeps its exact SM-2/FSRS schedule comments and legacy unit ID', () => {
+  const unit = {
+    kind: 'concept',
+    name: '电场强度',
+    definition: '电场中某点单位正试探电荷受到的力。',
+    conditions: '静电场中。',
+    sectionPath: ['静电场'],
+    sectionId: 'sec-static-field',
+    conceptId: 'concept-rebuilt-a1b2c3d4e5f60718',
+    unitId: 'concept-rebuilt-a1b2c3d4e5f60718',
+    courseId: 'course-em',
+    courseTitle: '电磁场',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+
+  // Simulate a pre-stable-ID generated file that a learner has already reviewed.
+  const oldCards = current.map((card) => ({
+    ...card,
+    unitId: 'concept-1',
+    sourceUnitId: '',
+    scheduleComments: [card.kind === 'recall'
+      ? '<!--SR:!2026-12-12,4,250-->'
+      : '<!--SR:!2026-12-20,12,260-->'],
+  }));
+  const oldFile = buildCardsFile({
+    cards: oldCards, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).replace(/ sourceUnitId:[^\\s]+/g, '');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedUnitIds, 2, 'both new card types should keep the old unit identity');
+  assert.equal(migrated.preservedScheduleCards, 2, 'both reviewed cards should keep their SR state');
+  assert.ok(migrated.cards.every((card) => card.unitId === 'concept-1'));
+  assert.deepEqual(migrated.cards.map((card) => card.scheduleComments), [
+    ['<!--SR:!2026-12-12,4,250-->'],
+    ['<!--SR:!2026-12-20,12,260-->'],
+  ]);
+
+  const rebuilt = buildCardsFile({
+    cards: migrated.cards, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+  assert.match(rebuilt, /<!--SR:!2026-12-12,4,250-->/);
+  assert.match(rebuilt, /<!--SR:!2026-12-20,12,260-->/);
+  assert.match(rebuilt, /sourceUnitId:concept-rebuilt-a1b2c3d4e5f60718/);
+  assert.match(rebuilt, /id:course-em:concept-1:recall/);
+
+  // On the following regeneration, the explicit sourceUnitId alias survives.
+  const nextGeneration = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  const secondMigration = preserveExistingCardState(nextGeneration, rebuilt);
+  assert.equal(secondMigration.preservedUnitIds, 2);
+  assert.equal(secondMigration.preservedScheduleCards, 2);
+  assert.ok(secondMigration.cards.every((card) => card.unitId === 'concept-1'));
+});
+
+test('legacy schedule migration refuses ambiguous duplicate matches and changed questions', () => {
+  const unit = {
+    kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    sectionPath: ['静电场'], sectionId: 'sec-static-field',
+    unitId: 'concept-rebuilt-1111111111111111',
+    courseId: 'course-em', courseTitle: '电磁场',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  const oldBase = renderCards([{ ...unit, unitId: 'concept-1', sourceUnitId: '' }], {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  const first = buildCardsFile({
+    cards: oldBase.map((card) => ({ ...card, scheduleComments: ['<!--SR:!2026-12-12,4,250-->'] })),
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).replace(/ sourceUnitId:[^\\s]+/g, '');
+  const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
+
+  const ambiguous = preserveExistingCardState(current, first + '\\n' + duplicated);
+  assert.equal(ambiguous.ambiguousMatches, 2);
+  assert.ok(ambiguous.cards.every((card) => card.unitId.startsWith('concept-rebuilt-')));
+  assert.ok(ambiguous.cards.every((card) => card.scheduleComments.length === 0));
+
+  const changed = preserveExistingCardState(
+    current.map((card) => ({ ...card, front: card.front + '（新问题）' })),
+    first,
+  );
+  assert.equal(changed.preservedScheduleCards, 0);
+  assert.ok(changed.cards.every((card) => card.scheduleComments.length === 0));
 });
