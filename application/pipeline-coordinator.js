@@ -1631,7 +1631,10 @@ class PipelineCoordinator {
 
   /** 当前状态快照，供 UI 订阅。UI 不应直接访问 jobStore。 */
   async snapshot() {
-    const counts = await this.jobStore.counts();
+    const summary = typeof this.jobStore.summary === 'function'
+      ? await this.jobStore.summary()
+      : { counts: await this.jobStore.counts(), latestCommitted: null };
+    const counts = summary.counts;
     return {
       pipeline: {
         generating: this.generating > 0 ? 1 : 0,
@@ -1640,6 +1643,7 @@ class PipelineCoordinator {
         blocked: counts.blocked ?? 0,
         failed: counts.failed,
         committed: counts.committed,
+        latestCommitted: summary.latestCommitted || null,
         // 诊断计数必须暴露出去，否则"留痕"只是代码里 push 了几下、没人看得见。
         // 第二轮盲评指出：8 处 push 无一处读取，等于静默吞错（规范 §6.2 第 8 条）。
         // 这里只给**数量**，不给内容：状态快照进 UI，不能塞完整 Error 对象。

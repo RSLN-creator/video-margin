@@ -289,6 +289,31 @@ class JobStore {
   }
 
   /**
+   * Read queue counts and the newest successfully committed note in one serialized
+   * ledger read. The UI receives only the target path and commit timestamp, not jobs.
+   */
+  async summary() {
+    return this.run(async (data) => {
+      const jobs = data.order.map((id) => data.jobs[id]).filter(Boolean);
+      const counts = { total: jobs.length, pending: 0, blocked: 0, cancelled: 0, failed: 0, committed: 0 };
+      let latestCommitted = null;
+      for (const job of jobs) {
+        if (job.status === JOB_STATUS.COMMITTED) {
+          counts.committed += 1;
+          if (job.targetPath && Number.isInteger(job.updatedAtMs)
+            && (!latestCommitted || job.updatedAtMs >= latestCommitted.updatedAtMs)) {
+            latestCommitted = { targetPath: job.targetPath, updatedAtMs: job.updatedAtMs };
+          }
+        } else if (job.status === JOB_STATUS.FAILED) counts.failed += 1;
+        else if (job.status === JOB_STATUS.BLOCKED) counts.blocked += 1;
+        else if (job.status === JOB_STATUS.CANCELLED) counts.cancelled += 1;
+        else counts.pending += 1;
+      }
+      return { counts, latestCommitted };
+    });
+  }
+
+  /**
    * 清理已提交任务。必须显式调用，且只清 committed。
    * 返回被保留的（未提交/失败）任务数，便于 UI 提示。
    */

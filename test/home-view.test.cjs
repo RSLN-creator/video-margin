@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
 
@@ -42,6 +42,148 @@ test('recent timestamps in the future are clamped to just now', () => {
   const now = 10_000_000;
   assert.equal(relativeTime(now + 60_000, now), '刚刚');
   assert.deepEqual(getRecentMarkdownFiles({ getMarkdownFiles: () => [] }, -1), []);
+});
+
+test('Home latest-write view reports a real target and timestamp only when Pipeline is ready', () => {
+  const now = 10_000_000;
+  const ready = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: {
+      pipeline: {
+        latestCommitted: { targetPath: '课程/电磁场与电磁波.md', updatedAtMs: now - 5 * 60_000 },
+      },
+    },
+  }, now);
+  assert.deepEqual(ready, {
+    kind: 'ready',
+    targetPath: '课程/电磁场与电磁波.md',
+    noteName: '电磁场与电磁波.md',
+    updatedAtMs: now - 5 * 60_000,
+    relativeText: '5 分钟前',
+  });
+
+  const empty = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: { pipeline: { latestCommitted: null } },
+  }, now);
+  assert.deepEqual(empty, { kind: 'empty', text: '暂无已提交写入记录' });
+
+  const unavailable = latestWriteViewModel({
+    pipelineLink: { kind: 'failed', detail: '账本不可用' },
+    pipelineSnapshot: {
+      pipeline: { latestCommitted: { targetPath: '课程/不可确认.md', updatedAtMs: now } },
+    },
+  }, now);
+  assert.deepEqual(unavailable, { kind: 'unavailable', text: 'Pipeline 未就绪，暂时无法确认最近写入' });
+
+  const loading = latestWriteViewModel({
+    pipelineLink: { kind: 'ready' },
+    pipelineSnapshot: null,
+  }, now);
+  assert.deepEqual(loading, { kind: 'loading', text: '正在读取最近写入状态…' });
+});
+
+test('Pipeline snapshot exposes only the latest committed note summary', async () => {
+  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+  const coordinator = Object.create(PipelineCoordinator.prototype);
+  Object.assign(coordinator, {
+    jobStore: {
+      summary: async () => ({
+        counts: { total: 2, pending: 1, blocked: 0, failed: 0, committed: 1 },
+        latestCommitted: { targetPath: '课程/电磁场.md', updatedAtMs: 123456 },
+      }),
+    },
+    generating: 0,
+    running: 0,
+    stateErrors: [],
+    embedViolations: [],
+  });
+  const snapshot = await coordinator.snapshot();
+  assert.deepEqual(snapshot.pipeline.latestCommitted, {
+    targetPath: '课程/电磁场.md',
+    updatedAtMs: 123456,
+  });
+  assert.equal(Object.hasOwn(snapshot.pipeline.latestCommitted, 'evidence'), false);
+});
+
+function makeHomeTestElement(tag = 'div', options = {}) {
+  const element = {
+    tagName: String(tag).toUpperCase(),
+    text: String(options.text || ''),
+    attrs: Object.create(null),
+    children: [],
+    listeners: Object.create(null),
+    isConnected: true,
+    empty() { this.text = ''; this.children = []; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    addEventListener(name, callback) { this.listeners[name] = callback; },
+    createEl(childTag, childOptions = {}) {
+      const child = makeHomeTestElement(childTag, childOptions);
+      this.children.push(child);
+      return child;
+    },
+    createDiv(childOptions = {}) { return this.createEl('div', childOptions); },
+    createSpan(childOptions = {}) { return this.createEl('span', childOptions); },
+  };
+  return element;
+}
+
+function findHomeElements(root, predicate) {
+  const found = [];
+  const visit = (node) => {
+    for (const child of node.children || []) {
+      if (predicate(child)) found.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+test('Home opens the latest committed note and does not leave a dead button when the file is missing', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const file = { path: '课程/电磁场与电磁波.md', extension: 'md', basename: '电磁场与电磁波' };
+    const opened = [];
+    const makeView = (resolvedFile) => {
+      const view = Object.create(VideoMarginHomeView.prototype);
+      Object.assign(view, {
+        pipelineStatusEl: makeHomeTestElement(),
+        plugin: {
+          pipelineLink: { kind: 'ready' },
+          activeFollowCount: () => 0,
+        },
+        app: {
+          vault: { getAbstractFileByPath: () => resolvedFile },
+          workspace: { getLeaf: () => ({ openFile: (target) => { opened.push(target); } }) },
+        },
+      });
+      return view;
+    };
+    const snapshot = {
+      pipeline: {
+        generating: 0, running: 0, pending: 0, blocked: 0, failed: 0, committed: 1,
+        latestCommitted: { targetPath: file.path, updatedAtMs: 10_000_000 },
+      },
+    };
+
+    const availableView = makeView(file);
+    availableView.renderPipelineStatus(snapshot);
+    const button = findHomeElements(availableView.pipelineStatusEl, (item) => item.tagName === 'BUTTON')[0];
+    assert.ok(button, '已提交且文件存在时应有可点击入口');
+    assert.match(button.children[0].text, /最近写入：电磁场与电磁波/);
+    button.listeners.click();
+    assert.deepEqual(opened, [file]);
+
+    const missingView = makeView(null);
+    missingView.renderPipelineStatus(snapshot);
+    assert.equal(findHomeElements(missingView.pipelineStatusEl, (item) => item.tagName === 'BUTTON').length, 0);
+    const unavailable = findHomeElements(missingView.pipelineStatusEl, (item) => item.text.includes('文件当前不可用'))[0];
+    assert.ok(unavailable, '源文件不存在时显示不可用状态而不是死按钮');
+  } finally {
+    loaded.uninstall();
+  }
 });
 
 test('plugin unload preserves Obsidian-managed workspace leaves', () => {
