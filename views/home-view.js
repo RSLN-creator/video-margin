@@ -73,7 +73,7 @@ class VideoMarginHomeView extends ItemView {
     if (!available) actions.createDiv({ cls: 'vm-home-empty', text: '当前版本未发现可用的快速操作命令。可通过命令面板执行 Obsidian 原生命令。' });
 
     const recent = root.createDiv({ cls: 'vm-home-section' });
-    recent.createEl('h3', { text: '最近学习' });
+    recent.createEl('h3', { text: '最近更新的笔记' });
     this.recentEl = recent.createDiv({ cls: 'vm-home-recent' });
     this.renderRecent();
   }
@@ -83,7 +83,7 @@ class VideoMarginHomeView extends ItemView {
     this.recentEl.empty();
     const files = getRecentMarkdownFiles(this.app.vault, 8);
     if (!files.length) {
-      this.recentEl.createDiv({ cls: 'vm-home-empty', text: '还没有课程笔记。开始跟随视频后，最近打开的学习笔记会出现在这里。' });
+      this.recentEl.createDiv({ cls: 'vm-home-empty', text: '还没有笔记。这里会按 Vault 修改时间列出最近更新的 Markdown 文件。' });
       return;
     }
     for (const file of files) {
