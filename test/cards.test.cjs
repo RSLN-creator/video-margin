@@ -290,15 +290,14 @@ test('长课程 ID 和被清理成相同文本的课程 ID 不会生成碰撞 ma
     },
   ]);
   const file = buildCardsFile({ cards, deck: 'test' });
-  const ids = file.split('\\n')
+  const markerIds = (content) => content.split('\n')
     .filter((line) => line.includes('<!-- vm-card:'))
     .map((line) => / id:([^ ]+)/.exec(line)?.[1] || '');
+  const ids = markerIds(file);
   assert.equal(ids.length, 4);
   assert.equal(new Set(ids).size, 4);
   assert.ok(ids.every((id) => id.length <= 100));
-  assert.deepEqual(ids, file.split('\\n')
-    .filter((line) => line.includes('<!-- vm-card:'))
-    .map((line) => / id:([^ ]+)/.exec(line)?.[1] || ''));
+  assert.deepEqual(ids, markerIds(buildCardsFile({ cards, deck: 'test' })));
 });
 
 test('缺真实时间不伪造回看链接，非 Bilibili URL 不生成本站链接', () => {
