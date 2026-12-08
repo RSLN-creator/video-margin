@@ -136,3 +136,48 @@ test('输出卡的问题要求推导或重做，不是复述定义', () => {
   assert.match(output.front, /推导|解释/);
   assert.ok(output.back.includes('真空'));
 });
+
+
+test('例题问题呈现题目材料并考查求解过程，不在问句和答案中重复题干', () => {
+  const { cards } = renderCards([{
+    kind: 'example', name: '点电荷场强分布', question: '求点电荷的电场强度分布',
+    steps: '利用球对称性，选择以点电荷为球心的球面作为高斯面。',
+  }]);
+  const recall = cards.find((card) => card.kind === 'recall');
+  assert.ok(recall);
+  assert.match(recall.front, /题目材料：求点电荷的电场强度分布/);
+  assert.match(recall.front, /独立求解/);
+  assert.equal((recall.front.match(/求点电荷的电场强度分布/g) || []).length, 1);
+  assert.equal(recall.back.includes('题目：'), false);
+  assert.match(recall.back, /球对称性/);
+});
+
+test('没有课堂步骤的例题不产生空洞卡片', () => {
+  const result = renderCards([{ kind: 'example', name: '例题1', question: '求场强' }]);
+  assert.equal(result.cards.length, 0);
+  assert.equal(result.skipped[0].reason, 'EXAMPLE_WITHOUT_CLASSROOM_STEPS');
+});
+
+test('概念卡显示课程与章节上下文', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '极化强度', definition: '单位体积内电偶极矩的矢量和',
+    conditions: '在线性均匀介质中', courseTitle: '电磁场与电磁波',
+    sectionPath: ['静电场', '电介质'],
+  }]);
+  const recall = cards.find((card) => card.kind === 'recall');
+  assert.match(recall.front, /电磁场与电磁波/);
+  assert.match(recall.front, /静电场.*电介质/);
+  assert.match(recall.front, /极化强度/);
+  assert.doesNotMatch(recall.front, /^极化强度 是什么/);
+});
+
+test('卡片文件按章节分组并保留课程归属', () => {
+  const { cards } = renderCards([
+    { kind: 'concept', name: '电通量', definition: '电场强度在某个面上的面积分', courseTitle: '电磁场', sectionPath: ['静电场'] },
+    { kind: 'concept', name: '极化强度', definition: '单位体积内电偶极矩的矢量和', courseTitle: '电磁场', sectionPath: ['静电场', '电介质'] },
+  ]);
+  const file = buildCardsFile({ cards, deck: '电磁场', courseTitle: '电磁场' });
+  assert.match(file, /## 静电场/);
+  assert.match(file, /## 静电场 \/ 电介质/);
+  assert.match(file, /电磁场 · 静电场/);
+});
