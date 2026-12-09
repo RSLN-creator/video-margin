@@ -77,19 +77,40 @@ function renderCards(units, options = {}) {
   const maxCards = Number.isInteger(options.maxCards) ? options.maxCards : MAX_CARDS_PER_COURSE;
   const list = Array.isArray(units) ? units : [];
 
-  // 截断：按权重排序后取前 N 个单元，保持原顺序输出
+  // 截断：按权重排序后按**实际卡片成本**取单元，保持原顺序输出。
+  //
+  // 旧实现把“每个单元都出两张卡”当成事实，固定只取 floor(maxCards/2) 个单元：
+  // 61 个本来只出一张记忆卡的概念，预算 60 却只保留 30 个，用户无理由少拿 31 张。
+  // 现在逐个单元扣预算：单卡单元扣 1，带输出卡扣 2；装不下的跳过，继续找
+  // 后面更便宜、同样有价值的单元，避免一个双卡单元把剩余预算全堵死。
+  const costOf = (unit) => 1 + (deservesOutputCard(unit) ? 1 : 0);
   let kept = list;
-  let truncated = false;
-  const projected = list.reduce((sum, unit) => sum + 1 + (deservesOutputCard(unit) ? 1 : 0), 0);
+  let omitted = [];
+  const projected = list.reduce((sum, unit) => sum + costOf(unit), 0);
   if (projected > maxCards) {
-    truncated = true;
     const ranked = list
       .map((unit, index) => ({ unit, index, weight: unitWeight(unit) }))
       .sort((a, b) => b.weight - a.weight || a.index - b.index);
-    const budget = Math.max(1, Math.floor(maxCards / 2));
-    const chosen = new Set(ranked.slice(0, budget).map((r) => r.index));
+    let remaining = maxCards;
+    const chosen = new Set();
+    for (const row of ranked) {
+      const cost = costOf(row.unit);
+      if (cost > remaining) continue;
+      chosen.add(row.index);
+      remaining -= cost;
+      if (remaining <= 0) break;
+    }
     kept = list.filter((_, index) => chosen.has(index));
+    omitted = list
+      .map((unit, index) => ({ unit, index }))
+      .filter(({ index }) => !chosen.has(index))
+      .map(({ unit, index }) => ({
+        index,
+        name: String(unit?.name || unit?.expression || unit?.question || '').trim(),
+        reason: 'BUDGET',
+      }));
   }
+  const truncated = omitted.length > 0;
 
   const cards = [];
   const skipped = [];
@@ -150,7 +171,7 @@ function renderCards(units, options = {}) {
     }
   }
 
-  return { cards: cards.slice(0, maxCards), skipped, truncated, deck };
+  return { cards: cards.slice(0, maxCards), skipped, omitted, truncated, deck };
 }
 
 /**
@@ -216,7 +237,10 @@ function questionFor(unit) {
   const hasConditions = Boolean(String(unit.conditions || '').trim());
   const hasRelations = Boolean(String(unit.relations || '').trim());
   if (hasConditions) {
-    return `${context}知识点「${unit.name}」的成立条件是什么？不满足时会怎样？请用课堂记录里的表述回答。`;
+    // 只问课堂记录真的给出的条件。旧问句还追了一句“不满足时会怎样”，
+    // 但 study-units 没有“失效后果”字段，答案必然答不上来；除非证据明确
+    // 记录后果，否则不把问题扩到答案之外。
+    return `${context}知识点「${unit.name}」的成立条件是什么？请用课堂记录支持的条件说明。`;
   }
   if (hasRelations) {
     return `${context}知识点「${unit.name}」与哪些概念相关？它们之间是什么关系？`;
@@ -224,6 +248,13 @@ function questionFor(unit) {
   return `${context}知识点「${unit.name}」的定义与物理意义是什么？请给出课堂记录支持的具体表述。`;
 }
 
+/**
+ * 概念/公式答案必须覆盖问句实际问到的字段。
+ *
+ * 旧实现的概念分支只拼 definition/expression/answerNote：问句问“成立条件”
+ * 或“与哪些概念相关”，答案却完全不含 conditions/relations。结果不是空答案
+ * 就是答非所问。这里按与 questionFor 相同的字段判据拼答案，缺少的字段不编。
+ */
 function answerFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     return [unit.steps ? `课堂记录的解题过程：${unit.steps}` : '', unit.derivation || '', unit.answerNote || '']
@@ -237,7 +268,13 @@ function answerFor(unit) {
       unit.derivation ? `推导过程：${unit.derivation}` : '',
     ].filter(Boolean).join('\n\n');
   }
-  const parts = [unit.definition, unit.expression, unit.answerNote].filter(Boolean);
+  const parts = [
+    unit.definition,
+    unit.conditions ? `成立条件：${unit.conditions}` : '',
+    unit.relations ? `与其他概念的关系：${unit.relations}` : '',
+    unit.expression,
+    unit.answerNote,
+  ].filter(Boolean);
   return parts.join('\n\n') || unit.summary || '';
 }
 
@@ -543,7 +580,7 @@ function preserveExistingCardState(cards, existingMarkdown) {
   return { cards: result, preservedUnitIds, preservedScheduleCards, ambiguousMatches: ambiguousAliases.size };
 }
 
-function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
+function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '', omitted = [] }) {
   const lines = [];
   /*
    * 牌组标签必须是**文件第一行**。
@@ -605,6 +642,19 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
       // Keep Spaced Repetition's native SM-2/FSRS data byte-for-byte.
       if (/^<!--SR:![^\r\n]*-->$/.test(String(annotation))) lines.push(annotation);
     }
+    lines.push('');
+  }
+
+  // 预算截断必须可追溯：用户能看到哪些单元被落下，删掉部分卡片后重新生成即可补上。
+  // 这一段不含 `?` 分隔符，Spaced Repetition 不会把它当成卡片。
+  if (Array.isArray(omitted) && omitted.length) {
+    lines.push('## 待补卡', '');
+    lines.push(`以下 ${omitted.length} 个知识单元因单课卡片预算未生成；删掉部分卡片后重新生成即可补上：`, '');
+    for (const item of omitted.slice(0, 20)) {
+      const name = String(item?.name || '未命名单元').replace(/\r?\n/g, ' ').trim();
+      lines.push('- ' + name);
+    }
+    if (omitted.length > 20) lines.push(`- …其余 ${omitted.length - 20} 个`);
     lines.push('');
   }
   return lines.join('\n').trimEnd() + '\n';

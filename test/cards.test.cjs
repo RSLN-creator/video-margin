@@ -131,6 +131,67 @@ test('截断优先保留例题与公式', () => {
   assert.ok(result.cards.some((c) => c.front.includes('关键例题')));
 });
 
+test('61 个单卡单元在 60 张预算内产出 60 张，而不是固定砍半到 30 张', () => {
+  const many = Array.from({ length: 61 }, (_, i) => ({
+    kind: 'concept', name: `单卡概念${i}`, definition: `第 ${i} 个概念的定义句。`,
+  }));
+  const result = renderCards(many, { maxCards: 60 });
+  assert.equal(result.cards.length, 60, '预算允许 60 张就不能只产出 30 张');
+  assert.equal(result.truncated, true);
+  assert.equal(result.omitted.length, 1, '超出的 1 个单元必须可追溯');
+  assert.equal(result.omitted[0].reason, 'BUDGET');
+});
+
+test('单卡与双卡混合时按实际成本分配预算，不超限也不无故少产出', () => {
+  const double = Array.from({ length: 29 }, (_, i) => ({
+    kind: 'concept', name: `双卡概念${i}`, definition: `定义 ${i}。`, conditions: `条件 ${i}。`,
+  }));
+  const single = Array.from({ length: 2 }, (_, i) => ({
+    kind: 'concept', name: `单卡概念${i}`, definition: `定义 ${i}。`,
+  }));
+  const result = renderCards([...double, ...single], { maxCards: 60 });
+  assert.equal(result.cards.length, 60);
+  assert.equal(result.truncated, false);
+  assert.equal(result.omitted.length, 0);
+});
+
+test('预算截断在文件末尾列出待补卡，且不产生额外问答分隔符', () => {
+  const many = Array.from({ length: 5 }, (_, i) => ({
+    kind: 'concept', name: `待补概念${i}`, definition: `定义 ${i}。`,
+  }));
+  const result = renderCards(many, { maxCards: 2 });
+  assert.equal(result.cards.length, 2);
+  assert.equal(result.omitted.length, 3);
+  const file = buildCardsFile({ cards: result.cards, deck: 'x', omitted: result.omitted });
+  assert.match(file, /## 待补卡/);
+  assert.match(file, /待补概念2/);
+  assert.equal(validateCards(file, result.cards.length).ok, true);
+});
+
+test('概念条件题的答案必须包含条件，且不追问没有证据的后果', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '线性介质', conditions: '介质线性、各向同性且均匀',
+  }]);
+  const recall = cards.find((c) => c.kind === 'recall');
+  assert.ok(recall, '只有条件的单元也应出记忆卡');
+  assert.match(recall.front, /成立条件/);
+  assert.doesNotMatch(recall.front, /不满足时会怎样/, '没有失效后果证据时不得追问');
+  assert.match(recall.back, /介质线性、各向同性且均匀/);
+  assert.match(recall.back, /成立条件/);
+});
+
+test('概念关系题的答案必须包含关系，不能只给定义', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '电位移矢量', definition: '描述介质中电场的辅助矢量。',
+    relations: '与电场强度、极化强度通过本构关系相连',
+  }]);
+  const recall = cards.find((c) => c.kind === 'recall');
+  assert.ok(recall);
+  assert.match(recall.front, /相关|关系/);
+  assert.match(recall.back, /极化强度/);
+  assert.match(recall.back, /关系/);
+});
+
 test('输出卡的问题要求推导或重做，不是复述定义', () => {
   const { cards } = renderCards([{ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }]);
   const output = cards.find((c) => c.kind === 'output');

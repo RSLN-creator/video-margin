@@ -2432,6 +2432,7 @@ ${payload}`,
           notePath: file.path,
           courseId,
           sourceUrl,
+          omitted: built.omitted,
         });
         const check = cards.validateCards(nextContent, preservedState.cards.length);
         if (!check.ok) {
@@ -2454,7 +2455,10 @@ ${payload}`,
       const ambiguous = preservedState.ambiguousMatches > 0
         ? `；${preservedState.ambiguousMatches} 个知识单元匹配有歧义，未强行复用旧排期`
         : '';
-      const tail = (built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张）` : '') + preserved + ambiguous;
+      const omittedText = built.omitted?.length
+        ? `；${built.omitted.length} 个单元因预算未出卡，已列在文件末尾「待补卡」`
+        : '';
+      const tail = (built.truncated ? `（单元过多，按权重保留 ${built.cards.length} 张${omittedText}）` : '') + preserved + ambiguous;
       new Notice(`已生成 ${built.cards.length} 张复习卡：${path}${tail}`, 8000);
       if (built.skipped.length) {
         console.warn('[video-margin] 跳过的复习单元', built.skipped.map((item) => item.reason));
