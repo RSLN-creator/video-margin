@@ -602,7 +602,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
   registerCommands() {
-    this.addCommand({ id: 'open-home', name: '打开 Video Margin 工作台', callback: () => this.activateHomeView() });
+    this.addCommand({ id: 'open-home', name: '打开学习工作台', callback: () => this.activateHomeView() });
     this.addCommand({ id: 'open-player', name: '打开视频', callback: () => {
       new PlayerPicker(this.app, async (source) => {
         await openVideo(this.app, source);

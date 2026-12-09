@@ -16,6 +16,8 @@
  */
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 
 const { detectGeneration, V1_MARKERS, V2_MARKERS } = require('../tools/verify-deploy.cjs');
@@ -86,4 +88,20 @@ test('两种代际的标记集合互不重叠', () => {
   // 若同一字符串同时是 1.x 与 2.0 特征，判别会摇摆，结论不可信。
   const overlap = V2_MARKERS.filter((marker) => V1_MARKERS.includes(marker));
   assert.deepEqual(overlap, [], `标记集合重叠：${JSON.stringify(overlap)}`);
+});
+
+test('manifest 符合社区提交规则（Obsidian 插件审核口径）', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+  assert.match(manifest.id, /^[a-z0-9-_]+$/);
+  assert.ok(!/obsidian/i.test(manifest.id), 'id 不能包含 obsidian');
+  assert.ok(!/plugin$/i.test(manifest.id), 'id 不能以 plugin 结尾');
+  assert.ok(!/obsidian/i.test(manifest.name), 'name 不能包含 Obsidian');
+  assert.ok(!/plugin/i.test(manifest.name), 'name 不能包含 Plugin');
+  assert.ok(!/^ob/i.test(manifest.name), 'name 不能以 ob 开头（Ob 是 Obsidian 的一部分）');
+  const description = String(manifest.description || '');
+  assert.ok([...description].length >= 10 && [...description].length <= 250, '描述必须 10–250 字符');
+  assert.match(description, /[.!?]$/, '描述必须以 . ! ? 收尾');
+  assert.ok(!/obsidian/i.test(description), '描述不能包含 Obsidian');
+  assert.ok(!description.toLowerCase().startsWith(String(manifest.name).toLowerCase()), '描述不能以插件名开头');
+  assert.ok(!/this plugin|this tool|this extension|a plugin (that|for|to)/i.test(description), '描述不能自指');
 });

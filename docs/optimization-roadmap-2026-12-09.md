@@ -18,6 +18,11 @@
 | 设置页真实宽度 | 窗口 902px → 内容 677px → 表单 601px | `_diag/vm-settings-shots/defects.json` |
 | 设置页现状 | 导航单行（navH=69、不吸附）、表单 601px 对齐、提示词 589×220、计费表格 | issue #92–#99 复验 |
 | Home 现状 | 3 列操作卡、悬停才显示“选择”、无横向溢出 | `_diag/vm-ui-audit` 15 张截图 / 0 失败 |
+
+**2026-12-09 按全局 `obsidian` skill 审计**：`manifest` 描述去掉 “Obsidian”、改为 `.` 收尾；
+“打开 Video Margin 工作台”命令改名为“打开学习工作台”，不再在命令名里重复插件名；
+模型适配器在文件头记录保留 `fetch` 的原因（AbortSignal + multipart，`requestUrl` 不支持）；
+新增 manifest 社区审核口径回归（id/name/description/标点/自指）。
 | 文档冲突 | `README`/`ACCEPTANCE` 的 Prompt、视觉状态与 Git 基线仍落后于源码 | 待 L0 收尾时同步 |
 
 > 证据分级沿用项目规则：代码实现 / 单测 / Electron 实机 / 真实课程 / 正式库，是五个不同级别。

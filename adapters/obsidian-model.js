@@ -10,6 +10,11 @@
  *   - 预算与思考开关一律取自 ai/model-request-config 的档位，本文件不出现数字字面量；
  *   - 超时与外部 signal 通过 AbortSignal.any 合并，任一触发都要真的中断；
  *   - 错误消息只带状态码与响应片段，绝不回显密钥。
+ *
+ * 为什么这里保留 fetch 而不是 requestUrl：本适配器的超时/取消是硬约束，
+ * 且 ASR 需要 multipart 上传；requestUrl 不接收 AbortSignal，也无法直接构造
+ * FormData。JSON 与语音两条路径必须共享同一套中断语义，否则取消生成时会出现
+ * “界面已停、请求还在计费”的分叉。图片下载适配器同理，另需逐跳重定向校验。
  */
 
 const L = require('../logic');
