@@ -111,6 +111,25 @@ test('一题一图：两条请求匹配两张不同资产并都插入正文', as
   assert.ok(result.draft.markdown.includes('b.png'));
 });
 
+test('没有精确证据 ID 时，sourceInterval 按时间窗匹配最近资产', () => {
+  const early = asset({ visualId: 'early', evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'a.png' });
+  const late = asset({ visualId: 'late', evidenceId: 'evidence-frame-240000', atMs: 240000, path: 'b.png' });
+  const { matched } = resolveRequests([
+    { problemId: 'ex-1', sourceInterval: { startMs: 115000, endMs: 125000 } },
+    { problemId: 'ex-2', sourceInterval: { startMs: 235000, endMs: 245000 } },
+  ], [early, late]);
+  assert.deepEqual(matched.map((item) => item.asset.visualId), ['early', 'late']);
+});
+
+test('sourceInterval 内没有资产时给出时间窗原因，不静默错配', () => {
+  const { matched, unmatched } = resolveRequests(
+    [{ sourceInterval: { startMs: 500000, endMs: 510000 } }],
+    [asset({ atMs: 120000 })],
+  );
+  assert.equal(matched.length, 0);
+  assert.match(unmatched[0].reason, /时间窗/);
+});
+
 test('解析不到的需求给出可读原因，而不是静默丢弃', () => {
   const { matched, unmatched } = resolveRequests(
     [{ sourceEvidenceRefs: ['evidence-frame-1'], alt: '电路图' }],

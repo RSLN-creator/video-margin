@@ -295,9 +295,14 @@ test('visualRequests 校验来源类型、单段数量与证据白名单', () =>
     ...base,
     visualRequests: [
       { kind: 'video_crop', problemId: 'ex-1', sourceEvidenceRefs: ['evidence-frame-120000'] },
-      { kind: 'video_crop', problemId: 'ex-2', sourceEvidenceRefs: ['sub-001'] },
+      { kind: 'video_crop', problemId: 'ex-2', sourceEvidenceRefs: ['sub-001'], sourceInterval: { startMs: 0, endMs: 1000 } },
     ],
   }, { allowedEvidenceIds: allowed }), '一题一图最多允许 3 条请求');
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'video_crop', sourceInterval: { startMs: 1000, endMs: 0 } }],
+  }, { allowedEvidenceIds: allowed }), /endMs/);
 
   assert.throws(() => C.validateNoteDraft({
     ...base,

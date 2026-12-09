@@ -39,8 +39,10 @@ const { createHash } = require('node:crypto');
  *   偏好只在 Golden Set 评测链路生效，属于"评测比生产更宽松"。
  * 3.4.0：visualRequests 从"每段最多一张"改为"每段最多三张、每题一个 problemId"。
  *   一段里出现多道独立例题时，必须为每道题分别请求对应图，不能共用一张。
+ * 3.5.0：visualRequests 增加可选 sourceInterval（题目在视频中的起止毫秒），
+ *   没有精确证据 ID 时按时间窗匹配画面；不能替代证据引用，也不得编造时间。
  */
-const PROMPT_VERSION = '3.4.0';
+const PROMPT_VERSION = '3.5.0';
 
 const SYSTEM = `你是一名专业的学科教师、教材编写者和学习内容组织者。你要依据本段真实的课堂证据，把它写成一段逻辑完整、解释充分、脱离视频也能独立读懂的中文教材正文。
 
@@ -176,6 +178,7 @@ const OUTPUT_SCHEMA = `只输出一个 JSON 对象，不要任何解释文字或
     {
       "kind": "video_crop" | "external",
       "problemId": "可选；同一道例题/同一张独立图的稳定短标识，如 ex-1",
+      "sourceInterval": { "startMs": 0, "endMs": 0 },
       "relatedTopic": "这一步需要的图属于哪个知识点",
       "sourceEvidenceRefs": ["<证据 ID，逐字复制>"],
       "purpose": "保留什么内容（题干／电路图／推导步骤）",
@@ -191,6 +194,9 @@ evidenceRefs 必须是数组（可空——否定性判断"证据里压根没有
 此时写空数组，不要为了凑字段编一个 ID）；其余字段给了就必须写具体内容。
 visualRequests 只在"这一段确实缺一张能独立看懂的图"时才写，没有就省略该字段。
 它只表达需求，不带任何文件路径——路径由程序按已落盘的资产解析。
+有精确的 \`sourceEvidenceRefs\` 就逐字复制；没有时用 \`sourceInterval\` 写题目在视频里的
+起止毫秒（从字幕时间推），程序会按这个时间窗匹配画面。\`sourceInterval\` 只是匹配线索，
+不能替代证据引用，也不要为了填字段编造时间。
 
 **kind 怎么选**（两个取值，对应 contracts 的 VISUAL_SOURCE）：
 - \`video_crop\`（默认）：本段画面里**已经有**这张图，只是需要单独裁出来。
