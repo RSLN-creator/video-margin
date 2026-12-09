@@ -1631,10 +1631,13 @@ class VideoMarginPlugin extends Plugin {
     // 玻璃折射：只要工具栏可见却没有 canvas，就再试一次。
     // 不依赖 mount() 打过标记——复用视图时不会重跑 mount，标记恒为 undefined，
     // 重试就永远不会发生（真机实测就是这种表现）。
-    for (const s of this.sessions.values()) {
-      if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
-      if (s.barWarp?.querySelector?.('canvas')) continue;
-      this.refreshGuestGlass(s);
+    // 先按风格短路：非液态玻璃的会话不该每 500ms 付一次探测成本。
+    if (this.settings.style === 'liquid') {
+      for (const s of this.sessions.values()) {
+        if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
+        if (s.barWarp?.querySelector?.('canvas')) continue;
+        this.refreshGuestGlass(s);
+      }
     }
   }
 
