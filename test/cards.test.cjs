@@ -566,3 +566,45 @@ test('用 ## 直接分章的笔记也保留章节归属（两种真实写法都�
   assert.deepEqual(potentials.map((item) => item.sectionPath), [['静电场'], ['电介质']],
     'h2 本身是章节时不能被当成容器标题丢掉');
 });
+
+/* ------------------------------------------------------------------ */
+/* 排期复用的边界：身份变了才重新开始（#38）                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 这里锁住的是**边界本身**，不是某个实现细节：
+ *   - 身份（课程+章节+名字）不变 → 问题面也不变 → 排期必须保留。
+ *     即便模型把定义正文改写了，考的还是同一个知识点，不该让用户重学。
+ *   - 身份变了（术语改名、换章节）→ 是另一张卡 → 排期不能继承。
+ *
+ * 之所以值得单列：`card.front` 由身份数据唯一决定，所以 sourceUnitId 命中
+ * 就等价于"问题面没变"。曾经设想过再比对一次 front，但那是永远不会触发的死条件。
+ * 这条测试防止后人退化——要么改身份规则、要么改 front 规则，二者必须同步。
+ */
+test('身份不变则保留排期，身份变（改名/换章节）则重新开始', () => {
+  const unit = {
+    kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    conditions: '仅适用于静电场。',
+    sectionPath: ['静电场'], sectionId: 'sec-static-field',
+    unitId: 'concept-rebuilt-aaaa1111', courseId: 'course-em', courseTitle: '电磁场',
+  };
+  const render = (u) => renderCards([u], {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  const schedule = ['<!--SR:!2026-12-20,3,250-->'];
+  const file = buildCardsFile({
+    cards: render(unit).map((card) => ({ ...card, scheduleComments: schedule })),
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+
+  // 定义正文被模型改写，但术语与章节没变 → 仍是同一个知识点。
+  const rewritten = preserveExistingCardState(render({ ...unit, definition: '改写后的定义正文。' }), file);
+  assert.equal(rewritten.preservedScheduleCards, 2, '身份没变就不能让用户重新学同一个知识点');
+
+  // 术语改名 → 不同身份 → 不复用旧排期。
+  const renamed = preserveExistingCardState(
+    render({ ...unit, name: '电位', unitId: 'concept-rebuilt-bbbb2222' }),
+    file,
+  );
+  assert.equal(renamed.preservedScheduleCards, 0, '改名是另一张卡，不能继承旧到期日');
+});
