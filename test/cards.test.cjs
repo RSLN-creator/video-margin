@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  renderCards, validateCards, buildCardsFile, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
+  renderCards, validateCards, buildCardsFile, preserveExistingCardState, parseExistingGeneratedCards, sanitizeCardText, deservesOutputCard, MAX_CARDS_PER_COURSE,
 } = require('../note/cards');
 
 const units = [
@@ -344,4 +344,267 @@ test('章节牌组标签清理路径分隔与空白，避免意外创建额外�
   const { deckTagForSection } = require('../note/cards');
   assert.equal(deckTagForSection('课程-1', ['静电场 / 电介质', '电容率']), '#flashcards/课程-1 #flashcards/课程-1/静电场-电介质/电容率');
   assert.equal(deckTagForSection('', ['静电场']), '#flashcards');
+});
+
+
+test('regenerating a reviewed card keeps its exact SM-2/FSRS schedule comments and legacy unit ID', () => {
+  const unit = {
+    kind: 'concept',
+    name: '电场强度',
+    definition: '电场中某点单位正试探电荷受到的力。',
+    conditions: '静电场中。',
+    sectionPath: ['静电场'],
+    sectionId: 'sec-static-field',
+    conceptId: 'concept-rebuilt-a1b2c3d4e5f60718',
+    unitId: 'concept-rebuilt-a1b2c3d4e5f60718',
+    courseId: 'course-em',
+    courseTitle: '电磁场',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+
+  // Simulate a pre-stable-ID generated file that a learner has already reviewed.
+  const oldCards = current.map((card) => ({
+    ...card,
+    unitId: 'concept-1',
+    sourceUnitId: '',
+    scheduleComments: [card.kind === 'recall'
+      ? '<!--SR:!2026-12-12,4,250-->'
+      : '<!--SR:!2026-12-20,12,260-->'],
+  }));
+  const oldFile = buildCardsFile({
+    cards: oldCards, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).replace(/ sourceUnitId:[^\s]+/g, '');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedUnitIds, 2, 'both new card types should keep the old unit identity');
+  assert.equal(migrated.preservedScheduleCards, 2, 'both reviewed cards should keep their SR state');
+  assert.ok(migrated.cards.every((card) => card.unitId === 'concept-1'));
+  assert.deepEqual(migrated.cards.map((card) => card.scheduleComments), [
+    ['<!--SR:!2026-12-12,4,250-->'],
+    ['<!--SR:!2026-12-20,12,260-->'],
+  ]);
+
+  const rebuilt = buildCardsFile({
+    cards: migrated.cards, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+  assert.match(rebuilt, /<!--SR:!2026-12-12,4,250-->/);
+  assert.match(rebuilt, /<!--SR:!2026-12-20,12,260-->/);
+  assert.match(rebuilt, /sourceUnitId:concept-rebuilt-a1b2c3d4e5f60718/);
+  assert.match(rebuilt, /id:course-em:concept-1:recall/);
+
+  // On the following regeneration, the explicit sourceUnitId alias survives.
+  const nextGeneration = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  const secondMigration = preserveExistingCardState(nextGeneration, rebuilt);
+  assert.equal(secondMigration.preservedUnitIds, 2);
+  assert.equal(secondMigration.preservedScheduleCards, 2);
+  assert.ok(secondMigration.cards.every((card) => card.unitId === 'concept-1'));
+});
+
+test('legacy schedule migration refuses ambiguous duplicate matches and changed questions', () => {
+  // 这个单元必须同时出 recall 与 output 两张卡，否则后面"两份旧副本 = 4 条记录"的
+  // 歧义构造根本不成立：概念单元只有带 conditions/relations/derivation 时才出 output 卡
+  // （见 note/cards.js 的 deservesOutputCard）。缺条件时一份只有 1 张，
+  // 断言 4 条会误报成解析器漏读。
+  const unit = {
+    kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    conditions: '仅适用于静电场，且取无穷远为零势点。',
+    sectionPath: ['静电场'], sectionId: 'sec-static-field',
+    unitId: 'concept-rebuilt-1111111111111111',
+    courseId: 'course-em', courseTitle: '电磁场',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  assert.equal(current.length, 2, '前置：该单元应产出 recall + output 两张卡');
+  const oldBase = renderCards([{ ...unit, unitId: 'concept-1', sourceUnitId: '' }], {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  const first = buildCardsFile({
+    cards: oldBase.map((card) => ({ ...card, scheduleComments: ['<!--SR:!2026-12-12,4,250-->'] })),
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  })
+    .replace(/ sourceUnitId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ conceptId:[^\s]+/g, '');
+  const duplicated = first.replace(/id:course-em:concept-1:(recall|output)/g, 'id:course-em:concept-2:$1');
+
+  const parsedLegacy = parseExistingGeneratedCards(first + '\n' + duplicated);
+  assert.equal(parsedLegacy.length, 4, 'the legacy parser must find recall/output records from both copies');
+  assert.deepEqual([...new Set(parsedLegacy.map((record) => record.unitId))].sort(), ['concept-1', 'concept-2']);
+  const ambiguous = preserveExistingCardState(current, first + '\n' + duplicated);
+  assert.equal(ambiguous.ambiguousMatches, 1, 'ambiguity is reported per source unit, not per recall/output card');
+  assert.ok(ambiguous.cards.every((card) => card.unitId.startsWith('concept-rebuilt-')));
+  assert.ok(ambiguous.cards.every((card) => card.scheduleComments.length === 0));
+
+  const changed = preserveExistingCardState(
+    current.map((card) => ({ ...card, front: card.front + '（新问题）' })),
+    first,
+  );
+  assert.equal(changed.preservedScheduleCards, 0);
+  assert.ok(changed.cards.every((card) => card.scheduleComments.length === 0));
+});
+
+
+test('legacy cards without sectionId or sourceUnitId retain uniquely matched due comments', () => {
+  const unit = {
+    kind: 'formula',
+    name: 'F = ma',
+    expression: 'F = ma',
+    conditions: '惯性参考系中，质量保持不变。',
+    sectionPath: ['牛顿运动定律', '动力学'],
+    sectionId: 'section-dynamics',
+    unitId: 'formula-rebuilt-1111222233334444',
+    courseId: 'course-mechanics',
+  };
+  const current = renderCards([unit], { deck: '力学', courseTitle: '力学', courseId: 'course-mechanics' }).cards;
+  const legacy = current.map((card) => ({
+    ...card,
+    unitId: 'formula-1',
+    sourceUnitId: '',
+    scheduleComments: ['<!--SR:!2026-12-21,8,260-->'],
+  }));
+  let oldFile = buildCardsFile({
+    cards: legacy, deck: '力学', courseTitle: '力学', courseId: 'course-mechanics',
+  });
+  oldFile = oldFile
+    .replace(/ sectionId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ sourceUnitId:[^\s]+/g, '');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedScheduleCards, legacy.length);
+  assert.ok(migrated.cards.every((card) => card.unitId === 'formula-1'));
+  assert.ok(migrated.cards.every((card) => card.scheduleComments[0] === '<!--SR:!2026-12-21,8,260-->'));
+});
+
+test('legacy example IDs are recovered from the original card marker when metadata fields are absent', () => {
+  const unit = {
+    kind: 'example',
+    name: '点电荷场强计算',
+    question: '已知点电荷 q = 2 C，求 r = 3 m 处的场强。',
+    steps: '利用库仑定律，代入电荷量与距离，求出场强。',
+    sectionPath: ['静电场'],
+    unitId: 'example-rebuilt-aabbccddeeff0011',
+    courseId: 'course-em',
+  };
+  const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  const legacy = current.map((card) => ({
+    ...card,
+    unitId: 'example-rebuilt-1',
+    sourceUnitId: '',
+    scheduleComments: ['<!--SR:!2026-12-22,9,265-->'],
+  }));
+  let oldFile = buildCardsFile({
+    cards: legacy, deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+  oldFile = oldFile
+    .replace(/ sectionId:[^\s]+/g, '')
+    .replace(/ unitId:[^\s]+/g, '')
+    .replace(/ sourceUnitId:[^\s]+/g, '')
+    .replace(/ conceptId:[^\s]+/g, '');
+  oldFile = oldFile.replace(/id:course-em:example-rebuilt-[^\s]+:(recall|output)/g,
+    'id:course-em:example-rebuilt-1:$1');
+
+  const migrated = preserveExistingCardState(current, oldFile);
+  assert.equal(migrated.preservedScheduleCards, legacy.length);
+  assert.ok(migrated.cards.every((card) => card.unitId === 'example-rebuilt-1'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 同名跨章节：不能合成一条，也不能丢章节归属（#38）                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 真实场景：同一门课在"静电场"和"电介质"两章各讲一次"电势"。
+ * 这曾经被合并成一条，后果是后一章的定义整个消失、卡片也失去章节归属——
+ * 而卡片正是靠章节路径决定放进哪个子牌组。修复前重建只产出 1 条，
+ * 且 sectionPath 为空；修复后必须是 2 条、各自带自己的章节。
+ *
+ * 这里不只断言数量：还要求两章生成**不同**的稳定 ID，
+ * 否则重新生成时两张卡会互相覆盖，复习排期照样会丢。
+ */
+test('同名概念在不同章节各自成卡，且章节归属与稳定身份都不相同', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const { toStudyUnits } = require('../note/study-units');
+
+  const markdown = [
+    '## 随堂笔记',
+    '### 静电场',
+    '**电势**：描述单位正电荷在电场中某点具有的电势能。',
+    '',
+    '### 电介质',
+    '**电势**：在介质中仍表示单位正电荷对应的电势能。',
+  ].join('\n');
+
+  const context = rebuildFromMarkdown(markdown, { courseId: 'course-em' });
+  const potentials = context.concepts.filter((item) => item.name === '电势');
+  assert.equal(potentials.length, 2, '同名概念跨章节必须各自保留一条，不能合并');
+  assert.deepEqual(potentials.map((item) => item.sectionTitle), ['静电场', '电介质']);
+  assert.notEqual(potentials[0].conceptId, potentials[1].conceptId,
+    '同名跨章节的身份必须不同，否则重新生成会互相覆盖排期');
+
+  const rendered = renderCards(toStudyUnits(context), {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  assert.equal(rendered.length, 2, '两章各出一张卡');
+  assert.deepEqual(rendered.map((card) => card.sectionPath), [['静电场'], ['电介质']],
+    '每张卡必须带自己那一章的路径，子牌组归属依赖它');
+});
+
+test('用 ## 直接分章的笔记也保留章节归属（两种真实写法都要认）', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const markdown = [
+    '# 电磁场',
+    '## 静电场',
+    '**电势**：描述单位正电荷在电场中某点具有的电势能。',
+    '',
+    '## 电介质',
+    '**电势**：在介质中仍表示单位正电荷对应的电势能。',
+  ].join('\n');
+
+  const context = rebuildFromMarkdown(markdown, { courseId: 'course-em' });
+  const potentials = context.concepts.filter((item) => item.name === '电势');
+  assert.equal(potentials.length, 2);
+  assert.deepEqual(potentials.map((item) => item.sectionPath), [['静电场'], ['电介质']],
+    'h2 本身是章节时不能被当成容器标题丢掉');
+});
+
+/* ------------------------------------------------------------------ */
+/* 排期复用的边界：身份变了才重新开始（#38）                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 这里锁住的是**边界本身**，不是某个实现细节：
+ *   - 身份（课程+章节+名字）不变 → 问题面也不变 → 排期必须保留。
+ *     即便模型把定义正文改写了，考的还是同一个知识点，不该让用户重学。
+ *   - 身份变了（术语改名、换章节）→ 是另一张卡 → 排期不能继承。
+ *
+ * 之所以值得单列：`card.front` 由身份数据唯一决定，所以 sourceUnitId 命中
+ * 就等价于"问题面没变"。曾经设想过再比对一次 front，但那是永远不会触发的死条件。
+ * 这条测试防止后人退化——要么改身份规则、要么改 front 规则，二者必须同步。
+ */
+test('身份不变则保留排期，身份变（改名/换章节）则重新开始', () => {
+  const unit = {
+    kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    conditions: '仅适用于静电场。',
+    sectionPath: ['静电场'], sectionId: 'sec-static-field',
+    unitId: 'concept-rebuilt-aaaa1111', courseId: 'course-em', courseTitle: '电磁场',
+  };
+  const render = (u) => renderCards([u], {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  const schedule = ['<!--SR:!2026-12-20,3,250-->'];
+  const file = buildCardsFile({
+    cards: render(unit).map((card) => ({ ...card, scheduleComments: schedule })),
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  });
+
+  // 定义正文被模型改写，但术语与章节没变 → 仍是同一个知识点。
+  const rewritten = preserveExistingCardState(render({ ...unit, definition: '改写后的定义正文。' }), file);
+  assert.equal(rewritten.preservedScheduleCards, 2, '身份没变就不能让用户重新学同一个知识点');
+
+  // 术语改名 → 不同身份 → 不复用旧排期。
+  const renamed = preserveExistingCardState(
+    render({ ...unit, name: '电位', unitId: 'concept-rebuilt-bbbb2222' }),
+    file,
+  );
+  assert.equal(renamed.preservedScheduleCards, 0, '改名是另一张卡，不能继承旧到期日');
 });

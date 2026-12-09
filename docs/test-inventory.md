@@ -26,7 +26,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `follow.test.cjs` | 播放区间、暂停/跳播、换页边界 |
 | `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
-| `review-cards-entry.test.cjs` | 生成/打开复习卡命令真的可用，卡不进正文，无内容不产空文件 |
+| `review-cards-entry.test.cjs` | 生成/打开复习卡真实入口；重新生成时逐卡保留 SR 到期注释，不重复累加 |
 | `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程提供生成/打开复习入口；本地视频恢复点经版本/路径校验，暂停保存、结束清除，缺失文件不显示假入口 |
 | `secrets-adapter.test.cjs` | SecretStorage get/set/delete 回读、旧版明文回退与设置页清除失败反馈 |
 | `media-diagnostics.test.cjs` | MediaAdapter 诊断记录按类别限额并可由 debugDump 导出 |
@@ -41,7 +41,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | --- | --- |
 | `logic.test.cjs` | 时间轴、条目解析、Markdown 拼接等纯函数 |
 | `note-naming.test.cjs` | 命名规则：模板占位符、非法字符、多P归属、撞名不静默 |
-| `cards.test.cjs` | 卡片保留稳定身份与章节/概念层级元数据；危险字符清理和长 ID 摘要后缀避免 HTML 注释注入及 marker 碰撞 |
+| `cards.test.cjs` | 卡片稳定身份/章节元数据；旧卡唯一匹配迁移 ID 并保留原 SR 排期，歧义/变题不猜测；危险字符与 marker 碰撞防护 |
 | `context-rebuild.test.cjs` | 从正文重建上下文；真实笔记垃圾卡回归；独立公式只恢复显式符号/条件/推导，公式问答匹配，跨章节同式保留不同上下文 |
 | `study-units.test.cjs` | 上下文→复习单元：保留 course/section/concept/parent/unit ID 与 firstSeen/lastSeen 毫秒；章节稳定 ID、显式父子关系消歧；空内容丢弃、去重、截断优先例题 |
 | `visual-question-figure-pair.test.cjs` | 题干+图形必须裁成一张；左右分栏/跨题不误并 |
