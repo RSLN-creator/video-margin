@@ -83,8 +83,9 @@ function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null,
     pendingNote: Boolean(visual?.pendingNote || /待补充图示/.test(markdown)),
     assetCount: assets.length,
     assets,
-    markdownImageEmbedCount: embeddedPaths.length,
-    markdownImageEmbedPaths: embeddedPaths.slice(0, 12),
+    draftMarkdownImageEmbedStage: 'visual-bridge-output-before-sanitization',
+    draftMarkdownImageEmbedCountBeforeSanitization: embeddedPaths.length,
+    draftMarkdownImageEmbedPathsBeforeSanitization: embeddedPaths.slice(0, 12),
   };
 }
 
