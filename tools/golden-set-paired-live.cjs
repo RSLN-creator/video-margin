@@ -313,7 +313,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
       contextView: sample.contextView ?? '',
       speechGap: sample.speechGap ?? '',
       range: sample.range ?? null,
-      frameEvidence: (sample.frames ?? []).map((frame) => ({
+      frames: (sample.frames ?? []).map((frame) => ({
         evidenceId: frame.evidenceId ?? null,
         atMs: frame.atMs ?? null,
         note: frame.note ?? null,
