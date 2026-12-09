@@ -63,8 +63,8 @@ function describePipelineLink(link, { vaultName = '' } = {}) {
       tone: TONE.OK,
       title: `已启用（${scope}）`,
       detail: link?.scope === 'real'
-        ? '跟随会直接写入你的课程笔记。证据与草稿先落盘，崩溃或断网后可从队列继续，不会重复写入。'
-        : '证据与草稿先落盘；崩溃或断网后可从队列继续，不会重复写入。',
+        ? '跟随会直接写入你的课程笔记。'
+        : '跟随会生成课程笔记并写入当前库。',
     };
   }
 
@@ -74,7 +74,7 @@ function describePipelineLink(link, { vaultName = '' } = {}) {
       tone: TONE.WARN,
       title: '未授权：正式库不会自动写入',
       detail: `${link?.detail || (vaultName ? `当前库「${vaultName}」被标记为正式库` : '当前库被标记为正式库')}。`
-        + '跟随仍会采集证据，但不会写进笔记。要写入请在下方授权，然后重载插件（授权在装配时读取）。',
+        + '跟随仍会记录课堂内容，但不会写进笔记。要写入请在下方授权。',
     };
   }
 

@@ -713,6 +713,23 @@ test('shared UI styling covers Home actions, Settings tabs and player popover', 
   assert.ok(UI_STYLES.includes('.vm-settings-panel .setting-item-description'));
 });
 
+test('Home 课程行的“选择”按钮不被通用 recent-button 宽度规则撑满', () => {
+  // 真机缺陷：`.vm-home-recent button { width:100% }` 同时命中了课程行里的
+  // “已选/选择”按钮，导致它占满整行、把课程标题挤成 25px，并在 150% 缩放下
+  // 横向溢出 28px。这里守住两条：通用规则只作用于直属按钮与课程主按钮；
+  // 选择按钮自己必须是 auto 宽。
+  assert.equal(
+    /\.vm-home-recent button\s*\{[^}]*width:\s*100%/s.test(UI_STYLES),
+    false,
+    'recent 的通用宽度规则不得命中课程行内的按钮',
+  );
+  assert.match(
+    UI_STYLES,
+    /\.vm-home-course-select\s*\{[^}]*width:\s*auto\s*!important/s,
+    '课程选择按钮必须按内容宽度，不能被撑满整行',
+  );
+});
+
 test('accessibility has input-specific touch sizing and non-visual-mode fallbacks', () => {
   for (const media of [
     '@media (pointer: coarse)',

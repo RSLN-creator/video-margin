@@ -226,7 +226,7 @@ class VMSettingTab extends PluginSettingTab {
       .setName('允许在正式库自动写入')
       // 授权只在装配时读取，所以必须说清生效时机：否则用户打开开关、
       // 发现跟随还是不写笔记，会以为开关坏了。
-      .setDesc('高风险：开启后跟随会直接写你的课程笔记。开启后立即重试装配；关闭需重载插件才停止写入。')
+      .setDesc('开启后，跟随会把课程笔记直接写进这个库。关闭后，重新加载插件时生效；已开始的写入会先完成。')
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.pipeline2AllowRealVault === true)
         .onChange(async (value) => {

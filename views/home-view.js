@@ -85,9 +85,9 @@ class VideoMarginHomeView extends ItemView {
     root.addClass('vm-home');
     const header = root.createDiv({ cls: 'vm-home-header' });
     const heading = header.createDiv();
-    heading.createDiv({ cls: 'vm-home-eyebrow', text: 'VIDEO MARGIN / STUDY WORKSPACE' });
-    heading.createEl('h1', { cls: 'vm-home-title', text: '把课堂变成可复习的知识' });
-    heading.createDiv({ cls: 'vm-home-subtitle', text: '从视频采集、课程笔记到复习入口，在同一个工作台继续学习。' });
+    heading.createDiv({ cls: 'vm-home-eyebrow', text: 'VIDEO MARGIN' });
+    heading.createEl('h1', { cls: 'vm-home-title', text: '学习工作台' });
+    heading.createDiv({ cls: 'vm-home-subtitle', text: '接着上次的课程继续，或打开一篇课程笔记。' });
 
     const quick = root.createDiv({ cls: 'vm-home-section' });
     quick.createEl('h3', { text: '快速操作' });

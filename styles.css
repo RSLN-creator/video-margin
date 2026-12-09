@@ -1432,7 +1432,7 @@ button.vm-mini-switch::after {
 .vm-home-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
 .vm-home-action { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px; border: 1px solid var(--background-modifier-border); border-radius: 12px; background: var(--background-secondary); color: var(--text-normal); text-align: left; cursor: pointer; }
 .vm-home-action:hover { background: var(--background-modifier-hover); }
-.vm-home-action:focus-visible, .vm-home-recent button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.vm-home-action:focus-visible, .vm-home-recent > button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .vm-home-action-icon { color: var(--text-accent); font-size: 1.15rem; }
 .vm-home-action-copy { min-width: 0; }
 .vm-home-action-title { font-weight: 600; }
@@ -1450,8 +1450,8 @@ button.vm-mini-switch::after {
 .vm-home-action-desc { white-space: normal; }
 .vm-home-action-desc { color: var(--text-muted); font-size: .82em; margin-top: 2px; }
 .vm-home-recent { display: grid; gap: 4px; }
-.vm-home-recent button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-normal); text-align: left; cursor: pointer; }
-.vm-home-recent button:hover { background: var(--background-modifier-hover); }
+.vm-home-recent > button, .vm-home-course-open { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-normal); text-align: left; cursor: pointer; }
+.vm-home-recent > button:hover, .vm-home-course-open:hover { background: var(--background-modifier-hover); }
 .vm-home-recent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-home-recent-time { flex: 0 0 auto; color: var(--text-faint); font-size: .78em; }
 .vm-home-course-row { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
@@ -2028,7 +2028,8 @@ button.vm-settings-nav-link:focus-visible {
   gap: 3px;
 }
 
-.vm-home-recent button {
+.vm-home-recent > button,
+.vm-home-course-open {
   min-block-size: 40px;
   /*
    * 必须显式 min-inline-size: 0。
@@ -2045,7 +2046,8 @@ button.vm-settings-nav-link:focus-visible {
   transition: background-color 130ms ease, border-color 130ms ease;
 }
 
-.vm-home-recent button:hover {
+.vm-home-recent > button:hover,
+.vm-home-course-open:hover {
   border-color: color-mix(in srgb, var(--vm-ui-border) 70%, transparent);
   background: var(--vm-ui-surface-hover);
 }
@@ -2843,6 +2845,7 @@ button.vm-settings-nav-link.is-active {
 }
 .vm-home-review-selected {
   flex: 0 0 auto;
+  width: auto !important;
   min-height: 34px;
   padding: 7px 12px !important;
   border: 0 !important;
@@ -2853,7 +2856,9 @@ button.vm-settings-nav-link.is-active {
 }
 .vm-home-course-select {
   flex: 0 0 auto;
+  width: auto !important;
   min-width: 46px;
+  max-width: 46%;
   min-height: 30px;
   padding: 4px 8px !important;
   border: 1px solid var(--background-modifier-border) !important;
@@ -2918,7 +2923,7 @@ button.vm-settings-nav-link.is-active {
   .vm-preference-meta { grid-template-columns: minmax(0, 1fr); }
 }
 
-@container vm-home (max-width: 700px) {
+@container vm-home (max-width: 560px) {
   .vm-home-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container vm-home (max-width: 420px) {
@@ -2958,4 +2963,50 @@ button.vm-settings-nav-link.is-active {
     background: ButtonFace !important;
     border: 1px solid ButtonText !important;
   }
+}
+
+/* Narrow Home: grid/flex items must be allowed to shrink, not just their text. */
+.vm-home-section,
+.vm-home-recent,
+.vm-home-review-actions,
+.vm-home-course-row {
+  min-inline-size: 0;
+  box-sizing: border-box;
+}
+.vm-home-section { max-inline-size: 100%; }
+.vm-home-review-actions { inline-size: 100%; }
+.vm-home-course-row { inline-size: 100%; }
+
+/* 未选中的课程行不铺 8 个“选择”按钮；悬停/键盘聚焦时再出现，触摸设备常显。 */
+.vm-home-course-row:not(.is-selected) .vm-home-course-select {
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+.vm-home-course-row:not(.is-selected):hover .vm-home-course-select,
+.vm-home-course-row:not(.is-selected):focus-within .vm-home-course-select {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  .vm-home-course-select { opacity: 1 !important; }
+}
+
+/* Player popover readability: glass is a rim, not a transparent sheet over video.
+ * Apple's regular material keeps a readable base opacity; the previous 16% tint
+ * let bright video colors show through and made group headings unreadable. */
+.vm-panel[data-style="liquid"] {
+  background: color-mix(in srgb, var(--background-primary) 90%, transparent);
+}
+.vm-panel[data-style="liquid"][data-over-light="1"] {
+  background: rgba(250, 250, 252, 0.9);
+}
+.vm-panel[data-style="liquid"][data-over-light="0"] {
+  background: rgba(20, 22, 28, 0.88);
+}
+.vm-panel[data-style="liquid"] .vm-glass-warp { opacity: .38; }
+.vm-panel-settings .vm-player-settings-help,
+.vm-panel-settings .setting-item-description {
+  color: var(--text-muted);
+}
+.vm-panel-settings .vm-player-settings-heading {
+  color: var(--text-normal);
 }
