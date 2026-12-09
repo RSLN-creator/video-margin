@@ -1628,14 +1628,28 @@ class VideoMarginPlugin extends Plugin {
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
       void s.follow.sample();
     }
-    // 玻璃折射：只要工具栏可见却没有 canvas，就再试一次。
-    // 不依赖 mount() 打过标记——复用视图时不会重跑 mount，标记恒为 undefined，
-    // 重试就永远不会发生（真机实测就是这种表现）。
-    // 先按风格短路：非液态玻璃的会话不该每 500ms 付一次探测成本。
+    // 玻璃折射：跟随画面刷新，而不是画一次就停。
+    //
+    // 两个真实问题都要覆盖：
+    //   1. 视图复用不会重跑 mount()，所以不能依赖"挂载时画一次"；
+    //   2. 视频在播放，只画一次会让玻璃停留在第一帧采样——
+    //      边缘拼贴与画面错位，看起来就是"假玻璃"（真机实测：
+    //      视频时间从 2.5s 走到 5.0s，折射像素却一点没变）。
+    //
+    // 节流：每 500ms 一拍，且只在播放中才重画。暂停时画面不动，
+    // 重画没有任何收益，白白消耗 CPU 与取像素开销。
     if (this.settings.style === 'liquid') {
       for (const s of this.sessions.values()) {
         if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
-        if (s.barWarp?.querySelector?.('canvas')) continue;
+        const video = s.view?.containerEl?.querySelector?.('video');
+        const guest = s.view?.containerEl?.querySelector?.('webview');
+        // 本地视频：只在播放时刷新；暂停/无视频时若已有 canvas 就保持现状。
+        if (video && (video.paused || video.ended)) {
+          if (s.barWarp?.querySelector?.('canvas')) continue;
+        }
+        // webview 场景没有可靠播放信号，按拍刷新会持续取帧，成本偏高；
+        // 这里保持"有 canvas 即视为已画"，由 hover/面板路径负责更新。
+        if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
         this.refreshGuestGlass(s);
       }
     }
