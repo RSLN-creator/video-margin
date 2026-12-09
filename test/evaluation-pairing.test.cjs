@@ -10,6 +10,7 @@ const {
   unblindReviewSubmissions,
 } = require('../ai/evaluation-pairing');
 const { buildEvidenceMessages } = require('../ai/golden-set-runner');
+const { loadPromptModule, parseArgs } = require('../tools/golden-set-paired-live.cjs');
 
 function makePromptLib(version, calls) {
   return {
@@ -201,4 +202,25 @@ test('unblinding refuses incomplete ratings and duplicate reviewer submissions',
     () => unblindReviewSubmissions([packets[0], packets[0]], { mappings: privateKey }),
     /重复评审者/,
   );
+});
+
+
+test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate', () => {
+  const args = parseArgs([]);
+  assert.equal(args.baselineModule, 'ai/prompts/follow-note-baseline-3.5.1.js');
+  assert.equal(args.candidateModule, 'ai/prompts/follow-note.js');
+  assert.equal(args.runs, 1);
+  assert.deepEqual(args.reviewers, ['reviewer-1', 'reviewer-2']);
+
+  const baseline = loadPromptModule(args.baselineModule);
+  const candidate = loadPromptModule(args.candidateModule);
+  assert.equal(baseline.promptLib.PROMPT_VERSION, '3.5.1');
+  assert.equal(candidate.promptLib.PROMPT_VERSION, '3.6.0');
+  assert.notEqual(baseline.resolved, candidate.resolved);
+});
+
+test('paired CLI rejects unsafe review configuration before making API calls', () => {
+  assert.throws(() => parseArgs(['--runs', '0']), /1–10/);
+  assert.throws(() => parseArgs(['--reviewers', 'only_one']), /至少需要两个/);
+  assert.throws(() => parseArgs(['--reviewers', 'same,same']), /不同的评审者/);
 });
