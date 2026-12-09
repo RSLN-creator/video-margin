@@ -1090,6 +1090,33 @@ class PipelineCoordinator {
   }
 
   /**
+   * 在 embed sanitizer 之后记录仍然保留的图片引用。
+   *
+   * 视觉桥的快照发生在 sanitizer 之前，不能代表最终草稿中的引用。
+   * 这里重读最新任务，保留先前诊断字段，再增加明确标注为
+   * post-sanitization draft 的计数；此数据仍不代表笔记已成功提交。
+   */
+  async recordPostSanitizationVisualDiagnostics(jobId, markdown) {
+    if (!jobId || typeof this.jobStore?.get !== 'function' || typeof this.jobStore?.patch !== 'function') return;
+    try {
+      const current = await this.jobStore.get(jobId);
+      if (!current?.visualDiagnostics) return;
+      const embeddedPaths = visualDiagnostics.extractImageEmbedPaths(markdown);
+      await this.jobStore.patch(jobId, {
+        visualDiagnostics: {
+          ...current.visualDiagnostics,
+          postSanitizationDraftImageEmbedCount: embeddedPaths.length,
+          postSanitizationDraftImageEmbedPaths: embeddedPaths.slice(0, 12),
+          postSanitizationAtMs: Date.now(),
+        },
+      });
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+    }
+  }
+
+  /**
    * 提交阶段：校验并发编辑 → 组装 → 校验 → 写入 → 标记完成。
    *
    * rawSnapshot 为同一次流程里的正文快照；从 RESTORE 路径进入时为 null，
@@ -1141,6 +1168,7 @@ class PipelineCoordinator {
     //   后果：模型可诱导用户把库内任意文件嵌进笔记，也可制造坏链接。
     //   规范 §5.3 要求"图片资产实际存在""资源引用合法"，这一层就是它的执行点。
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
+    await this.recordPostSanitizationVisualDiagnostics(jobId, sanitized.markdown);
 
     const sections = this.assembler.existingSections(raw);
     const normalized = this.assembler.normalizeSection(sanitized, {
