@@ -46,6 +46,24 @@ class FakeEl {
   get cls() { return [...this.classes].join(' '); }
   set cls(value) { this.classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
 
+  /**
+   * 与真实 DOM 一致：自身文本 + 所有后代文本。
+   *
+   * 为什么必须有：加图标后标签按钮的直接文本为空，文字跑进了子 span。
+   * 只实现 `text` 的替身会让 `button.textContent` 恒为 undefined，
+   * 于是"主题名"这类断言全部拿到空串——那是替身的缺口，不是产品的缺陷。
+   */
+  get textContent() {
+    const self = this.text || '';
+    const kids = this.children.map((child) => child.textContent || '').join('');
+    return self + kids;
+  }
+
+  set textContent(value) {
+    this.text = String(value ?? '');
+    this.children = [];
+  }
+
   addClass(...names) { for (const name of names) this.classes.add(name); return this; }
   hasClass(name) { return this.classes.has(name); }
 

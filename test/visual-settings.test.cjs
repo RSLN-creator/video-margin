@@ -141,7 +141,15 @@ test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', ()
 
 test('高级设置归入统一的「高级」主题，日常主题里不堆高级项', () => {
   const { container } = render();
-  const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => el.text);
+  // 标签文字现在在子 span 里（加图标后按钮本身没有直接文本），
+  // 递归汇总子节点文本——沙箱元素可能来自插件独立上下文里的另一份 FakeEl。
+  const textOf = (el) => {
+    if (!el) return '';
+    const own = String(el.text || '');
+    const kids = Array.isArray(el.children) ? el.children.map(textOf).join('') : '';
+    return own + kids;
+  };
+  const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => textOf(el).trim());
   // #21：四个「（高级）」分区合并成一个「高级」主题，内部再用二级标题分组。
   // 这样导航栏不再出现四个都叫"高级"的入口，也不需要折叠才能看到内容。
   assert.ok(nav.includes('高级'), `导航缺少「高级」主题，实得：${JSON.stringify(nav)}`);

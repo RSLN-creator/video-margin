@@ -1846,3 +1846,46 @@ button.vm-settings-nav-link:focus-visible {
   .vm-home-title { font-size: 1.7em; }
   .vm-home-more { margin-top: 14px; }
 }
+
+/* ---- 设置页标签图标（对齐 S2B 的顶级标签形态） ---- */
+
+/*
+ * 参考 Smart Second Brain 2.8.0（正式库里的实际插件）：设置页是 5 个带图标的
+ * 顶级标签，每个标签内部再按主题分块。图标用 Obsidian 自带 Lucide 集，
+ * 与宿主图标体系一致，不需要额外图形资源。
+ */
+.vm-settings-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vm-settings-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: .75;
+}
+.vm-settings-nav-icon .svg-icon {
+  width: 15px;
+  height: 15px;
+}
+.vm-settings-nav-link.is-active .vm-settings-nav-icon { opacity: 1; }
+.vm-settings-nav-text { white-space: nowrap; }
+
+/* 窄容器下只留图标与首字，避免标签行挤压到换行 */
+@container vm-settings (max-width: 560px) {
+  .vm-settings-nav-link { gap: 4px; padding-inline: 8px; }
+  .vm-settings-nav-icon .svg-icon { width: 14px; height: 14px; }
+}
+
+/*
+ * 标签行优先换行，不要横向滚动条（必须写在文件末尾）。
+ *
+ * 上面的 `.vm-settings-nav` 已有 `overflow-x: auto` 且未声明 flex-wrap，
+ * 于是默认 nowrap：六个带图标的标签总宽 577px 塞进 601px 容器时，
+ * 加上 gap 与 padding 就溢出，真机截图里出现一条横跨面板的滚动条。
+ * 那条滚动条比"多占一行"更难看，也容易被当成界面出错。
+ */
+.vm-settings-nav { flex-wrap: wrap; row-gap: 8px; }
+/* 只有单行都放不下（超窄分栏）时才靠滚动兜底，且隐藏滚动条轨道 */
+.vm-settings-nav { scrollbar-width: none; }
+.vm-settings-nav::-webkit-scrollbar { height: 0; }

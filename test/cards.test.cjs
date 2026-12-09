@@ -333,8 +333,18 @@ test('牌组按课程/章节使用层级标签，标签切换只影响后续卡�
     { kind: 'concept', name: '磁感应强度', definition: '描述磁场强弱和方向的矢量物理量', sectionPath: ['恒定磁场'] },
   ]);
   const file = buildCardsFile({ cards, deck: '电磁场与电磁波', courseTitle: '电磁场与电磁波' });
-  const tags = file.split('\n').filter((line) => line.startsWith('#flashcards/'));
+  const lines = file.split('\n');
+  const tags = lines.filter((line) => line.startsWith('#flashcards/'));
+
+  // 课程根标签必须在**文件第一行**。
+  // 真机实测：先前标签放在标题/来源/说明之后（第 7 行），Spaced Repetition 完全不解析
+  // 这份文件——fullDeckTree 里没有本课程牌组，卡片一张都不进复习队列。
+  // 同一个 Vault 里能被识别的旧卡片文件，标签也在第 1 行。
+  assert.equal(lines[0], '#flashcards/电磁场与电磁波',
+    '课程根标签必须是第一行，否则 SR 不会把文件解析成卡片');
+
   assert.deepEqual(tags, [
+    '#flashcards/电磁场与电磁波',
     '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场',
     '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/静电场/电介质',
     '#flashcards/电磁场与电磁波 #flashcards/电磁场与电磁波/恒定磁场',

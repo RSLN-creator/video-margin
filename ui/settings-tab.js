@@ -15,7 +15,7 @@
  *   - 高级分区默认折叠，首页只放日常要用的项。
  */
 
-const { PluginSettingTab, Setting, Notice } = require('obsidian');
+const { PluginSettingTab, Setting, Notice, setIcon } = require('obsidian');
 const promptLib = require('../ai/prompts/follow-note');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
@@ -46,7 +46,7 @@ class VMSettingTab extends PluginSettingTab {
     const settingsTabs = [];
     // 当前主题的内容落点。section() 与 subSection() 都会更新它。
     let sectionHost = null;
-    const section = (id, title, advanced = false) => {
+    const section = (id, title, advanced = false, iconId = null) => {
       const panel = el.createDiv({ cls: 'vm-settings-panel' });
       panel.id = `vm-settings-panel-${id}`;
       const displayTitle = title;
@@ -70,10 +70,25 @@ class VMSettingTab extends PluginSettingTab {
       panel.setAttribute('role', 'tabpanel');
       panel.setAttribute('aria-hidden', first ? 'false' : 'true');
       panel.tabIndex = 0;
+      /*
+       * 标签带图标（与 S2B 一致）。
+       *
+       * 参考对象是正式库里的 Smart Second Brain 2.8.0：它的设置页是 5 个带图标的
+       * 顶级标签（general/search/agents/graph/troubleshooting，图标
+       * settings/search/brain/git-fork/wrench），每个标签内部再按主题分块。
+       *
+       * 图标不是装饰：一排纯文字标签在中文里首字重复度高（"学习…""视觉…"），
+       * 扫读时靠图标定位比靠读字快。
+       */
       const tab = settingsNav.createEl('button', {
-        text: displayTitle,
         cls: `vm-settings-nav-link${first ? ' is-active' : ''}`,
       });
+      if (iconId) {
+        const iconEl = tab.createSpan({ cls: 'vm-settings-nav-icon' });
+        setIcon(iconEl, iconId);
+        iconEl.setAttribute('aria-hidden', 'true');
+      }
+      tab.createSpan({ cls: 'vm-settings-nav-text', text: displayTitle });
       tab.id = `vm-settings-tab-${id}`;
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
@@ -147,7 +162,7 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    section('overview', '概览');
+    section('overview', '概览', false, 'layout-dashboard');
     subSection('链路状态');
 
     const linkBox = sectionContainer.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
@@ -202,7 +217,7 @@ class VMSettingTab extends PluginSettingTab {
         }));
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */
-    section('ai', 'AI 服务');
+    section('ai', 'AI 服务', false, 'bot');
     subSection('访问密钥');
 
     const keyBox = sectionContainer.createDiv({ cls: 'vm-keybox' });
@@ -331,7 +346,7 @@ class VMSettingTab extends PluginSettingTab {
     const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。朗读按提交文本字符数估算。' });
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
-    section('notes', '学习笔记');
+    section('notes', '学习笔记', false, 'book-open');
     subSection('笔记与命名');
     new Setting(sectionContainer).setName('自动创建笔记')
       .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
@@ -522,7 +537,7 @@ class VMSettingTab extends PluginSettingTab {
      *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
-    section('visual', '视觉素材');
+    section('visual', '视觉素材', false, 'image');
     subSection('截图与配图');
 
     /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
@@ -587,7 +602,7 @@ class VMSettingTab extends PluginSettingTab {
       }));
     renderVisualStatus();
 
-    section('capture', '播放与采集');
+    section('capture', '播放与采集', false, 'play-circle');
     subSection('采集行为');
 
     new Setting(sectionContainer).setName('缺字幕时用语音补充')
@@ -609,7 +624,7 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 模型 ---- */
-    section('advanced', '高级');
+    section('advanced', '高级', false, 'settings-2');
     subSection('模型');
 
     new Setting(sectionContainer)

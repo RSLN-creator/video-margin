@@ -248,7 +248,16 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
     `主题数量应在 5–8 之间（当前 ${buttons.length}），既不碎成十几页，也不把不相关内容硬塞进一页`);
   assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
     '每个主题按钮必须绑定真实的定位动作');
-  const labels = buttons.map((button) => button.text);
+  // 标签文字现在在子 span 里（加图标后按钮本身没有直接文本）。
+  // 用 textOf() 递归汇总而不是 .text：沙箱里的元素可能来自另一个 FakeEl 实例
+  // （插件模块在独立上下文里跑），那个实例未必带我们后加的 textContent getter。
+  const textOf = (el) => {
+    if (!el) return '';
+    const own = String(el.text || '');
+    const kids = Array.isArray(el.children) ? el.children.map(textOf).join('') : '';
+    return own + kids;
+  };
+  const labels = buttons.map((button) => textOf(button).trim());
   // 用户明确要能直接找到的能力，必须各有一个主题入口。
   for (const required of ['概览', 'AI 服务', '学习笔记', '视觉素材', '播放与采集', '高级']) {
     assert.ok(labels.includes(required), `缺少主题入口：${required}（当前：${labels.join('、')}）`);
