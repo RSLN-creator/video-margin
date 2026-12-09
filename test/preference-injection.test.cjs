@@ -465,3 +465,101 @@ test('重试期间用户改了偏好，本次任务仍用生成开始那一刻�
     '每一次尝试都必须用旧偏好');
   pipeline.dispose();
 });
+
+
+/* ------------------------------------------------------------------ */
+/* ⑥ 输出语言是独立任务契约：设置 → 请求 → Job 账本                      */
+/* ------------------------------------------------------------------ */
+
+test('输出语言默认为简体中文，并显式进入请求和 Job 记录', async () => {
+  const { pipeline, model } = buildPipeline();
+  const { job } = await runOnce(pipeline);
+  const { user } = payloadText(model.requests[0]);
+
+  assert.equal(job.outputLanguage, 'zh-CN');
+  assert.equal(pipeline.coordinator.describePreferences().outputLanguage, 'zh-CN');
+  assert.match(user, /输出语言模式：简体中文/);
+  assert.match(user, /Simplified Chinese \(zh-CN\)/);
+  pipeline.dispose();
+});
+
+test('English 输出语言从设置贯穿真实生产请求与 Job 记录', async () => {
+  const { pipeline, model } = buildPipeline({
+    settings: { outputLanguage: 'en', prompt: 'Keep explanations concise.' },
+  });
+  const described = pipeline.coordinator.describePreferences();
+  const { job } = await runOnce(pipeline);
+  const { system, user } = payloadText(model.requests[0]);
+
+  assert.equal(described.outputLanguage, 'en');
+  assert.ok(described.outputLanguageSection.includes('Use clear, idiomatic English'));
+  assert.ok(user.includes(described.outputLanguageSection),
+    '设置页预览对应的语言契约必须逐字进入真实请求');
+  assert.match(user, /输出语言模式：English/);
+  assert.match(user, /all natural-language output/);
+  assert.match(system, /输出语言契约/);
+  assert.equal(system.includes('中文教材正文'), false,
+    'system 不得再强制中文教材正文而与 English 选择冲突');
+  assert.equal(job.outputLanguage, 'en',
+    'Job 必须记录生成这条笔记时实际使用的输出语言');
+  pipeline.dispose();
+});
+
+test('跟随视频原语言是独立模式，不把转写语言直接当作源语言', async () => {
+  const { pipeline, model } = buildPipeline({ settings: { outputLanguage: 'source' } });
+  const { job } = await runOnce(pipeline);
+  const { user } = payloadText(model.requests[0]);
+
+  assert.equal(job.outputLanguage, 'source');
+  assert.match(user, /跟随视频原语言/);
+  assert.match(user, /dominant spoken language of the source media/);
+  assert.match(user, /Do not assume the subtitle\/transcript language is the source language/);
+  pipeline.dispose();
+});
+
+test('未知输出语言安全回退到简体中文', async () => {
+  const { pipeline, model } = buildPipeline({ settings: { outputLanguage: 'xx-INVALID' } });
+  const { job } = await runOnce(pipeline);
+  const { user } = payloadText(model.requests[0]);
+
+  assert.equal(job.outputLanguage, 'zh-CN');
+  assert.match(user, /输出语言模式：简体中文/);
+  pipeline.dispose();
+});
+
+test('输出语言在一次任务重试期间固定，不会因用户改设置而漂移', async () => {
+  const attempts = [];
+  let settings;
+  const model = {
+    name: 'flaky',
+    key: () => 'sk-test',
+    plugin: { settings: { model: 'deepseek-flash', effort: 'none', detail: 'high' } },
+    post: async (path, body) => {
+      attempts.push(body);
+      if (attempts.length === 1) {
+        const error = new Error('服务端临时错误');
+        error.kind = 'server';
+        throw error;
+      }
+      return { choices: [{ message: { content: DRAFT }, finish_reason: 'stop' }] };
+    },
+  };
+  const built = buildPipeline({ settings: { outputLanguage: 'en' }, model });
+  settings = built.settings;
+  const { bundle } = await built.pipeline.coordinator.ingest(ingestInput());
+  const processing = built.pipeline.coordinator.process('job-pref-1', { bundle });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  settings.outputLanguage = 'zh-CN';
+  const result = await processing;
+
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(attempts.length, 2);
+  const languageContracts = attempts.map((body) => body.messages[1].content
+    .filter((part) => part.type === 'text').map((part) => part.text).join('\n')
+    .match(/## 输出语言契约[\s\S]*?(?=依据以上证据)/)?.[0]);
+  assert.equal(languageContracts[0], languageContracts[1],
+    '重试必须逐字复用本次任务开始时捕获的输出语言契约');
+  const job = await built.pipeline.jobStore.get('job-pref-1');
+  assert.equal(job.outputLanguage, 'en');
+  built.pipeline.dispose();
+});
