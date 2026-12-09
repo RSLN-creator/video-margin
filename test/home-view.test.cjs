@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { PlaybackCheckpointStore } = require('../infrastructure/playback-checkpoint-store');
@@ -709,4 +711,56 @@ test('quick actions resolve version-specific command ids instead of hard-coding 
   const none = resolve(['file-explorer:new-file', 'canvas:new-file', 'app:open-file', 'webviewer:open', 'video-margin:open-player']);
   assert.equal(basesOf(none).available, false);
   assert.match(basesOf(none).unavailableReason, /Bases|数据库/, '不可用原因要指出该启用哪个核心功能');
+});
+
+
+/* ------------------------------------------------------------------ */
+/* Shared UI foundation: static CSS contract for the real plugin UI.  */
+/* ------------------------------------------------------------------ */
+
+const UI_STYLES = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+
+test('Home, Settings and player surfaces share one Obsidian-aware token set', () => {
+  for (const token of [
+    '--vm-ui-space-1', '--vm-ui-space-2', '--vm-ui-space-3',
+    '--vm-ui-radius-sm', '--vm-ui-radius-md', '--vm-ui-radius-lg',
+    '--vm-ui-border', '--vm-ui-surface', '--vm-ui-accent', '--vm-ui-focus',
+  ]) {
+    assert.match(UI_STYLES, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      `missing shared UI token: ${token}`);
+  }
+  assert.match(UI_STYLES, /\.vm-home,\s*\n\.vm-settings,\s*\n\.vm-panel,\s*\n\.vm-panel-settings\s*\{/,
+    'shared tokens must be scoped to the actual product surfaces');
+  assert.match(UI_STYLES, /--vm-ui-accent:\\s*var\\(--interactive-accent\\)/,
+    'accent must follow the host Obsidian theme');
+});
+
+test('shared UI styling covers Home actions, Settings tabs and player popover', () => {
+  for (const selector of [
+    '.vm-home-action:hover:not(:disabled)',
+    '.vm-home-course-review:hover:not(:disabled)',
+    'button.vm-settings-nav-link.is-active',
+    '.vm-panel:not([data-style="liquid"])',
+  ]) {
+    assert.ok(UI_STYLES.includes(selector), `missing styled interaction/surface: ${selector}`);
+  }
+  assert.match(UI_STYLES, /\.vm-home-action-icon \.svg-icon\s*\{/);
+  assert.match(UI_STYLES, /\.vm-settings-panel \.setting-item-description/);
+});
+
+test('accessibility has input-specific touch sizing and non-visual-mode fallbacks', () => {
+  assert.match(UI_STYLES, /@media\s*\(pointer:\s*coarse\)/,
+    'touch hit targets must be enlarged by input type, not desktop-wide');
+  assert.match(UI_STYLES, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(UI_STYLES, /@media\s*\(prefers-reduced-transparency:\s*reduce\)/);
+  assert.match(UI_STYLES, /@media\s*\(forced-colors:\s*active\)/);
+  assert.match(UI_STYLES, /:focus-visible/,
+    'keyboard focus must remain visible');
+});
+
+test('toolbar sizing uses CSS pixels and a single desktop hit-size token', () => {
+  assert.equal((UI_STYLES.match(/--vm-hit:\s*36px;/g) || []).length, 1,
+    '36px is the single source of truth for the desktop icon hit size');
+  assert.doesNotMatch(UI_STYLES, /44[×x]44\s*pt/,
+    'CSS px must not be mislabeled as Apple typographic points');
 });
