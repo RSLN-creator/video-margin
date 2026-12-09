@@ -970,7 +970,6 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
 .vm-bar {
   --vm-fg: rgba(255, 255, 255, 0.97);
   --vm-fg-dim: rgba(255, 255, 255, 0.70);
-  --vm-hit: 36px;
   --vm-tint: rgba(255, 255, 255, 0.035);
   background: var(--vm-tint);
   border: 0.5px solid rgba(255, 255, 255, 0.42);
