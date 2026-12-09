@@ -262,7 +262,7 @@ test('提示词编辑器全宽，并把生效信息放在同一编辑单元', ()
   const preview = row.findAll((el) => el.hasClass('vm-preference-preview'))[0];
   assert.ok(preview, '生效预览属于同一个提示词编辑单元');
   const labels = preview.findAll((el) => el.hasClass('vm-preference-meta-label')).map((el) => el.text);
-  assert.deepEqual(labels, ['当前状态', '提示词版本', '偏好哈希']);
+  assert.deepEqual(labels, ['当前状态', '输出语言', '提示词版本', '偏好哈希']);
   const disclosure = preview.findAll((el) => el.hasClass('vm-preference-details'))[0];
   assert.ok(disclosure, '完整提示词默认折叠，需要时再查看');
 });
