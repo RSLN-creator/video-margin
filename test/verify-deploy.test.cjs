@@ -97,9 +97,11 @@ test('manifest 符合社区提交规则（Obsidian 插件审核口径）', () =>
   assert.ok(!/plugin$/i.test(manifest.id), 'id 不能以 plugin 结尾');
   assert.ok(!/obsidian/i.test(manifest.name), 'name 不能包含 Obsidian');
   assert.ok(!/plugin/i.test(manifest.name), 'name 不能包含 Plugin');
+  // 本机全局 obsidian skill 的命名规则；官方提交页未单列，保留为防回归。
   assert.ok(!/^ob/i.test(manifest.name), 'name 不能以 ob 开头（Ob 是 Obsidian 的一部分）');
   const description = String(manifest.description || '');
   assert.ok([...description].length >= 10 && [...description].length <= 250, '描述必须 10–250 字符');
+  // 社区审核只接受 ASCII .!?；中文句号 。 会被拒，因此 manifest 用半角句点。
   assert.match(description, /[.!?]$/, '描述必须以 . ! ? 收尾');
   assert.ok(!/obsidian/i.test(description), '描述不能包含 Obsidian');
   assert.ok(!description.toLowerCase().startsWith(String(manifest.name).toLowerCase()), '描述不能以插件名开头');
