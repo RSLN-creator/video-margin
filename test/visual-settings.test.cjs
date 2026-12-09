@@ -249,11 +249,12 @@ test('设置页头部采用居中短简介，不向用户暴露截图实现细�
 });
 
 test('提示词编辑器全宽，并把生效信息放在同一编辑单元', () => {
-  const { container } = render({ settings: { prompt: '用分层标题组织课程笔记。' } });
-  const row = container.findAll((el) => el.hasClass('vm-setting-prompt'))[0];
+  const view = render({ settings: { prompt: '用分层标题组织课程笔记。' } });
+  const row = view.container.findAll((el) => el.hasClass('vm-setting-prompt'))[0];
   assert.ok(row, '提示词 setting 必须是全宽结构');
-  const textarea = row.findAll((el) => el.tagName === 'TEXTAREA')[0];
-  assert.ok(textarea);
+  const record = view.records.find((item) => item.name === '提示词');
+  const textarea = record?.controls.find((control) => control.kind === 'textarea')?.inputEl;
+  assert.ok(textarea, '真实设置项必须装配 textarea 控件');
   assert.equal(textarea.rows, 8);
   assert.equal(textarea.style.minHeight, '220px');
   assert.equal(textarea.style.resize, 'vertical');
