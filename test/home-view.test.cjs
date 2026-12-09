@@ -718,8 +718,6 @@ test('quick actions resolve version-specific command ids instead of hard-coding 
 /* Shared UI foundation: static CSS contract for the real plugin UI.  */
 /* ------------------------------------------------------------------ */
 
-const fs = require('node:fs');
-const path = require('node:path');
 const UI_STYLES = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
 test('Home, Settings and player surfaces share one Obsidian-aware token set', () => {
