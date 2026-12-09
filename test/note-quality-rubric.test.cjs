@@ -130,6 +130,15 @@ test('有推导过程的公式段不触发警告', () => {
   assert.equal(result.violations.some((v) => v.id === 'formula-without-derivation'), false);
 });
 
+test('真实模型样本里的“推出 / 积分结果”也算推导线索', () => {
+  const boundary = '由高斯定理可以推出 $D_{1n}-D_{2n}=\\sigma_f$，若界面无自由电荷则法向分量连续。';
+  const lineCharge = '把各电荷元的径向贡献累加，积分结果为 $E=\\frac{\\rho_l}{2\\pi\\varepsilon_0 r}$，方向沿径向。';
+  for (const text of [boundary, lineCharge]) {
+    const result = evaluateNote(text);
+    assert.equal(result.violations.some((v) => v.id === 'formula-without-derivation'), false, text);
+  }
+});
+
 /* ---------------- 空值与边界 ---------------- */
 
 test('空正文判为 critical，不返回半成品分数', () => {
