@@ -8,10 +8,10 @@
 | 项 | 值 | 证据 |
 |---|---|---|
 | 仓库 | `D:\9_Code_Workspace\obsidian-video-live-notes` | 本机工作区 |
-| 分支 / 基线 | `work/ui-global-pass2` / `2a02053`（基于 PR #90 head `57e71c2`） | `git log` |
+| 分支 / 基线 | `work/ui-global-pass2` / `41b1977`（基于 PR #90 head `57e71c2`） | `git log` |
 | 远端 PR | #90 Draft；已追加 Home、浮层、文案、#85/#86/#89 与 #105 | `gh pr view 90` |
-| 自动化测试 | `test:core` logic 52 + node 1230 = 1282 通过 / 0 失败；`test:future` 57 通过 / 0 失败 | 本轮本机执行 |
-| CI | PR #90 `verify` pass（run 48343948764） | `gh pr checks 90` |
+| 自动化测试 | `test:core` logic 52 + node 1232 = 1284 通过 / 0 失败；`test:future` 57 通过 / 0 失败 | 本轮本机执行 |
+| CI | PR #90 `verify` pass（run 48345195204） | `gh pr checks 90` |
 | 门禁 | `check:catch`、`check:stats` 通过 | 本轮本机执行 |
 | 真机 | Obsidian 1.15.1，隔离库 `_work/vm-isolated-vault` | CDP 实例 |
 | 正式库 | `D:\10_Study\0-Obsidian`，本轮不写入 | Obsidian 运行中 |
@@ -213,6 +213,7 @@
 1. 用户可观察的行为达到该层验收；
 2. 有对应级别的证据（单测 / 实机 / 真实课程 / 正式库）；
 3. 文档状态与代码一致，未验证项明确列出。
+
 
 
 
