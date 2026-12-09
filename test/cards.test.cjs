@@ -401,13 +401,19 @@ test('regenerating a reviewed card keeps its exact SM-2/FSRS schedule comments a
 });
 
 test('legacy schedule migration refuses ambiguous duplicate matches and changed questions', () => {
+  // 这个单元必须同时出 recall 与 output 两张卡，否则后面"两份旧副本 = 4 条记录"的
+  // 歧义构造根本不成立：概念单元只有带 conditions/relations/derivation 时才出 output 卡
+  // （见 note/cards.js 的 deservesOutputCard）。缺条件时一份只有 1 张，
+  // 断言 4 条会误报成解析器漏读。
   const unit = {
     kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    conditions: '仅适用于静电场，且取无穷远为零势点。',
     sectionPath: ['静电场'], sectionId: 'sec-static-field',
     unitId: 'concept-rebuilt-1111111111111111',
     courseId: 'course-em', courseTitle: '电磁场',
   };
   const current = renderCards([unit], { deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em' }).cards;
+  assert.equal(current.length, 2, '前置：该单元应产出 recall + output 两张卡');
   const oldBase = renderCards([{ ...unit, unitId: 'concept-1', sourceUnitId: '' }], {
     deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
   }).cards;
@@ -500,4 +506,63 @@ test('legacy example IDs are recovered from the original card marker when metada
   const migrated = preserveExistingCardState(current, oldFile);
   assert.equal(migrated.preservedScheduleCards, legacy.length);
   assert.ok(migrated.cards.every((card) => card.unitId === 'example-rebuilt-1'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 同名跨章节：不能合成一条，也不能丢章节归属（#38）                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 真实场景：同一门课在"静电场"和"电介质"两章各讲一次"电势"。
+ * 这曾经被合并成一条，后果是后一章的定义整个消失、卡片也失去章节归属——
+ * 而卡片正是靠章节路径决定放进哪个子牌组。修复前重建只产出 1 条，
+ * 且 sectionPath 为空；修复后必须是 2 条、各自带自己的章节。
+ *
+ * 这里不只断言数量：还要求两章生成**不同**的稳定 ID，
+ * 否则重新生成时两张卡会互相覆盖，复习排期照样会丢。
+ */
+test('同名概念在不同章节各自成卡，且章节归属与稳定身份都不相同', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const { toStudyUnits } = require('../note/study-units');
+
+  const markdown = [
+    '## 随堂笔记',
+    '### 静电场',
+    '**电势**：描述单位正电荷在电场中某点具有的电势能。',
+    '',
+    '### 电介质',
+    '**电势**：在介质中仍表示单位正电荷对应的电势能。',
+  ].join('\n');
+
+  const context = rebuildFromMarkdown(markdown, { courseId: 'course-em' });
+  const potentials = context.concepts.filter((item) => item.name === '电势');
+  assert.equal(potentials.length, 2, '同名概念跨章节必须各自保留一条，不能合并');
+  assert.deepEqual(potentials.map((item) => item.sectionTitle), ['静电场', '电介质']);
+  assert.notEqual(potentials[0].conceptId, potentials[1].conceptId,
+    '同名跨章节的身份必须不同，否则重新生成会互相覆盖排期');
+
+  const rendered = renderCards(toStudyUnits(context), {
+    deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
+  }).cards;
+  assert.equal(rendered.length, 2, '两章各出一张卡');
+  assert.deepEqual(rendered.map((card) => card.sectionPath), [['静电场'], ['电介质']],
+    '每张卡必须带自己那一章的路径，子牌组归属依赖它');
+});
+
+test('用 ## 直接分章的笔记也保留章节归属（两种真实写法都要认）', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  const markdown = [
+    '# 电磁场',
+    '## 静电场',
+    '**电势**：描述单位正电荷在电场中某点具有的电势能。',
+    '',
+    '## 电介质',
+    '**电势**：在介质中仍表示单位正电荷对应的电势能。',
+  ].join('\n');
+
+  const context = rebuildFromMarkdown(markdown, { courseId: 'course-em' });
+  const potentials = context.concepts.filter((item) => item.name === '电势');
+  assert.equal(potentials.length, 2);
+  assert.deepEqual(potentials.map((item) => item.sectionPath), [['静电场'], ['电介质']],
+    'h2 本身是章节时不能被当成容器标题丢掉');
 });

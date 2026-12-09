@@ -602,8 +602,18 @@ function sectionPathAt(text, position) {
     const title = match[2].replace(/\s+#+\s*$/, '').trim();
     const depth = match[1].length;
     if (depth === 2) {
+      // h2 是顶层分界，先清空栈（后续 h3/h4 重新压入）。
+      // 但「随堂笔记」「课程信息」这类是容器标题，本身不是章节，不能压入。
+      //
+      // 曾经这里对非「随堂笔记」的 h2 直接 continue：于是用 `## 静电场`
+      // 直接分章的课程笔记，章节路径恒为空——概念/公式/例题全部失去章节归属，
+      // 同名跨章节还会被当成同一条合并。真实笔记两种写法都存在，必须都认。
       stack.length = 0;
-      if (title !== '随堂笔记') continue;
+      if (title !== '随堂笔记') {
+        while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+        if (title && !/课程基本信息|课程信息/.test(title)) stack.push({ depth, title });
+      }
+      continue;
     }
     while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
     if (title && title !== '随堂笔记' && !/课程基本信息|课程信息/.test(title)) stack.push({ depth, title });
@@ -819,19 +829,27 @@ function rebuildFromMarkdown(markdown, options = {}) {
   // 术语可能在正文里出现多次，**只有第一次**带定义（真实笔记：`自由电荷` 先出现在
   // 并列句里取不到定义，之后才有 `- **自由电荷**：…` 的正式定义）。
   // 因此先收集同一个术语的所有出现位置，再取第一个能拿到定义/条件的位置。
+  //
+  // 分组键必须带章节：同一个词在不同章节各教一次（"电势"在静电场与电介质各出现）
+  // 是两处独立的知识点，合成一条会让后一章的内容丢失、卡片也失去章节归属。
+  // 这与公式分支的 `expression + sectionPath` 键、以及 applyDelta 的
+  // `name + sectionPath` 键保持同一语义；同一章节内的重复定义才合并。
   const occurrences = new Map();
   while ((match = bold.exec(masked)) !== null) {
     const name = stripEmphasis(match[1]).replace(/\s{2,}/g, ' ').trim();
     if (!isConceptName(name)) continue;
-    const key = keyOf(name.replace(/\$[^$]*\$/g, ''));
-    if (!key) continue;
-    if (!occurrences.has(key)) occurrences.set(key, { name, positions: [] });
-    occurrences.get(key).positions.push(match.index + match[0].length);
+    const nameKey = keyOf(name.replace(/\$[^$]*\$/g, ''));
+    if (!nameKey) continue;
+    const from = match.index + match[0].length;
+    const sectionKey = sectionPathAt(text, from).map(keyOf).join('/');
+    const key = `${nameKey}\u0000${sectionKey}`;
+    if (!occurrences.has(key)) occurrences.set(key, { name, key, positions: [] });
+    occurrences.get(key).positions.push(from);
   }
 
-  for (const { name, positions } of occurrences.values()) {
+  for (const { name, key, positions } of occurrences.values()) {
     if (context.concepts.length >= DEFAULT_LIMITS.concepts) break;
-    if (seen.has(keyOf(name.replace(/\$[^$]*\$/g, '')))) continue;
+    if (seen.has(key)) continue;
 
     // 在所有出现处里挑"第一个真的取到内容"的：定义与条件二选一有其一即可。
     let definitionText = '';
@@ -859,7 +877,7 @@ function rebuildFromMarkdown(markdown, options = {}) {
       imagePaths = imagePathsIn(paragraphAround(text, from));
       break;
     }
-    seen.add(keyOf(name.replace(/\$[^$]*\$/g, '')));
+    seen.add(key);
 
     context.concepts.push({
       conceptId: rebuiltEntityId('concept', courseId, sectionPath, name),
