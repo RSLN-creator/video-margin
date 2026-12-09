@@ -34,10 +34,7 @@ class VideoMarginHomeView extends ItemView {
       () => this.renderResumePlayback(),
     );
     const refreshRecentForMarkdown = (file, oldPath) => {
-      if (isMarkdownVaultChange(file, oldPath)) {
-        this.renderRecent();
-        this.renderRecentCourses();
-      }
+      if (isMarkdownVaultChange(file, oldPath)) this.scheduleRecentRefresh();
     };
     this.registerEvent(this.app.vault.on('create', refreshRecentForMarkdown));
     this.registerEvent(this.app.vault.on('modify', refreshRecentForMarkdown));
@@ -50,8 +47,29 @@ class VideoMarginHomeView extends ItemView {
     this.unsubscribePipeline = null;
     this.unsubscribePlaybackCheckpoint?.();
     this.unsubscribePlaybackCheckpoint = null;
+    if (this.recentRefreshTimer) {
+      clearTimeout(this.recentRefreshTimer);
+      this.recentRefreshTimer = null;
+    }
     this.contentEl.empty();
     this.contentEl.removeClass('vm-home');
+  }
+
+  /**
+   * 合并短时间内的多次 vault 事件，再刷新两个最近列表。
+   *
+   * 每次刷新都会扫描全库 Markdown 并读 metadata；一次保存/同步可能连续触发
+   * create/modify/rename 多个事件，逐条刷新就是多次全库扫描。150ms 合并足够
+   * 让一次用户操作只扫一遍，又不会让列表显得迟钝。
+   */
+  scheduleRecentRefresh() {
+    if (this.recentRefreshTimer) clearTimeout(this.recentRefreshTimer);
+    this.recentRefreshTimer = setTimeout(() => {
+      this.recentRefreshTimer = null;
+      if (!this.contentEl?.isConnected) return;
+      this.renderRecent();
+      this.renderRecentCourses();
+    }, 150);
   }
 
   // Resolve every quick action against the host at render/click time; unavailable core commands remain visible but disabled.

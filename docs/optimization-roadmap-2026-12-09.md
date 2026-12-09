@@ -168,6 +168,9 @@
 范围：全库扫描增量缓存、图片字节预算、帧 ring buffer、AbortSignal、P95 指标、
 构建/版本/Prompt/模型/视觉开关诊断、文档状态由脚本生成。
 
+**2026-12-09 已提前落地**：Home 的 vault `create/modify/delete/rename` 事件改为 150ms 合并刷新，
+一次保存/同步不再连续触发多轮全库 Markdown 扫描；新增回归覆盖连续事件只刷新一次。
+
 验收：大型 Vault（≥1000 篇）Home 打开 P95；长视频 60 分钟内存上限；
 断网/重启恢复；`README`/`ARCHITECTURE`/`ACCEPTANCE` 与构建产物一致。
 

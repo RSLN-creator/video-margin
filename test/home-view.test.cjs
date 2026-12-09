@@ -787,6 +787,29 @@ test('已完成的课程在 Home 显示已完成徽标', () => {
   }
 });
 
+test('Home 的 vault 连续事件合并成一次列表刷新', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const view = Object.create(VideoMarginHomeView.prototype);
+    let recent = 0;
+    let courses = 0;
+    Object.assign(view, {
+      contentEl: { isConnected: true },
+      renderRecent: () => { recent += 1; },
+      renderRecentCourses: () => { courses += 1; },
+    });
+    view.scheduleRecentRefresh();
+    view.scheduleRecentRefresh();
+    view.scheduleRecentRefresh();
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.equal(recent, 1, '连续 create/modify/rename 不应各扫一遍全库');
+    assert.equal(courses, 1);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
 test('最近课程只显示一个复习卡动作，选择课程后顶部动作切换到对应笔记', async () => {
   const loaded = loadSettingTab();
   try {
