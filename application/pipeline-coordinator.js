@@ -1096,24 +1096,37 @@ class PipelineCoordinator {
    * 这里重读最新任务，保留先前诊断字段，再增加明确标注为
    * post-sanitization draft 的计数；此数据仍不代表笔记已成功提交。
    */
-  async recordPostSanitizationVisualDiagnostics(jobId, markdown) {
+  async patchVisualDiagnosticStages(jobId, additions) {
     if (!jobId || typeof this.jobStore?.get !== 'function' || typeof this.jobStore?.patch !== 'function') return;
     try {
       const current = await this.jobStore.get(jobId);
       if (!current?.visualDiagnostics) return;
-      const embeddedPaths = visualDiagnostics.extractImageEmbedPaths(markdown);
       await this.jobStore.patch(jobId, {
-        visualDiagnostics: {
-          ...current.visualDiagnostics,
-          postSanitizationDraftImageEmbedCount: embeddedPaths.length,
-          postSanitizationDraftImageEmbedPaths: embeddedPaths.slice(0, 12),
-          postSanitizationAtMs: Date.now(),
-        },
+        visualDiagnostics: { ...current.visualDiagnostics, ...additions },
       });
     } catch (error) {
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
     }
+  }
+
+  async recordPostSanitizationVisualDiagnostics(jobId, markdown) {
+    const paths = visualDiagnostics.extractImageEmbedPaths(markdown);
+    await this.patchVisualDiagnosticStages(jobId, {
+      postSanitizationDraftUniqueImagePathCount: paths.length,
+      postSanitizationDraftImagePaths: paths.slice(0, 12),
+      postSanitizationAtMs: Date.now(),
+    });
+  }
+
+  async recordCommittedNoteVisualDiagnostics(jobId, markdown) {
+    const paths = visualDiagnostics.extractImageEmbedPaths(markdown);
+    await this.patchVisualDiagnosticStages(jobId, {
+      committedNoteUniqueImagePathCount: paths.length,
+      committedNoteImagePaths: paths.slice(0, 12),
+      committedNoteDiagnosticStage: 'note-commit-returned-success',
+      committedNoteAtMs: Date.now(),
+    });
   }
 
   /**
@@ -1202,6 +1215,9 @@ class PipelineCoordinator {
       // 写入失败：任务留在待恢复，不标记完成
       return this.settleFailure(jobId, { retryable: true, reason: `写入失败：${error.message}` });
     }
+    // 此时 notes.commit 已成功返回；这是整份目标笔记的提交后快照，
+    // 与前面的视觉桥输出、过滤后草稿两个阶段明确区分。
+    await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
       expectedNoteDigest: null,
       nextAttemptAtMs: null,
