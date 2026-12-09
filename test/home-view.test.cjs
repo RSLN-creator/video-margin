@@ -727,10 +727,11 @@ test('Home, Settings and player surfaces share one Obsidian-aware token set', ()
     '--vm-ui-space-1', '--vm-ui-space-2', '--vm-ui-space-3',
     '--vm-ui-radius-sm', '--vm-ui-radius-md', '--vm-ui-radius-lg',
     '--vm-ui-border', '--vm-ui-surface', '--vm-ui-accent', '--vm-ui-focus',
+    '--vm-ui-success', '--vm-ui-warning', '--vm-ui-danger', '--vm-ui-info',
   ]) {
     assert.ok(UI_STYLES.includes(token), `missing shared UI token: ${token}`);
   }
-  assert.ok(UI_STYLES.includes('.vm-home,\n.vm-settings,\n.vm-panel,\n.vm-panel-settings {'),
+  assert.ok(UI_STYLES.includes('.vm-home,\n.vm-settings,\n.vm-panel,\n.vm-panel-settings,\n.vm-bar {'),
     'shared tokens must be scoped to the actual product surfaces');
   assert.ok(UI_STYLES.includes('--vm-ui-accent: var(--interactive-accent)'),
     'accent must follow the host Obsidian theme');
