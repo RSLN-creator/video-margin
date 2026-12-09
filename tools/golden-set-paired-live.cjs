@@ -101,6 +101,9 @@ function loadSamples(filePath) {
     if (!['real-course', 'real-media', 'real-note', 'constructed'].includes(sample.provenance)) {
       throw new Error(`样本 ${sample.key} 的 provenance 不受支持：${sample.provenance}`);
     }
+    if (sample.outputLanguage && !['zh-CN', 'en', 'source'].includes(sample.outputLanguage)) {
+      throw new Error(`样本 ${sample.key} 的 outputLanguage 不受支持：${sample.outputLanguage}`);
+    }
   }
   return samples;
 }
@@ -221,6 +224,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
       outputLanguage: sample.outputLanguage ?? 'zh-CN',
       goal: sample.goal ?? 'follow-note',
       sourceLanguage: sample.sourceLanguage ?? null,
+      transcriptLanguage: sample.transcriptLanguage ?? null,
       taskInstruction: sample.taskInstruction ?? '',
       subtitles: sample.subtitles ?? [],
       contextView: sample.contextView ?? '',
@@ -277,9 +281,11 @@ async function main() {
 
   const baseline = loadPromptModule(args.baselineModule);
   const candidate = loadPromptModule(args.candidateModule);
-  if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION
-      && baseline.resolved === candidate.resolved) {
+  if (baseline.resolved === candidate.resolved) {
     throw new Error('baseline 与 candidate 指向相同提示词模块，不能执行成对对照');
+  }
+  if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION) {
+    throw new Error('baseline 与 candidate 的 PROMPT_VERSION 相同；请先递增候选版本，避免无效对照');
   }
   let samples = loadSamples(args.samples);
   if (args.limit > 0) samples = samples.slice(0, args.limit);
@@ -302,7 +308,8 @@ async function main() {
   const outDir = args.outDir
     ? path.resolve(args.outDir)
     : fs.mkdtempSync(path.join(os.tmpdir(), 'video-margin-paired-eval-'));
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(outDir, 0o700); } catch { /* Windows may not support POSIX permission bits. */ }
 
   const rawReport = {
     schemaVersion: 1,
