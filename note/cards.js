@@ -201,8 +201,27 @@ function questionFor(unit) {
   const scope = [unit.courseTitle, ...(Array.isArray(unit.sectionPath) ? unit.sectionPath : []), unit.parentConceptName]
     .map((part) => String(part || '').trim()).filter(Boolean).join(' / ');
   const context = scope ? `在「${scope}」这一课程层级中，` : '在本课程中，';
-  const detail = unit.conditions ? '定义、物理意义及成立条件' : '准确的定义与物理意义';
-  return `${context}知识点「${unit.name}」的${detail}是什么？请给出课堂记录支持的具体表述。`;
+  /*
+   * 概念卡按"手上有哪份数据"决定问什么，而不是一律问"X 是什么"。
+   *
+   * 用户明确要求：不能只问"这个概念是什么"，要具体到子概念与其成立条件。
+   * 但"具体"不能靠编——只有在课堂记录真的给了条件/关系时才能问条件/关系，
+   * 否则答案会是空的，那正是"没有学习价值的卡"。
+   *
+   * 三种情况：
+   *   - 有条件：问"成立条件是什么"（答案=条件句，问答不同向）；
+   *   - 有关系：问"与哪些概念相关、怎么相关"；
+   *   - 都只有定义：退化为定义题，但仍点明所属章节，让卡片带着上下文。
+   */
+  const hasConditions = Boolean(String(unit.conditions || '').trim());
+  const hasRelations = Boolean(String(unit.relations || '').trim());
+  if (hasConditions) {
+    return `${context}知识点「${unit.name}」的成立条件是什么？不满足时会怎样？请用课堂记录里的表述回答。`;
+  }
+  if (hasRelations) {
+    return `${context}知识点「${unit.name}」与哪些概念相关？它们之间是什么关系？`;
+  }
+  return `${context}知识点「${unit.name}」的定义与物理意义是什么？请给出课堂记录支持的具体表述。`;
 }
 
 function answerFor(unit) {
