@@ -42,7 +42,7 @@ function buildOutputLanguageSection(value = DEFAULT_OUTPUT_LANGUAGE) {
     '- 所有自然语言字段都必须遵守该语言：section.title、markdown、uncertainClaims、contextDelta 的说明文本、visualRequests 的 relatedTopic / purpose / alt。',
     '- 证据 ID、字段名、程序标识符、公式与必须保留的原始专有名词不翻译；必要时可在首次出现时用目标语言简要解释术语。',
     '- 除非用户另有要求，不要逐段重复原文或同时输出两种语言。',
-  ].join('\\n');
+  ].join('\n');
 }
 
 module.exports = {
