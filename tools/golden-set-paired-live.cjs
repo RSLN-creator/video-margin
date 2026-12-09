@@ -28,6 +28,7 @@ const crypto = require('node:crypto');
 const { GOLDEN_SAMPLES } = require('../ai/golden-set');
 const { buildAll, requestStats } = require('../ai/golden-set-runner');
 const { evaluateNote } = require('../ai/note-quality-rubric');
+const { parseDraft } = require('../ai/response-parser');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { createBlindReviewPackets } = require('../ai/evaluation-pairing');
 
@@ -110,7 +111,7 @@ function loadSamples(filePath) {
   return samples;
 }
 
-async function callModel({ key, model, system, message, signal }) {
+async function callModel({ key, model, system, message, signal, allowedEvidenceIds }) {
   const config = resolveModelRequestConfig({ task: 'golden' });
   const started = Date.now();
   const response = await fetch(`${API_BASE}/chat/completions`, {
@@ -144,38 +145,31 @@ async function callModel({ key, model, system, message, signal }) {
     return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs };
   }
   const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
-  const fenced = /\x60\x60\x60(?:json)?\s*([\s\S]*?)\x60\x60\x60/i.exec(text);
-  const candidate = fenced ? fenced[1].trim() : text;
-  let parsed;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch (error) {
+  const finishReason = data?.choices?.[0]?.finish_reason ?? null;
+  const parsed = parseDraft(text, {
+    finishReason,
+    allowedEvidenceIds,
+  });
+  if (!parsed.ok) {
     return {
       status: 'parse-failed',
-      reason: error.message,
+      reason: parsed.reason,
+      detail: parsed.detail ?? null,
       raw: text.slice(0, 600),
       elapsedMs,
+      finishReason,
       usage: data?.usage ?? null,
       actualModel: data?.model ?? null,
     };
   }
-  const markdown = parsed?.markdown ?? parsed?.draft?.markdown ?? '';
-  if (typeof markdown !== 'string' || !markdown.trim()) {
-    return {
-      status: 'parse-failed',
-      reason: '合法 JSON 中没有非空 markdown 字段',
-      raw: text.slice(0, 600),
-      elapsedMs,
-      usage: data?.usage ?? null,
-      actualModel: data?.model ?? null,
-    };
-  }
+  const markdown = parsed.draft.markdown;
   return {
     status: 'ok',
     markdown,
+    draft: parsed.draft,
     evaluation: evaluateNote(markdown),
     elapsedMs,
-    finishReason: data?.choices?.[0]?.finish_reason ?? null,
+    finishReason,
     usage: data?.usage ?? null,
     actualModel: data?.model ?? null,
   };
@@ -196,6 +190,10 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
   const baselineInput = sha256(`${baselineBuilt.system}\n\n${baselineBuilt.message}`);
   const candidateInput = sha256(`${candidateBuilt.system}\n\n${candidateBuilt.message}`);
   const order = crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+  const allowedEvidenceIds = new Set([
+    ...(sample.subtitles ?? []).map((cue) => cue.id),
+    ...(sample.frames ?? []).map((frame) => frame.evidenceId),
+  ].filter(Boolean));
   const outcomes = {};
   for (const variant of order) {
     const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
@@ -206,6 +204,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
         system: built.system,
         message: built.message,
         signal: new AbortController().signal,
+        allowedEvidenceIds,
       });
     } catch (error) {
       outcomes[variant] = {
