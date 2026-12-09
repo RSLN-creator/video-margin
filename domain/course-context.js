@@ -641,17 +641,56 @@ function sourceMsAt(text, position) {
   return result;
 }
 
+/**
+ * 从一段 Markdown 里取出本地图片引用。
+ *
+ * 必须同时认两种真实写法，否则会出现"笔记里明明有板书图、卡片却一张都关联不上"：
+ *   - Obsidian wiki 嵌入：`![[板书.png]]`、`![[板书.png|300]]`
+ *   - 标准 Markdown：`![](assets/板书.png)`、`![板书](assets/板书.png)`
+ * 扩展名大小写不敏感（真机笔记里 `PNG` 与 `png` 都存在）。
+ *
+ * 只接受相对路径的本地位图；绝对路径与 `..` 一律跳过——那是越界引用，
+ * 卡片不该把库外文件写进 Markdown。
+ */
 function imagePathsIn(text) {
   const paths = [];
-  const pattern = /!\[\[([^\]]+)\]\]/g;
-  let match;
-  while ((match = pattern.exec(String(text || ''))) !== null) {
-    const candidate = String(match[1]).split('|')[0].trim().replace(/\\/g, '/');
+  const accept = (raw) => {
+    const candidate = String(raw || '').split('|')[0].trim().replace(/\\/g, '/');
     if (!candidate || candidate.startsWith('/') || candidate.split('/').some((part) => part === '..')
-      || !/\.(?:png|jpe?g|webp)$/i.test(candidate)) continue;
+      || !/\.(?:png|jpe?g|webp)$/i.test(candidate)) return;
     if (!paths.includes(candidate)) paths.push(candidate);
-  }
+  };
+  const source = String(text || '');
+  // `![[...]]`：内容不能跨行，否则会把后续正文一起吞掉。
+  for (const match of source.matchAll(/!\[\[([^\]\n]+)\]\]/g)) accept(match[1]);
+  // `![alt](src)`：src 里可能有空格或括号，只取到第一个右括号。
+  for (const match of source.matchAll(/!\[[^\]\n]*\]\(([^)\n]+)\)/g)) accept(match[1]);
   return paths;
+}
+
+/**
+ * 取「概念定义所在段落」及其紧邻的图片段落。
+ *
+ * 为什么不能只用 paragraphAround：真实笔记里图片通常单独成段
+ * （定义一段、`![[板书.png]]` 另一段），只取定义那一段永远拿不到图。
+ * 这里在定义段落之后再看至多两段，遇到下一个标题就停——
+ * 标题之后属于下一节，继续往后找会把别的知识点的图错配过来。
+ */
+function imageParagraphsAfter(text, position, { maxParagraphs = 2 } = {}) {
+  const source = String(text || '');
+  const right = source.indexOf('\n\n', position);
+  if (right < 0) return '';
+  let cursor = right + 2;
+  const chunks = [];
+  for (let i = 0; i < maxParagraphs && cursor < source.length; i += 1) {
+    const next = source.indexOf('\n\n', cursor);
+    const chunk = source.slice(cursor, next < 0 ? source.length : next);
+    if (/^\s{0,3}#{1,6}\s/.test(chunk)) break;
+    chunks.push(chunk);
+    if (next < 0) break;
+    cursor = next + 2;
+  }
+  return chunks.join('\n\n');
 }
 
 function paragraphAround(text, position) {
@@ -718,28 +757,57 @@ function cleanExampleText(text) {
 
 /** Recover only example headings that contain distinct question material and recorded solution steps. */
 function rebuildExamples(text, context, courseId = '') {
+  // 例题在真实笔记里有两种写法，必须都认，否则"课堂讲了三道例题、卡片里一道都没有"：
+  //   A. 独立标题：`### 例题1`（本节按标题切块）
+  //   B. 正文行内：`例题：已知…，求解…`（本节按行首关键词切块，到下一个标题或下一个例题为止）
+  // 只认 A 是本轮修掉的真实缺口：生成器写的多半是 B。
   const headings = /^\s{0,3}(#{3,5})\s+(.+?)\s*$/gm;
   const found = [];
   let match;
   while ((match = headings.exec(text)) !== null) {
     const title = match[2].trim().replace(/\s+#+\s*$/, '');
     if (!/^(?:例题|例|练习题|习题)\s*[\d一二三四五六七八九十百]*(?:[：:、.．-].*)?$/u.test(title)) continue;
-    found.push({ depth: match[1].length, title, start: match.index, bodyStart: headings.lastIndex });
+    found.push({ depth: match[1].length, title, start: match.index, bodyStart: headings.lastIndex, inline: false });
   }
+
+  // 行内形态：行首「例题/例/练习题/习题」+ 分隔符。刻意不匹配"例如"这类行文词，
+  // 那会把讲解句误当成题目。缩进 0–3 与标题规则一致（列表内的例题按缩进算正文）。
+  const inlinePattern = /^[ \t]{0,3}(?:例题|练习题|习题)\s*[\d一二三四五六七八九十百]*\s*[：:、.．]\s*(.+)$/gmu;
+  while ((match = inlinePattern.exec(text)) !== null) {
+    // 已在标题形态里登记的区间不重复计。
+    if (found.some((item) => match.index >= item.start && match.index < item.bodyStart)) continue;
+    found.push({
+      depth: 6, // 行内例题没有标题层级：只能被下一个标题截断，不会被下一个"更低级标题"截断
+      title: match[1].trim(),
+      start: match.index,
+      bodyStart: inlinePattern.lastIndex,
+      inline: true,
+      firstLine: match[1].trim(),
+    });
+  }
+  found.sort((a, b) => a.start - b.start);
+
   for (const item of found) {
     if (context.examples.length >= DEFAULT_LIMITS.examples) break;
     let end = text.length;
-    const nextHeading = /^\s{0,3}(#{1,5})\s+/gm;
-    nextHeading.lastIndex = item.bodyStart;
+    // 两种形态都以"下一个标题"或"下一道行内例题"为界。
+    const boundary = /^\s{0,3}(#{1,5})\s+/gm;
+    boundary.lastIndex = item.bodyStart;
     let headingMatch;
-    while ((headingMatch = nextHeading.exec(text)) !== null) {
-      if (headingMatch[1].length <= item.depth) {
+    while ((headingMatch = boundary.exec(text)) !== null) {
+      if (item.inline || headingMatch[1].length <= item.depth) {
         end = headingMatch.index;
         break;
       }
     }
+    if (item.inline) {
+      inlinePattern.lastIndex = item.bodyStart;
+      const nextExample = inlinePattern.exec(text);
+      if (nextExample && nextExample.index < end) end = nextExample.index;
+      inlinePattern.lastIndex = 0;
+    }
     const body = text.slice(item.bodyStart, end);
-    const cleaned = cleanExampleText(body);
+    const cleaned = cleanExampleText(item.inline ? `${item.firstLine}\n\n${body}` : body);
     const paragraphs = cleaned.split(/\n\s*\n/).map((value) => value.trim()).filter(Boolean);
     if (!paragraphs.length) continue;
     let questionSummary = paragraphs[0].replace(/^(?:题目|问题|已知)\s*[：:]\s*/, '').trim();
@@ -874,7 +942,8 @@ function rebuildFromMarkdown(markdown, options = {}) {
       conditions = conditionMatch ? conditionMatch[1].trim().slice(0, 200) : '';
       sectionPath = sectionPathAt(text, from);
       firstSeenMs = sourceMsAt(text, from);
-      imagePaths = imagePathsIn(paragraphAround(text, from));
+      // 定义段落 + 紧邻的图片段落：真实笔记里板书图几乎总是单独成段。
+      imagePaths = imagePathsIn(paragraphAround(text, from) + '\n\n' + imageParagraphsAfter(text, from));
       break;
     }
     seen.add(key);
