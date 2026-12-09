@@ -115,8 +115,11 @@ test('本地视频：玻璃层跨在视频边缘外时仍要画折射', async ()
   // warp.top(40) 比 video.top(60) 更靠上：工具栏浮在视频上方，
   // 采样区必然越出视频边界——这是最常见形态。
   const { warp, video } = makeScene({ warpTop: 40, videoTop: 60 });
-  const ok = await paintVideoEdges(warp, video, () => true);
-  assert.equal(ok, true, '跨在视频边缘外不得被整体否决，否则本地视频永远是毛玻璃');
+  const result = await paintVideoEdges(warp, video, () => true);
+  // 返回值从 true 改成 { painted, luminance }：调用方要靠亮度决定文字深浅。
+  assert.equal(result?.painted, true, '跨在视频边缘外不得被整体否决，否则本地视频永远是毛玻璃');
+  assert.equal(typeof result.luminance, 'number', '必须回报采样区亮度，否则文字颜色无从判断');
+  assert.ok(result.luminance > 0 && result.luminance <= 1, `亮度应在 0–1，实得 ${result.luminance}`);
 });
 
 test('本地视频：完全落在视频外时不画（没有可折射内容）', async () => {
@@ -156,4 +159,49 @@ test('本地视频：跨域污染画布时降级为 false，不谎称折射成�
   };
   const ok = await paintVideoEdges(warp, video, () => true);
   assert.equal(ok, false, '跨域时只能退化为 CSS 模糊，必须如实返回 false');
+});
+
+/*
+ * 工具栏必须浮在**真实画面**上，不是视频元素框上（#22 的关键）。
+ *
+ * 真机实测：视频元素 656×680，源 640×360，`object-fit: contain` 让上下各留 156px 黑边。
+ * 真实画面在 y=246..615，而工具栏原本固定在 y=84..128——完全不重叠。
+ * 折射采样采到白底，canvas 画了但视觉上没有任何折射，
+ * 用户看到的仍是一条白胶囊：这才是"把普通模糊叫 Liquid Glass"的最后一层原因。
+ */
+test('naturalPictureRect 扣掉 object-fit: contain 的黑边', () => {
+  const { naturalPictureRect } = require('../glass');
+  // 元素 656×680，源 640×360 → 等比缩放后画面 656×369，上下各留 155.5
+  const rect = { top: 90, left: 356, width: 656, height: 680 };
+  const out = naturalPictureRect({ videoWidth: 640, videoHeight: 360, objectFit: 'contain' }, rect);
+  assert.ok(out);
+  assert.equal(Math.round(out.width), 656, '宽度撑满');
+  assert.equal(Math.round(out.height), 369, '高度按比例');
+  assert.equal(Math.round(out.top), 246, '顶部要加上黑边，这正是工具栏该落的位置');
+
+  // cover / fill 没有黑边
+  const cover = naturalPictureRect({ videoWidth: 640, videoHeight: 360, objectFit: 'cover' }, rect);
+  assert.equal(Math.round(cover.top), 90);
+  assert.equal(Math.round(cover.height), 680);
+
+  // 拿不到原始尺寸时返回 null，调用方保持原布局
+  assert.equal(naturalPictureRect({ videoWidth: 0, videoHeight: 0 }, rect), null);
+});
+
+test('averageLuminance 按 Rec.709 加权，供文字颜色判定使用', () => {
+  const { averageLuminance } = require('../glass');
+  const mk = (r, g, b, w = 10, h = 10) => {
+    const px = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < px.length; i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; }
+    return px;
+  };
+  assert.equal(averageLuminance(mk(0, 0, 0), 10, 10), 0, '纯黑亮度 0');
+  assert.equal(averageLuminance(mk(255, 255, 255), 10, 10), 1, '纯白亮度 1');
+  // 绿色权重最高：纯绿应比纯红亮
+  const green = averageLuminance(mk(0, 255, 0), 10, 10);
+  const red = averageLuminance(mk(255, 0, 0), 10, 10);
+  assert.ok(green > red, `纯绿(${green})应比纯红(${red})亮，这是 Rec.709 的权重`);
+  // 全透明像素不算数
+  const empty = new Uint8ClampedArray(10 * 10 * 4);
+  assert.equal(averageLuminance(empty, 10, 10), null, '没有不透明像素时返回 null');
 });

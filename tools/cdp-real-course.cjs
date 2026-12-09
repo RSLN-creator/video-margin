@@ -43,6 +43,29 @@ async function listTargets() {
   try { return await httpJson(`http://127.0.0.1:${PORT}/json/list`); } catch { return []; }
 }
 
+/**
+ * 选出**主窗口**的 page 目标。
+ *
+ * 为什么不能直接用「第一个 type === 'page'」：设置窗口是独立目标（title 以「设置」
+ * 开头、url 为 about:blank），它的上下文里没有 `app`。一旦用户打开过设置，
+ * 「第一个 page」就可能是它，于是所有依赖 `app.*` 的工具都会报
+ * `app is not defined` —— 这个坑已经在两个工具里各踩过一次。
+ *
+ * 判据按可靠性排序：app:// 的页面 → 标题不像设置窗口的 → 兜底第一个。
+ */
+function pickMainTarget(targets) {
+  const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  return pages.find((t) => /^app:\/\//.test(t.url || ''))
+    || pages.find((t) => !/^设置/.test(t.title || ''))
+    || pages[0]
+    || null;
+}
+
+/** 选出设置窗口的目标（没有则 null）。 */
+function pickSettingsTarget(targets) {
+  return (targets || []).find((t) => t.type === 'page' && /^设置/.test(t.title || '')) || null;
+}
+
 /** 用 Node 内置 WebSocket 连 CDP。 */
 async function connect(wsUrl) {
   const ws = new WebSocket(wsUrl);
@@ -111,7 +134,7 @@ async function waitForTarget({ timeoutMs = 90000 } = {}) {
   return null;
 }
 
-module.exports = { launch, waitForTarget, connect, listTargets, sleep, PORT, ISO_VAULT };
+module.exports = { launch, waitForTarget, connect, listTargets, pickMainTarget, pickSettingsTarget, sleep, PORT, ISO_VAULT };
 
 if (require.main === module) {
   (async () => {

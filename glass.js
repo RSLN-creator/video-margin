@@ -67,6 +67,62 @@ function refractRimPixels(source, width, height, profile = glassRefractionProfil
   return output;
 }
 
+/**
+ * 视频元素里"真实画面"的矩形（考虑 `object-fit: contain` 的黑边）。
+ *
+ * 这是本文件里唯一与布局有关的函数，放在这里是因为它和折射是同一件事：
+ * 工具栏必须浮在真实画面上，折射才有东西可折。
+ * 真机数据：元素 656×680、源 640×360 → 画面 656×369，顶部下移 156px；
+ * 工具栏原在 y=84..128，画面在 y=246..615，两者完全不重叠。
+ *
+ * 拿不到原始尺寸时返回 null，调用方保持原布局（不猜）。
+ */
+function naturalPictureRect(video, rect) {
+  if (!video || !rect) return null;
+  const vw = Number(video.videoWidth);
+  const vh = Number(video.videoHeight);
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return null;
+  const fit = video.objectFit || 'contain';
+  const boxW = Number(rect.width);
+  const boxH = Number(rect.height);
+  if (!Number.isFinite(boxW) || !Number.isFinite(boxH) || boxW <= 0 || boxH <= 0) return null;
+  if (fit === 'fill' || fit === 'cover') {
+    return { top: rect.top, left: rect.left, width: boxW, height: boxH };
+  }
+  // contain（含未设置）：等比缩放后居中，上下或左右留黑边
+  const scale = Math.min(boxW / vw, boxH / vh);
+  const w = vw * scale;
+  const h = vh * scale;
+  return { top: rect.top + (boxH - h) / 2, left: rect.left + (boxW - w) / 2, width: w, height: h };
+}
+
+/**
+ * 采样区的平均亮度（0–1，按 Rec.709 加权）。
+ *
+ * 为什么需要：工具栏浮在视频画面上，文字颜色必须按**背后画面**决定，
+ * 而不是按 Obsidian 主题。深色画面上用深色文字等于看不见——
+ * 真机截图里"未开启"压在深红渐变上就是这样。
+ *
+ * 只在已经取到像素时算，不额外取帧；跳采样步长以控制成本。
+ */
+function averageLuminance(pixels, width, height, { step = 7 } = {}) {
+  const w = Math.floor(Number(width));
+  const h = Math.floor(Number(height));
+  if (!pixels || w < 1 || h < 1 || pixels.length < w * h * 4) return null;
+  let sum = 0;
+  let count = 0;
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      if (pixels[i + 3] < 8) continue;
+      const l = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      sum += l;
+      count += 1;
+    }
+  }
+  return count ? Math.round((sum / count) / 255 * 1000) / 1000 : null;
+}
+
 // Electron guests are separate compositor surfaces. Capture only the patch
 // beneath the glass, then map that sample into a transparent edge-only canvas.
 async function paintGuestEdges(warp, guest, contents, isCurrent) {
@@ -196,9 +252,14 @@ async function paintVideoEdges(warp, video, isCurrent) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
   ctx.clearRect(0, 0, width, height);
+  // 先用原始画面算亮度（rim 会把中心清透明，算出来就不代表真实背景了）
+  const luminance = averageLuminance(sample.data, width, height);
   sample.data.set(rim);
   ctx.putImageData(sample, 0, 0);
-  return true;
+  // 返回亮度而不是 true：调用方要用它决定文字深浅。
+  // 返回对象而不是布尔值是有意的——布尔 let 调用方无从判断背景明暗，
+  // 那正是"文字压在深色画面上看不见"的成因。
+  return { painted: true, luminance };
 }
 
-module.exports = { glassRefractionProfile, refractRimPixels, paintGuestEdges, paintVideoEdges };
+module.exports = { glassRefractionProfile, refractRimPixels, averageLuminance, naturalPictureRect, paintGuestEdges, paintVideoEdges };

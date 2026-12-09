@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { listTargets, connect, launch, waitForTarget, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, launch, waitForTarget, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
 
 const OUT_DIR = 'D:\\9_Code_Workspace\\_diag\\s6d-follow';
 const NOTE_PATH = '课程/工具栏跟随验收.md';
@@ -59,7 +59,7 @@ async function main() {
   };
 
   // 1. 连接（或启动）隔离库实例
-  let page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  let page = pickMainTarget(await listTargets());
   if (!page) {
     console.log('没有实例，启动隔离库…');
     launch();

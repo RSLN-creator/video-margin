@@ -1309,7 +1309,27 @@ button.vm-mini-switch::after {
   .vm-bar, .vm-rec, .vm-eye-gaze, .vm-lens { transition: none; }
 }
 
-.vm-bar button.vm-status { min-width: 0; height: auto; box-shadow: none; border: 0; background: transparent; padding: 0; }
+/*
+ * 状态文字同时也是按钮，必须显式声明 color。
+ *
+ * 不写的话，Obsidian 的 button 命名色（--text-normal，浅色主题下接近纯黑）
+ * 会盖过 .vm-status 的 var(--vm-fg-dim)。真机截图里"未开启"固定在
+ * rgb(34,34,34)、而同一行的 "20s" 已经是白色——同一条工具栏两套颜色。
+ * button.vm-ibtn 早就显式写了 color，这里补齐同样的处理。
+ */
+.vm-bar button.vm-status {
+  min-width: 0;
+  height: auto;
+  box-shadow: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--vm-fg-dim);
+  -webkit-appearance: none;
+  appearance: none;
+}
+.vm-bar[data-phase="armed"] button.vm-status,
+.vm-bar[data-phase="sending"] button.vm-status { color: var(--vm-fg); }
 .vm-bar[data-collapsed="1"] button.vm-status { padding: 4px 10px; }
 
 .vm-panel-settings .setting-item { padding-block: 8px; }
@@ -1719,12 +1739,16 @@ button.vm-settings-nav-link:focus-visible {
  * 字号用 rem 而非 em：设置页会嵌在 Obsidian 自己的容器里，
  * em 会跟着父级继承值漂移，三级层次就不稳定了。
  */
-.vm-settings-subtitle {
-  margin: 22px 0 10px;
+.vm-settings .vm-settings-subtitle {
+  /* Obsidian 自带的 h4 重置会覆盖 margin（真机实测 .vm-settings-subtitle 的
+     margin-top 最终算出 0px，而不是这里的 22px）。加 !important 是必要的：
+     这个标题在设置页里必须和上一个分组拉开距离，否则「主题标题」与
+     「第一个分组标题」会贴在一起，四级层次读不出来。 */
+  margin: 22px 0 10px !important;
   padding: 0 0 6px;
   border-bottom: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
-  font-size: 0.94rem;
+  font-size: 0.94rem !important;
   font-weight: 620;
   letter-spacing: 0.01em;
   text-transform: none;
@@ -1750,4 +1774,15 @@ button.vm-settings-nav-link:focus-visible {
 
 /* 主题面板之间的呼吸感：合并主题后内容更长，需要明确的段落间隔 */
 .vm-settings-panel > .vm-settings-section-title { margin-top: 4px; }
-.vm-settings-panel > .vm-settings-subtitle:first-child { margin-top: 8px; }
+
+/*
+ * 主题标题与"第一个分组标题"之间要留出间隔。
+ *
+ * 原来写的是 `.vm-settings-panel > .vm-settings-subtitle:first-child`，
+ * 但 subtitle 实际在 `.vm-settings-group` 里面，永远不可能是 panel 的直接子元素——
+ * 所以那条规则从未生效，真机截图里「学习笔记」标题与「笔记与命名」几乎贴在一起。
+ * 正确的是从 panel 往下找第一个 group 里的 subtitle。
+ */
+.vm-settings-panel > .vm-settings-group:first-of-type > .vm-settings-subtitle:first-child {
+  margin-top: 14px;
+}

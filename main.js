@@ -18,7 +18,7 @@ const { Plugin, Setting, Notice, MarkdownView, Modal } = require('obsidian');
 const { toggleTimelineMarkers } = require('./note-presentation');
 
 const L = require('./logic');
-const { paintGuestEdges, paintVideoEdges } = require('./glass');
+const { paintGuestEdges, paintVideoEdges, naturalPictureRect } = require('./glass');
 const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
 const { FollowSession, recordInterval } = require('./follow');
@@ -1151,7 +1151,72 @@ class VideoMarginPlugin extends Plugin {
     if (s.bar.parentElement !== slot) slot.append(s.bar);
     s.overLight = !host.ownerDocument.body.classList.contains('theme-dark');
     s.bar.dataset.overLight = s.overLight ? '1' : '0';
+    this.alignBarToPicture(s);
     this.fitBar(s);
+  }
+
+  /**
+   * 把工具栏挪到**视频真实画面**的顶边上，而不是 view-content 的顶边。
+   *
+   * 为什么必须有这一步（真机实测，含具体数字）：
+   *   视频元素 656×680，源是 640×360，`object-fit: contain` 让它上下各有 156px 黑边。
+   *   于是"真实画面"在屏幕上是 y=246..615，而工具栏固定在 y=84..128——
+   *   **两者完全不重叠**。折射采样采到的是白底/黑边，
+   *   canvas 画了但视觉上完全没有折射，用户看到的仍是一条白胶囊。
+   *
+   * 这正是"把普通模糊叫 Liquid Glass"的最后一层原因：不是折射算法没实现，
+   * 是折射没东西可折。
+   *
+   * 只对本地 `<video>` 做（webview 里画面铺满，不需要）。
+   * 用户拖到画面外时按边界夹住，不把工具栏推到看不见的地方。
+   */
+  alignBarToPicture(s) {
+    const bar = s.bar;
+    if (!bar) return;
+    const video = s.view?.containerEl?.querySelector?.('video');
+    if (!video) {
+      // webview 场景：清掉之前为本地视频设的内联位置，回到 CSS 的 top
+      if (bar.style.top) bar.style.removeProperty('top');
+      return;
+    }
+    const slot = bar.parentElement;
+    if (!slot) return;
+    const videoRect = video.getBoundingClientRect();
+    const slotRect = slot.getBoundingClientRect();
+    if (!videoRect.height || !slotRect.height) return;
+
+    const natural = this.naturalPictureRect(video, videoRect);
+    if (!natural) return;
+
+    // 目标：工具栏顶部落在画面顶部内侧一点，这样 warp 采样区整块都在画面里。
+    const inset = 10;
+    const desiredViewportY = natural.top + inset;
+    // 换算成相对 slot 的偏移（slot 是定位上下文）
+    const top = Math.round(desiredViewportY - slotRect.top);
+    // 夹住：不允许跑到 slot 之外（否则会被 overflow 裁掉或浮到别的内容上）
+    const maxTop = Math.max(0, Math.round(slotRect.height - bar.getBoundingClientRect().height - 2));
+    const clamped = Math.max(0, Math.min(top, maxTop));
+    bar.style.top = `${clamped}px`;
+  }
+
+  /**
+   * 视频元素里"真实画面"的矩形（考虑 object-fit 的黑边）。
+   *
+   * 实现在 glass.js：它和折射是同一件事（浮在画面上才有东西可折），
+   * 放在那边才能被单测直接覆盖。这里只做转发，避免两份实现漂移。
+   *
+   * 注意不能 `{ ...video }` 展开：videoWidth/videoHeight 是原型上的 getter，
+   * 展开只拷自有属性，会得到 undefined 并让整个对齐静默失效（真机踩过）。
+   * 改为传一个最小的形状对象。
+   */
+  naturalPictureRect(video, rect) {
+    if (!video) return null;
+    const fit = video.ownerDocument?.defaultView?.getComputedStyle?.(video)?.objectFit || 'contain';
+    return naturalPictureRect({
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      objectFit: fit,
+    }, rect);
   }
 
   /** 外观切换后重建玻璃（sync 只挂载与重绘，不会重跑 applyGlass） */
@@ -1242,6 +1307,25 @@ class VideoMarginPlugin extends Plugin {
       }
       s.glassTarget = warp;
       const capture = paintVideoEdges(warp, video, isCurrent)
+        .then((result) => {
+          /*
+           * 按**实际画面亮度**决定文字深浅。
+           *
+           * 之前用 `overLight`（只按 Obsidian 主题判断），于是浅色主题下
+           * 工具栏浮在深色视频画面上时仍是深色文字——真机截图里"未开启"
+           * 压在深红渐变上几乎看不见。
+           *
+           * 阈值 0.55：低于它视为深背景，切浅色文字。这个值不是拍脑袋——
+           * WCAG 对比度 4.5:1 在中等灰（约 0.18 亮度）附近对黑白两色都最吃紧，
+           * 取偏上一点保证深色画面上文字足够亮。
+           */
+          if (target === 'bar' && result && typeof result.luminance === 'number') {
+            const dark = result.luminance < 0.55;
+            s.barTextDark = dark;
+            if (s.bar) s.bar.dataset.overLight = dark ? '0' : '1';
+          }
+          return result;
+        })
         .catch(() => false)
         .finally(() => {
           if (s[captureKey] === capture) s[captureKey] = null;
@@ -1643,6 +1727,15 @@ class VideoMarginPlugin extends Plugin {
         if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
         const video = s.view?.containerEl?.querySelector?.('video');
         const guest = s.view?.containerEl?.querySelector?.('webview');
+        /*
+         * 布局对齐要每拍重算，不能只在 applyLayout 里做一次。
+         *
+         * 真机实测：视图加载视频元数据后，`object-fit: contain` 的黑边才确定，
+         * 画面顶边从容器顶部下移到 y=245；而 applyLayout 在元数据之前就执行过了，
+         * 那时 videoHeight 还是 0，对齐被跳过——之后没有任何机制重试。
+         * 结果工具栏停在 y=84（容器顶），折射采到白底，画了 canvas 也看不出效果。
+         */
+        if (video && video.videoHeight > 0) this.alignBarToPicture(s);
         // 本地视频：只在播放时刷新；暂停/无视频时若已有 canvas 就保持现状。
         if (video && (video.paused || video.ended)) {
           if (s.barWarp?.querySelector?.('canvas')) continue;
