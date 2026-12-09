@@ -650,3 +650,40 @@ test('去掉「题目材料：」前缀后，旧卡的两张排期都完整保�
   );
   assert.ok(migrated.cards.every((card) => !/题目材料：/.test(card.front)), '新问句不再带旧前缀');
 });
+
+/* ------------------------------------------------------------------ */
+/* 概念卡按"手上有哪份数据"提问，而不是一律问"是什么"（#38）           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 用户的抱怨是"只问这个概念是什么，没有上下文"。
+ * 但"更具体"不能靠编：只有在课堂记录真的给了条件或关系时才能问它们，
+ * 否则答案会是空的——那正是"没有答案、没有考查价值的卡"。
+ *
+ * 这条测试锁的是**分支依据**：问什么由字段存在性决定，不由措辞决定。
+ */
+test('概念卡按 conditions / relations 分支提问，都缺时才退回定义题', () => {
+  const base = {
+    kind: 'concept', definition: '描述线圈储存磁场能量的能力。',
+    sectionPath: ['静电场'], sectionId: 'sec-1', courseId: 'course-em',
+  };
+  const ask = (overrides) => renderCards(
+    [{ ...base, name: '电感', unitId: 'u-1', ...overrides }],
+    { deck: 'd', courseTitle: 'd', courseId: 'course-em' },
+  ).cards[0].front;
+
+  const withConditions = ask({ conditions: '线性介质中' });
+  assert.match(withConditions, /成立条件/, '有条件就该问条件，而不是问"是什么"');
+  assert.equal(/的定义与物理意义是什么/.test(withConditions), false);
+
+  const withRelations = ask({ relations: '与电容互为对偶' });
+  assert.match(withRelations, /相关|关系/, '有关系就该问关系');
+
+  const plain = ask({});
+  assert.match(plain, /定义与物理意义/, '两样都没有时才退回定义题');
+
+  // 三种分支都必须带章节上下文：脱离课程的"X 是什么"正是用户批评的散卡。
+  for (const front of [withConditions, withRelations, plain]) {
+    assert.match(front, /静电场/, '每张概念卡都要带所属章节');
+  }
+});
