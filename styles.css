@@ -1900,7 +1900,8 @@ button.vm-settings-nav-link:focus-visible {
 .vm-home,
 .vm-settings,
 .vm-panel,
-.vm-panel-settings {
+.vm-panel-settings,
+.vm-bar {
   --vm-ui-space-1: 4px;
   --vm-ui-space-2: 8px;
   --vm-ui-space-3: 12px;
@@ -1915,6 +1916,10 @@ button.vm-settings-nav-link:focus-visible {
   --vm-ui-surface-hover: var(--background-modifier-hover);
   --vm-ui-accent: var(--interactive-accent);
   --vm-ui-focus: var(--interactive-accent);
+  --vm-ui-success: var(--text-success, #2f9e44);
+  --vm-ui-warning: var(--text-warning, #b7791f);
+  --vm-ui-danger: var(--text-error, #d64545);
+  --vm-ui-info: var(--text-accent, var(--interactive-accent));
   --vm-ui-text-xs: .78rem;
   --vm-ui-text-sm: .875rem;
   --vm-ui-text: .9375rem;
