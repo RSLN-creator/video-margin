@@ -192,6 +192,16 @@ test('概念关系题的答案必须包含关系，不能只给定义', () => {
   assert.match(recall.back, /关系/);
 });
 
+test('同名冲突单元在卡片头标记待复核', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '适用条件', definition: '适用于均匀介质中的静电场计算。',
+    conflict: true, conflictWith: ['other-unit'],
+  }]);
+  const file = buildCardsFile({ cards, deck: 'x' });
+  assert.match(file, /待复核/);
+  assert.equal(cards[0].conflict, true);
+});
+
 test('输出卡的问题要求推导或重做，不是复述定义', () => {
   const { cards } = renderCards([{ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }]);
   const output = cards.find((c) => c.kind === 'output');

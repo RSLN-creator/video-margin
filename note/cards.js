@@ -135,6 +135,8 @@ function renderCards(units, options = {}) {
       imagePath: String(unit.imagePath || '').trim(),
       imagePaths: Array.isArray(unit.imagePaths) ? unit.imagePaths.filter(Boolean).slice() : (unit.imagePath ? [unit.imagePath] : []),
       courseId: String(unit.courseId || options.courseId || '').trim(),
+      conflict: unit.conflict === true,
+      conflictWith: Array.isArray(unit.conflictWith) ? unit.conflictWith.filter(Boolean).slice() : [],
       sourceUrl: String(unit.sourceUrl || options.sourceUrl || '').trim(),
       unitId: String(unit.unitId || '').trim(),
       sourceUnitId: String(unit.unitId || '').trim(),
@@ -618,6 +620,7 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     }
     const label = card.kind === 'output' ? '输出' : '记忆';
     const owner = [card.courseTitle || courseTitle, sectionLabel, card.parentConceptName].filter(Boolean).join(' · ');
+    const conflictTag = card.conflict ? ' · 待复核' : '';
     const timestamp = Number.isInteger(card.sourceMs) && card.sourceMs >= 0 ? ' atMs:' + card.sourceMs : '';
     const firstSeenTag = Number.isInteger(card.firstSeenMs) && card.firstSeenMs >= 0 ? ' firstSeenMs:' + card.firstSeenMs : '';
     const lastSeenTag = Number.isInteger(card.lastSeenMs) && card.lastSeenMs >= 0 ? ' lastSeenMs:' + card.lastSeenMs : '';
@@ -630,7 +633,7 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
       card.sourceUnitId ? 'sourceUnitId:' + safeCardIdentifier(card.sourceUnitId) : '',
     ].filter(Boolean).join(' ');
     lines.push('<!-- vm-card:' + (index + 1) + ' id:' + stableId + ' kind:' + card.kind + timestamp + firstSeenTag + lastSeenTag + (hierarchy ? ' ' + hierarchy : '') + ' -->');
-    lines.push('**' + (owner || '未标记课程') + ' · ' + label + ' · ' + card.unitKind + '**');
+    lines.push('**' + (owner || '未标记课程') + ' · ' + label + ' · ' + card.unitKind + conflictTag + '**');
     for (const path of safeCardImagePaths(card)) lines.push('![[' + path + ']]');
     const replay = timestampUrlForCard(card.sourceUrl || sourceUrl, card.sourceMs);
     if (replay) lines.push('> [回看课堂 ' + formatTimestamp(card.sourceMs) + '](' + replay + ')');

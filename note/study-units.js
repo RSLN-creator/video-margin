@@ -49,11 +49,45 @@ function chapterDedupeKey(sectionPath) {
 
 /** 取单元的答案主干并去掉标点，供 sameAnswer 比较。 */
 function normalizeAnswerText(unit) {
-  const raw = [unit.definition, unit.conditions, unit.answerNote].filter(Boolean).join(' ');
+  // relations / derivation 也算答案主干：同名的两条记录如果关系或推导不同，
+  // 不能因为定义句相似就合并——那会把另一条课堂证据静默删掉。
+  const raw = [unit.definition, unit.conditions, unit.relations, unit.derivation, unit.answerNote, unit.expression]
+    .filter(Boolean).join(' ');
   return String(raw)
     .replace(/\\[a-zA-Z]+/g, '')   // LaTeX 命令
     .replace(/[\s，,。；;：:、（）()【】\[\]{}"'“”‘’]/g, '')
     .toLowerCase();
+}
+
+/**
+ * 会改变真值的差异：否定词、比较方向、适用域。
+ *
+ * 这些差异不能被"最长公共子串 ≥90%"抹掉。典型反例：
+ *   `适用于均匀介质中的静电场计算` / `不适用于均匀介质中的静电场计算`
+ *   `电场强度与距离成反比` / `电场强度与距离成正比`
+ * 前者只多一个"不"，后者只换一个词，但结论相反。
+ */
+const PROTECTED_PAIRS = [
+  ['正比', '反比'],
+  ['大于', '小于'],
+  ['升高', '降低'],
+  ['增大', '减小'],
+  ['增强', '减弱'],
+  ['真空', '介质'],
+  ['正极', '负极'],
+  ['正向', '反向'],
+];
+
+function hasProtectedDifference(a, b) {
+  const left = String(a || '');
+  const right = String(b || '');
+  const negCount = (text) => (text.match(/不|非|无|未|否|禁止|避免/g) || []).length;
+  if (negCount(left) !== negCount(right)) return true;
+  for (const [x, y] of PROTECTED_PAIRS) {
+    if (left.includes(x) && right.includes(y)) return true;
+    if (left.includes(y) && right.includes(x)) return true;
+  }
+  return false;
 }
 
 /**
@@ -75,6 +109,17 @@ function normalizeAnswerText(unit) {
  */
 function sameAnswer(a, b) {
   if (!a || !b) return false;
+  if (hasProtectedDifference(a, b)) return false;
+  /*
+   * 先抹掉不改变命题的虚词再比。
+   *
+   * 转录常把「在某个面上的面积分」写成「对某个面的面积分」：逐字 LCS 只有 4，
+   * 但去掉 在/对/的/上 这类虚词后完全相同。只靠 LCS 会把同一句话判成两条，
+   * 用户就会在 SR 里背两张重复卡；而先做受保护差异检查，又不会把
+   * 「适用于 / 不适用于」这类真差异吞掉。
+   */
+  const loose = (text) => String(text).replace(/[的在对于上中为是与和及其这那]/g, '');
+  if (loose(a) === loose(b)) return true;
   const [shortStr, longStr] = a.length <= b.length ? [a, b] : [b, a];
   if (shortStr.length < 8) return false;      // 太短无从比较，保守起见不合并
   if (longStr.includes(shortStr)) {
@@ -282,7 +327,7 @@ function exampleUnit(example, options = {}) {
  */
 function toStudyUnits(context, options = {}) {
   if (!context || typeof context !== 'object') return [];
-  const seen = new Set();
+  const seenExampleQuestions = new Set();
   const seenAnswers = new Map();
   const units = [];
 
@@ -311,39 +356,48 @@ function toStudyUnits(context, options = {}) {
       );
       if (!hasAnswer) return;
     }
-    // 同一知识点跨片段只保留一次。例题的展示名为了 UI 会截到 60 字，
-    // 不能拿这个短名去重：两道题共享长前缀时会被误合并、静默丢题。
-    // 例题使用完整题干；概念/公式仍按其完整名称（公式表达式）归一化。
+
+    // 例题按**完整题干**去重：展示名会截到 60 字，拿短名去重会把
+    // 两道共享长前缀的题误合并、静默丢题。
     const chapter = Array.isArray(unit.sectionPath) ? unit.sectionPath.join('/') : '';
-    const identityText = kindKey === EXAMPLE_KIND ? unit.question : unit.name;
-    const key = `${kindKey}:${chapter}:${keyOf(identityText)}`;
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (kindKey === EXAMPLE_KIND) {
+      const exampleKey = `${chapter}\u0000${keyOf(unit.question)}`;
+      if (seenExampleQuestions.has(exampleKey)) return;
+      seenExampleQuestions.add(exampleKey);
+      units.push(unit);
+      return;
+    }
 
     /*
-     * 同名 + 同答案 + **同章节** → 同一节课讲了两次，只留一张。
+     * 同名 + 同章节 + **同答案** → 同一节课的两种转录，只留一张。
      *
-     * 真机实测（`课程/E1 首次播放.md`）：
-     *   「电偶极子」在 `2.3 标量电位和电偶极子` 与 `电偶极子与远场（偶极）近似`
-     *   两节各出一次，定义是同一句话的两种转录。
-     *
-     * 为什么必须要求同章节：同名跨章节常常是真两处独立教学。
-     * `电势` 在「静电场」与「电介质」各讲一次是两节课，
-     * 既有契约要求两条都保留（见 `test/study-units.test.cjs`
-     * "重复概念按章节语境区分"）。合并它们会丢掉后一节的内容。
+     * 不能只按名字去重：同一节里可能先讲错、后纠正，或者先讲一般情形、
+     * 再讲边界条件。只用 `kind:章节:名称` 做键会把后出现的证据静默删掉。
+     * 这里先比较答案主干；答案不同就保留两条并互相标记 conflict，
+     * 让卡片层和用户能看到"这里有两条需要核对"。
      *
      * 章节比较用去重键：转录会把同一节写成
      * `2.3 标量电位和电偶极子` 与 `2.3 标量电位和电偶极子：…` 两个变体。
      */
-    if (kindKey !== EXAMPLE_KIND) {
-      const answerText = normalizeAnswerText(unit);
-      if (answerText) {
-        const scopeKey = `${keyOf(unit.name)}\u0000${chapterDedupeKey(unit.sectionPath)}`;
-        const prior = seenAnswers.get(scopeKey) || [];
-        if (prior.some((existing) => sameAnswer(existing, answerText))) return;
-        prior.push(answerText);
-        seenAnswers.set(scopeKey, prior);
+    const answerText = normalizeAnswerText(unit)
+      || String(unit.expression || unit.name || '').trim();
+    if (answerText) {
+      const scopeKey = `${keyOf(unit.name)}\u0000${chapterDedupeKey(unit.sectionPath)}`;
+      const prior = seenAnswers.get(scopeKey) || [];
+      if (prior.some((existing) => sameAnswer(existing.text, answerText))) return;
+      if (prior.length) {
+        unit.conflict = true;
+        unit.conflictWith = [...new Set(prior.map((item) => item.unit.unitId).filter(Boolean))];
+        for (const item of prior) {
+          item.unit.conflict = true;
+          item.unit.conflictWith = [...new Set([
+            ...(Array.isArray(item.unit.conflictWith) ? item.unit.conflictWith : []),
+            unit.unitId,
+          ].filter(Boolean))];
+        }
       }
+      prior.push({ text: answerText, unit });
+      seenAnswers.set(scopeKey, prior);
     }
 
     units.push(unit);

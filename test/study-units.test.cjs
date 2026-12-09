@@ -159,6 +159,30 @@ test('名字只差空白的同一概念也被去重', () => {
   assert.equal(toStudyUnits(context).length, 1, '排版差异不该产生两张重复卡');
 });
 
+test('同名同章节但结论相反的两条记录都保留，并互相标记冲突', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'neg-a', name: '适用条件', definitionSummary: '适用于均匀介质中的静电场计算', sectionPath: ['静电场'], evidenceRefs: ['a'] },
+    { conceptId: 'neg-b', name: '适用条件', definitionSummary: '不适用于均匀介质中的静电场计算', sectionPath: ['静电场'], evidenceRefs: ['b'] },
+  );
+  const units = toStudyUnits(context);
+  const kept = units.filter((unit) => unit.name === '适用条件');
+  assert.equal(kept.length, 2, '一个“不”字改变结论，不能静默合并');
+  assert.ok(kept.every((unit) => unit.conflict === true), '两条都必须标记为待复核');
+  assert.ok(kept[0].conflictWith.includes(kept[1].unitId));
+  assert.ok(kept[1].conflictWith.includes(kept[0].unitId));
+});
+
+test('比较方向相反的同名概念不被合并', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'ratio-a', name: '场强与距离', definitionSummary: '电场强度与到直线的距离成反比', sectionPath: ['静电场'], evidenceRefs: ['a'] },
+    { conceptId: 'ratio-b', name: '场强与距离', definitionSummary: '电场强度与到直线的距离成正比', sectionPath: ['静电场'], evidenceRefs: ['b'] },
+  );
+  const units = toStudyUnits(context);
+  assert.equal(units.filter((unit) => unit.name === '场强与距离').length, 2);
+});
+
 test('截断时优先保留例题与公式，不因顺序靠后整类砍掉', () => {
   const units = toStudyUnits(sampleContext(), { maxUnits: 2 });
   assert.equal(units.length, 2);
