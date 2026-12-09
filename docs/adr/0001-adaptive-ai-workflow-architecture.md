@@ -1,0 +1,199 @@
+# ADR-0001: Adaptive AI Workflow Architecture
+
+- Status: Proposed; implementation and quality claims require Phase B/D evidence
+- Date: 2026-12-09
+- Issue: #110
+- Related: #106 (adaptive media), #107 (research and verification), #103 (whole-video context), #37 (product acceptance)
+
+## 1. Context
+
+The current candidate pipeline has useful deterministic foundations: evidence construction, source references, a structured output parser, formula guarding, retry classification, user preference hashing, visual asset handling, and a commit boundary. These should be preserved.
+
+The current AI writing path is still essentially one model draft per attempt. It builds a fixed system prompt and a user message, calls model.generate(), parses the JSON response, applies deterministic guards, and retries or blocks on failure. The Obsidian adapter currently connects this interface to DeepSeek. Retry, parsing, and formula guards are valuable controls, but they are not independent agents or peer review.
+
+The prompt and output schema remain centered on Chinese academic note writing. The current message builder does not accept an explicit outputLanguage contract. PR #109 begins separating media types, but media type alone does not express the user's task or output language.
+
+The existing Golden Set has 24 samples, all marked constructed. The sample builder explicitly warns that frame paths are placeholders and no image pixels are sent. The live runner can call the current model and the offline report can compare supplied baseline/candidate texts, but the current scripts do not provide an automated paired blind evaluation protocol. Machine checks cover only lexical/structural symptoms; semantic correctness still needs independent human review.
+
+These are the findings from the candidate pipeline on work/ui-design-system-pass1 at bfd29e955ddc2b7d29609468b3215f729aab62d3. That branch is stacked on PR #90 and is not yet main. This ADR must not be read as a claim that these capabilities have shipped.
+
+## 2. Decision principles
+
+1. User intent is the primary task selector. Automatic media classification may inform a plan but must not silently override an explicit user goal, output language, format, or network restriction.
+2. Media type and task goal are separate axes. A song can be translated, analyzed, fact-checked, or summarized; a product review can be summarized or its model specifications verified.
+3. Evidence and provenance are data, not prompt prose. Each substantive claim must be traceable to video evidence, an external source, an explicit inference, or an unresolved gap.
+4. Multi-agent execution is optional and evidence-driven. The default path remains a single generation for simple, low-risk tasks. Additional reviewers are selected only when the task's ambiguity, stakes, conflict, or explicit user request justifies their cost.
+5. Independent perspectives must be genuinely independent. A reviewer should not merely paraphrase the draft or be anchored by another reviewer's conclusion. It should receive the task contract and relevant evidence, and return its own claims, objections, and citations before seeing peer output.
+6. No majority-vote substitute for evidence. Synthesis must record which objections were accepted, rejected, or left unresolved, and why.
+7. Prompt changes are hypotheses. A candidate is not better until paired evaluation demonstrates a repeatable improvement without unacceptable regressions or cost.
+8. Preserve deterministic safeguards. Evidence ID validation, formula protection, sanitization, note assembly, and commit safety remain hard gates independent of model confidence.
+
+## 3. Proposed architecture
+
+The recommendation is a small orchestration layer around the existing pipeline, not a replacement of the whole pipeline and not a collection of permanently active persona prompts.
+
+### 3.1 TaskContract
+
+Create a versioned, validated task contract before prompt composition.
+
+Required fields:
+
+- goal: note, summarize, translate, answer, fact-check, extract specifications, compare, or a user-defined goal
+- sourceMediaType: lecture, music/performance, podcast/interview, product review, general video, or unknown
+- sourceLanguage: language used in the media, when known
+- transcriptLanguage: language of subtitles/ASR, independently recorded from source language
+- instructionLanguage: language of the user's request
+- outputLanguage: explicit user choice first; otherwise a documented preference/default
+- audience, format, desired depth, and success criteria
+- evidencePolicy: video-only, external sources allowed, or external sources required
+- toolPolicy: allowed/prohibited tools, network permission, and user-granted scope
+- qualityBar and risk level
+- budget: model calls, tokens, wall-clock, search calls, and image operations
+
+Language is not inferred from media type. An English video with an explicit request for English output must produce English titles, body, summaries, uncertainty notes, and downstream cards. Original-language terminology may be retained and explained without changing the requested output language.
+
+### 3.2 EvidencePack
+
+Use a shared evidence structure containing time-ordered subtitles, ASR, frames, whole-video context, user-provided files, and permitted external material. Each item carries provenance, timestamps or source identifiers, and confidence/limitations.
+
+Claims are classified as:
+
+- direct: explicitly supported by supplied media or user evidence
+- external: supported by a retrieved source, with URL, publisher, publication/update date, and access time
+- inference: reasoned from identified evidence, explicitly marked as inference
+- unknown: not established by current evidence
+
+A model must not invent source references, timestamps, product variants, lyrics, parameters, or visual contents. Conflicting sources remain conflicts until resolved.
+
+### 3.3 ExecutionPlan and adaptive router
+
+A deterministic router should first evaluate explicit instructions, task type, evidence availability, ambiguity, consequence of error, and available budget. Model-assisted planning may be considered later, but it must be bounded by the TaskContract and validated against tool permissions.
+
+Suggested routes:
+
+- Single pass: clear, low-risk, well-supported tasks.
+- Single pass + critic: tasks with moderate ambiguity or structure/coverage risk.
+- Draft + independent evidence reviewer + critic: formula, specification, attribution, or high-impact factual claims.
+- Research + source verification + synthesis: user requires external verification or important claims cannot be established from supplied media.
+- Human clarification / blocked: insufficient evidence, conflicting instructions, forbidden tools, or exhausted budget.
+
+Every selected route records the trigger reason and budget. The router must never call the network when the user's policy prohibits it. When a budget is exhausted, it should return a transparent partial result or ask for the required next input; it must not silently claim verification.
+
+### 3.4 Optional roles and structured handoff
+
+Roles are capabilities, not fixed characters. Initial candidates:
+
+- domain reviewer: tests technical or subject-matter reasoning
+- evidence reviewer: checks claim-to-source and timestamp alignment
+- adversarial critic: searches for counterexamples, omissions, unsupported certainty, and contradictions
+- researcher: retrieves authoritative external sources when allowed
+- language/editor reviewer: checks requested output language, terminology, readability, and repetition
+- synthesizer: resolves objections and prepares the final output
+
+Each role returns a versioned AgentArtifact with claims, evidenceRefs, objections, uncertainties, confidence, and a recommendation. The synthesizer returns a DecisionRecord with accepted/rejected/deferred findings and rationale. The orchestrator records the role configuration and model/tool versions.
+
+Do not create all roles as always-on calls. Begin with the smallest experiment: single-pass baseline versus single-pass plus one independent critic. Add evidence review or research only if ablation shows measurable value for a task category.
+
+### 3.5 Prompt composition
+
+Replace the monolithic prompt as the place where all state and routing rules live with a deterministic composer that assembles independent layers:
+
+1. invariant safety, privacy, and evidence constraints
+2. TaskContract
+3. task-specific instructions
+4. media-specific interpretation guidance
+5. language and terminology policy
+6. EvidencePack and whole-video context references
+7. role-specific instructions, when the plan includes a role
+8. strict output schema
+
+The composer should produce stable hashes for each layer and the final request. User-controlled preferences can shape style and depth but cannot weaken evidence, privacy, safety, tool permissions, or output schema.
+
+Avoid giant if/else trees in prompt strings. Prefer small composable templates and validated config objects. A new media type or language should not require rewriting the pipeline coordinator.
+
+## 4. Evaluation and promotion protocol
+
+### 4.1 Dataset governance
+
+Every sample records provenance, task goal, media type, source/output language, evidence assets, expected boundaries, risk cases, and consent/usage scope. Keep constructed samples for deterministic edge-case coverage, but label them honestly and report real-media and constructed results separately.
+
+The next benchmark must include real user-representative media across at least four task/media categories and three output languages. Include at minimum: a real lecture, Bilibili player/media case, English source with explicitly requested English output, music/performance, interview/podcast, and product model/specification research. Retain difficult and failed cases.
+
+User's local Agent prompts and workflow materials are not yet supplied. Once supplied, register their source, version, scope, and sensitivity/permission boundaries; test them as a candidate configuration under the same benchmark rather than copying them directly into production.
+
+### 4.2 Paired baseline/candidate experiment
+
+For each candidate, hold constant the input evidence, model identifier/version where available, generation parameters, token budget, and execution constraints. Run baseline and candidate on the same sample IDs. Repeat runs where stochastic variance matters.
+
+Randomize and blind output labels before review. Obtain at least two independent human ratings for the semantic dimensions, retain disagreements, and use a documented adjudication step. Automated rubric scores are a screening aid, not a replacement for human evaluation.
+
+Report per-category results, not only one aggregate score. Track:
+- factual accuracy and unsupported-claim rate
+- evidence and timestamp traceability
+- task completion and coverage
+- output-language compliance and terminology fidelity
+- logical completeness and teaching/decision value
+- redundancy and information density
+- hallucination, attribution, and uncertainty errors
+- research necessity, source quality, and claim support
+- model calls, input/output tokens, image input, search/download calls, retries, latency, and monetary cost
+
+### 4.3 Ablation and release gates
+
+Compare at least:
+- current production baseline
+- prompt composition only
+- prompt + one independent critic
+- prompt + evidence reviewer + critic
+- research-enabled route when permitted
+- user-local-Agent-derived candidate, after supplied
+
+An added role is retained only if its incremental improvement is repeatable and proportionate to cost. Critical fabricated citations, unsupported product specs, wrong requested language, evidence misattribution, or user-content damage are hard failures even if average quality rises.
+
+Every promoted configuration must be traceable and revertible. Keep failed experiments and regression samples; do not delete them from the benchmark.
+
+## 5. Alternatives considered
+
+### A. Keep adding rules to one large system prompt
+
+Rejected as the long-term architecture. It is easy to ship but mixes invariant rules, user goal, language, media policy, state, and orchestration. It increases rigidity and makes it difficult to determine which layer caused an output regression. The current prompt can remain the baseline during migration.
+
+### B. Run every task through multiple agents
+
+Rejected. It increases latency and cost even for trivial tasks, and multiple similar prompts can create the appearance of deliberation without independent evidence. Use adaptive routing and ablation instead.
+
+### C. Use a model judge as the only quality gate
+
+Rejected. A judge can share the generator's blind spots, and machine scoring cannot reliably establish factual correctness or teaching value. Use deterministic checks plus independent human review for release decisions.
+
+### D. Rewrite the entire pipeline before benchmarking
+
+Rejected. It would confound prompt, routing, role, and model changes, making improvements or regressions impossible to attribute. Migrate in small, independently measurable slices.
+
+## 6. Incremental implementation sequence
+
+1. Phase A: land this ADR after independent review; retain existing pipeline and prompt as baseline.
+2. Phase B: introduce a real-media dataset manifest, paired-run harness, blind output labeling, human scoring form, repeat-run support, and cost/latency capture.
+3. Phase C1: implement TaskContract output-language support and explicit user-instruction precedence; test multilingual outputs end-to-end.
+4. Phase C2: implement optional one-critic route with structured independent artifacts and decision records.
+5. Phase C3: add evidence review and research routes only after the relevant datasets and tool policy are ready.
+6. Phase D: run paired experiments and ablations, then promote only configurations that meet the release gates.
+
+Do not migrate all prompts at once. Keep a feature flag or versioned strategy selector so the old path remains a rollback target.
+
+## 7. Risks and open decisions
+
+- The user's local Agent experience is pending. No design decision should claim to incorporate it until the actual materials are supplied and evaluated.
+- The currently inspected adapter is DeepSeek-specific. Provider replacement and exact model-version pinning need a separate technical decision; where the provider uses a moving alias, record the returned model identifier and request metadata and explicitly state that reproducibility is limited.
+- Real media samples may contain copyrighted or personal data. Dataset storage and reviewer access require an explicit scope and data-minimization policy.
+- Multiple agents may share a model family and correlated errors. Independence should be tested, not assumed from different role names.
+- Whole-video context (#103), research verification (#107), and media adaptation (#106) remain separate capability issues. This ADR defines their orchestration contracts; it does not implement those capabilities.
+
+## 8. Acceptance criteria for this ADR
+
+- The architecture separates task goal, media type, source language, transcript language, instruction language, and output language.
+- The architecture contains structured contracts for evidence, plans, independent artifacts, synthesis decisions, and evaluation records.
+- Single-pass remains the default for simple tasks; additional reviewers/tools require an explicit trigger and budget.
+- Independent review is defined by separate evidence-based output before peer conclusions are revealed, not by prompt persona labels.
+- The evaluation protocol includes paired baseline/candidate runs, blind human ratings, repeated runs, category-level reporting, cost/latency, and ablation.
+- No claim of improved quality is made until real-media evaluation meets the release gates.
