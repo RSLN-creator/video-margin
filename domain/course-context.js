@@ -96,8 +96,50 @@ function resolveParentConceptIds(context) {
   }
 }
 
-function mergeUnitMetadata(found, delta, segmentId) {
-  const refs = Array.isArray(delta.evidenceRefs) ? delta.evidenceRefs : [];
+/**
+ * 从概念名推断父子关系，只填 parentConceptName，不猜更深的结构。
+ *
+ * 判据（保守）：
+ *   - 子概念名必须以父概念名开头；
+ *   - 紧跟其后的必须是一个连接词或标点（「的」「与」「之」「-」「·」等），
+ *     不能是普通字，否则「电感」会把「电感耦合」之外的无关词也吞进来；
+ *   - 父概念必须真实存在于本课程；
+ *   - 同章节内出现多个同名前缀候选时放弃（宁可无父，不要错父）。
+ *
+ * 不做的事：不从语义推断"这两个概念有关"、不从章节顺序猜上下级。
+ * 猜错的父子会让卡片挂到错误路径下，比没有父子更糟。
+ */
+function linkParentConceptNames(context) {
+  const concepts = Array.isArray(context?.concepts) ? context.concepts : [];
+  if (concepts.length < 2) return;
+  const separators = /^[\s的与之和及或、·—\-_:：]/;
+
+  for (const child of concepts) {
+    if (child.parentConceptName) continue;
+    const childName = String(child.name || '').trim();
+    if (!childName) continue;
+
+    // 候选父概念：名字是子名前缀，且紧接分隔符（不是任意字符）。
+    const candidates = concepts.filter((parent) => {
+      if (parent === child) return false;
+      const parentName = String(parent.name || '').trim();
+      if (!parentName || parentName.length >= childName.length) return false;
+      if (!childName.startsWith(parentName)) return false;
+      return separators.test(childName.slice(parentName.length));
+    });
+
+    // 取最长匹配（「电感的自感系数」应挂到「电感」而不是更短的「电」类前缀）。
+    if (!candidates.length) continue;
+    const longest = candidates.reduce((a, b) => (String(b.name).length > String(a.name).length ? b : a));
+    const sameLength = candidates.filter((c) => String(c.name).length === String(longest.name).length);
+    if (sameLength.length !== 1) continue;
+    // 同名跨章节会让 resolveParentConceptIds 无法唯一确定，这里先不填，
+    // 交给它按"必须唯一"的规则处理。
+    child.parentConceptName = String(longest.name);
+  }
+}
+
+function mergeUnitMetadata(found, delta, segmentId) {  const refs = Array.isArray(delta.evidenceRefs) ? delta.evidenceRefs : [];
   found.evidenceRefs = [...new Set([...(found.evidenceRefs || []), ...refs])];
   found.lastSeen = segmentId;
   if (Number.isInteger(delta.atMs) && delta.atMs >= 0) {
@@ -989,6 +1031,22 @@ function rebuildFromMarkdown(markdown, options = {}) {
   }
 
   rebuildExamples(text, context, courseId);
+  /*
+   * 知识层级：给"子概念"找回它的父概念。
+   *
+   * 用户要求建立「课程 → 章节 → 知识模块 → 知识点」的上下级关系，
+   * 而重建路径一直把 parentConceptId 写死为空——`resolveParentConceptIds`
+   * 只在增量路径（applyDelta）里被调用过，重建从来没有。
+   * 后果是卡片只有"课程 / 章节"两级，子概念与父概念断开，
+   * 用户看到的还是彼此无关的散卡。
+   *
+   * 推断规则刻意保守：只有当某个概念名**以另一个已存在概念名开头**、
+   * 且中间只隔一个连接词/标点时，才认作子概念。
+   * 例如「电感的自感系数」→ 父「电感」。不做语义猜测，
+   * 因为猜错父子比没有父子更糟：卡片会挂到错误的上级路径下。
+   */
+  linkParentConceptNames(context);
+  resolveParentConceptIds(context);
   return context;
 }
 
