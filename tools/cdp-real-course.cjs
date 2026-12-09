@@ -115,6 +115,12 @@ function launch() {
   const args = [
     `--user-data-dir=${ISO_USERDATA}`,
     '--no-sandbox',
+    // 真机播放验收必须在后台持续播放：默认节能策略会把隐藏窗口的
+    // setTimeout 压到每分钟一次，视频也会被暂停/降频，导致探针假超时。
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--autoplay-policy=no-user-gesture-required',
     `--vault=${ISO_VAULT}`,
     `--remote-debugging-port=${PORT}`,
   ];
