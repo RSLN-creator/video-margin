@@ -22,7 +22,9 @@ function requireString(value, field) {
 
 function normalizeReviewers(reviewers) {
   if (!Array.isArray(reviewers)) throw new Error('reviewers 必须是数组');
-  const values = [...new Set(reviewers.map((value) => requireString(value, 'reviewer id')))];
+  const rawValues = reviewers.map((value) => requireString(value, 'reviewer id'));
+  const values = [...new Set(rawValues)];
+  if (values.length !== rawValues.length) throw new Error('reviewer id 不得重复');
   if (values.length < 2) throw new Error('盲评至少需要两位独立评审者');
   for (const value of values) {
     if (!/^[A-Za-z0-9_-]{1,48}$/.test(value)) {
@@ -59,10 +61,14 @@ function createBlindReviewPackets(pairedResults, {
   }
 
   const privateKey = [];
+  const usedPairIds = new Set();
   const packets = reviewers.map((reviewerId) => {
     const pairs = pairedResults.map((pair) => {
       const candidateFirst = Boolean(chooseCandidateFirst({ reviewerId, sampleKey: pair.sampleKey, runIndex: pair.runIndex }));
-      const pairId = createId();
+      const pairId = requireString(createId(), 'pairId');
+      const idKey = `${reviewerId}::${pairId}`;
+      if (usedPairIds.has(idKey)) throw new Error(`重复的盲评 pairId：${idKey}`);
+      usedPairIds.add(idKey);
       const first = candidateFirst ? pair.candidate : pair.baseline;
       const second = candidateFirst ? pair.baseline : pair.candidate;
       privateKey.push({
@@ -153,9 +159,14 @@ function validateReviewSubmission(packet) {
     return { valid: false, errors: ['无效的盲评包 schema'] };
   }
   if (!packet.reviewerId) errors.push('缺少 reviewerId');
+  const seenPairIds = new Set();
   for (const pair of packet.pairs) {
     const id = pair?.pairId || '<unknown pair>';
-    const scores = pair?.review?.scores ?? {};
+    if (!pair?.pairId) errors.push('盲评 pair 缺少 pairId');
+    if (seenPairIds.has(pair?.pairId)) errors.push(`重复的 pairId：${id}`);
+    seenPairIds.add(pair?.pairId);
+    const review = pair?.review ?? {};
+    const scores = review.scores ?? {};
     for (const version of ['A', 'B']) {
       for (const dimension of REVIEW_DIMENSIONS) {
         const value = scores[version]?.[dimension.key];
@@ -165,13 +176,13 @@ function validateReviewSubmission(packet) {
         }
       }
     }
-    if (!['A', 'B', 'tie', 'insufficient-evidence'].includes(pair?.review?.preference)) {
+    if (!['A', 'B', 'tie', 'insufficient-evidence'].includes(review.preference)) {
       errors.push(`${id}: preference 必须选择 A、B、tie 或 insufficient-evidence`);
     }
-    if (!Array.isArray(pair?.review?.criticalErrors)) {
+    if (!Array.isArray(review.criticalErrors)) {
       errors.push(`${id}: criticalErrors 必须是数组`);
     }
-    if (typeof pair?.review?.rationale !== 'string') {
+    if (typeof review.rationale !== 'string') {
       errors.push(`${id}: rationale 必须是字符串`);
     }
   }
@@ -185,6 +196,7 @@ function unblindReviewSubmissions(packets, keyDocument) {
 
   const reviewers = new Set();
   const byPair = new Map();
+  let expectedPairKeys = null;
   const scoreTotals = {
     baseline: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [d.key, { sum: 0, count: 0 }])),
     candidate: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [d.key, { sum: 0, count: 0 }])),
@@ -199,11 +211,19 @@ function unblindReviewSubmissions(packets, keyDocument) {
     }
     if (reviewers.has(packet.reviewerId)) throw new Error(`重复评审者：${packet.reviewerId}`);
     reviewers.add(packet.reviewerId);
+    const reviewerPairKeys = [];
 
     for (const pair of packet.pairs) {
-      const mapping = mappings.find((item) => item.reviewerId === packet.reviewerId && item.pairId === pair.pairId);
-      if (!mapping) throw new Error(`找不到盲化映射：${packet.reviewerId}/${pair.pairId}`);
+      const matchingMappings = mappings.filter((item) => item.reviewerId === packet.reviewerId && item.pairId === pair.pairId);
+      if (matchingMappings.length !== 1) throw new Error(`盲化映射缺失或重复：${packet.reviewerId}/${pair.pairId}`);
+      const mapping = matchingMappings[0];
+      if (!['baseline', 'candidate'].includes(mapping.A)
+          || !['baseline', 'candidate'].includes(mapping.B)
+          || mapping.A === mapping.B) {
+        throw new Error(`盲化映射 A/B 无效：${packet.reviewerId}/${pair.pairId}`);
+      }
       const rowKey = `${mapping.sampleKey}::${mapping.runIndex}`;
+      reviewerPairKeys.push(rowKey);
       let row = byPair.get(rowKey);
       if (!row) {
         row = {
@@ -260,6 +280,12 @@ function unblindReviewSubmissions(packets, keyDocument) {
         rationale: pair.review.rationale,
         reviewerNotes: pair.review.reviewerNotes,
       });
+    }
+
+    const sortedKeys = reviewerPairKeys.sort();
+    if (expectedPairKeys === null) expectedPairKeys = sortedKeys;
+    else if (JSON.stringify(sortedKeys) !== JSON.stringify(expectedPairKeys)) {
+      throw new Error(`评审者 ${packet.reviewerId} 的样本集合与其他评审者不一致`);
     }
   }
 
