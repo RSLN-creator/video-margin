@@ -36,6 +36,61 @@ const EXAMPLE_KIND = 'example';
 /** 概念名归一化：与 course-context 的去重口径一致（去空白、小写）。 */
 const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
 
+/** 章节路径的去重键：忽略编号前缀与副标题（只看"是不是同一节"）。 */
+function chapterDedupeKey(sectionPath) {
+  return (Array.isArray(sectionPath) ? sectionPath : [])
+    .map((title) => String(title || '')
+      .replace(/^\s*(?:第\s*[\d一二三四五六七八九十]+\s*(?:讲|节|章|部分)\s*[：:、.]?\s*)/, '')
+      .replace(/^\s*[\d一二三四五六七八九十]+(?:\.\d+)*\s*[.、)]?\s+/, '')
+      .replace(/[：:].*$/, '')
+      .replace(/\s+/g, ''))
+    .join('/');
+}
+
+/** 取单元的答案主干并去掉标点，供 sameAnswer 比较。 */
+function normalizeAnswerText(unit) {
+  const raw = [unit.definition, unit.conditions, unit.answerNote].filter(Boolean).join(' ');
+  return String(raw)
+    .replace(/\\[a-zA-Z]+/g, '')   // LaTeX 命令
+    .replace(/[\s，,。；;：:、（）()【】\[\]{}"'“”‘’]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * 答案是不是"在说同一件事"。
+ *
+ * 不用严格相等：转录会把同一句话写成略有差异的版本
+ * （`从负电荷指向正电荷` / `从负电荷到正电荷`、`为一对…` / `是一对…`）。
+ * 严格比较永远漏判，而漏判的代价是用户在 SR 里背两个几乎相同的概念。
+ *
+ * 判据（两步都要过）：
+ *   1. 短的一侧必须几乎完整地出现在长的一侧（最长公共子串 ≥90%）；
+ *   2. 短句不能只是长句的一小部分（占比 ≥0.6），否则
+ *      "X 是 A" 会把 "X 是 A，且 B" 吞掉——那是两条不同的知识。
+ *
+ * 为什么不用双字片段命中率：中文短句里"的""与""是"这类高频双字，
+ * 能让两句完全不同的定义也拿到 0.8 命中。实测把
+ * `单位正电荷在电场中受到的力…` 与 `介质中电位移矢量与介电常数的比值…`
+ * 误判成同一条，直接吞掉一张卡。
+ */
+function sameAnswer(a, b) {
+  if (!a || !b) return false;
+  const [shortStr, longStr] = a.length <= b.length ? [a, b] : [b, a];
+  if (shortStr.length < 8) return false;      // 太短无从比较，保守起见不合并
+  if (longStr.includes(shortStr)) {
+    return shortStr.length / longStr.length >= 0.6;
+  }
+  // 允许个别字差异：最长公共子串占短句 ≥90%
+  let best = 0;
+  for (let i = 0; i < shortStr.length; i += 1) {
+    for (let j = i + best + 1; j <= shortStr.length; j += 1) {
+      if (longStr.includes(shortStr.slice(i, j))) best = j - i;
+      else break;
+    }
+  }
+  if (best / shortStr.length < 0.9) return false;
+  return shortStr.length / longStr.length >= 0.6;
+}
 function stableId(prefix, parts) {
   const digest = createHash('sha256').update(parts.map((part) => String(part || '')).join('\u0000')).digest('hex').slice(0, 16);
   return prefix + '-' + digest;
@@ -228,10 +283,34 @@ function exampleUnit(example, options = {}) {
 function toStudyUnits(context, options = {}) {
   if (!context || typeof context !== 'object') return [];
   const seen = new Set();
+  const seenAnswers = new Map();
   const units = [];
 
   const push = (unit, kindKey) => {
     if (!unit) return;
+    /*
+     * 拿不出答案的单元不出卡。
+     *
+     * 真机实测（`课程/E1 首次播放.md`，7257 字符）：25 个加粗术语里有 17 个
+     * 在重建阶段既无定义也无条件——它们只是正文里被强调的词
+     * （`极性相反`、`总的电荷量`、`对静电场、时变场均成立…`）。
+     *
+     * 重建层有意保留它们（"忠实记录笔记里出现过哪些术语"，见
+     * `test/context-rebuild.test.cjs`），所以过滤必须放在卡片层：
+     * 概念没有任何答案内容时直接跳过，而不是生成
+     * "XX 的定义与物理意义是什么？"→ 空白的卡。
+     *
+     * 这正是用户说的"没有答案、没有实际考查价值的卡片"。
+     * 例题与公式不适用这条：例题有题干本身就是可考的，公式有表达式本身就是答案。
+     */
+    if (kindKey === CONCEPT_KIND) {
+      const hasAnswer = Boolean(
+        String(unit.definition || '').trim()
+        || String(unit.conditions || '').trim()
+        || String(unit.answerNote || '').trim(),
+      );
+      if (!hasAnswer) return;
+    }
     // 同一知识点跨片段只保留一次。例题的展示名为了 UI 会截到 60 字，
     // 不能拿这个短名去重：两道题共享长前缀时会被误合并、静默丢题。
     // 例题使用完整题干；概念/公式仍按其完整名称（公式表达式）归一化。
@@ -240,6 +319,33 @@ function toStudyUnits(context, options = {}) {
     const key = `${kindKey}:${chapter}:${keyOf(identityText)}`;
     if (seen.has(key)) return;
     seen.add(key);
+
+    /*
+     * 同名 + 同答案 + **同章节** → 同一节课讲了两次，只留一张。
+     *
+     * 真机实测（`课程/E1 首次播放.md`）：
+     *   「电偶极子」在 `2.3 标量电位和电偶极子` 与 `电偶极子与远场（偶极）近似`
+     *   两节各出一次，定义是同一句话的两种转录。
+     *
+     * 为什么必须要求同章节：同名跨章节常常是真两处独立教学。
+     * `电势` 在「静电场」与「电介质」各讲一次是两节课，
+     * 既有契约要求两条都保留（见 `test/study-units.test.cjs`
+     * "重复概念按章节语境区分"）。合并它们会丢掉后一节的内容。
+     *
+     * 章节比较用去重键：转录会把同一节写成
+     * `2.3 标量电位和电偶极子` 与 `2.3 标量电位和电偶极子：…` 两个变体。
+     */
+    if (kindKey !== EXAMPLE_KIND) {
+      const answerText = normalizeAnswerText(unit);
+      if (answerText) {
+        const scopeKey = `${keyOf(unit.name)}\u0000${chapterDedupeKey(unit.sectionPath)}`;
+        const prior = seenAnswers.get(scopeKey) || [];
+        if (prior.some((existing) => sameAnswer(existing, answerText))) return;
+        prior.push(answerText);
+        seenAnswers.set(scopeKey, prior);
+      }
+    }
+
     units.push(unit);
   };
 
