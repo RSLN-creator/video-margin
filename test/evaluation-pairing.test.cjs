@@ -1,0 +1,137 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  REVIEW_DIMENSIONS,
+  createBlindReviewPackets,
+  validateReviewSubmission,
+} = require('../ai/evaluation-pairing');
+const { buildEvidenceMessages } = require('../ai/golden-set-runner');
+
+function makePromptLib(version, calls) {
+  return {
+    PROMPT_VERSION: version,
+    DEFAULT_OUTPUT_LANGUAGE: 'zh-CN',
+    buildSystemPrompt: () => `system:${version}`,
+    buildUserMessage: (input) => {
+      calls.push(input);
+      return JSON.stringify({
+        sequence: input.sequence,
+        customPrompt: input.customPrompt,
+        outputLanguage: input.outputLanguage,
+      });
+    },
+    preferenceHash: (value) => `hash:${value}`,
+  };
+}
+
+test('Golden runner accepts a prompt module and forwards explicit language to it', () => {
+  const calls = [];
+  const promptLib = makePromptLib('test-1', calls);
+  const built = buildEvidenceMessages({
+    key: 'sample-en',
+    title: 'English lesson',
+    outputLanguage: 'en',
+    subtitles: [{ id: 'sub-1', startMs: 0, endMs: 1000, text: 'A field is defined here.' }],
+    range: { startMs: 0, endMs: 1000 },
+  }, { promptLib, customPrompt: 'Keep the explanation concise.' });
+
+  assert.equal(built.promptVersion, 'test-1');
+  assert.equal(built.outputLanguage, 'en');
+  assert.equal(built.system, 'system:test-1');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].outputLanguage, 'en');
+  assert.equal(calls[0].customPrompt, 'Keep the explanation concise.');
+  assert.match(built.message, /"outputLanguage":"en"/);
+});
+
+test('blind packets include the same source evidence but hide the actual version mapping', () => {
+  let id = 0;
+  const paired = [{
+    sampleKey: 'lecture-english',
+    runIndex: 1,
+    sample: {
+      title: 'Electromagnetism',
+      categories: ['electromagnetics'],
+      provenance: 'real-course',
+      sourceLanguage: 'en',
+      outputLanguage: 'en',
+      taskInstruction: 'Write the note in English.',
+      subtitles: [{ id: 's-1', startMs: 1200, endMs: 2400, text: 'The electric field is conservative.' }],
+    },
+    baseline: { status: 'ok', promptVersion: '3.5.1', markdown: '旧版正文' },
+    candidate: { status: 'ok', promptVersion: '3.6.0', markdown: '新版正文' },
+  }];
+  const { packets, privateKey } = createBlindReviewPackets(paired, {
+    reviewerIds: ['reviewer_one', 'reviewer_two'],
+    chooseCandidateFirst: ({ reviewerId }) => reviewerId === 'reviewer_one',
+    createId: () => `blind-${++id}`,
+    generatedAt: '2026-12-09T12:00:00.000Z',
+  });
+
+  assert.equal(packets.length, 2);
+  assert.equal(packets[0].pairs[0].A.markdown, '新版正文');
+  assert.equal(packets[0].pairs[0].B.markdown, '旧版正文');
+  assert.equal(packets[1].pairs[0].A.markdown, '旧版正文');
+  assert.equal(packets[1].pairs[0].B.markdown, '新版正文');
+  assert.equal(packets[0].pairs[0].sourceEvidence.subtitles[0].text,
+    'The electric field is conservative.');
+  assert.equal(packets[0].pairs[0].task.outputLanguage, 'en');
+
+  const serialized = JSON.stringify(packets);
+  assert.equal(serialized.includes('3.5.1'), false);
+  assert.equal(serialized.includes('3.6.0'), false);
+  assert.equal(serialized.includes('baseline'), false);
+  assert.equal(serialized.includes('candidate'), false);
+  assert.equal(serialized.includes('promptVersion'), false);
+  assert.equal(privateKey.length, 2);
+  assert.deepEqual(
+    privateKey.map((entry) => [entry.reviewerId, entry.A, entry.B]),
+    [
+      ['reviewer_one', 'candidate', 'baseline'],
+      ['reviewer_two', 'baseline', 'candidate'],
+    ],
+  );
+});
+
+test('review validation requires separate scores for A and B and a pairwise judgment', () => {
+  const { packets } = createBlindReviewPackets([{
+    sampleKey: 's1',
+    runIndex: 1,
+    sample: { provenance: 'constructed', subtitles: [] },
+    baseline: { status: 'ok', markdown: 'A' },
+    candidate: { status: 'ok', markdown: 'B' },
+  }], {
+    reviewerIds: ['one', 'two'],
+    chooseCandidateFirst: () => false,
+    createId: (() => { let i = 0; return () => `p-${++i}`; })(),
+  });
+  const packet = packets[0];
+  assert.equal(validateReviewSubmission(packet).valid, false);
+
+  for (const pair of packet.pairs) {
+    for (const version of ['A', 'B']) {
+      for (const dimension of REVIEW_DIMENSIONS) {
+        pair.review.scores[version][dimension.key] = dimension.key === 'researchQuality' ? null : 4;
+      }
+    }
+    pair.review.preference = 'A';
+    pair.review.criticalErrors = [];
+    pair.review.rationale = 'A has more complete evidence tracing.';
+  }
+  assert.deepEqual(validateReviewSubmission(packet), { valid: true, errors: [] });
+});
+
+test('blind review setup rejects a single reviewer, unsafe reviewer IDs, and duplicate pairs', () => {
+  const pair = {
+    sampleKey: 's1',
+    runIndex: 1,
+    baseline: { status: 'ok' },
+    candidate: { status: 'ok' },
+  };
+  assert.throws(() => createBlindReviewPackets([pair], { reviewerIds: ['only-one'] }), /至少需要两位/);
+  assert.throws(() => createBlindReviewPackets([pair], { reviewerIds: ['../../leak', 'reviewer-two'] }), /只能包含/);
+  assert.throws(() => createBlindReviewPackets([pair, pair]), /重复的配对样本/);
+});
