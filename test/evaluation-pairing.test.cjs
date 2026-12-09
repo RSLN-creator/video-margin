@@ -10,7 +10,7 @@ const {
   unblindReviewSubmissions,
 } = require('../ai/evaluation-pairing');
 const { buildEvidenceMessages } = require('../ai/golden-set-runner');
-const { loadPromptModule, parseArgs } = require('../tools/golden-set-paired-live.cjs');
+const { loadPromptModule, parseArgs, runPair } = require('../tools/golden-set-paired-live.cjs');
 
 function makePromptLib(version, calls) {
   return {
@@ -238,4 +238,101 @@ test('paired CLI rejects unsafe review configuration before making API calls', (
   assert.throws(() => parseArgs(['--reviewers', 'only_one']), /至少需要两个/);
   assert.throws(() => parseArgs(['--reviewers', 'same,same']), /不同的评审者/);
   assert.equal(parseArgs(['--confirm-deepseek-send']).confirmDeepSeekSend, true);
+});
+
+
+test('paired runner sends the same evidence and task instruction to both prompt versions in randomized order', async () => {
+  const baselineCalls = [];
+  const candidateCalls = [];
+  const invokeCalls = [];
+  const baseline = {
+    promptLib: makePromptLib('3.5.1', baselineCalls),
+    resolved: '/private/baseline-3.5.1.js',
+  };
+  const candidate = {
+    promptLib: makePromptLib('3.6.0', candidateCalls),
+    resolved: '/private/candidate-3.6.0.js',
+  };
+  const sample = {
+    key: 'english-lecture-1',
+    provenance: 'real-course',
+    title: 'Electric fields',
+    sourceLanguage: 'en',
+    transcriptLanguage: 'en',
+    outputLanguage: 'en',
+    taskInstruction: 'Write a self-contained note in English.',
+    subtitles: [{
+      id: 'cue-1',
+      startMs: 1000,
+      endMs: 2000,
+      text: 'The electric field is conservative.',
+    }],
+    range: { startMs: 1000, endMs: 2000 },
+  };
+
+  const pair = await runPair({
+    key: 'not-a-real-secret',
+    model: 'pinned-model-name',
+    sample,
+    runIndex: 1,
+    baseline,
+    candidate,
+    chooseOrder: () => ['candidate', 'baseline'],
+    invokeModel: async (request) => {
+      invokeCalls.push(request);
+      return {
+        status: 'ok',
+        markdown: '# Generated note',
+        elapsedMs: 123,
+        actualModel: 'pinned-model-name',
+        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
+      };
+    },
+  });
+
+  assert.deepEqual(pair.executionOrder, ['candidate', 'baseline']);
+  assert.equal(invokeCalls.length, 2);
+  assert.equal(invokeCalls[0].system, 'system:3.6.0');
+  assert.equal(invokeCalls[1].system, 'system:3.5.1');
+  assert.ok(invokeCalls.every((call) => call.key === 'not-a-real-secret'));
+  assert.ok(invokeCalls.every((call) => call.model === 'pinned-model-name'));
+  assert.ok(invokeCalls.every((call) => call.allowedEvidenceIds.has('cue-1')));
+  assert.equal(baselineCalls.length, 1);
+  assert.equal(candidateCalls.length, 1);
+  assert.equal(baselineCalls[0].customPrompt, candidateCalls[0].customPrompt);
+  assert.match(baselineCalls[0].customPrompt, /Write a self-contained note in English/);
+  assert.equal(baselineCalls[0].sequence, candidateCalls[0].sequence);
+  assert.notEqual(pair.baseline.requestHash, pair.candidate.requestHash);
+  assert.equal(pair.evidenceHash.length, 64);
+  assert.equal(pair.baseline.usage.total_tokens, 150);
+  assert.equal(pair.candidate.actualModel, 'pinned-model-name');
+});
+
+test('paired runner preserves a request failure as a failed side instead of dropping the pair', async () => {
+  const baseline = { promptLib: makePromptLib('3.5.1', []), resolved: '/b.js' };
+  const candidate = { promptLib: makePromptLib('3.6.0', []), resolved: '/c.js' };
+  let calls = 0;
+  const pair = await runPair({
+    key: 'key',
+    model: 'model',
+    sample: {
+      key: 'failure-sample',
+      provenance: 'constructed',
+      subtitles: [{ id: 'cue-1', startMs: 0, endMs: 100, text: 'Evidence' }],
+      range: { startMs: 0, endMs: 100 },
+    },
+    runIndex: 1,
+    baseline,
+    candidate,
+    chooseOrder: () => ['baseline', 'candidate'],
+    invokeModel: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('simulated network failure');
+      return { status: 'ok', markdown: 'candidate' };
+    },
+  });
+  assert.equal(pair.baseline.status, 'request-error');
+  assert.match(pair.baseline.reason, /simulated network failure/);
+  assert.equal(pair.candidate.status, 'ok');
+  assert.equal(pair.runIndex, 1);
 });
