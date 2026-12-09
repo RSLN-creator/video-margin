@@ -44,6 +44,8 @@ class VMSettingTab extends PluginSettingTab {
     let sectionContainer = el;
     const settingsPanels = [];
     const settingsTabs = [];
+    // 当前主题的内容落点。section() 与 subSection() 都会更新它。
+    let sectionHost = null;
     const section = (id, title, advanced = false) => {
       const panel = el.createDiv({ cls: 'vm-settings-panel' });
       panel.id = `vm-settings-panel-${id}`;
@@ -59,6 +61,9 @@ class VMSettingTab extends PluginSettingTab {
         target.id = `vm-settings-${id}`;
         sectionContainer = panel;
       }
+      // 换主题时必须重置分组锚点：否则下一个主题的 subSection 会把内容
+      // 追加到上一个主题的分组容器里（DOM 上跨面板，肉眼表现为"设置项消失"）。
+      sectionHost = sectionContainer;
       const first = settingsPanels.length === 0;
       panel.style.display = first ? '' : 'none';
       panel.hidden = !first;
@@ -111,6 +116,26 @@ class VMSettingTab extends PluginSettingTab {
       return target;
     };
 
+    /*
+     * 主题内部的二级分组。
+     *
+     * 为什么需要它：合并主题后一个面板里会有多组设置（例如"学习笔记"下同时有
+     * 笔记命名与复习卡）。没有二级标题时它们会连成一片，用户分不清哪几项是一组。
+     *
+     * 实现：把 sectionContainer 指向新建的分组容器，后续所有
+     * `new Setting(sectionContainer)` 自动落进这个组——不需要改 24 处调用点，
+     * 也让分组边界在 DOM 上是真实的，而不是只靠一条视觉分隔线。
+     */
+    const subSection = (title) => {
+      const host = sectionHost || sectionContainer;
+      const wrap = host.createDiv({ cls: 'vm-settings-group' });
+      const h = wrap.createEl('h4', { text: title, cls: 'vm-settings-subtitle' });
+      h.setAttribute('role', 'heading');
+      h.setAttribute('aria-level', '3');
+      sectionContainer = wrap;
+      return wrap;
+    };
+
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
     //
     // 这里曾经是一个「启用 2.0 链路」开关，说明写"关闭时完全走旧链路"。
@@ -122,7 +147,8 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    section('pipeline', '常规');
+    section('overview', '概览');
+    subSection('链路状态');
 
     const linkBox = sectionContainer.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
     linkBox.createDiv({ cls: 'vm-link-label', text: linkView.statusLabel });
@@ -148,7 +174,7 @@ class VMSettingTab extends PluginSettingTab {
       };
     }
 
-    section('privacy', '隐私与高级');
+    subSection('库授权');
     new Setting(sectionContainer)
       .setName('正式库名称')
       .setDesc('填你日常笔记库的名字（如 0-Obsidian）。填写后该库默认拒绝自动写入。')
@@ -177,6 +203,7 @@ class VMSettingTab extends PluginSettingTab {
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */
     section('ai', 'AI 服务');
+    subSection('访问密钥');
 
     const keyBox = sectionContainer.createDiv({ cls: 'vm-keybox' });
     const renderKey = () => {
@@ -282,7 +309,7 @@ class VMSettingTab extends PluginSettingTab {
       text: '连接 DeepSeek 官方 API。视觉、语音识别和朗读共用同一密钥，密钥由 Obsidian Secret Storage 管理。',
     });
 
-    section('diagnostics', '诊断');
+    subSection('诊断与费用');
     const usage = new Setting(sectionContainer).setName('本次运行费用估算（USD）');
     const host = usage.descEl.createDiv();
     const rows = [
@@ -304,7 +331,8 @@ class VMSettingTab extends PluginSettingTab {
     const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。朗读按提交文本字符数估算。' });
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
-    section('notes', '课程笔记');
+    section('notes', '学习笔记');
+    subSection('笔记与命名');
     new Setting(sectionContainer).setName('自动创建笔记')
       .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
         + '同一个视频出现多篇候选、或目标文件名已被别的文件占用时，仍会问你。')
@@ -388,7 +416,7 @@ class VMSettingTab extends PluginSettingTab {
      * 所以这里只读地显示"装了哪个复习插件、它现在用什么算法"，
      * 读不到就如实说读不到，绝不默认写"FSRS 已启用"。
      */
-    section('review', '复习');
+    subSection('复习卡');
 
     const reviewStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
     /**
@@ -494,7 +522,8 @@ class VMSettingTab extends PluginSettingTab {
      *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
-    section('visual', '视觉笔记');
+    section('visual', '视觉素材');
+    subSection('截图与配图');
 
     /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
     const visualStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
@@ -558,7 +587,8 @@ class VMSettingTab extends PluginSettingTab {
       }));
     renderVisualStatus();
 
-    section('capture', '采集与播放');
+    section('capture', '播放与采集');
+    subSection('采集行为');
 
     new Setting(sectionContainer).setName('缺字幕时用语音补充')
       .setDesc('只在当前片段没有字幕时，将目标视频末尾约 15 秒发送给 DeepSeek ASR。')
@@ -579,7 +609,8 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 模型 ---- */
-    section('model', '模型（高级）', true);
+    section('advanced', '高级');
+    subSection('模型');
 
     new Setting(sectionContainer)
       .setName('模型')
@@ -615,7 +646,7 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 上下文 ---- */
-    section('context', '上下文（高级）', true);
+    subSection('上下文');
 
     new Setting(sectionContainer)
       .setName('回传上文条目数')
@@ -638,7 +669,7 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 其它 ---- */
-    section('other', '其他（高级）', true);
+    subSection('其他');
 
     new Setting(sectionContainer)
       .setName('写完朗读')
@@ -658,7 +689,7 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
-    section('preferences', '写作偏好（高级）', true);
+    subSection('写作偏好');
 
     /**
      * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
