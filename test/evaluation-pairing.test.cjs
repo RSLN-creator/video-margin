@@ -7,6 +7,7 @@ const {
   REVIEW_DIMENSIONS,
   createBlindReviewPackets,
   validateReviewSubmission,
+  unblindReviewSubmissions,
 } = require('../ai/evaluation-pairing');
 const { buildEvidenceMessages } = require('../ai/golden-set-runner');
 
@@ -134,4 +135,70 @@ test('blind review setup rejects a single reviewer, unsafe reviewer IDs, and dup
   assert.throws(() => createBlindReviewPackets([pair], { reviewerIds: ['only-one'] }), /至少需要两位/);
   assert.throws(() => createBlindReviewPackets([pair], { reviewerIds: ['../../leak', 'reviewer-two'] }), /只能包含/);
   assert.throws(() => createBlindReviewPackets([pair, pair]), /重复的配对样本/);
+});
+
+
+test('unblinding maps independent A/B scores back to the correct prompt versions', () => {
+  let id = 0;
+  const { packets, privateKey } = createBlindReviewPackets([{
+    sampleKey: 'real-en-lecture',
+    runIndex: 1,
+    sample: {
+      title: 'English lecture',
+      provenance: 'real-course',
+      outputLanguage: 'en',
+      subtitles: [{ id: 'c1', startMs: 100, endMs: 900, text: 'Evidence.' }],
+    },
+    baseline: { status: 'ok', promptVersion: '3.5.1', markdown: 'baseline note' },
+    candidate: { status: 'ok', promptVersion: '3.6.0', markdown: 'candidate note' },
+  }], {
+    reviewerIds: ['reviewer_one', 'reviewer_two'],
+    chooseCandidateFirst: ({ reviewerId }) => reviewerId === 'reviewer_one',
+    createId: () => `unblind-${++id}`,
+  });
+
+  for (const packet of packets) {
+    const pair = packet.pairs[0];
+    const candidateSide = privateKey.find((entry) => entry.reviewerId === packet.reviewerId).A === 'candidate' ? 'A' : 'B';
+    const baselineSide = candidateSide === 'A' ? 'B' : 'A';
+    for (const dimension of REVIEW_DIMENSIONS) {
+      pair.review.scores[candidateSide][dimension.key] = 5;
+      pair.review.scores[baselineSide][dimension.key] = 2;
+    }
+    pair.review.preference = candidateSide;
+    pair.review.criticalErrors = [{ side: baselineSide, type: 'unsupported-claim', description: '缺少证据' }];
+    pair.review.rationale = 'candidate is better supported';
+  }
+
+  const report = unblindReviewSubmissions(packets, { mappings: privateKey });
+  assert.equal(report.reviewerCount, 2);
+  assert.equal(report.pairCount, 1);
+  assert.equal(report.preferenceCounts.candidate, 2);
+  assert.equal(report.preferenceCounts.baseline, 0);
+  assert.equal(report.interRater.pairwisePreferenceAgreement, 1);
+  assert.equal(report.byVariant.candidate.factualAccuracy.mean, 5);
+  assert.equal(report.byVariant.baseline.factualAccuracy.mean, 2);
+  assert.equal(report.criticalErrors.length, 2);
+  assert.ok(report.criticalErrors.every((item) => item.variant === 'baseline'));
+});
+
+test('unblinding refuses incomplete ratings and duplicate reviewer submissions', () => {
+  const { packets, privateKey } = createBlindReviewPackets([{
+    sampleKey: 's1',
+    runIndex: 1,
+    sample: { provenance: 'constructed' },
+    baseline: { status: 'ok', markdown: 'A' },
+    candidate: { status: 'ok', markdown: 'B' },
+  }], {
+    reviewerIds: ['one', 'two'],
+    createId: (() => { let i = 0; return () => `reject-${++i}`; })(),
+  });
+  assert.throws(
+    () => unblindReviewSubmissions(packets, { mappings: privateKey }),
+    /未通过校验/,
+  );
+  assert.throws(
+    () => unblindReviewSubmissions([packets[0], packets[0]], { mappings: privateKey }),
+    /重复评审者/,
+  );
 });
