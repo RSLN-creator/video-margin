@@ -45,3 +45,115 @@ test('rim refraction modifies edge pixels while leaving the live center transpar
 test('invalid pixel buffers are rejected without allocating a malformed output', () => {
   assert.equal(refractRimPixels(new Uint8ClampedArray(4), 20, 20, { band: 2, maxShift: 1 }).length, 0);
 });
+
+/*
+ * 本地 <video> 的折射路径（#22）。
+ *
+ * 用户明确区分过"真实折射"与"普通半透明模糊"：早期实现只给 webview 做折射，
+ * 库内本地视频没有 webview，于是玻璃层只剩 CSS backdrop-filter blur——
+ * 那就是毛玻璃。这条路径是用真实 DOM 形状驱动 paintVideoEdges 验证的。
+ */
+
+/** 造一个足够真实的假 warp / video 组合。 */
+function makeScene({ warpW = 300, warpH = 40, videoW = 600, videoH = 400, warpLeft = 50, warpTop = 40, videoLeft = 40, videoTop = 60, ready = 4 } = {}) {
+  const canvases = [];
+  const ctxState = { drawn: null, put: null };
+  const doc = {
+    // 真实 document 一定有 defaultView；缺了它 paintVideoEdges 会在入口直接返回 false，
+    // 于是"测了折射"其实什么都没测。
+    defaultView: { matchMedia: () => ({ matches: false }) },
+    createElement() {
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext() {
+          return {
+            drawImage(...args) { ctxState.drawn = args; },
+            getImageData(x, y, w, h) {
+              const data = new Uint8ClampedArray(w * h * 4);
+              // 填一点非零像素，模拟视频画面
+              for (let i = 0; i < data.length; i += 4) { data[i] = 40; data[i + 1] = 80; data[i + 2] = 120; data[i + 3] = 255; }
+              return { data, width: w, height: h };
+            },
+            putImageData(img) { ctxState.put = img; },
+            clearRect() {},
+          };
+        },
+      };
+      canvases.push(canvas);
+      return canvas;
+    },
+  };
+  const warpCanvas = { width: 0, height: 0, found: true };
+  const warp = {
+    isConnected: true,
+    ownerDocument: doc,
+    getBoundingClientRect: () => ({ left: warpLeft, top: warpTop, width: warpW, height: warpH }),
+    querySelector: () => null,
+    // appendChild 必须把节点"存"进 warp，之后 querySelector('canvas') 要能找到：
+    // 真实 DOM 里 appendChild 就是这么生效的，替身漏掉会让"是否真的画出 canvas"无法验证。
+    appendChild(node) {
+      warp.__canvas = node;
+      warpCanvas.width = node.width;
+      warpCanvas.height = node.height;
+      return node;
+    },
+  };
+  warp.querySelector = (sel) => (sel === 'canvas' ? (warp.__canvas ?? null) : null);
+  const video = {
+    readyState: ready,
+    videoWidth: videoW,
+    videoHeight: videoH,
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: videoLeft, top: videoTop, width: videoW, height: videoH }),
+  };
+  return { warp, video, canvases, ctxState, doc };
+}
+
+test('本地视频：玻璃层跨在视频边缘外时仍要画折射', async () => {
+  const { paintVideoEdges } = require('../glass');
+  // warp.top(40) 比 video.top(60) 更靠上：工具栏浮在视频上方，
+  // 采样区必然越出视频边界——这是最常见形态。
+  const { warp, video } = makeScene({ warpTop: 40, videoTop: 60 });
+  const ok = await paintVideoEdges(warp, video, () => true);
+  assert.equal(ok, true, '跨在视频边缘外不得被整体否决，否则本地视频永远是毛玻璃');
+});
+
+test('本地视频：完全落在视频外时不画（没有可折射内容）', async () => {
+  const { paintVideoEdges } = require('../glass');
+  const { warp, video } = makeScene({ warpTop: -500, videoTop: 60, warpH: 40 });
+  const ok = await paintVideoEdges(warp, video, () => true);
+  assert.equal(ok, false);
+});
+
+test('本地视频：元数据未就绪 / 已卸载 / 上下文失效时如实返回 false', async () => {
+  const { paintVideoEdges } = require('../glass');
+  const a = makeScene({ ready: 0 });
+  assert.equal(await paintVideoEdges(a.warp, a.video, () => true), false, 'readyState<2 时不该假装画了');
+
+  const b = makeScene();
+  b.warp.isConnected = false;
+  assert.equal(await paintVideoEdges(b.warp, b.video, () => true), false);
+
+  const c = makeScene();
+  assert.equal(await paintVideoEdges(c.warp, c.video, () => false), false, 'isCurrent 失效时必须放弃这次采样');
+});
+
+test('本地视频：跨域污染画布时降级为 false，不谎称折射成功', async () => {
+  const { paintVideoEdges } = require('../glass');
+  const { warp, video, doc } = makeScene();
+  // 让 getImageData 抛 SecurityError，模拟跨域视频
+  const origCreate = doc.createElement;
+  doc.createElement = () => {
+    const c = origCreate.call(doc);
+    const origGet = c.getContext;
+    c.getContext = () => {
+      const ctx = origGet.call(c);
+      ctx.getImageData = () => { throw new Error('SecurityError'); };
+      return ctx;
+    };
+    return c;
+  };
+  const ok = await paintVideoEdges(warp, video, () => true);
+  assert.equal(ok, false, '跨域时只能退化为 CSS 模糊，必须如实返回 false');
+});
