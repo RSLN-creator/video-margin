@@ -13,6 +13,8 @@ const { test } = require('node:test');
 const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock } = require('../application/visual-pipeline-bridge');
 const embedder = require('../note/visual-embedder');
 const visualDiagnostics = require('../application/visual-diagnostics');
+const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+const { sanitizeEmbeds } = require('../note/embed-sanitizer');
 
 function asset(overrides = {}) {
   return {
@@ -475,7 +477,7 @@ test('no-request and failed-embed cases remain distinguishable in diagnostic sna
   assert.equal(snapshot.outcome, VISUAL_OUTCOME.SKIPPED_NO_REQUEST);
   assert.equal(snapshot.requestCount, 0);
   assert.equal(snapshot.evidenceFrameCount, 1);
-  assert.equal(snapshot.markdownImageEmbedCount, 0);
+  assert.equal(snapshot.draftMarkdownImageEmbedCountBeforeSanitization, 0);
 
   const brokenEmbedder = { async embedVisuals() { throw new Error('插入器不可用'); } };
   const failedBridge = new VisualPipelineBridge({
@@ -499,7 +501,7 @@ test('diagnostic job summary preserves pipeline stage without copying note or su
       evidenceFrameCount: 2,
       plannedFrameCount: 1,
       reason: '候选图均未能插入正文',
-      markdownImageEmbedCount: 0,
+      draftMarkdownImageEmbedCountBeforeSanitization: 0,
     },
     draft: { markdown: 'PRIVATE NOTE BODY', visualRequests: [{ kind: 'video_crop' }] },
   }]);
@@ -507,4 +509,50 @@ test('diagnostic job summary preserves pipeline stage without copying note or su
   assert.equal(summary.jobsWithVisualDiagnostics, 1);
   assert.equal(summary.jobs[0].visualDiagnostics.plannedFrameCount, 1);
   assert.equal(JSON.stringify(summary).includes('PRIVATE NOTE BODY'), false);
+});
+
+
+test('visual diagnostics distinguish draft embeds from embeds surviving sanitization', async () => {
+  const markdown = [
+    '推导正文仍然保留。',
+    '',
+    '![[Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png]]',
+    '',
+    '![[../../Secret/凭据.png]]',
+  ].join('\\n');
+  const before = visualDiagnostics.summarizeVisualAttempt(
+    { outcome: 'succeeded', inserted: 2 },
+    { markdown },
+  );
+  assert.equal(before.draftMarkdownImageEmbedCountBeforeSanitization, 2);
+
+  const sanitized = await sanitizeEmbeds(markdown, {
+    assetPrefix: 'Video Notes/_assets',
+    exists: async () => true,
+  });
+  assert.equal(sanitized.removed.length, 1);
+  assert.equal(sanitized.markdown.includes('../../Secret'), false);
+
+  const record = { jobId: 'job-visual-1', visualDiagnostics: before };
+  const coordinator = Object.create(PipelineCoordinator.prototype);
+  coordinator.stateErrors = [];
+  coordinator.jobStore = {
+    async get(jobId) {
+      assert.equal(jobId, record.jobId);
+      return record;
+    },
+    async patch(jobId, patch) {
+      assert.equal(jobId, record.jobId);
+      record.visualDiagnostics = patch.visualDiagnostics;
+      return record;
+    },
+  };
+
+  await coordinator.recordPostSanitizationVisualDiagnostics(record.jobId, sanitized.markdown);
+  assert.equal(record.visualDiagnostics.draftMarkdownImageEmbedCountBeforeSanitization, 2);
+  assert.equal(record.visualDiagnostics.postSanitizationDraftImageEmbedCount, 1);
+  assert.deepEqual(
+    record.visualDiagnostics.postSanitizationDraftImageEmbedPaths,
+    ['Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png'],
+  );
 });
