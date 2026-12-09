@@ -43,35 +43,69 @@ function parseArgs(argv) {
     baselineModule: DEFAULT_BASELINE,
     candidateModule: DEFAULT_CANDIDATE,
     samples: null,
-    limit: 2,
+    // No --samples means a 2-sample constructed smoke run by default.
+    // A supplied dataset runs in full unless the user explicitly sets --limit.
+    limit: null,
     confirmDeepSeekSend: false,
     runs: 1,
     outDir: null,
     reviewers: ['reviewer-1', 'reviewer-2'],
   };
+  const valueOptions = new Set([
+    '--model', '--baseline-module', '--candidate-module',
+    '--samples', '--limit', '--runs', '--out-dir', '--reviewers',
+  ]);
   for (let i = 0; i < argv.length; i += 1) {
-    const value = argv[i + 1];
-    if (argv[i] === '--model' && value) args.model = argv[++i];
-    else if (argv[i] === '--baseline-module' && value) args.baselineModule = argv[++i];
-    else if (argv[i] === '--candidate-module' && value) args.candidateModule = argv[++i];
-    else if (argv[i] === '--samples' && value) args.samples = argv[++i];
-    else if (argv[i] === '--limit' && value) {
-      args.limit = Number(argv[++i]);
-      if (!Number.isInteger(args.limit) || args.limit < 0) throw new Error('--limit 必须是非负整数；0 表示全部样本');
+    const option = argv[i];
+    if (option === '--confirm-deepseek-send') {
+      args.confirmDeepSeekSend = true;
+      continue;
     }
-    else if (argv[i] === '--confirm-deepseek-send') args.confirmDeepSeekSend = true;
-    else if (argv[i] === '--runs' && value) args.runs = Number(argv[++i]) || 0;
-    else if (argv[i] === '--out-dir' && value) args.outDir = argv[++i];
-    else if (argv[i] === '--reviewers' && value) args.reviewers = argv[++i].split(',').map((x) => x.trim()).filter(Boolean);
+    if (!valueOptions.has(option)) throw new Error(`未知参数：${option}`);
+    const value = argv[i + 1];
+    if (!value || value.startsWith('--')) throw new Error(`${option} 缺少参数值`);
+    i += 1;
+    if (option === '--model') args.model = value;
+    else if (option === '--baseline-module') args.baselineModule = value;
+    else if (option === '--candidate-module') args.candidateModule = value;
+    else if (option === '--samples') args.samples = value;
+    else if (option === '--out-dir') args.outDir = value;
+    else if (option === '--reviewers') args.reviewers = value.split(',').map((item) => item.trim()).filter(Boolean);
+    else if (option === '--limit') {
+      args.limit = Number(value);
+      if (!Number.isInteger(args.limit) || args.limit < 0) {
+        throw new Error('--limit 必须是非负整数；0 表示全部样本');
+      }
+    } else if (option === '--runs') {
+      args.runs = Number(value);
+      if (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 10) {
+        throw new Error('--runs 必须是 1–10 的整数');
+      }
+    }
   }
-  if (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 10) {
-    throw new Error('--runs 必须是 1–10 的整数');
-  }
-  if (args.limit < 0) throw new Error('--limit 不能小于 0');
+  if (!args.model.trim()) throw new Error('--model 不能为空');
   if (args.reviewers.length < 2 || new Set(args.reviewers).size !== args.reviewers.length) {
     throw new Error('--reviewers 至少需要两个不同的评审者 ID');
   }
   return args;
+}
+
+function selectSamples(samples, args) {
+  if (!Array.isArray(samples) || samples.length === 0) throw new Error('没有可运行的样本');
+  if (args.limit === null) return args.samples ? samples : samples.slice(0, 2);
+  return args.limit === 0 ? samples : samples.slice(0, args.limit);
+}
+
+function createPrivateRunDirectory(baseDirectory, {
+  timestamp = new Date().toISOString().replace(/[:.]/g, '-'),
+  suffix = crypto.randomBytes(4).toString('hex'),
+} = {}) {
+  const parent = path.resolve(baseDirectory);
+  fs.mkdirSync(parent, { recursive: true });
+  const directory = path.join(parent, `video-margin-paired-eval-${timestamp}-${suffix}`);
+  fs.mkdirSync(directory, { recursive: false, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(directory, 0o700);
+  return directory;
 }
 
 function readKey() {
@@ -297,9 +331,7 @@ async function main() {
   if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION) {
     throw new Error('baseline 与 candidate 的 PROMPT_VERSION 相同；请先递增候选版本，避免无效对照');
   }
-  let samples = loadSamples(args.samples);
-  if (args.limit > 0) samples = samples.slice(0, args.limit);
-  if (!samples.length) throw new Error('没有可运行的样本');
+  const samples = selectSamples(loadSamples(args.samples), args);
 
   const pairs = [];
   for (const sample of samples) {
@@ -315,11 +347,7 @@ async function main() {
 
   const blinded = createBlindReviewPackets(pairs, { reviewerIds: args.reviewers });
   const generatedAt = new Date().toISOString();
-  const outDir = args.outDir
-    ? path.resolve(args.outDir)
-    : fs.mkdtempSync(path.join(os.tmpdir(), 'video-margin-paired-eval-'));
-  fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') fs.chmodSync(outDir, 0o700);
+  const outDir = createPrivateRunDirectory(args.outDir || os.tmpdir());
 
   const rawReport = {
     schemaVersion: 1,
@@ -393,6 +421,8 @@ module.exports = {
   parseArgs,
   loadSamples,
   loadPromptModule,
+  selectSamples,
+  createPrivateRunDirectory,
   runPair,
   summarize,
 };
