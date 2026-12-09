@@ -501,7 +501,7 @@ test('diagnostic job summary preserves pipeline stage without copying note or su
       evidenceFrameCount: 2,
       plannedFrameCount: 1,
       reason: '候选图均未能插入正文',
-      draftMarkdownImageEmbedCountBeforeSanitization: 0,
+      draftMarkdownUniqueImagePathCountBeforeSanitization: 0,
     },
     draft: { markdown: 'PRIVATE NOTE BODY', visualRequests: [{ kind: 'video_crop' }] },
   }]);
@@ -519,12 +519,12 @@ test('visual diagnostics distinguish draft embeds from embeds surviving sanitiza
     '![[Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png]]',
     '',
     '![[../../Secret/凭据.png]]',
-  ].join('\\n');
+  ].join('\n');
   const before = visualDiagnostics.summarizeVisualAttempt(
     { outcome: 'succeeded', inserted: 2 },
     { markdown },
   );
-  assert.equal(before.draftMarkdownImageEmbedCountBeforeSanitization, 2);
+  assert.equal(before.draftMarkdownUniqueImagePathCountBeforeSanitization, 2);
 
   const sanitized = await sanitizeEmbeds(markdown, {
     assetPrefix: 'Video Notes/_assets',
@@ -549,10 +549,22 @@ test('visual diagnostics distinguish draft embeds from embeds surviving sanitiza
   };
 
   await coordinator.recordPostSanitizationVisualDiagnostics(record.jobId, sanitized.markdown);
-  assert.equal(record.visualDiagnostics.draftMarkdownImageEmbedCountBeforeSanitization, 2);
-  assert.equal(record.visualDiagnostics.postSanitizationDraftImageEmbedCount, 1);
+  assert.equal(record.visualDiagnostics.draftMarkdownUniqueImagePathCountBeforeSanitization, 2);
+  assert.equal(record.visualDiagnostics.postSanitizationDraftUniqueImagePathCount, 1);
   assert.deepEqual(
-    record.visualDiagnostics.postSanitizationDraftImageEmbedPaths,
+    record.visualDiagnostics.postSanitizationDraftImagePaths,
     ['Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png'],
   );
+
+  const committedNote = [
+    '![[Video Notes/_assets/course/sha256-bbbbbbbbbbbbbbbb.png]]',
+    sanitized.markdown,
+  ].join('\n');
+  await coordinator.recordCommittedNoteVisualDiagnostics(record.jobId, committedNote);
+  assert.equal(record.visualDiagnostics.committedNoteUniqueImagePathCount, 2);
+  assert.equal(record.visualDiagnostics.committedNoteDiagnosticStage, 'note-commit-returned-success');
+  assert.deepEqual(record.visualDiagnostics.committedNoteImagePaths, [
+    'Video Notes/_assets/course/sha256-bbbbbbbbbbbbbbbb.png',
+    'Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png',
+  ]);
 });
