@@ -393,7 +393,7 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /不要逐片段重复人物发型/);
   assert.match(system, /不能每个 chunk 都重新写/);
   assert.match(system, /相同的待核实事项应合并/);
-  assert.match(PROMPT_VERSION, /^3\\.5\\.2$/);
+  assert.match(PROMPT_VERSION, /^3\.5\.2$/);
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',
