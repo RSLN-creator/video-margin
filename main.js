@@ -1984,7 +1984,7 @@ class VideoMarginPlugin extends Plugin {
           this.sync();
           return;
         }
-        if (result.noteStatus === NOTE_STATUS.FAILED) {
+        if (result.noteStatus === NOTE_STATUS.FAILED || result.jobs?.blocked > 0) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
         }

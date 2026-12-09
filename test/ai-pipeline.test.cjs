@@ -125,6 +125,36 @@ test('解析合法草稿', () => {
   assert.equal(result.draft.markdown, '正文');
 });
 
+test('混用 kind 的 visualRequests 被收敛，不连累整段正文', () => {
+  const raw = JSON.stringify({
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '正文',
+    evidenceRefs: ['sub-001'],
+    visualRequests: [
+      { kind: 'external', problemId: 'ex-1' },
+      { kind: 'video_crop', problemId: 'ex-2' },
+      { kind: 'video_crop', problemId: 'ex-3' },
+      { kind: 'video_crop', problemId: 'ex-4' },
+    ],
+  });
+  const result = parseDraft(raw, { allowedEvidenceIds: new Set(['sub-001']) });
+  assert.equal(result.ok, true, '配图请求写错不应让整段笔记丢掉');
+  assert.equal(result.draft.visualRequests.length, 1, '以首个 kind 为准，外部图只留一条');
+  assert.equal(result.draft.visualRequests[0].kind, 'external');
+});
+
+test('同 kind 的 visualRequests 超过三条时只保留前三条', () => {
+  const raw = JSON.stringify({
+    section: { action: 'continue', sectionId: 'sec-1' },
+    markdown: '正文',
+    evidenceRefs: ['sub-001'],
+    visualRequests: Array.from({ length: 4 }, (_, i) => ({ kind: 'video_crop', problemId: `ex-${i}` })),
+  });
+  const result = parseDraft(raw, { allowedEvidenceIds: new Set(['sub-001']) });
+  assert.equal(result.ok, true);
+  assert.equal(result.draft.visualRequests.length, 3);
+});
+
 test('finish_reason=length 直接判定截断，不尝试修补', () => {
   const raw = JSON.stringify({ section: { action: 'continue', sectionId: 's' }, markdown: 'x', evidenceRefs: ['sub-001'] });
   const result = parseDraft(raw, { finishReason: 'length' });

@@ -62,6 +62,10 @@ test('pending / blocked / failed / cancelled 都会阻止完成', () => {
     assert.equal(result.courseCompleted, false, `${status} 不应完成`);
     if (status === JOB_STATUS.FAILED) assert.equal(result.noteStatus, NOTE_STATUS.FAILED);
     else assert.equal(result.noteStatus, NOTE_STATUS.PENDING);
+    if (status === JOB_STATUS.BLOCKED) {
+      assert.equal(result.jobs.blocked, 1);
+      assert.match(completionBlockedReason(result), /人工处理/);
+    }
   }
   const allCancelled = evaluateFileCompletion({
     targetPath: TARGET,

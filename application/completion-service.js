@@ -46,6 +46,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
   const failed = scoped.filter((job) => job.status === JOB_STATUS.FAILED).length;
   const committed = scoped.filter((job) => job.status === JOB_STATUS.COMMITTED).length;
   const cancelled = scoped.filter((job) => job.status === JOB_STATUS.CANCELLED).length;
+  const blocked = scoped.filter((job) => job.status === JOB_STATUS.BLOCKED).length;
   const snapshot = timeline && typeof timeline === 'object' ? timeline : {};
 
   const result = evaluateCompletion({
@@ -76,7 +77,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     ...result,
     targetPath,
     manual: result.manual === true,
-    jobs: { total: scoped.length, pending, failed, committed, cancelled },
+    jobs: { total: scoped.length, pending, failed, committed, cancelled, blocked },
   };
 }
 
@@ -89,6 +90,7 @@ function completionBlockedReason(result) {
   else if (result.watchStatus === WATCH_STATUS.MAIN_CONTENT) parts.push('已覆盖主要内容，但视频没有自然播完');
   if (result.jobs?.pending > 0) parts.push(`还有 ${result.jobs.pending} 段笔记未处理`);
   if (result.jobs?.failed > 0) parts.push(`${result.jobs.failed} 段笔记失败`);
+  if (result.jobs?.blocked > 0) parts.push(`${result.jobs.blocked} 段需人工处理`);
   if (result.jobs?.cancelled > 0) parts.push(`${result.jobs.cancelled} 段已取消`);
   if (result.jobs?.total === 0) parts.push('本课还没有已记录的知识片段');
   return parts.join('；') || '完成条件尚未满足';

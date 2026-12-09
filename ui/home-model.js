@@ -38,7 +38,7 @@ const HOME_ACTIONS = Object.freeze([
   },
   {
     ids: ['canvas:new-file'],
-    icon: 'layout-dashboard', title: '新建白板', description: '新建白板',
+    icon: 'layout-dashboard', title: '新建白板', description: '画布',
     hint: '使用 Obsidian Canvas 创建白板。',
   },
   {
@@ -222,7 +222,8 @@ function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
       const raw = frontmatter.review_due;
       if (!raw) return null;
       const due = raw instanceof Date ? localDateString(raw.getTime()) : String(raw).slice(0, 10);
-      return /^\d{4}-\d{2}-\d{2}$/.test(due) ? { file, due } : null;
+      const plan = String(frontmatter.review_plan || '').trim();
+      return /^\d{4}-\d{2}-\d{2}$/.test(due) ? { file, due, plan } : null;
     })
     .filter((item) => item && item.due <= today)
     .sort((a, b) => a.due.localeCompare(b.due) || b.file.stat.mtime - a.file.stat.mtime)

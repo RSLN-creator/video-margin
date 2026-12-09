@@ -17,6 +17,12 @@
   只有确实还有 pending 才每 2 秒等待。
 - **P1-5 frontmatter 覆盖**：已修。`completed_at/review_due/review_plan` 只补空，
   重复执行不覆盖首次完成日或用户改过的复习日期；Home 新增「待复习 · N」读取 `review_due`。
+- **R1 混合 kind 连累正文**：已修。`ai/response-parser.js` 在契约校验前收敛
+  `visualRequests`（最多 3 条、以首个 kind 为准、外部图只留 1 条）；配图请求写错
+  不再把整段笔记判成 `BAD_REQUEST`。
+- **R3 小项**：`blocked` 有值时完成循环立即退出；CSS 里三处字面 `\n` 选择器已修为真换行；
+  「新建白板」重复说明改为「Canvas 画布」；`review_plan` 已作为待复习条目的悬浮提示读取。
+  Home 仍会在一次刷新里做 3 次全库扫描（最近笔记/最近课程/待复习），留作性能后续。
 
 ## 仍未完成
 

@@ -97,6 +97,7 @@ function parseDraft(raw, options = {}) {
     };
   }
 
+  normalizeVisualRequests(draft);
   try {
     validateNoteDraft(draft, { allowedEvidenceIds });
   } catch (error) {
@@ -104,6 +105,33 @@ function parseDraft(raw, options = {}) {
   }
 
   return { ok: true, draft };
+}
+
+/**
+ * 规范化模型给出的 visualRequests。
+ *
+ * 提示词要求同一段只使用一种 kind，但模型仍可能混用或一次给四条。
+ * 契约层拒绝这些形状会把整段正文一起判成 BAD_REQUEST，用户丢的是笔记，
+ * 不是一张图——这个代价不对等。这里在契约校验前做确定性收敛：
+ *   - 最多保留 3 条；
+ *   - 以第一条有 kind 的请求为准，丢掉不同 kind 的请求；
+ *   - 外部图只保留第一条（外部检索当前一次只处理一条）。
+ * 被丢掉的只是配图请求，正文与证据引用不受影响。
+ */
+function normalizeVisualRequests(draft) {
+  if (!draft || !Array.isArray(draft.visualRequests)) return draft;
+  const list = draft.visualRequests.filter((request) => request && typeof request === 'object' && !Array.isArray(request));
+  if (!list.length) {
+    draft.visualRequests = [];
+    return draft;
+  }
+  const dominantKind = list.find((request) => request.kind)?.kind || null;
+  let kept = dominantKind
+    ? list.filter((request) => !request.kind || request.kind === dominantKind)
+    : list.slice();
+  if (dominantKind === 'external') kept = kept.slice(0, 1);
+  draft.visualRequests = kept.slice(0, 3);
+  return draft;
 }
 
 /**

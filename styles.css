@@ -2295,7 +2295,8 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 @media (pointer: coarse) {
   .vm-home-action,
   .vm-home-recent button,
-  .vm-home-course-select,\n  .vm-home-review-selected,
+  .vm-home-course-select,
+  .vm-home-review-selected,
   button.vm-settings-nav-link,
   .vm-panel-settings .setting-item-control button,
   .vm-bar button.vm-ibtn,
@@ -2312,7 +2313,8 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 @media (prefers-reduced-motion: reduce) {
   .vm-home-action,
   .vm-home-recent button,
-  .vm-home-course-select,\n  .vm-home-review-selected,
+  .vm-home-course-select,
+  .vm-home-review-selected,
   button.vm-settings-nav-link {
     transition: none !important;
     transform: none !important;
@@ -2321,7 +2323,8 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 
 @media (forced-colors: active) {
   .vm-home-action,
-  .vm-home-course-select,\n  .vm-home-review-selected,
+  .vm-home-course-select,
+  .vm-home-review-selected,
   button.vm-settings-nav-link,
   .vm-settings-panel .setting-item,
   .vm-home-empty {
@@ -3062,3 +3065,4 @@ button.vm-settings-nav-link.is-active {
 .vm-home-due-item:hover { background: var(--background-modifier-hover); }
 .vm-home-due-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-home-due-date { flex: 0 0 auto; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
