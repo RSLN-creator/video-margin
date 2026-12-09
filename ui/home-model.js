@@ -19,28 +19,35 @@ function getRecentMarkdownFiles(vault, limit = 8) {
  */
 const HOME_ACTIONS = Object.freeze([
   {
+    ids: ['video-margin:open-player'],
+    icon: 'play-square', title: '打开媒体', description: '播放视频或网页',
+    hint: '打开本地视频，或在 Obsidian 网页浏览器中打开视频。',
+    primary: true,
+  },
+  {
     ids: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'],
-    icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N · Obsidian 原生命令',
+    icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N 新建',
+    hint: '使用 Obsidian 原生命令新建 Markdown 笔记。',
   },
   {
     ids: ['bases:new-file', 'bases:create-new-base'],
-    icon: 'database', title: '新建数据库', description: '使用 Obsidian Bases',
+    icon: 'database', title: '新建数据库', description: '创建 Bases 数据',
+    hint: '使用 Obsidian Bases 创建数据库。',
   },
   {
     ids: ['canvas:new-file'],
-    icon: 'layout-dashboard', title: '新建白板', description: '使用 Obsidian Canvas',
+    icon: 'layout-dashboard', title: '新建白板', description: '创建 Canvas 白板',
+    hint: '使用 Obsidian Canvas 创建白板。',
   },
   {
     ids: ['app:open-file'],
-    icon: 'folder-open', title: '打开文件', description: '使用 Obsidian 文件打开器',
+    icon: 'folder-open', title: '打开文件', description: '浏览库内文件',
+    hint: '打开 Obsidian 文件选择器。',
   },
   {
     ids: ['webviewer:open'],
-    icon: 'globe', title: '网页浏览器', description: '打开 Obsidian 网页浏览器',
-  },
-  {
-    ids: ['video-margin:open-player'],
-    icon: 'play-square', title: '打开媒体', description: '本地视频或网页视频',
+    icon: 'globe', title: '网页浏览器', description: '打开内置浏览器',
+    hint: '在 Obsidian 网页浏览器中打开网页。',
   },
 ]);
 
@@ -65,6 +72,8 @@ function getQuickActionStates(findCommand) {
       icon: action.icon,
       title: action.title,
       description: action.description,
+      hint: action.hint || action.description,
+      primary: action.primary === true,
       available,
       unavailableReason: available ? '' : unavailableReasonFor(candidates[0]),
     };

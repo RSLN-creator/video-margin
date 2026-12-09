@@ -33,10 +33,9 @@ class VMSettingTab extends PluginSettingTab {
     el.empty();
     el.addClass('vm-settings');
     el.createEl('h2', { text: 'Video Margin' });
-    el.createEl('p', { cls: 'vm-settings-lead', text: '把采集、课程笔记、视觉、复习与 AI 服务集中管理。常用设置在前，高级参数按需展开。' });
     el.createEl('p', {
-      cls: 'setting-item-description',
-      text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
+      cls: 'vm-settings-lead',
+      text: '从视频采集、课程笔记到复习卡，把学习流程放在一处。',
     });
 
     // 每个主题对应独立面板；切换时隐藏其它面板，不让设置页变成无尽长滚动。
@@ -346,27 +345,77 @@ class VMSettingTab extends PluginSettingTab {
       text: '连接 DeepSeek 官方 API。视觉、语音识别和朗读共用同一密钥，密钥由 Obsidian Secret Storage 管理。',
     });
 
-    subSection('诊断与费用');
+    subSection('费用统计');
     const usage = new Setting(sectionContainer).setName('本次运行费用估算（USD）');
-    const host = usage.descEl.createDiv();
+    usage.settingEl.addClass('vm-setting-fullwidth', 'vm-usage-setting');
+    const host = usage.descEl.createDiv({ cls: 'vm-usage' });
     const rows = [
       ['hit', '模型输入 · 缓存命中'], ['miss', '模型输入 · 缓存未命中'], ['output', '模型输出'],
       ['asr', '语音识别（ASR）'], ['tts', '朗读（TTS）'],
     ];
     const renderUsage = () => {
       host.empty();
+      const totals = rows.reduce((total, [key]) => {
+        const row = this.plugin.usage[key];
+        return {
+          low: total.low + (Number.isFinite(row?.low) ? row.low : 0),
+          high: total.high + (Number.isFinite(row?.high) ? row.high : 0),
+          unknown: total.unknown + (Number.isFinite(row?.unknown) ? row.unknown : 0),
+          hasEstimate: total.hasEstimate || Number(row?.count || 0) > 0,
+        };
+      }, { low: 0, high: 0, unknown: 0, hasEstimate: false });
+      const format = (amount, digits) => String.fromCharCode(36) + Number(amount || 0).toFixed(digits);
+      const table = host.createEl('table', { cls: 'vm-usage-table' });
+      const head = table.createEl('thead').createEl('tr');
+      head.createEl('th', { text: '项目' });
+      head.createEl('th', { text: '估算金额（USD）' });
+      const body = table.createEl('tbody');
       for (const [key, label] of rows) {
         const row = this.plugin.usage[key];
-        const format = (amount) => `$${amount.toFixed(8)}`;
-        const estimate = row?.count ? `${format(row.low)} – ${format(row.high)}` : '暂无已计量用量';
-        const unknown = row?.unknown ? ` · ${row.unknown} 次未计价` : '';
-        host.createDiv({ text: `${label}：${estimate}${unknown}` });
+        const tr = body.createEl('tr');
+        tr.createEl('th', { text: label });
+        const amount = tr.createEl('td', { cls: 'vm-usage-amount' });
+        amount.setText(Number(row?.count || 0) > 0
+          ? `${format(row.low, 6)} – ${format(row.high, 6)}`
+          : '—');
+        if (Number(row?.unknown || 0) > 0) {
+          amount.createDiv({
+            cls: 'vm-usage-unpriced',
+            text: `未计价 ${row.unknown} 次`,
+          });
+        }
+      }
+
+      const foot = table.createEl('tfoot');
+      const totalRow = foot.createEl('tr', { cls: 'vm-usage-total' });
+      totalRow.createEl('th', { text: '总计' });
+      totalRow.createEl('td', {
+        text: totals.hasEstimate
+          ? `${format(totals.low, 4)} – ${format(totals.high, 4)}`
+          : '$0',
+      });
+      if (totals.unknown > 0) {
+        host.createDiv({
+          cls: 'vm-usage-warning',
+          text: `另有 ${totals.unknown} 次调用未计价，未计入总计。`,
+        });
       }
     };
     this.plugin.usageChanged = renderUsage;
     renderUsage();
-    const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。朗读按提交文本字符数估算。' });
-    basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
+    const basis = host.createDiv({
+      cls: 'vm-usage-footnote',
+      text: '按当前价格估算；实际扣费以 DeepSeek 账单为准。',
+    });
+    const priceLink = host.createDiv({ cls: 'vm-usage-price-link' }).createEl('a', {
+      href: PRICING_URL,
+      text: '查看官方价目表',
+    });
+    priceLink.setAttribute('target', '_blank');
+    priceLink.setAttribute('rel', 'noopener noreferrer');
+    priceLink.setAttribute('aria-label', '在新窗口打开 DeepSeek 官方价目表');
+    const priceIcon = priceLink.createSpan({ cls: 'vm-usage-external-icon' });
+    setIcon(priceIcon, 'external-link');
 
     section('notes', '学习笔记', false, 'book-open');
     subSection('笔记与命名');
@@ -509,10 +558,26 @@ class VMSettingTab extends PluginSettingTab {
         + 'Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。')
       .addButton((button) => button.setButtonText('刷新状态').onClick(() => renderReviewStatus()));
 
-    new Setting(sectionContainer).setName('生成本课程的复习卡')
-      .setDesc('按上面两个命令面板项操作（「生成本课程的复习卡」/「打开本课程的复习卡」）。'
-        + '卡片只从笔记里已写入的概念、公式、例题生成；提取不到可靠定义时宁可不生成，'
-        + '也不产出答非所问的卡。');
+    const reviewActions = new Setting(sectionContainer)
+      .setName('复习卡')
+      .setDesc('根据当前课程笔记生成卡片，或打开已有卡片。请先打开课程笔记，或在视频页绑定目标笔记。');
+    const runReviewCommand = (commandId) => {
+      const qualifiedId = `video-margin:${commandId}`;
+      const command = this.plugin.app?.commands?.findCommand?.(qualifiedId);
+      if (!command) {
+        new Notice('复习卡操作暂不可用，请重载 Video Margin 后重试。');
+        return;
+      }
+      this.plugin.app.commands.executeCommandById(qualifiedId);
+    };
+    reviewActions.addButton((button) => button
+      .setButtonText('生成 / 更新')
+      .setTooltip('使用当前课程笔记生成或更新复习卡')
+      .onClick(() => runReviewCommand('make-review-cards')));
+    reviewActions.addButton((button) => button
+      .setButtonText('打开复习卡')
+      .setTooltip('打开当前课程已经生成的复习卡')
+      .onClick(() => runReviewCommand('review-cards')));
 
     new Setting(sectionContainer).setName('多 P 课程的笔记归属')
       .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
@@ -562,67 +627,64 @@ class VMSettingTab extends PluginSettingTab {
     section('visual', '视觉素材', false, 'image');
     subSection('截图与配图');
 
-    /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
-    const visualStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
-    const renderVisualStatus = () => {
-      const bits = [];
-      bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
-      const searchConfigured = this.plugin.settings.imageSearchText === true || this.plugin.settings.imageSearchByImage === true;
-      bits.push(searchConfigured
-        ? '外部搜图配置：已打开（真实 Provider 网络可用性未验证）'
-        : '外部搜图配置：未打开');
-      if (this.plugin.pipelineLink?.kind === LINK_KIND.UNAUTHORIZED) bits.push('链路未授权，跟随不会写入');
-      visualStatus.setText(bits.join(' · '));
+    const visualItems = {};
+    const visualCopy = {
+      local: '从跟随画面裁出板书与例题并嵌入课程笔记；裁图失败时正文照常写入，段末标记「待补充图示」。',
+      text: '用文字检索公开图片补足课堂配图。会调用付费接口，图片来源与许可会一并记录；许可未知时默认不采用。',
+      frame: '以当前画面检索相似参考图；按 token 计费，仍需网络与许可校验。',
+      personal: '允许把许可尚未确认的图片用于个人复习；每张图仍保留来源链接和待核实标记，不用于对外发表。',
+    };
+    const renderVisualStatuses = () => {
+      visualItems.local?.setDesc(`${visualCopy.local} 当前状态：${this.plugin.settings.visualAssets ? '已开启' : '未开启'}。`);
+      visualItems.text?.setDesc(`${visualCopy.text} 当前状态：${this.plugin.settings.imageSearchText ? '已开启' : '未开启'}。`);
+      visualItems.frame?.setDesc(`${visualCopy.frame} 当前状态：${this.plugin.settings.imageSearchByImage ? '已开启' : '未开启'}。`);
+      visualItems.personal?.setDesc(`${visualCopy.personal} 当前状态：${this.plugin.settings.imageSearchPersonalStudy ? '已开启' : '未开启'}。`);
     };
     const notifyVisualRuntimeReload = () => new Notice(
-      '视觉与外部搜图配置已保存；运行时在插件装配时读取，启用或关闭后都需重载插件后生效。Provider 真实网络可用性尚未验证。',
-      9000,
+      '配置已保存，重载插件后生效。',
+      7000,
     );
 
-    new Setting(sectionContainer)
-      .setName('保存视频板书与例题截图')
-      .setDesc('从跟随中的画面里裁出板书、板图、例题区域并嵌入笔记。图裁不出来时正文照常写入，'
-        + '只在段末标「待补充图示」——不会因为配图失败而丢掉这一段的笔记。')
+    visualItems.local = new Setting(sectionContainer)
+      .setName('保存课堂截图')
+      .setDesc(visualCopy.local)
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualAssets).onChange(async (value) => {
         this.plugin.settings.visualAssets = value;
         await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
-        // 视觉桥在 Pipeline 装配时创建；开启和关闭都要重载才能替换已装配的依赖。
+        renderVisualStatuses();
         notifyVisualRuntimeReload();
       }));
 
-    new Setting(sectionContainer)
-      .setName('联网补充参考图（按次计费）')
-      .setDesc('本地截图不足时，用文字检索公开图片补进笔记。会调用付费接口，且每张图都带来源与许可标记；'
-        + '许可未知的图默认不采用。不确定就先关着——本地裁图不额外计费。')
+    visualItems.text = new Setting(sectionContainer)
+      .setName('联网补充参考图')
+      .setDesc(visualCopy.text)
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchText).onChange(async (value) => {
         this.plugin.settings.imageSearchText = value;
         await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
+        renderVisualStatuses();
         notifyVisualRuntimeReload();
       }));
 
-    new Setting(sectionContainer)
-      .setName('允许用画面去搜图')
-      .setDesc('把当前画面作为检索条件找同类图。按 token 计费但通常比文字检索便宜；同样需要真实网络与许可校验。')
+    visualItems.frame = new Setting(sectionContainer)
+      .setName('使用画面检索')
+      .setDesc(visualCopy.frame)
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchByImage).onChange(async (value) => {
         this.plugin.settings.imageSearchByImage = value;
         await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
+        renderVisualStatuses();
         notifyVisualRuntimeReload();
       }));
 
-    new Setting(sectionContainer)
-      .setName('个人学习：允许来源不明的图')
-      .setDesc('打开后，许可未知的外部图片也会写入笔记，但强制带上来源链接与「许可待核实」标记。'
-        + '仅用于个人复习；对外分享或发表时请关掉。')
+    visualItems.personal = new Setting(sectionContainer)
+      .setName('允许使用待核实图片')
+      .setDesc(visualCopy.personal)
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchPersonalStudy).onChange(async (value) => {
         this.plugin.settings.imageSearchPersonalStudy = value;
         await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
+        renderVisualStatuses();
         notifyVisualRuntimeReload();
       }));
-    renderVisualStatus();
+    renderVisualStatuses();
 
     section('capture', '播放与采集', false, 'play-circle');
     subSection('采集行为');
@@ -728,75 +790,544 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
+    /* ---- 用户写作偏好：全宽编辑 + 折叠预览 ---- */
     subSection('写作偏好');
 
-    /**
-     * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
-     *
-     * 为什么必须有它（F-02）：偏好曾经只影响评测链路，生产请求里恒为空。
-     * 用户改完设置、重新跟随、输出风格毫无变化，却没有任何手段判断
-     * "是偏好没生效，还是模型没照做"。只读预览把这个判断变成可核对的事实：
-     * 这里显示的段落就是请求里的段落，哈希与 Job 记录里的 preferenceHash 对得上。
-     *
-     * 只读：它由输入框推导，不是第二个编辑入口。两处都能写必然漂移。
-     */
-    const previewBox = sectionContainer.createDiv({ cls: 'vm-preference-preview' });
+    const promptSetting = new Setting(sectionContainer)
+      .setName('提示词')
+      .setDesc('写下希望笔记遵循的结构、公式和表达习惯。产品的证据与真实性规则始终优先。');
+    promptSetting.settingEl.addClass('vm-setting-fullwidth', 'vm-setting-prompt');
+    promptSetting.addTextArea((t) => {
+      t.inputEl.rows = 8;
+      t.inputEl.style.width = '100%';
+      t.inputEl.style.minHeight = '220px';
+      t.inputEl.style.resize = 'vertical';
+      t.inputEl.style.fontFamily = 'var(--font-monospace)';
+      t.setValue(this.plugin.settings.prompt).onChange(async (value) => {
+        this.plugin.settings.prompt = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderPreview();
+      });
+    });
 
+    const previewBox = promptSetting.settingEl.createDiv({ cls: 'vm-preference-preview' });
     const renderPreview = () => {
       previewBox.empty();
-      // 与装配层同一判据、同一实现（模块级纯函数，不依赖插件实例）
       const custom = customPromptFrom(this.plugin.settings);
-      const section = promptLib.buildPreferenceSection(custom);
+      const sectionText = promptLib.buildPreferenceSection(custom);
       const hash = promptLib.preferenceHash(custom);
+      const meta = previewBox.createDiv({ cls: 'vm-preference-meta' });
+      const addMeta = (label, value) => {
+        const item = meta.createDiv({ cls: 'vm-preference-meta-item' });
+        item.createDiv({ cls: 'vm-preference-meta-label', text: label });
+        item.createDiv({ cls: 'vm-preference-meta-value', text: value });
+      };
+      addMeta('当前状态', sectionText ? '已应用自定义偏好' : '使用内置默认写法');
+      addMeta('提示词版本', String(promptLib.PROMPT_VERSION));
+      addMeta('偏好哈希', hash);
 
-      const line = previewBox.createDiv({ cls: 'vm-key-line' });
-      if (section) {
-        line.createSpan({ cls: 'vm-key-dot vm-key-ok' });
-        line.createSpan({ text: '已生效 · ' });
-      } else {
-        line.createSpan({ cls: 'vm-key-dot' });
-        line.createSpan({ text: '当前使用内置默认写法 · ' });
-      }
-      line.createSpan({ cls: 'vm-key-where', text: `提示词版本 ${promptLib.PROMPT_VERSION} · 偏好哈希 ${hash}` });
-      if (!section) {
-        previewBox.createEl('p', {
+      const details = previewBox.createEl('details', { cls: 'vm-preference-details' });
+      details.createEl('summary', { text: '查看当前生效的完整提示词' });
+      const detailBody = details.createDiv({ cls: 'vm-preference-details-body' });
+      if (sectionText) {
+        detailBody.createEl('p', {
           cls: 'setting-item-description',
-          text: '下面这一栏等于插件出厂默认，因此不会额外注入偏好段落；笔记按内置规则生成。'
-            + '在这里改动任意一个字，就会作为"用户偏好"注入（优先级低于产品硬约束）。',
+          text: '以下是实际注入每次笔记请求的用户偏好原文；产品硬约束不会被覆盖。',
         });
-        return;
+        detailBody.createEl('pre', { cls: 'vm-preference-text' }).setText(sectionText);
+      } else {
+        detailBody.createEl('p', {
+          cls: 'setting-item-description',
+          text: '当前内容与内置默认相同，因此不会额外注入用户偏好。',
+        });
       }
-      previewBox.createEl('p', {
-        cls: 'setting-item-description',
-        text: '下面是本段会注入到每一条笔记请求里的原文（只读）。它写在用户消息里、system 提示词不变，'
-          + '因此改偏好不会让上下文缓存整段失效。',
-      });
-      const pre = previewBox.createEl('pre', { cls: 'vm-preference-text' });
-      pre.setText(section);
     };
-
-    new Setting(sectionContainer)
-      .setName('提示词')
-      .setDesc('决定笔记结构与公式/表格格式。改动会作为"用户写作偏好"注入 2.0 生产请求；'
-        + '它低于产品硬约束（证据边界、禁止补造、公式证据标准），冲突时以硬约束为准。')
-      .addTextArea((t) => {
-        t.inputEl.rows = 14;
-        t.inputEl.style.width = '100%';
-        t.inputEl.style.fontFamily = 'var(--font-monospace)';
-        t.setValue(this.plugin.settings.prompt).onChange(async (v) => {
-          this.plugin.settings.prompt = v;
-          await this.plugin.saveData(this.plugin.settings);
-          renderPreview();
-        });
-      });
-
     renderPreview();
 
-    sectionContainer.createEl('p', {
-      cls: 'setting-item-description',
-      text: '用法：在 MX 里打开视频 → 底部胶囊点开关 → 播放。「整理本篇」不会自动跑，只在点按钮时执行。',
+  }
+}
+
+module.exports = { VMSettingTab };
+ + Number(amount || 0).toFixed(digits);
+      const table = host.createEl('table', { cls: 'vm-usage-table' });
+      const head = table.createEl('thead').createEl('tr');
+      head.createEl('th', { text: '项目' });
+      head.createEl('th', { text: '估算金额（USD）' });
+      const body = table.createEl('tbody');
+      for (const [key, label] of rows) {
+        const row = this.plugin.usage[key];
+        const tr = body.createEl('tr');
+        tr.createEl('th', { text: label });
+        const amount = tr.createEl('td', { cls: 'vm-usage-amount' });
+        amount.setText(Number(row?.count || 0) > 0
+          ? `${format(row.low, 6)} – ${format(row.high, 6)}`
+          : '—');
+        if (Number(row?.unknown || 0) > 0) {
+          amount.createDiv({
+            cls: 'vm-usage-unpriced',
+            text: `未计价 ${row.unknown} 次`,
+          });
+        }
+      }
+
+      const foot = table.createEl('tfoot');
+      const totalRow = foot.createEl('tr', { cls: 'vm-usage-total' });
+      totalRow.createEl('th', { text: '总计' });
+      totalRow.createEl('td', {
+        text: totals.hasEstimate
+          ? `${format(totals.low, 4)} – ${format(totals.high, 4)}`
+          : '$0',
+      });
+      if (totals.unknown > 0) {
+        host.createDiv({
+          cls: 'vm-usage-warning',
+          text: `另有 ${totals.unknown} 次调用未计价，未计入总计。`,
+        });
+      }
+    };
+    this.plugin.usageChanged = renderUsage;
+    renderUsage();
+    const basis = host.createDiv({
+      cls: 'vm-usage-footnote',
+      text: '按当前价格估算；实际扣费以 DeepSeek 账单为准。',
     });
+    const priceLink = host.createDiv({ cls: 'vm-usage-price-link' }).createEl('a', {
+      href: PRICING_URL,
+      text: '查看官方价目表',
+    });
+    priceLink.setAttribute('target', '_blank');
+    priceLink.setAttribute('rel', 'noopener noreferrer');
+    priceLink.setAttribute('aria-label', '在新窗口打开 DeepSeek 官方价目表');
+    const priceIcon = priceLink.createSpan({ cls: 'vm-usage-external-icon' });
+    setIcon(priceIcon, 'external-link');
+
+    section('notes', '学习笔记', false, 'book-open');
+    subSection('笔记与命名');
+    new Setting(sectionContainer).setName('自动创建笔记')
+      .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
+        + '同一个视频出现多篇候选、或目标文件名已被别的文件占用时，仍会问你。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCreateNotes).onChange(async (value) => {
+        this.plugin.settings.autoCreateNotes = value;
+        await this.plugin.saveData(this.plugin.settings);
+      }));
+    new Setting(sectionContainer).setName('关联每日笔记').setDesc('每次开始跟随后，在首次写入课程笔记时，为今天的每日笔记添加一条课程链接。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.linkDailyNotes).onChange(async (value) => {
+        this.plugin.settings.linkDailyNotes = value;
+        await this.plugin.saveData(this.plugin.settings);
+      }));
+    const folder = new Setting(sectionContainer).setName('笔记目录').setDesc('使用库内相对路径。留空会在库根目录创建。');
+    folder.addText((input) => {
+      input.setValue(this.plugin.settings.noteFolder);
+      folder.addButton((button) => button.setButtonText('保存目录').onClick(async () => {
+        try { this.plugin.settings.noteFolder = L.noteFolderPath(input.getValue()); }
+        catch (error) { new Notice(error.message); return; }
+        input.setValue(this.plugin.settings.noteFolder);
+        await this.plugin.saveData(this.plugin.settings);
+        new Notice('笔记目录已保存');
+      }));
+    });
+
+    /* ---- 命名规则与多 P 归属（P1 一键跟随） ---- */
+
+    /**
+     * 命名模板与归属策略必须带**实时预览**。
+     *
+     * 文件名是最容易被误解的一项设置：用户写 `{{titel}}` 拼错占位符时，
+     * 如果只显示"已保存"，他会以为规则生效了，实际得到的是按标题兜底的名字。
+     * 预览用同一函数（logic.notePathFor）算给用户看，规则只有一处实现。
+     */
+    const namePreview = sectionContainer.createDiv({ cls: 'setting-item-description' });
+    const renderNamePreview = () => {
+      const options = { template: this.plugin.settings.noteNameTemplate || '', grouping: this.plugin.settings.noteGrouping };
+      const sample = { key: 'bilibili:BV1xx411c7mD#p3', title: '3. 高斯定理与电通量' };
+      const samplePath = L.notePathFor({ folder: this.plugin.settings.noteFolder, ...sample }, options);
+      namePreview.setText(`示例：${samplePath}.md`);
+    };
+
+    const nameTemplate = new Setting(sectionContainer).setName('文件名模板')
+      .setDesc('可留空（用视频标题）。可用占位符：{{title}} 视频标题、{{part}} 分P（如 P3）、{{course}} 课程号。');
+    nameTemplate.addText((input) => {
+      input.setPlaceholder('如 {{title}}');
+      input.setValue(this.plugin.settings.noteNameTemplate || '');
+      input.onChange((value) => {
+        this.plugin.settings.noteNameTemplate = String(value || '').trim();
+        renderNamePreview();
+      });
+      nameTemplate.addButton((button) => button.setButtonText('保存').onClick(async () => {
+        const raw = String(input.getValue() || '').trim();
+        // 只认已知占位符：拼错的占位符会被原样留在文件名里，
+        // 与其让用户拿到 "{{titel}}.md" 再回来查，不如保存时就说清楚。
+        const unknown = [...raw.matchAll(/\{\{\s*([^}]*)\s*\}\}/g)]
+          .map((m) => m[1].trim())
+          .filter((name) => !L.NOTE_NAME_PLACEHOLDERS.includes(name));
+        if (unknown.length) {
+          new Notice(`未知占位符：${unknown.join('、')}；可用 ${L.NOTE_NAME_PLACEHOLDERS.map((n) => `{{${n}}}`).join(' ')}`, 8000);
+          return;
+        }
+        this.plugin.settings.noteNameTemplate = raw;
+        await this.plugin.saveData(this.plugin.settings);
+        renderNamePreview();
+        new Notice(raw ? '文件名模板已保存' : '已恢复为「用视频标题」');
+      }));
+    });
+
+    /* ---- 复习卡（Issue #16） ---- */
+
+    /**
+     * 复习卡这一区只放"卡片怎么生成"，**不放调度算法开关**。
+     *
+     * 为什么：调度归外部复习插件（Spaced Repetition 的 SM-2 / FSRS 由用户自己在
+     * 插件设置里选）。Video Margin 只产出卡片，不维护遗忘曲线、排期或复习数据库。
+     * 在这里加一个"启用 FSRS"的开关会变成两个调度器抢同一份卡片。
+     *
+     * 但**必须把实际状态说出来**（issue #16 的明确要求）：
+     * 用户最容易被误导的就是"我生成了卡，所以我在用 FSRS"——
+     * 实测 SR 1.15.4 的默认算法是 SM-2-OSR，FSRS 要先在它自己的设置里手动打开。
+     * 所以这里只读地显示"装了哪个复习插件、它现在用什么算法"，
+     * 读不到就如实说读不到，绝不默认写"FSRS 已启用"。
+     */
+    subSection('复习卡');
+
+    const reviewStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
+    /**
+     * 探测当前复习插件的调度算法（只读）。
+     *
+     * SR 1.15.4 的真实结构：`inst._dataManager._osrCore.settings.algorithm`
+     * 取值形如 `SM-2-OSR` 或 `FSRS`；FSRS 相关参数在 `fsrs*` 字段里。
+     * 这一层是**别人的内部结构**，所以探测必须容错：
+     * 拿不到就说"未检测到"，不能猜、更不能默认填 FSRS。
+     */
+    const detectScheduler = () => {
+      const candidates = [
+        { id: 'obsidian-spaced-repetition', label: 'Spaced Repetition' },
+        { id: 'obsidian-fsrs', label: 'FSRS for Obsidian' },
+      ];
+      for (const c of candidates) {
+        const inst = this.app.plugins?.plugins?.[c.id];
+        if (!inst) continue;
+        const settings = inst?._dataManager?._osrCore?.settings
+          || inst?._dataManager?.settingsManager?.settings
+          || inst?.settings
+          || null;
+        const algorithm = settings?.algorithm ?? settings?.schedulingAlgorithm ?? null;
+        if (algorithm) return { plugin: c.label, algorithm: String(algorithm) };
+        // 装上了但读不到算法字段：如实说，不猜
+        return { plugin: c.label, algorithm: null };
+      }
+      return null;
+    };
+    const renderReviewStatus = () => {
+      const found = detectScheduler();
+      if (!found) {
+        reviewStatus.setText('未检测到复习插件。卡片会生成为独立文件（#flashcards 格式），'
+          + '装好 Spaced Repetition 或 FSRS for Obsidian 后即可开始复习。');
+        return;
+      }
+      if (!found.algorithm) {
+        reviewStatus.setText(`已检测到 ${found.plugin}，但读不到它的调度算法设置。`
+          + '请在该插件自己的设置里确认用的是 SM-2 还是 FSRS。');
+        return;
+      }
+      const isFsrs = /fsrs/i.test(found.algorithm);
+      reviewStatus.setText(`复习插件：${found.plugin} · 当前调度算法：${found.algorithm}`
+        + (isFsrs
+          ? '。复习卡按 FSRS 排期。'
+          : '。这是 SM-2 系算法，不是 FSRS——如需 FSRS 请在该插件设置里切换。'));
+    };
+    renderReviewStatus();
+
+    new Setting(sectionContainer)
+      .setName('复习卡存放位置')
+      .setDesc('与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——'
+        + 'Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。')
+      .addButton((button) => button.setButtonText('刷新状态').onClick(() => renderReviewStatus()));
+
+    const reviewActions = new Setting(sectionContainer)
+      .setName('复习卡')
+      .setDesc('根据当前课程笔记生成卡片，或打开已有卡片。请先打开课程笔记，或在视频页绑定目标笔记。');
+    const runReviewCommand = (commandId) => {
+      const qualifiedId = `video-margin:${commandId}`;
+      const command = this.plugin.app?.commands?.findCommand?.(qualifiedId);
+      if (!command) {
+        new Notice('复习卡操作暂不可用，请重载 Video Margin 后重试。');
+        return;
+      }
+      this.plugin.app.commands.executeCommandById(qualifiedId);
+    };
+    reviewActions.addButton((button) => button
+      .setButtonText('生成 / 更新')
+      .setTooltip('使用当前课程笔记生成或更新复习卡')
+      .onClick(() => runReviewCommand('make-review-cards')));
+    reviewActions.addButton((button) => button
+      .setButtonText('打开复习卡')
+      .setTooltip('打开当前课程已经生成的复习卡')
+      .onClick(() => runReviewCommand('review-cards')));
+
+    new Setting(sectionContainer).setName('多 P 课程的笔记归属')
+      .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
+        + '改动只影响之后新建的笔记，已绑定关系不会被改写。')
+      .addDropdown((dropdown) => {
+        dropdown.addOption(L.NOTE_GROUPING.PER_PART, '每集一篇（默认）');
+        dropdown.addOption(L.NOTE_GROUPING.PER_COURSE, '整门课一篇');
+        dropdown.setValue(this.plugin.settings.noteGrouping || L.NOTE_GROUPING.PER_PART);
+        dropdown.onChange(async (value) => {
+          this.plugin.settings.noteGrouping = value === L.NOTE_GROUPING.PER_COURSE ? L.NOTE_GROUPING.PER_COURSE : L.NOTE_GROUPING.PER_PART;
+          await this.plugin.saveData(this.plugin.settings);
+          renderNamePreview();
+          new Notice(this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE
+            ? '之后新建的课程会按「同一课程一篇」写入'
+            : '之后新建的课程会按「每集一篇」写入');
+        });
+      });
+    renderNamePreview();
+    // 目录或模板改动后预览要跟着变（目录那条保存按钮已改过 settings，这里补一次刷新）。
+    folder.addButton((button) => button.setButtonText('刷新预览').onClick(() => renderNamePreview()));
+
+    const timestamp = new Setting(sectionContainer).setName('时间插入模板').setDesc('以 **{{time}}** 开头，可插入 {{url}} 和 {{seconds}}。');
+    timestamp.addText((input) => {
+      input.setValue(this.plugin.settings.timestampTemplate);
+      timestamp.addButton((button) => button.setButtonText('保存').onClick(async () => {
+        const value = input.getValue().trim() || L.DEFAULT_TIMESTAMP_TEMPLATE;
+        try { L.timestampHead(value, 63, 'https://example.com/video?t=63'); }
+        catch (error) { new Notice(error.message); return; }
+        this.plugin.settings.timestampTemplate = value;
+        await this.plugin.saveData(this.plugin.settings);
+        new Notice('时间模板已保存');
+      }));
+    });
+
+    /* ---- 视觉笔记（Issue #17：能力早就在，长期没有入口） ---- */
+
+    /**
+     * 这一段曾经完全没有 UI：`visualAssets` / `imageSearchText` / `imageSearchByImage`
+     * 三个设置项在代码里存在、默认 false，却没有任何地方能打开。
+     * 结果不是"功能没做"，而是"做了但用户永远用不到"——本轮审查把这条列为一等缺陷。
+     *
+     * 这一区必须回答三个问题，缺一个用户就不敢开：
+     *   1. 开了会得到什么（从视频帧里裁出板书/例题图并嵌进笔记）；
+     *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
+     *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
+     */
+    section('visual', '视觉素材', false, 'image');
+    subSection('截图与配图');
+
+    const visualItems = {};
+    const visualCopy = {
+      local: '从跟随画面裁出板书与例题并嵌入课程笔记；裁图失败时正文照常写入，段末标记「待补充图示」。',
+      text: '用文字检索公开图片补足课堂配图。会调用付费接口，图片来源与许可会一并记录；许可未知时默认不采用。',
+      frame: '以当前画面检索相似参考图；按 token 计费，仍需网络与许可校验。',
+      personal: '允许把许可尚未确认的图片用于个人复习；每张图仍保留来源链接和待核实标记，不用于对外发表。',
+    };
+    const renderVisualStatuses = () => {
+      visualItems.local?.setDesc(`${visualCopy.local} 当前状态：${this.plugin.settings.visualAssets ? '已开启' : '未开启'}。`);
+      visualItems.text?.setDesc(`${visualCopy.text} 当前状态：${this.plugin.settings.imageSearchText ? '已开启' : '未开启'}。`);
+      visualItems.frame?.setDesc(`${visualCopy.frame} 当前状态：${this.plugin.settings.imageSearchByImage ? '已开启' : '未开启'}。`);
+      visualItems.personal?.setDesc(`${visualCopy.personal} 当前状态：${this.plugin.settings.imageSearchPersonalStudy ? '已开启' : '未开启'}。`);
+    };
+    const notifyVisualRuntimeReload = () => new Notice(
+      '配置已保存，重载插件后生效。',
+      7000,
+    );
+
+    visualItems.local = new Setting(sectionContainer)
+      .setName('保存课堂截图')
+      .setDesc(visualCopy.local)
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualAssets).onChange(async (value) => {
+        this.plugin.settings.visualAssets = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatuses();
+        notifyVisualRuntimeReload();
+      }));
+
+    visualItems.text = new Setting(sectionContainer)
+      .setName('联网补充参考图')
+      .setDesc(visualCopy.text)
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchText).onChange(async (value) => {
+        this.plugin.settings.imageSearchText = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatuses();
+        notifyVisualRuntimeReload();
+      }));
+
+    visualItems.frame = new Setting(sectionContainer)
+      .setName('使用画面检索')
+      .setDesc(visualCopy.frame)
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchByImage).onChange(async (value) => {
+        this.plugin.settings.imageSearchByImage = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatuses();
+        notifyVisualRuntimeReload();
+      }));
+
+    visualItems.personal = new Setting(sectionContainer)
+      .setName('允许使用待核实图片')
+      .setDesc(visualCopy.personal)
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchPersonalStudy).onChange(async (value) => {
+        this.plugin.settings.imageSearchPersonalStudy = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatuses();
+        notifyVisualRuntimeReload();
+      }));
+    renderVisualStatuses();
+
+    section('capture', '播放与采集', false, 'play-circle');
+    subSection('采集行为');
+
+    new Setting(sectionContainer).setName('缺字幕时用语音补充')
+      .setDesc('只在当前片段没有字幕时，将目标视频末尾约 15 秒发送给 DeepSeek ASR。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.asrFallback).onChange(async (value) => {
+        this.plugin.settings.asrFallback = value;
+        if (!value) for (const s of this.plugin.sessions.values()) await s.follow?.resetAudio();
+        await this.plugin.saveData(this.plugin.settings);
+      }));
+
+    new Setting(sectionContainer)
+      .setName('发送图片')
+      .setDesc('关闭后只用字幕或已启用的语音转写生成。')
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.withImages).onChange(async (v) => {
+          this.plugin.settings.withImages = v;
+          await this.plugin.saveData(this.plugin.settings);
+        }),
+      );
+
+    /* ---- 模型 ---- */
+    // 高级主题的四个分组默认折叠：这里是"很少改、改错代价大"的参数，
+    // 日常路径不该被它们挡住。展开状态不持久化——每次进设置都回到折叠，
+    // 避免用户上次展开过、下次误以为某项已生效。
+    section('advanced', '高级', false, 'settings-2', { collapsibleGroups: true });
+    subSection('模型');
+
+    new Setting(sectionContainer)
+      .setName('模型')
+      .setDesc('只有 deepseek-flash 支持视觉；Pro 不支持图片。')
+      .addDropdown((d) => {
+        for (const m of MODELS) d.addOption(m.id, m.label);
+        d.setValue(this.plugin.settings.model).onChange(async (v) => {
+          this.plugin.settings.model = v;
+          await this.plugin.saveData(this.plugin.settings);
+        });
+      });
+
+    new Setting(sectionContainer)
+      .setName('视觉精度 detail')
+      .setDesc('官方取值：low（缩到 512×512）/ high / original / auto。')
+      .addDropdown((d) => {
+        for (const x of DETAILS) d.addOption(x.id, x.label);
+        d.setValue(this.plugin.settings.detail).onChange(async (v) => {
+          this.plugin.settings.detail = v;
+          await this.plugin.saveData(this.plugin.settings);
+        });
+      });
+
+    new Setting(sectionContainer)
+      .setName('思考强度 reasoning_effort')
+      .setDesc('官方取值：none（关闭）/ low / high / max。关闭最快，max 最准也最贵。')
+      .addDropdown((d) => {
+        for (const x of EFFORTS) d.addOption(x.id, x.label);
+        d.setValue(this.plugin.settings.effort).onChange(async (v) => {
+          this.plugin.settings.effort = v;
+          await this.plugin.saveData(this.plugin.settings);
+        });
+      });
+
+    /* ---- 上下文 ---- */
+    subSection('上下文');
+
+    new Setting(sectionContainer)
+      .setName('回传上文条目数')
+      .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）。')
+      .addSlider((s) =>
+        s.setLimits(0, 10, 1).setValue(this.plugin.settings.contextEntries).setDynamicTooltip().onChange(async (v) => {
+          this.plugin.settings.contextEntries = v;
+          await this.plugin.saveData(this.plugin.settings);
+        }),
+      );
+
+    new Setting(sectionContainer)
+      .setName('读取字幕')
+      .setDesc('优先读取 B 站字幕，也支持播放器已加载的字幕轨。')
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.useSubtitles).onChange(async (v) => {
+          this.plugin.settings.useSubtitles = v;
+          await this.plugin.saveData(this.plugin.settings);
+        }),
+      );
+
+    /* ---- 其它 ---- */
+    subSection('其他');
+
+    new Setting(sectionContainer)
+      .setName('写完朗读')
+      .setDesc('用 DeepSeek TTS 念这一条要点。')
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.ttsEnabled).onChange(async (v) => {
+          this.plugin.settings.ttsEnabled = v;
+          await this.plugin.saveData(this.plugin.settings);
+        }),
+      )
+      .addDropdown((d) => {
+        for (const v of TTS_VOICES) d.addOption(v.id, v.label);
+        d.setValue(this.plugin.settings.ttsVoice).onChange(async (v) => {
+          this.plugin.settings.ttsVoice = v;
+          await this.plugin.saveData(this.plugin.settings);
+        });
+      });
+
+    /* ---- 用户写作偏好：全宽编辑 + 折叠预览 ---- */
+    subSection('写作偏好');
+
+    const promptSetting = new Setting(sectionContainer)
+      .setName('提示词')
+      .setDesc('写下希望笔记遵循的结构、公式和表达习惯。产品的证据与真实性规则始终优先。');
+    promptSetting.settingEl.addClass('vm-setting-fullwidth', 'vm-setting-prompt');
+    promptSetting.addTextArea((t) => {
+      t.inputEl.rows = 8;
+      t.inputEl.style.width = '100%';
+      t.inputEl.style.minHeight = '220px';
+      t.inputEl.style.resize = 'vertical';
+      t.inputEl.style.fontFamily = 'var(--font-monospace)';
+      t.setValue(this.plugin.settings.prompt).onChange(async (value) => {
+        this.plugin.settings.prompt = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderPreview();
+      });
+    });
+
+    const previewBox = promptSetting.settingEl.createDiv({ cls: 'vm-preference-preview' });
+    const renderPreview = () => {
+      previewBox.empty();
+      const custom = customPromptFrom(this.plugin.settings);
+      const sectionText = promptLib.buildPreferenceSection(custom);
+      const hash = promptLib.preferenceHash(custom);
+      const meta = previewBox.createDiv({ cls: 'vm-preference-meta' });
+      const addMeta = (label, value) => {
+        const item = meta.createDiv({ cls: 'vm-preference-meta-item' });
+        item.createDiv({ cls: 'vm-preference-meta-label', text: label });
+        item.createDiv({ cls: 'vm-preference-meta-value', text: value });
+      };
+      addMeta('当前状态', sectionText ? '已应用自定义偏好' : '使用内置默认写法');
+      addMeta('提示词版本', String(promptLib.PROMPT_VERSION));
+      addMeta('偏好哈希', hash);
+
+      const details = previewBox.createEl('details', { cls: 'vm-preference-details' });
+      details.createEl('summary', { text: '查看当前生效的完整提示词' });
+      const detailBody = details.createDiv({ cls: 'vm-preference-details-body' });
+      if (sectionText) {
+        detailBody.createEl('p', {
+          cls: 'setting-item-description',
+          text: '以下是实际注入每次笔记请求的用户偏好原文；产品硬约束不会被覆盖。',
+        });
+        detailBody.createEl('pre', { cls: 'vm-preference-text' }).setText(sectionText);
+      } else {
+        detailBody.createEl('p', {
+          cls: 'setting-item-description',
+          text: '当前内容与内置默认相同，因此不会额外注入用户偏好。',
+        });
+      }
+    };
+    renderPreview();
+
   }
 }
 

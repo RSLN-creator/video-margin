@@ -82,35 +82,37 @@ test('打开本地裁图会写进设置、落盘，并提示需要重载才生�
   );
 });
 
-test('视觉状态行如实反映当前开关，不谎称已启用', () => {
+test('每个视觉开关的运行状态紧跟对应说明，不再出现独立悬空状态行', () => {
   const off = render();
-  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
-  assert.match(offText, /本地裁图：未开启/, '默认必须显示未开启');
+  const find = (view, field) => view.records.find((record) =>
+    record.controls.some((control) => control.kind === 'toggle' && control.field === field));
+  assert.match(find(off, 'visualAssets').desc, /当前状态：未开启/);
+  assert.match(find(off, 'imageSearchText').desc, /当前状态：未开启/);
+  assert.equal(off.container.findAll((el) => el.hasClass('setting-item-description'))
+    .some((el) => /本地裁图：|外部搜图配置：/.test(el.text)), false,
+  '状态应并入对应开关说明，而不是额外占一整行');
 
-  const on = render({ settings: { visualAssets: true } });
-  const onText = on.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
-  assert.match(onText, /本地裁图：已开启/, '开启后必须显示已开启');
-  assert.equal(/本地裁图：未开启/.test(onText), false, '不能同时显示两种状态');
+  const on = render({ settings: { visualAssets: true, imageSearchText: true } });
+  assert.match(find(on, 'visualAssets').desc, /当前状态：已开启/);
+  assert.match(find(on, 'imageSearchText').desc, /当前状态：已开启/);
 });
 
-test('联网搜图未开时状态行不得说成已开启', () => {
-  const { container } = render({ settings: { visualAssets: true } });
-  const text = container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
-  assert.match(text, /外部搜图配置：未打开/, '只开了本地裁图时，外部搜图配置必须是关闭');
+test('只开启本地截图时，不会把联网检索状态误报为已开启', () => {
+  const { records } = render({ settings: { visualAssets: true } });
+  const getDesc = (field) => records.find((record) => record.controls.some((control) =>
+    control.kind === 'toggle' && control.field === field))?.desc;
+  assert.match(getDesc('imageSearchText'), /当前状态：未开启/);
+  assert.match(getDesc('imageSearchByImage'), /当前状态：未开启/);
 });
 
-test('外部搜图状态只报告配置开关，不声称 Provider 已验证可用', () => {
-  const off = render();
-  const offText = off.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
-  assert.match(offText, /外部搜图配置：未打开/);
-
+test('联网检索开关只报告配置状态，不冒称 Provider 已通过网络验证', () => {
+  const getDesc = (view, field) => view.records.find((record) => record.controls.some((control) =>
+    control.kind === 'toggle' && control.field === field))?.desc;
   const textSearch = render({ settings: { imageSearchText: true } });
   const imageSearch = render({ settings: { imageSearchByImage: true } });
-  for (const view of [textSearch, imageSearch]) {
-    const status = view.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
-    assert.match(status, /外部搜图配置：已打开（真实 Provider 网络可用性未验证）/);
-    assert.doesNotMatch(status, /联网搜图：已开启/);
-  }
+  assert.match(getDesc(textSearch, 'imageSearchText'), /当前状态：已开启/);
+  assert.match(getDesc(imageSearch, 'imageSearchByImage'), /当前状态：已开启/);
+  assert.match(getDesc(textSearch, 'imageSearchText'), /许可|来源/);
 });
 
 test('外部搜图与许可设置的开启/关闭都提示重载后才会重建运行时依赖', async () => {
@@ -233,4 +235,60 @@ test('设置主题导航支持左右方向键、Home 和 End，且每次只显�
   assert.equal(tabs[0].attrs['aria-selected'], 'true');
   assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
   assert.equal(prevented, 4);
+});
+
+
+test('设置页头部采用居中短简介，不向用户暴露截图实现细节', () => {
+  const { container } = render();
+  const heading = container.findAll((el) => el.hasClass('vm-settings-lead'))[0];
+  assert.ok(heading);
+  assert.match(heading.text, /课程笔记|复习卡/);
+  assert.doesNotMatch(heading.text, /capturePage|webview|API/);
+  const text = container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
+  assert.doesNotMatch(text, /capturePage/);
+});
+
+test('提示词编辑器全宽，并把生效信息放在同一编辑单元', () => {
+  const { container } = render({ settings: { prompt: '用分层标题组织课程笔记。' } });
+  const row = container.findAll((el) => el.hasClass('vm-setting-prompt'))[0];
+  assert.ok(row, '提示词 setting 必须是全宽结构');
+  const textarea = row.findAll((el) => el.tagName === 'TEXTAREA')[0];
+  assert.ok(textarea);
+  assert.equal(textarea.rows, 8);
+  assert.equal(textarea.style.minHeight, '220px');
+  assert.equal(textarea.style.resize, 'vertical');
+  const preview = row.findAll((el) => el.hasClass('vm-preference-preview'))[0];
+  assert.ok(preview, '生效预览属于同一个提示词编辑单元');
+  const labels = preview.findAll((el) => el.hasClass('vm-preference-meta-label')).map((el) => el.text);
+  assert.deepEqual(labels, ['当前状态', '提示词版本', '偏好哈希']);
+  const disclosure = preview.findAll((el) => el.hasClass('vm-preference-details'))[0];
+  assert.ok(disclosure, '完整提示词默认折叠，需要时再查看');
+});
+
+test('视觉开关名称遵循一致动词句式，不把计费括号放进标题', () => {
+  const { records } = render();
+  const fields = ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy'];
+  const names = fields.map((field) => records.find((record) =>
+    record.controls.some((control) => control.kind === 'toggle' && control.field === field))?.name);
+  assert.deepEqual(names, ['保存课堂截图', '联网补充参考图', '使用画面检索', '允许使用待核实图片']);
+  assert.equal(names.some((name) => /：|\\(|（/.test(name)), false);
+  assert.ok(records.find((record) => record.name === '联网补充参考图')?.desc.includes('付费'));
+});
+
+test('设置页布局契约：导航不吸顶、控件列固定、细分线使用有效主题变量', () => {
+  const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8').replace(/\\r\\n/g, '\\n');
+  const responsiveAt = styles.lastIndexOf('@container vm-settings (max-width: 520px)');
+  const mainRule = (selector) => {
+    const index = styles.lastIndexOf(selector, responsiveAt);
+    assert.ok(index >= 0, `missing CSS rule: ${selector}`);
+    return styles.slice(index, styles.indexOf('}', index) + 1);
+  };
+  const nav = mainRule('.vm-settings-nav {');
+  assert.match(nav, /position: static/);
+  assert.match(nav, /grid-template-columns: repeat\\(6/);
+  assert.match(mainRule('.vm-settings-panel .setting-item {'), /minmax\\(180px, 220px\\)/);
+  assert.match(mainRule('.vm-settings-panel .setting-item.vm-setting-fullwidth {'), /grid-template-columns: minmax\\(0, 1fr\\)/);
+  assert.equal(styles.includes('--background-modifier-border-faint'), false);
+  assert.match(mainRule('button.vm-settings-nav-link {'), /border: 0/);
+  assert.match(mainRule('button.vm-settings-nav-link {'), /box-shadow: inset/);
 });

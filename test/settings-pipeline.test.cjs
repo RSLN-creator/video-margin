@@ -330,3 +330,112 @@ test('每个主题内部用二级分组标题分区，而不是一长串无标�
   assert.equal(withGroups.length, panels.length,
     '每个主题都要用 vm-settings-group 分区；否则合并后的内容会连成一片，用户分不清哪些项是一组');
 });
+
+
+/* ------------------------------------------------------------------ */
+/* UI actions share the same commands as the command palette.          */
+/* ------------------------------------------------------------------ */
+
+test('复习卡设置提供生成/更新和打开两个真实动作，并复用插件命令', async () => {
+  const commands = [];
+  const view = render({
+    plugin: {
+      app: {
+        vault: { getName: () => 'test-vault' },
+        commands: {
+          findCommand: (id) => ({ id }),
+          executeCommandById: (id) => commands.push(id),
+        },
+      },
+    },
+  });
+  try {
+    const record = view.records.find((item) => item.name === '复习卡');
+    assert.ok(record, '复习卡不能只剩一段说明');
+    const buttons = record.controls.filter((control) => control.kind === 'button');
+    assert.deepEqual(buttons.map((button) => button.text), ['生成 / 更新', '打开复习卡']);
+    await buttons[0].onClick();
+    await buttons[1].onClick();
+    assert.deepEqual(commands, [
+      'video-margin:make-review-cards',
+      'video-margin:review-cards',
+    ]);
+  } finally {
+    view.uninstall();
+  }
+});
+
+test('播放器笔记操作集中在独立菜单，设置面板不重复提供高频操作或记录间隔', () => {
+  const loaded = loadSettingTab();
+  try {
+    const plugin = new loaded.PluginClass();
+    const calls = [];
+    plugin.chooseMediaNote = (session) => calls.push(['choose', session]);
+    plugin.openNoteFor = (view, options) => calls.push(['preview', view, options]);
+    plugin.linkCurrentMediaNote = (view) => calls.push(['daily', view]);
+    const session = { view: { id: 'player-view' } };
+    const event = { clientX: 18, clientY: 24 };
+    const menu = plugin.showNoteActions(session, event);
+    assert.equal(menu.shown, true);
+    assert.equal(menu.event, event);
+    assert.deepEqual(menu.items.map((item) => item.title), [
+      '选择课程笔记', '预览课程笔记', '关联每日笔记',
+    ]);
+    for (const item of menu.items) item.run();
+    assert.deepEqual(calls.map((call) => call[0]), ['choose', 'preview', 'daily']);
+
+    plugin.settings = {
+      adaptiveInterval: false,
+      showTimeline: false,
+      collapseAfterSec: 30,
+      collapseMode: 'status',
+      style: 'liquid',
+    };
+    plugin.paint = () => {};
+    plugin.saveData = async () => {};
+    const panel = new FakeEl('div');
+    plugin.renderPlayerSettings(session, panel);
+    const headings = panel.findAll((el) => el.tagName === 'H4').map((el) => el.text);
+    assert.deepEqual(headings, ['采集', '笔记', '外观']);
+    assert.equal(loaded.records.some((record) => record.name === '记录间隔'), false,
+      '记录间隔唯一保留在工具栏步进器');
+    assert.equal(loaded.records.some((record) => ['立即记一条', '选择笔记', '预览', '链接到今天'].includes(record.name)), false,
+      '当前媒体操作不混入播放器设置项');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('AI 费用以分项表和总计呈现，未计价调用显式标记', () => {
+  const view = render({
+    plugin: {
+      usage: {
+        hit: { low: 0.12345678, high: 0.22345678, count: 3, unknown: 1 },
+        miss: { low: 0.1, high: 0.2, count: 1, unknown: 0 },
+        output: { low: 0.01, high: 0.02, count: 1, unknown: 0 },
+        asr: { low: 0, high: 0, count: 0, unknown: 0 },
+        tts: { low: 0, high: 0, count: 0, unknown: 0 },
+      },
+    },
+  });
+  try {
+    const table = view.container.findAll((el) => el.hasClass('vm-usage-table'))[0];
+    assert.ok(table, '费用不能退化成冒号分隔的文本流水');
+    assert.equal(table.findAll((el) => el.tagName === 'TR').length, 7,
+      '表格包含表头、五个分项和总计');
+    const total = table.findAll((el) => el.hasClass('vm-usage-total'))[0];
+    assert.ok(total);
+    assert.match(total.textContent, /\$0\.2335 – \$0\.4435/);
+    assert.ok(table.findAll((el) => el.hasClass('vm-usage-unpriced')).length > 0);
+    const warning = view.container.findAll((el) => el.hasClass('vm-usage-warning'))[0];
+    assert.match(warning.text, /1 次调用未计价/);
+    assert.equal(table.textContent.includes('$0.12345678'), false);
+    const link = view.container.findAll((el) => el.tagName === 'A')
+      .find((el) => String(el.attrs.href || '').includes('deepseek'));
+    assert.ok(link, '官方价目表应为独立链接');
+    assert.equal(link.attrs.target, '_blank');
+    assert.match(link.attrs.rel || '', /noopener/);
+  } finally {
+    view.uninstall();
+  }
+});

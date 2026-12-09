@@ -241,8 +241,36 @@ function loadSettingTab() {
   const state = { lastRead: null, pendingControl: null };
 
   const Setting = makeSettingRecorder(records, state);
+  const menus = [];
+  class FakeMenu {
+    constructor() {
+      this.items = [];
+      this.shown = false;
+      menus.push(this);
+    }
+    addItem(build) {
+      const item = {
+        title: '',
+        icon: '',
+        callback: null,
+        setTitle(value) { this.title = String(value); return this; },
+        setIcon(value) { this.icon = String(value); return this; },
+        onClick(callback) { this.callback = callback; return this; },
+        run() { return this.callback?.(); },
+      };
+      build(item);
+      this.items.push(item);
+      return this;
+    }
+    showAtMouseEvent(event) {
+      this.event = event;
+      this.shown = true;
+      return this;
+    }
+  }
   const uninstall = installObsidianStub({
     Setting,
+    Menu: FakeMenu,
     Notice: class Notice { constructor(message) { notices.push(String(message)); } },
     __notices: () => notices,
   });
@@ -252,7 +280,7 @@ function loadSettingTab() {
   const { VMSettingTab: SettingTab } = require(path.join(ROOT, 'ui', 'settings-tab.js'));
 
   if (typeof SettingTab !== 'function') throw new Error('ui/settings-tab.js 里没有 VMSettingTab');
-  return { SettingTab, PluginClass, records, notices, state, uninstall, obsidian: null, sandbox: null };
+  return { SettingTab, PluginClass, records, notices, menus, state, uninstall, obsidian: null, sandbox: null };
 }
 
 /** 造一个够 display() 跑完的插件替身。 */

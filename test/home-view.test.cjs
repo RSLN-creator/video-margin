@@ -195,57 +195,7 @@ test('Home opens the latest committed note and does not leave a dead button when
   }
 });
 
-test('最近课程行提供生成/打开复习卡入口，并调用对应的生产方法', () => {
-  const loaded = loadSettingTab();
-  try {
-    const { VideoMarginHomeView } = require('../views/home-view');
-    const course = {
-      path: '课程/电磁场.md',
-      extension: 'md',
-      basename: '电磁场',
-      stat: { mtime: 1_000_000 },
-    };
-    const runCase = (existingCards) => {
-      const calls = [];
-      const view = Object.create(VideoMarginHomeView.prototype);
-      const cardsPath = '课程/电磁场 · 复习卡.md';
-      Object.assign(view, {
-        recentCoursesEl: makeHomeTestElement(),
-        plugin: {
-          settings: { noteBindings: { course: course.path } },
-          reviewCardsPath: () => cardsPath,
-          makeReviewCards: (file) => { calls.push(['generate', file]); },
-          openReviewCards: (file) => { calls.push(['open', file]); },
-        },
-        app: {
-          vault: {
-            getMarkdownFiles: () => [course],
-            getAbstractFileByPath: (path) => path === cardsPath && existingCards ? { path, extension: 'md' } : null,
-          },
-          metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
-          workspace: { getLeaf: () => ({ openFile() {} }) },
-        },
-      });
-      view.renderRecentCourses();
-      const review = findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-course-review')[0];
-      return { review, calls };
-    };
 
-    const noCards = runCase(false);
-    assert.ok(noCards.review);
-    assert.equal(noCards.review.children[0].text, '生成复习卡');
-    noCards.review.listeners.click();
-    assert.deepEqual(noCards.calls, [['generate', course]]);
-
-    const hasCards = runCase(true);
-    assert.ok(hasCards.review);
-    assert.equal(hasCards.review.children[0].text, '打开复习卡');
-    hasCards.review.listeners.click();
-    assert.deepEqual(hasCards.calls, [['open', course]]);
-  } finally {
-    loaded.uninstall();
-  }
-});
 
 test('plugin unload preserves Obsidian-managed workspace leaves', () => {
   const { PluginClass } = loadSettingTab();
@@ -270,16 +220,24 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
 });
 
 
-test('Home lists all six quick actions and clearly disables unavailable host commands', () => {
+test('Home places the media entry first and keeps all six quick-action descriptions compact', () => {
   const available = new Set(['file-explorer:new-file', 'video-margin:open-player']);
   const states = getQuickActionStates((id) => available.has(id));
-  assert.deepEqual(states.map((item) => item.title), ['新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器', '打开媒体']);
+  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
   assert.equal(states.length, 6);
   assert.equal(states[0].available, true);
-  assert.equal(states[1].available, false);
-  assert.match(states[1].unavailableReason, /Bases/);
-  assert.equal(states[4].available, false);
-  assert.match(states[4].unavailableReason, /网页浏览器/);
+  assert.equal(states[0].primary, true);
+  assert.equal(states[1].available, true);
+  assert.equal(states[2].available, false);
+  assert.match(states[2].unavailableReason, /Bases/);
+  assert.equal(states[5].available, false);
+  assert.match(states[5].unavailableReason, /网页浏览器/);
+  for (const action of states) {
+    assert.ok([...action.description].length <= 12,
+      `说明要保持单行节奏：「${action.title}」→「${action.description}」`);
+    assert.ok(action.hint.length >= action.description.length,
+      '完整说明放在 tooltip / aria-label，不挤占卡片排版');
+  }
 });
 
 test('recent courses only include bound course notes or files with media metadata', () => {
@@ -745,7 +703,7 @@ test('Home, Settings and player surfaces share one Obsidian-aware token set', ()
 test('shared UI styling covers Home actions, Settings tabs and player popover', () => {
   for (const selector of [
     '.vm-home-action:hover:not(:disabled)',
-    '.vm-home-course-review:hover:not(:disabled)',
+    '.vm-home-review-selected:hover:not(:disabled)',
     'button.vm-settings-nav-link.is-active',
     '.vm-panel:not([data-style="liquid"])',
   ]) {
@@ -778,4 +736,75 @@ test('toolbar sizing uses CSS pixels and a single desktop hit-size token', () =>
     '36px is the single source of truth for the desktop icon hit size');
   assert.equal(/44\s*[×x]\s*44\s*pt/.test(UI_STYLES), false,
     'CSS px must not be mislabeled as Apple typographic points');
+});
+
+
+test('最近课程只显示一个复习卡动作，选择课程后顶部动作切换到对应笔记', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const first = { path: '课程/电磁场.md', extension: 'md', basename: '电磁场', stat: { mtime: 300 } };
+    const second = { path: '课程/高斯定理.md', extension: 'md', basename: '高斯定理', stat: { mtime: 200 } };
+    const files = [first, second];
+    const existingCards = new Set(['课程/高斯定理.md · 复习卡.md']);
+    const calls = [];
+    const view = Object.create(VideoMarginHomeView.prototype);
+    Object.assign(view, {
+      recentCoursesEl: makeHomeTestElement(),
+      selectedCoursePath: null,
+      plugin: {
+        settings: { noteBindings: { first: first.path, second: second.path } },
+        reviewCardsPath: (file) => `${file.path} · 复习卡.md`,
+        makeReviewCards: (file) => calls.push(['generate', file.path]),
+        openReviewCards: (file) => calls.push(['open', file.path]),
+      },
+      app: {
+        vault: {
+          getMarkdownFiles: () => files,
+          getAbstractFileByPath: (path) => existingCards.has(path)
+            ? { path, extension: 'md', basename: '复习卡' }
+            : null,
+        },
+        metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
+        workspace: { getLeaf: () => ({ openFile() {} }) },
+      },
+    });
+
+    view.renderRecentCourses();
+    assert.equal(view.selectedCoursePath, first.path, '默认选择最近更新的课程');
+    const rows = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-row'));
+    assert.equal(rows.length, 2);
+    assert.equal(findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-review')).length, 0,
+      '每一行不再重复摆一颗生成按钮');
+    const actions = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-review-actions'));
+    assert.equal(actions.length, 1);
+    let review = findHomeElements(actions[0], (el) => el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(review.textContent, '生成复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls, [['generate', first.path]]);
+
+    const selectors = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-select'));
+    assert.equal(selectors.length, 2);
+    selectors[1].listeners.click();
+    assert.equal(view.selectedCoursePath, second.path);
+    const updatedActions = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-review-actions'))[0];
+    review = findHomeElements(updatedActions, (el) => el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(review.textContent, '打开复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls[1], ['open', second.path]);
+    const selectedRows = findHomeElements(view.recentCoursesEl, (el) =>
+      el.className.includes('vm-home-course-row') && el.className.includes('is-selected'));
+    assert.equal(selectedRows.length, 1);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Home CSS provides an explicit primary action and one-line supporting copy', () => {
+  const styles = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  assert.ok(styles.includes('.vm-home-action.is-primary'));
+  assert.ok(styles.includes('.vm-home-action-desc'));
+  assert.ok(styles.includes('.vm-home-review-actions'));
+  assert.ok(styles.includes('.vm-home-review-selected'));
+  assert.ok(styles.includes('container-name: vm-home'));
 });

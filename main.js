@@ -14,7 +14,7 @@
  *   main.js         插件壳：会话、UI、调度
  */
 
-const { Plugin, Setting, Notice, MarkdownView, Modal } = require('obsidian');
+const { Plugin, Setting, Notice, MarkdownView, Modal, Menu } = require('obsidian');
 const { toggleTimelineMarkers } = require('./note-presentation');
 
 const L = require('./logic');
@@ -864,6 +864,7 @@ class VideoMarginPlugin extends Plugin {
       capture: svgIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>'),
       tidy: svgIcon('<path d="M4 7h16M4 12h10M4 17h13"/>'),
       settings: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+      notes: svgIcon('<path d="M6 3h12v18H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z"/><path d="M3 6a3 3 0 0 1 3-3v18a3 3 0 0 1-3-3"/><path d="M9 8h6M9 12h6M9 16h4"/>'),
     };
 
     /* 图标按钮（44 高点击区 / 36 视觉尺寸） */
@@ -875,7 +876,7 @@ class VideoMarginPlugin extends Plugin {
       b.setAttribute('aria-label', tip);
       b.onclick = (e) => {
         e.stopPropagation();
-        fn();
+        fn(e, b);
       };
       return b;
     };
@@ -930,7 +931,8 @@ class VideoMarginPlugin extends Plugin {
       group(
         icon(ICONS.capture, '立即记一条', () => this.step(s, { force: true })),
         icon(ICONS.tidy, '整理本篇（去重、统一结构）', () => this.tidy(s)),
-        icon(ICONS.settings, '设置', () => this.togglePanel(s)),
+        icon(ICONS.notes, '笔记操作', (event) => this.showNoteActions(s, event)),
+        icon(ICONS.settings, '播放器设置', () => this.togglePanel(s)),
       ),
     );
 
@@ -2665,7 +2667,7 @@ ${payload}`,
 
     const hd = document.createElement('div');
     hd.className = 'vm-panel-title';
-    hd.innerHTML = '<span>Video Margin</span>';
+    hd.innerHTML = '<span>播放器设置</span>';
     const x = document.createElement('button');
     x.className = 'vm-icon-btn';
     x.textContent = '✕';
@@ -2688,29 +2690,56 @@ ${payload}`,
     this.applyGlass(s);
     this.refreshGuestGlass(s);
   }
+  showNoteActions(s, event) {
+    const menu = new Menu();
+    menu.addItem((item) => item
+      .setTitle('选择课程笔记')
+      .setIcon('file-edit')
+      .onClick(() => { void this.chooseMediaNote(s); }));
+    menu.addItem((item) => item
+      .setTitle('预览课程笔记')
+      .setIcon('eye')
+      .onClick(() => { void this.openNoteFor(s.view, { focus: true, preview: true }); }));
+    menu.addItem((item) => item
+      .setTitle('关联每日笔记')
+      .setIcon('calendar-plus')
+      .onClick(() => { void this.linkCurrentMediaNote(s.view); }));
+    menu.showAtMouseEvent(event);
+    return menu;
+  }
+
   renderPlayerSettings(s, container) {
     const content = container.createDiv({ cls: 'vm-panel-settings' });
     const add = (name) => new Setting(content).setName(name);
+    const group = (name) => content.createEl('h4', {
+      text: name,
+      cls: 'vm-player-settings-heading',
+    });
     const refresh = async () => {
       this.paint(s);
       await this.saveData(this.settings);
     };
-    add('记录间隔').setDesc('按播放时间计（秒）').addSlider((slider) => slider
-      .setLimits(5, 300, 5).setValue(recordInterval(this.settings.recordIntervalSec)).setDynamicTooltip()
-      .onChange(async (value) => { this.settings.recordIntervalSec = value; await refresh(); }));
+
+    group('采集');
+    content.createDiv({
+      cls: 'vm-player-settings-help',
+      text: '记录间隔只在工具栏的 − / + 按钮调整，避免同一参数出现两个入口。',
+    });
     add('智能截图间隔').setDesc('画面稳定换页时提前记录').addToggle((toggle) => toggle
-      .setValue(this.settings.adaptiveInterval).onChange(async (value) => { this.settings.adaptiveInterval = value; await refresh(); }));
-    add('播放').addButton((button) => button.setButtonText('立即记一条').onClick(() => this.step(s)));
-    add('随堂笔记').addButton((button) => button.setButtonText('选择笔记').onClick(() => this.chooseMediaNote(s)))
-      .addButton((button) => button.setButtonText('预览').onClick(() => this.openNoteFor(s.view, { focus: true, preview: true })));
-    add('每日笔记').addButton((button) => button.setButtonText('链接到今天').onClick(async () => {
-      button.setDisabled(true);
-      try { await this.linkCurrentMediaNote(s.view); }
-      finally { button.setDisabled(false); }
-    }));
+      .setValue(this.settings.adaptiveInterval).onChange(async (value) => {
+        this.settings.adaptiveInterval = value;
+        await refresh();
+      }));
+
+    group('笔记');
+    content.createDiv({
+      cls: 'vm-player-settings-help',
+      text: '选择课程笔记、预览笔记和关联每日笔记，请使用工具栏的「笔记操作」菜单。',
+    });
+
+    group('外观');
     add('预览显示时间轴').addToggle((toggle) => toggle.setValue(this.settings.showTimeline)
       .onChange(async (value) => { this.settings.showTimeline = value; await refresh(); }));
-    content.createEl('h4', { text: '悬浮窗' });
     add('空闲收起').setDesc('0 秒时保持展开').addSlider((slider) => slider
       .setLimits(0, 60, 5).setValue(this.settings.collapseAfterSec).setDynamicTooltip()
       .onChange(async (value) => { this.settings.collapseAfterSec = value; await refresh(); }));
@@ -2732,7 +2761,7 @@ ${payload}`,
         this.settings.style = value;
         this.reapplyStyle();
         await refresh();
-      });
+      }));
     });
   }
 

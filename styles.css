@@ -1456,18 +1456,6 @@ button.vm-mini-switch::after {
 .vm-home-recent-time { flex: 0 0 auto; color: var(--text-faint); font-size: .78em; }
 .vm-home-course-row { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
 .vm-home-course-open { flex: 1 1 auto; width: auto !important; min-inline-size: 0; }
-.vm-home-course-review {
-  flex: 0 0 auto;
-  width: auto !important;
-  padding: 8px 10px !important;
-  border: 1px solid var(--background-modifier-border) !important;
-  background: var(--background-secondary) !important;
-  color: var(--text-muted) !important;
-  font-size: .82em;
-  white-space: nowrap;
-}
-.vm-home-course-review:hover:not(:disabled) { color: var(--text-normal) !important; background: var(--background-modifier-hover) !important; }
-.vm-home-course-review:disabled { opacity: .5; cursor: not-allowed; }
 .vm-home-empty { color: var(--text-muted); padding: 14px; border: 1px dashed var(--background-modifier-border); border-radius: 10px; }
 
 
@@ -1786,7 +1774,7 @@ button.vm-settings-nav-link:focus-visible {
   margin: 0;
 }
 .vm-settings-group .setting-item + .setting-item {
-  border-top: 1px solid var(--background-modifier-border-faint, var(--background-modifier-border));
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 /* 主题面板之间的呼吸感：合并主题后内容更长，需要明确的段落间隔 */
@@ -2068,23 +2056,6 @@ button.vm-settings-nav-link:focus-visible {
   border-radius: var(--vm-ui-radius-md);
 }
 
-.vm-home-course-review {
-  min-block-size: 34px;
-  border-radius: 9px !important;
-  border-color: color-mix(in srgb, var(--vm-ui-accent) 22%, var(--vm-ui-border)) !important;
-  background: color-mix(in srgb, var(--vm-ui-accent) 7%, var(--background-secondary)) !important;
-  color: var(--text-normal) !important;
-  font-weight: 600;
-  transition: background-color 130ms ease, border-color 130ms ease;
-}
-
-.vm-home-course-review:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--vm-ui-accent) 42%, var(--vm-ui-border)) !important;
-  background: color-mix(in srgb, var(--vm-ui-accent) 13%, var(--background-secondary)) !important;
-}
-
-.vm-home-course-review:active:not(:disabled) { transform: translateY(1px); }
-
 .vm-home-empty {
   border-color: color-mix(in srgb, var(--vm-ui-border) 76%, transparent);
   border-radius: var(--vm-ui-radius-md);
@@ -2150,7 +2121,7 @@ button.vm-settings-nav-link.is-active {
  * 只是 <details> 关闭时不渲染），所以键盘与读屏行为由浏览器原生保证。
  */
 .vm-settings-group-collapsible {
-  border-top: 1px solid var(--background-modifier-border-faint, var(--background-modifier-border));
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 .vm-settings-group-collapsible > summary.vm-settings-subtitle {
@@ -2322,7 +2293,7 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 @media (pointer: coarse) {
   .vm-home-action,
   .vm-home-recent button,
-  .vm-home-course-review,
+  .vm-home-course-select,\n  .vm-home-review-selected,
   button.vm-settings-nav-link,
   .vm-panel-settings .setting-item-control button,
   .vm-bar button.vm-ibtn,
@@ -2339,7 +2310,7 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 @media (prefers-reduced-motion: reduce) {
   .vm-home-action,
   .vm-home-recent button,
-  .vm-home-course-review,
+  .vm-home-course-select,\n  .vm-home-review-selected,
   button.vm-settings-nav-link {
     transition: none !important;
     transform: none !important;
@@ -2348,7 +2319,7 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
 
 @media (forced-colors: active) {
   .vm-home-action,
-  .vm-home-course-review,
+  .vm-home-course-select,\n  .vm-home-review-selected,
   button.vm-settings-nav-link,
   .vm-settings-panel .setting-item,
   .vm-home-empty {
@@ -2368,5 +2339,623 @@ button.vm-btn.vm-btn-danger:not(:disabled) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: var(--background-primary);
+  }
+}
+ 
+
+/* ============================================================================
+   Issue #92–#101 — product interaction pass
+   Layout contract:
+   - settings follow the host settings pane width; navigation scrolls with content
+   - setting labels share one column and controls share one aligned column
+   - long-form writing fields use the full row
+   - Home presents one primary media action and one selected-course review action
+   Border contract:
+   - structure separators use Obsidian's background-modifier-border
+   - controls use the same or a softer border
+   - active / focus states use inset shadow or outline and never change layout width
+   ============================================================================ */
+
+/* Settings pane: center the page identity, then use compact topic navigation. */
+.vm-settings {
+  width: 100%;
+  max-width: none;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: vm-settings;
+}
+
+.vm-settings > h2 {
+  margin: 4px 0 5px !important;
+  text-align: center;
+  font-size: clamp(1.35rem, 2.8vw, 1.7rem) !important;
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+
+.vm-settings > .vm-settings-lead {
+  width: min(100%, 64ch);
+  max-width: 64ch;
+  margin: 0 auto 16px;
+  text-align: center;
+  font-size: .9rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+/* No sticky chrome: native Obsidian Settings tabs scroll with their panel. */
+.vm-settings-nav {
+  position: static;
+  inset-block-start: auto;
+  z-index: auto;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  margin: 0 0 18px;
+  padding: 8px 0 12px;
+  overflow: visible;
+  border: 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+button.vm-settings-nav-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 3px;
+  border: 0;
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: .82rem;
+  font-weight: 560;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+button.vm-settings-nav-link:hover {
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+button.vm-settings-nav-link.is-active {
+  border: 0;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border)),
+    inset 0 -2px 0 var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-secondary));
+  color: var(--text-normal);
+}
+
+.vm-settings-nav-icon {
+  display: inline-grid;
+  place-items: center;
+  opacity: .8;
+}
+
+.vm-settings-nav-icon .svg-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.vm-settings-nav-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A stable two-column rhythm prevents label and control edges drifting per row. */
+.vm-settings-panel .setting-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 220px);
+  align-items: center;
+  column-gap: 20px;
+  row-gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.vm-settings-panel .setting-item-info {
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  flex: none;
+}
+
+.vm-settings-panel .setting-item-name {
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+
+.vm-settings-panel .setting-item-description {
+  max-width: 58ch;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.vm-settings-panel .setting-item-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: none;
+  box-sizing: border-box;
+}
+
+.vm-settings-panel .setting-item-control > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.vm-settings-panel .setting-item-control :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select
+) {
+  width: 100%;
+  max-width: 220px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.vm-settings-panel .setting-item-control input[type="range"] {
+  width: 100%;
+  max-width: 220px;
+}
+
+.vm-settings-panel .setting-item-control :is(button, .clickable-icon) {
+  flex: 0 0 auto;
+}
+
+/* Text-area / report settings deliberately take the full row. */
+.vm-settings-panel .setting-item.vm-setting-fullwidth {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  row-gap: 10px;
+}
+
+.vm-settings-panel .vm-setting-fullwidth .setting-item-info,
+.vm-settings-panel .vm-setting-fullwidth .setting-item-control {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+}
+
+.vm-setting-prompt .setting-item-control textarea,
+.vm-setting-prompt textarea {
+  display: block;
+  width: 100% !important;
+  max-width: none !important;
+  min-width: 0;
+  min-height: 220px !important;
+  max-height: 72vh;
+  resize: vertical !important;
+  box-sizing: border-box;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Prompt preview is part of the editor, not a second floating card. */
+.vm-setting-prompt .vm-preference-preview {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.vm-preference-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  width: 100%;
+}
+
+.vm-preference-meta-item { min-width: 0; }
+.vm-preference-meta-label {
+  margin-bottom: 3px;
+  color: var(--text-muted);
+  font-size: .76rem;
+}
+.vm-preference-meta-value {
+  color: var(--text-normal);
+  font-size: .84rem;
+  font-weight: 580;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.vm-preference-details > summary {
+  width: fit-content;
+  color: var(--text-accent);
+  font-size: .84rem;
+  cursor: pointer;
+}
+.vm-preference-details-body {
+  width: 100%;
+  padding-top: 8px;
+}
+.vm-preference-details-body .vm-preference-text {
+  width: 100%;
+  max-height: 360px;
+  box-sizing: border-box;
+}
+
+/* Billing reads as a compact invoice: items left, amount right, one total. */
+.vm-usage {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+.vm-usage-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: .84rem;
+}
+.vm-usage-table th,
+.vm-usage-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  line-height: 1.35;
+}
+.vm-usage-table thead th {
+  color: var(--text-muted);
+  font-size: .76rem;
+  font-weight: 600;
+}
+.vm-usage-table th:first-child {
+  width: 48%;
+  text-align: left;
+}
+.vm-usage-table th:last-child,
+.vm-usage-table td:last-child {
+  text-align: right;
+}
+.vm-usage-table .vm-usage-amount,
+.vm-usage-table tfoot td {
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vm-usage-unpriced {
+  margin-top: 3px;
+  color: var(--text-warning);
+  font-size: .72rem;
+  white-space: normal;
+}
+.vm-usage-total th,
+.vm-usage-total td {
+  padding-top: 10px;
+  border-bottom: 0;
+  color: var(--text-accent);
+  font-size: .96rem;
+  font-weight: 700;
+}
+.vm-usage-warning {
+  padding: 7px 9px;
+  border-inline-start: 3px solid var(--text-warning);
+  border-radius: 4px;
+  background: var(--background-secondary);
+  color: var(--text-warning);
+  font-size: .8rem;
+}
+.vm-usage-footnote {
+  color: var(--text-faint);
+  font-size: .74rem;
+  line-height: 1.4;
+}
+.vm-usage-price-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: .82rem;
+}
+.vm-usage-price-link a {
+  color: var(--text-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.vm-usage-external-icon { display: inline-flex; }
+.vm-usage-external-icon .svg-icon { width: 13px; height: 13px; }
+
+/* Theme-aware controls: avoid the white translucent border on dark/light Settings surfaces. */
+.vm-settings button.vm-btn,
+.vm-panel-settings button.vm-btn {
+  border: 1px solid var(--background-modifier-border) !important;
+  background: var(--background-secondary) !important;
+  color: var(--text-normal) !important;
+}
+.vm-settings button.vm-btn:hover:not(:disabled),
+.vm-panel-settings button.vm-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--interactive-accent) 38%, var(--background-modifier-border)) !important;
+  background: var(--background-modifier-hover) !important;
+}
+.vm-settings button.vm-btn.vm-btn-primary,
+.vm-panel-settings button.vm-btn.vm-btn-primary {
+  border-color: transparent !important;
+  background: var(--interactive-accent) !important;
+  color: var(--text-on-accent, #fff) !important;
+}
+.vm-settings button.vm-btn.vm-btn-danger:not(:disabled),
+.vm-panel-settings button.vm-btn.vm-btn-danger:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text-error) 35%, var(--background-modifier-border)) !important;
+  color: var(--text-error) !important;
+}
+
+/* Border hierarchy: section separators first, control boundaries second, state last. */
+.vm-settings-group .setting-item + .setting-item {
+  border-top: 1px solid var(--background-modifier-border);
+}
+.vm-settings-group-collapsible {
+  border-top: 1px solid var(--background-modifier-border);
+}
+.vm-settings-panel :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  border-color: color-mix(in srgb, var(--background-modifier-border) 92%, transparent);
+}
+.vm-settings-panel :is(input, textarea, select):focus-visible {
+  border-color: var(--interactive-accent);
+}
+
+/* Home: full available pane width, grouped content, one obvious first action. */
+.vm-home {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 24px clamp(16px, 3vw, 32px) 40px;
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: vm-home;
+}
+.vm-home-header {
+  width: 100%;
+  align-items: flex-start;
+  margin: 0 0 18px;
+}
+.vm-home-title {
+  max-width: 24ch;
+  font-size: clamp(1.65rem, 3.2vw, 2.1rem);
+  line-height: 1.18;
+  text-wrap: balance;
+}
+.vm-home-subtitle {
+  color: var(--text-muted);
+  font-size: .88rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.vm-home-section {
+  width: 100%;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 13px;
+  background: var(--background-secondary);
+  box-sizing: border-box;
+}
+.vm-home-section > h3 {
+  margin: 0 0 11px;
+  color: var(--text-normal);
+  font-size: .96rem;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+.vm-home-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 10px;
+}
+.vm-home-action {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-height: 76px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 11px;
+}
+.vm-home-action.is-primary {
+  border-color: color-mix(in srgb, var(--interactive-accent) 38%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 9%, var(--background-secondary));
+}
+.vm-home-action.is-primary .vm-home-action-icon {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent, white);
+}
+.vm-home-action-title {
+  color: var(--text-normal);
+  line-height: 1.3;
+}
+.vm-home-action-desc {
+  display: block;
+  max-width: 100%;
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-size: .76rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.vm-home-course-row {
+  min-width: 0;
+  gap: 8px;
+  padding: 4px 5px;
+  border-radius: 8px;
+}
+.vm-home-course-row.is-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 7%, var(--background-secondary));
+  box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+.vm-home-course-open {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.vm-home-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 24%, var(--background-modifier-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--interactive-accent) 6%, var(--background-primary));
+}
+.vm-home-review-target { flex: 1 1 auto; min-width: 0; }
+.vm-home-review-label {
+  color: var(--text-muted);
+  font-size: .74rem;
+}
+.vm-home-review-name {
+  overflow: hidden;
+  color: var(--text-normal);
+  font-size: .9rem;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vm-home-review-selected {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 7px 12px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: var(--interactive-accent) !important;
+  color: var(--text-on-accent, white) !important;
+  font-weight: 620;
+}
+.vm-home-course-select {
+  flex: 0 0 auto;
+  min-width: 46px;
+  min-height: 30px;
+  padding: 4px 8px !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-size: .75rem;
+}
+.vm-home-course-row.is-selected .vm-home-course-select {
+  border-color: color-mix(in srgb, var(--interactive-accent) 32%, var(--background-modifier-border)) !important;
+  color: var(--text-accent) !important;
+  font-weight: 650;
+}
+.vm-home-review-selected:hover:not(:disabled) {
+  filter: brightness(.96);
+}
+.vm-home-review-selected:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.vm-home-recent button:focus-visible,
+.vm-home-course-select:focus-visible,
+.vm-home-review-selected:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+/* Player settings is a control surface, not a second global settings page. */
+.vm-player-settings-heading {
+  margin: 12px 0 5px !important;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+  font-size: .86rem !important;
+  font-weight: 650;
+}
+.vm-player-settings-heading:first-child { margin-top: 2px !important; }
+.vm-player-settings-help {
+  margin: 2px 0 8px;
+  color: var(--text-muted);
+  font-size: .76rem;
+  line-height: 1.4;
+}
+
+/* Container queries use the pane width, not the often-misleading app window width. */
+@container vm-settings (max-width: 520px) {
+  .vm-settings-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .vm-settings-panel .setting-item {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 7px;
+  }
+  .vm-settings-panel .setting-item-control {
+    justify-content: flex-start;
+  }
+  .vm-settings-panel .setting-item-control :is(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    input[type="range"]
+  ) {
+    max-width: 100%;
+  }
+  .vm-preference-meta { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container vm-home (max-width: 660px) {
+  .vm-home-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container vm-home (max-width: 420px) {
+  .vm-home-actions { grid-template-columns: minmax(0, 1fr); }
+  .vm-home-section { padding: 11px; }
+  .vm-home-review-actions { gap: 8px; padding: 8px; }
+  .vm-home-review-selected { padding-inline: 8px !important; }
+}
+
+@media (pointer: coarse) {
+  .vm-home-course-select,
+  .vm-home-review-selected { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vm-home-action,
+  .vm-home-course-select,
+  .vm-home-review-selected,
+  button.vm-settings-nav-link {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .vm-home-section,
+  .vm-home-action,
+  .vm-home-review-actions,
+  .vm-home-course-row.is-selected,
+  .vm-settings-nav-link,
+  .vm-settings-panel .setting-item {
+    border: 1px solid ButtonText !important;
+  }
+  .vm-home-review-selected,
+  .vm-home-review-selected:focus-visible {
+    color: ButtonText !important;
+    background: ButtonFace !important;
+    border: 1px solid ButtonText !important;
   }
 }

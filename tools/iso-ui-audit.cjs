@@ -190,6 +190,28 @@ const PROBE = `(() => {
     .filter((x) => x.display !== 'none' && x.w > 0 && (x.w < 24 || x.h < 24))
     .slice(0, 6);
 
+  const settingsNav = isSettings ? root.querySelector('.vm-settings-nav') : null;
+  const navStyle = settingsNav ? getComputedStyle(settingsNav) : null;
+  const settingsNavigation = settingsNav ? {
+    position: navStyle.position,
+    columns: navStyle.gridTemplateColumns.trim().split(/\\s+/).length,
+    buttonCount: settingsNav.querySelectorAll('.vm-settings-nav-link').length,
+    containerWidth: Math.round(root.clientWidth),
+  } : null;
+
+  const homeActions = isSettings ? [] : [...root.querySelectorAll('.vm-home-actions .vm-home-action')]
+    .filter((el) => el.getBoundingClientRect().width > 0);
+  const actionHeights = homeActions.map((el) => el.getBoundingClientRect().height);
+  const homeLayout = isSettings ? null : {
+    actionCount: homeActions.length,
+    actionHeightSpread: actionHeights.length
+      ? Math.round((Math.max(...actionHeights) - Math.min(...actionHeights)) * 100) / 100
+      : 0,
+    courseRows: root.querySelectorAll('.vm-home-course-row').length,
+    selectedReviewActions: root.querySelectorAll('.vm-home-review-selected').length,
+    repeatedRowReviewActions: root.querySelectorAll('.vm-home-course-review').length,
+  };
+
   return {
     ok: true,
     which: isSettings ? 'settings' : 'home',
@@ -216,6 +238,8 @@ const PROBE = `(() => {
     overflowing,
     outOfView,
     smallTargets,
+    settingsNavigation,
+    homeLayout,
     advancedGroups: isSettings
       ? [...root.querySelectorAll('.vm-settings-group-collapsible')].map((el) => ({
         label: el.querySelector('summary')?.textContent?.trim() || null,
@@ -301,6 +325,15 @@ const PROBE = `(() => {
         });
       }
       if (probe.outOfView?.length) fail(`Home ${mode}@${factor} 有内容超出窗口`);
+      if (probe.homeLayout?.actionHeightSpread > 2) {
+        fail(`Home ${mode}@${factor} 快速操作卡高度不一致：${probe.homeLayout.actionHeightSpread}px`);
+      }
+      if (probe.homeLayout?.repeatedRowReviewActions > 0) {
+        fail(`Home ${mode}@${factor} 仍在每门课程行内重复放置复习卡动作`);
+      }
+      if (probe.homeLayout?.courseRows > 0 && probe.homeLayout?.selectedReviewActions !== 1) {
+        fail(`Home ${mode}@${factor} 应只有一个当前课程复习卡动作，实得 ${probe.homeLayout.selectedReviewActions}`);
+      }
     }
   }
 
@@ -357,6 +390,14 @@ const PROBE = `(() => {
         if (probe.theme !== mode) fail(`设置页截图 ${mode}@${factor} 实际主题是 ${probe.theme}`);
         if (probe.overflowing?.length) fail(`设置页 ${mode}@${factor} 有 ${probe.overflowing.length} 处横向溢出`);
         if (probe.smallTargets?.length) fail(`设置页 ${mode}@${factor} 有 ${probe.smallTargets.length} 个控件小于 24px`);
+        if (probe.settingsNavigation?.position !== 'static') {
+          fail(`设置导航不应吸顶：实得 position=${probe.settingsNavigation?.position}`);
+        }
+        const expectedColumns = (probe.settingsNavigation?.containerWidth ?? probe.rootWidth) <= 520 ? 3 : 6;
+        if (probe.settingsNavigation?.buttonCount !== 6
+          || probe.settingsNavigation?.columns !== expectedColumns) {
+          fail(`设置导航布局不符合面板宽度：${JSON.stringify(probe.settingsNavigation)}，预期 ${expectedColumns} 列`);
+        }
         const lowContrast = Object.entries(probe.contrast || {}).filter(([, v]) => typeof v === 'number' && v < 4.5);
         if (lowContrast.length) fail(`设置页 ${mode}@${factor} 对比度不足：${JSON.stringify(lowContrast)}`);
       }
