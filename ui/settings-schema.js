@@ -15,6 +15,7 @@
 
 const L = require('../logic');
 const { recordInterval } = require('../follow');
+const { DEFAULT_OUTPUT_LANGUAGE, OUTPUT_LANGUAGES } = require('../ai/output-language');
 
 
 const PREVIOUS_DEFAULT_PROMPT = `你是一位擅长做学习笔记的学生。输入是一段视频的时间区间、字幕和按时间排列的画面截图。你的任务不是转述课堂，也不是描述画面，而是把这段内容整理成一篇可以直接复习的笔记。
@@ -121,6 +122,7 @@ const DEFAULTS = {
   useSubtitles: true,
   asrFallback: false,
   // 输出
+  outputLanguage: DEFAULT_OUTPUT_LANGUAGE,
   style: 'liquid',
   noteHeading: '## 随堂笔记',
   // 一键跟随：默认按命名规则自动建笔记。
@@ -181,4 +183,5 @@ module.exports = {
   MODELS,
   STYLES,
   TTS_VOICES,
+  OUTPUT_LANGUAGES,
 };

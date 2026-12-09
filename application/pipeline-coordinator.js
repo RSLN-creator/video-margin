@@ -137,6 +137,8 @@ class PipelineCoordinator {
    *   返回值允许是字符串或 { customPrompt }：settings 里存的是字符串，
    *   而偏好来源将来可能扩成多个维度（语气、详略……），这里两种形状都收，
    *   避免又出现"字段名对不上导致静默不生效"的接缝错误。
+   * @param {() => string} [deps.getOutputLanguage]
+   *   当前输出语言模式；在每段生成时现读，保证写入 Job 的值与本次请求一致。
    * @param {(state:object) => void} [deps.onState]  状态快照回调（给 UI）
    * @param {(error:Error) => void} [deps.onStateError] 状态快照失败回调
    * @param {(ms:number) => Promise<void>} [deps.sleep]
@@ -221,7 +223,27 @@ class PipelineCoordinator {
   }
 
   /**
-   * 当前生效写作规则的只读快照，供设置页预览。
+   * 读取当前输出语言模式。未知值和未配置值保持兼容，回退到简体中文。
+   * 读取异常会记入 stateErrors，不会静默把任务标成另一种语言。
+   */
+  readOutputLanguage() {
+    let value;
+    try {
+      value = typeof this.getOutputLanguage === 'function'
+        ? this.getOutputLanguage()
+        : this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN';
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      value = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN';
+    }
+    return this.prompt.normalizeOutputLanguage
+      ? this.prompt.normalizeOutputLanguage(value)
+      : String(value || 'zh-CN');
+  }
+
+  /**
+   * 当前生效写作规则的只读快照，供设置页预览.
    *
    * 存在的理由：用户改完偏好、保存、重新跟随，如果输出风格没变，
    * 他没有任何手段判断"是我的偏好没生效，还是模型没照做"。
@@ -236,9 +258,15 @@ class PipelineCoordinator {
     const section = this.prompt.buildPreferenceSection
       ? this.prompt.buildPreferenceSection(customPrompt)
       : '';
+    const outputLanguage = this.readOutputLanguage();
+    const outputLanguageSection = this.prompt.buildOutputLanguageSection
+      ? this.prompt.buildOutputLanguageSection(outputLanguage)
+      : '';
     return {
       promptVersion: this.prompt.PROMPT_VERSION,
       customPrompt,
+      outputLanguage,
+      outputLanguageSection,
       preferenceHash: this.prompt.preferenceHash
         ? this.prompt.preferenceHash(customPrompt)
         : null,
@@ -914,6 +942,7 @@ class PipelineCoordinator {
     // 偏好只在 Golden Set 评测链路里被传进去，于是"设置页改了偏好、
     // 生产输出完全不变"成为默认行为。现在偏好走用户消息，system 保持恒定。
     const preference = this.readPreferences();
+    const outputLanguage = this.readOutputLanguage();
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: this.context.buildContextView(view, {
@@ -926,12 +955,13 @@ class PipelineCoordinator {
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
       customPrompt: preference,
+      outputLanguage,
     });
 
     let generated;
     try {
       generated = await this.generateWithRetry({
-        job: generating, bundle: effectiveBundle, message, allowed, signal, preference,
+        job: generating, bundle: effectiveBundle, message, allowed, signal, preference, outputLanguage,
       });
     } finally {
       this.generating -= 1;
@@ -963,6 +993,7 @@ class PipelineCoordinator {
       // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
       promptVersion: this.prompt.PROMPT_VERSION,
       preferenceHash: this.prompt.preferenceHash ? this.prompt.preferenceHash(generated.preference) : null,
+      outputLanguage: generated.outputLanguage || outputLanguage,
       model: this.model.name || null,
       maxTokens: generated.requestParams?.maxTokens ?? null,
       thinking: generated.requestParams?.thinking ?? null,
@@ -1227,7 +1258,10 @@ class PipelineCoordinator {
    * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
    * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
    */
-  async generateWithRetry({ job, bundle, message, allowed, signal = null, preference = '' }) {
+  async generateWithRetry({
+    job, bundle, message, allowed, signal = null, preference = '',
+    outputLanguage = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN',
+  }) {
     const allowedIds = allowed ?? evidenceIdsOf(bundle);
     let attempt = 0;
 
@@ -1288,6 +1322,9 @@ class PipelineCoordinator {
           // 偏好不能在这里重新读：读第二次可能拿到用户刚改的新值，
           // 账本就会记成"用新偏好生成的"，而正文其实是旧偏好写的。
           preference,
+          outputLanguage: this.prompt.normalizeOutputLanguage
+            ? this.prompt.normalizeOutputLanguage(outputLanguage)
+            : outputLanguage,
           requestParams: response.requestParams ?? null,
         };
       }
