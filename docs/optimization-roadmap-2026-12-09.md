@@ -102,6 +102,7 @@
 - 完成等待只在确实还有 pending 时继续；覆盖率不足/拖到结尾/有取消段会立刻给出真实原因，不再空转 60 秒。`completed_at/review_due/review_plan` 只补空，重复执行不覆盖首次完成日或用户改过的复习日期。
 - 证据：新增 7 项完成判定/写 frontmatter 测试；`test:core` 1224、`test:future` 57；隔离库 `iso-e2e` 真实 Obsidian 14/14 通过（卡片链路）。
 - 未做：完整真实课程“播放到自然结束 → 自动标完成”的端到端；留待下一轮真机。
+- 2026-12-09 真机补证：真实 Obsidian 中 `handleFollowEnded` + 真实 `TFile`/`processFrontMatter` + 受控 committed 任务，写入完成状态并保留 `custom` 属性；Home「待复习」显示昨天到期、排除明天、删除后隐藏。播放器真实播放到自然结束的整链仍未跑。证据：[acceptance-2026-12-09-e2e.md](acceptance-2026-12-09-e2e.md)。
 
 #103（时间戳证据与队列）仍是 L1 的下一项。
 
