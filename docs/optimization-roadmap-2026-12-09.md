@@ -8,9 +8,10 @@
 | 项 | 值 | 证据 |
 |---|---|---|
 | 仓库 | `D:\9_Code_Workspace\obsidian-video-live-notes` | 本机工作区 |
-| 分支 / 基线 | `work/ui-global-pass2`，基于 PR #90 head `57e71c2` | `git log` |
-| 远端 PR | #90 Draft；前 6 个提交已包含 #92–#101 的主要实现 | `gh pr view 90` |
+| 分支 / 基线 | `work/ui-global-pass2` / `afce12e`（基于 PR #90 head `57e71c2`） | `git log` |
+| 远端 PR | #90 Draft；已追加 Home 溢出修复、浮层可读性与文案收口 | `gh pr view 90` |
 | 自动化测试 | `test:core` 1211 通过 / 0 失败；`test:future` 51 通过 / 0 失败 | 本轮本机执行 |
+| CI | PR #90 `verify` pass（run 48325390788） | `gh pr checks 90` |
 | 门禁 | `check:catch`、`check:stats` 通过 | 本轮本机执行 |
 | 真机 | Obsidian 1.15.1，隔离库 `_work/vm-isolated-vault` | CDP 实例 |
 | 正式库 | `D:\10_Study\0-Obsidian`，本轮不写入 | Obsidian 运行中 |
