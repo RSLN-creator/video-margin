@@ -9,6 +9,7 @@ const {
   playbackResumeViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
+  getDueReviewFiles,
   isMarkdownVaultChange,
   relativeTime,
 } = require('../ui/home-model');
@@ -69,6 +70,7 @@ class VideoMarginHomeView extends ItemView {
       if (!this.contentEl?.isConnected) return;
       this.renderRecent();
       this.renderRecentCourses();
+      this.renderReviewDue();
     }, 150);
   }
 
@@ -106,6 +108,9 @@ class VideoMarginHomeView extends ItemView {
     heading.createDiv({ cls: 'vm-home-eyebrow', text: 'VIDEO MARGIN' });
     heading.createEl('h1', { cls: 'vm-home-title', text: '学习工作台' });
     heading.createDiv({ cls: 'vm-home-subtitle', text: '接着上次的课程继续，或打开一篇课程笔记。' });
+
+    this.reviewDueEl = root.createDiv({ cls: 'vm-home-due' });
+    this.renderReviewDue();
 
     const quick = root.createDiv({ cls: 'vm-home-section' });
     quick.createEl('h3', { text: '快速操作' });
@@ -149,6 +154,34 @@ class VideoMarginHomeView extends ItemView {
     status.createEl('h3', { text: '当前学习状态' });
     this.pipelineStatusEl = status.createDiv({ cls: 'vm-home-status-summary' });
     this.renderPipelineStatus(this.plugin.pipeline2?.state?.snapshot?.() || null);
+  }
+
+  /**
+   * review_due 是完成判定的唯一读取方：到期课程必须在 Home 首屏可见，
+   * 否则“下次复习”只是写进 frontmatter 的死字段。
+   */
+  renderReviewDue() {
+    if (!this.reviewDueEl?.isConnected) return;
+    this.reviewDueEl.empty();
+    const due = getDueReviewFiles(this.app.vault, this.app.metadataCache, Date.now(), 5);
+    this.reviewDueEl.hidden = due.length === 0;
+    if (!due.length) return;
+
+    const head = this.reviewDueEl.createDiv({ cls: 'vm-home-due-head' });
+    head.createSpan({ cls: 'vm-home-due-count', text: `待复习 · ${due.length}` });
+    head.createSpan({ cls: 'vm-home-due-hint', text: '按到期日排序' });
+    for (const item of due.slice(0, 3)) {
+      const button = this.reviewDueEl.createEl('button', {
+        cls: 'vm-home-due-item', attr: { type: 'button' },
+      });
+      button.createSpan({ cls: 'vm-home-due-name', text: item.file.basename || item.file.path });
+      button.createSpan({ cls: 'vm-home-due-date', text: item.due });
+      button.title = `打开 ${item.file.path}（复习到期 ${item.due}）`;
+      button.addEventListener('click', () => {
+        const leaf = this.app.workspace.getLeaf(false);
+        void leaf.openFile(item.file);
+      });
+    }
   }
 
   renderPipelineStatus(snapshot) {

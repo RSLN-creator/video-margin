@@ -100,15 +100,20 @@ test('一题一图：两条请求匹配两张不同资产并都插入正文', as
   const draft = {
     markdown: '例题1的电路如下。\n\n例题2的波形如下。',
     visualRequests: [
-      { kind: 'video_crop', problemId: 'ex-1', sourceEvidenceRefs: ['evidence-frame-120000'] },
-      { kind: 'video_crop', problemId: 'ex-2', sourceEvidenceRefs: ['evidence-frame-240000'] },
+      { kind: 'video_crop', problemId: 'ex-1', relatedTopic: '例题1', sourceEvidenceRefs: ['evidence-frame-120000'] },
+      { kind: 'video_crop', problemId: 'ex-2', relatedTopic: '例题2', sourceEvidenceRefs: ['evidence-frame-240000'] },
     ],
   };
   const result = await embedVisuals(draft, [first, second], { exists: async () => true });
   assert.equal(result.inserted.length, 2, '两道题各一张图');
   assert.equal((result.draft.markdown.match(/!\[\[/g) || []).length, 2);
-  assert.ok(result.draft.markdown.includes('a.png'));
-  assert.ok(result.draft.markdown.includes('b.png'));
+  const md = result.draft.markdown;
+  assert.ok(md.includes('a.png'));
+  assert.ok(md.includes('b.png'));
+  assert.ok(md.indexOf('a.png') < md.indexOf('例题2的波形'),
+    '第一题的图必须在第二题文本之前，不能全堆段尾');
+  assert.ok(md.indexOf('b.png') > md.indexOf('例题2的波形'),
+    '第二题的图必须跟在第二题段落之后');
 });
 
 test('没有精确证据 ID 时，sourceInterval 按时间窗匹配最近资产', () => {
@@ -128,6 +133,16 @@ test('sourceInterval 内没有资产时给出时间窗原因，不静默错配',
   );
   assert.equal(matched.length, 0);
   assert.match(unmatched[0].reason, /时间窗/);
+});
+
+test('external 请求不能被 video_crop 资产顶替', () => {
+  const videoAsset = asset({ visualId: 'video', source: 'video_crop', alt: '课堂电路图' });
+  const { matched, unmatched } = resolveRequests(
+    [{ kind: 'external', relatedTopic: '课堂电路图', alt: '课堂电路图' }],
+    [videoAsset],
+  );
+  assert.equal(matched.length, 0, '来源不同不能互相顶替');
+  assert.equal(unmatched.length, 1);
 });
 
 test('解析不到的需求给出可读原因，而不是静默丢弃', () => {

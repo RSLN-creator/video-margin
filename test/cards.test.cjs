@@ -202,6 +202,24 @@ test('同名冲突单元在卡片头标记待复核', () => {
   assert.equal(cards[0].conflict, true);
 });
 
+test('冲突卡的「待复核」头不破坏解析与 SR 排期保留', () => {
+  const schedule = '<!--SR:!2026-12-10,1,250-->';
+  const cards = [{
+    kind: 'recall', unitKind: 'concept', front: '适用条件是什么？', back: '均匀介质。',
+    conflict: true, scheduleComments: [schedule],
+  }];
+  const file = buildCardsFile({ cards, deck: 'x' });
+  const parsed = parseExistingGeneratedCards(file);
+  assert.equal(parsed.length, 1, '待复核不能把整条卡从解析器里弄丢');
+  assert.deepEqual(parsed[0].scheduleComments, [schedule]);
+
+  const preserved = preserveExistingCardState(
+    [{ ...cards[0], scheduleComments: [] }],
+    file,
+  );
+  assert.equal(preserved.preservedScheduleCards, 1, '重建时必须带回原 SR 排期');
+});
+
 test('输出卡的问题要求推导或重做，不是复述定义', () => {
   const { cards } = renderCards([{ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }]);
   const output = cards.find((c) => c.kind === 'output');

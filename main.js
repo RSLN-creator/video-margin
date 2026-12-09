@@ -1952,10 +1952,12 @@ class VideoMarginPlugin extends Plugin {
     const due = reviewDueFrom();
     await fileManager.processFrontMatter(file, (frontmatter) => {
       Object.assign(frontmatter, fields);
+      // 完成日期/复习计划只补空：重复执行不能把第一次完成日或用户/复习流程
+      // 已经改过的下次复习日期覆盖掉。
       frontmatter.started_at = frontmatter.started_at || today;
-      frontmatter.completed_at = today;
-      frontmatter.review_due = due;
-      frontmatter.review_plan = '1,3,7,14';
+      frontmatter.completed_at = frontmatter.completed_at || today;
+      frontmatter.review_due = frontmatter.review_due || due;
+      frontmatter.review_plan = frontmatter.review_plan || '1,3,7,14';
       const tags = Array.isArray(frontmatter.tags)
         ? frontmatter.tags.slice()
         : (frontmatter.tags ? String(frontmatter.tags).split(/[,\s]+/).filter(Boolean) : []);
@@ -1983,6 +1985,12 @@ class VideoMarginPlugin extends Plugin {
           return;
         }
         if (result.noteStatus === NOTE_STATUS.FAILED) {
+          new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
+          return;
+        }
+        // 没有待处理片段时，继续等不会等来完成：覆盖率不足/拖到结尾/有取消段
+        // 都是确定性结论，必须立刻把真实原因告诉用户，不能空转 60 秒后说“仍在处理”。
+        if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
         }

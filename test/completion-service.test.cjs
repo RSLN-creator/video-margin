@@ -133,7 +133,10 @@ test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已
   plugin.app = {
     fileManager: {
       processFrontMatter: async (_file, fn) => {
-        frontmatter = { tags: ['课程'], custom: 'keep-me' };
+        frontmatter = {
+          tags: ['课程'], custom: 'keep-me',
+          completed_at: '2026-01-01', review_due: '2026-01-02', review_plan: 'custom-plan',
+        };
         fn(frontmatter);
       },
     },
@@ -148,8 +151,10 @@ test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已
   assert.equal(frontmatter.course_status, 'completed');
   assert.equal(frontmatter.watch_coverage, 96.67);
   assert.equal(frontmatter.custom, 'keep-me');
+  assert.equal(frontmatter.completed_at, '2026-01-01', '首次完成日不能被重复执行覆盖');
+  assert.equal(frontmatter.review_due, '2026-01-02', '下次复习不能被重复执行覆盖');
+  assert.equal(frontmatter.review_plan, 'custom-plan', '用户/流程改过的复习计划必须保留');
   assert.ok(frontmatter.tags.includes('课程'));
   assert.ok(frontmatter.tags.includes('已完成'));
   assert.match(frontmatter.review_due, /^\d{4}-\d{2}-\d{2}$/);
-  assert.equal(frontmatter.review_plan, '1,3,7,14');
 });

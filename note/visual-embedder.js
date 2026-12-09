@@ -66,6 +66,12 @@ function resolveRequests(requests, assets) {
   const used = new Set();
   const matched = [];
   const unmatched = [];
+  const kindCompatible = (request, asset) => {
+    const wanted = String(request?.kind || '').trim();
+    const actual = String(asset?.source || '').trim();
+    if (!wanted || !actual) return true; // 旧任务/旧资产没有来源标记时保持兼容
+    return wanted === actual;
+  };
 
   for (const request of list) {
     if (!request || typeof request !== 'object') continue;
@@ -73,6 +79,7 @@ function resolveRequests(requests, assets) {
 
     // 第 1 档：证据 ID 精确命中
     let hit = pool.find((asset) => !used.has(asset.visualId)
+      && kindCompatible(request, asset)
       && asset.evidenceId
       && refs.includes(asset.evidenceId));
 
@@ -83,6 +90,7 @@ function resolveRequests(requests, assets) {
         const mid = (startMs + endMs) / 2;
         hit = pool
           .filter((asset) => !used.has(asset.visualId)
+            && kindCompatible(request, asset)
             && Number.isInteger(asset.atMs)
             && asset.atMs >= startMs
             && asset.atMs <= endMs)
@@ -94,6 +102,7 @@ function resolveRequests(requests, assets) {
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
+        && kindCompatible(request, asset)
         && asset.relatedTopic
         && asset.relatedTopic === topic);
     }
@@ -102,6 +111,7 @@ function resolveRequests(requests, assets) {
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
+        && kindCompatible(request, asset)
         && asset.alt
         && topic
         && (asset.alt.includes(topic) || topic.includes(asset.alt)));
@@ -192,7 +202,11 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       ? `${embed}\n${externalCaptionBlock(asset, caption)}`
       : (caption ? `${embed}\n*${caption}*` : embed);
 
-    text = appendParagraph(text, block);
+    text = insertAfterAnchor(text, block, [
+      item.request?.relatedTopic,
+      item.request?.alt,
+      item.request?.problemId,
+    ]);
     if (asset.assetId) already.add(asset.assetId);
     inserted.push({
       visualId: asset.visualId,
@@ -215,6 +229,27 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
 function appendParagraph(text, block) {
   const trimmed = String(text).replace(/\s+$/, '');
   return `${trimmed}\n\n${block}`;
+}
+
+/**
+ * 尽量把图片插到它所讲的那一段之后。
+ *
+ * 模型不一定在正文里写证据 ID；但通常会在 visualRequest 里给 relatedTopic/alt/
+ * problemId。这里只做确定性文本锚点：找到第一个包含锚点的段落，插在段落末尾；
+ * 找不到才退回末尾。这样两题两图不会全部堆在段尾，也不会因为猜语义而插错段。
+ */
+function insertAfterAnchor(text, block, anchors = []) {
+  const source = String(text || '');
+  for (const anchor of anchors) {
+    const needle = String(anchor || '').trim();
+    if (!needle) continue;
+    const index = source.indexOf(needle);
+    if (index < 0) continue;
+    const paragraphEnd = source.indexOf('\n\n', index);
+    if (paragraphEnd < 0) return appendParagraph(source, block);
+    return `${source.slice(0, paragraphEnd)}\n\n${block}${source.slice(paragraphEnd)}`;
+  }
+  return appendParagraph(source, block);
 }
 
 /**

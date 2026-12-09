@@ -311,6 +311,16 @@ test('visualRequests 校验来源类型、单段数量与证据白名单', () =>
 
   assert.throws(() => C.validateNoteDraft({
     ...base,
+    visualRequests: [{ kind: 'external' }, { kind: 'video_crop' }],
+  }, { allowedEvidenceIds: allowed }), /同一种 kind/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'external' }, { kind: 'external', problemId: 'ex-2' }],
+  }, { allowedEvidenceIds: allowed }), /外部图每段最多一条/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
     visualRequests: [{ kind: 'video_crop', problemId: '   ' }],
   }, { allowedEvidenceIds: allowed }), /problemId/);
 

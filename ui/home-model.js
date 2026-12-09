@@ -1,5 +1,7 @@
 'use strict';
 
+const { localDateString } = require('../domain/completion-policy');
+
 function getRecentMarkdownFiles(vault, limit = 8) {
   return [...vault.getMarkdownFiles()]
     .sort((a, b) => b.stat.mtime - a.stat.mtime)
@@ -205,6 +207,28 @@ function relativeTime(timestamp, now = Date.now()) {
   return days < 30 ? `${days} 天前` : new Date(timestamp).toLocaleDateString();
 }
 
+/**
+ * 找出 review_due 已到的课程笔记。
+ *
+ * 完成判定写入 review_due 后，必须有一个真实读取方；否则“下次复习”只是
+ * 一个只写不读的承诺。这里只读 frontmatter，不依赖外部 SR 插件的私有字段。
+ */
+function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
+  const today = localDateString(now);
+  return [...vault.getMarkdownFiles()]
+    .map((file) => {
+      let frontmatter = {};
+      try { frontmatter = metadataCache?.getFileCache?.(file)?.frontmatter || {}; } catch (_) { frontmatter = {}; }
+      const raw = frontmatter.review_due;
+      if (!raw) return null;
+      const due = raw instanceof Date ? localDateString(raw.getTime()) : String(raw).slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(due) ? { file, due } : null;
+    })
+    .filter((item) => item && item.due <= today)
+    .sort((a, b) => a.due.localeCompare(b.due) || b.file.stat.mtime - a.file.stat.mtime)
+    .slice(0, Math.max(0, limit));
+}
+
 module.exports = {
   HOME_ACTIONS,
   homeStatusViewModel,
@@ -213,6 +237,7 @@ module.exports = {
   formatPlaybackPosition,
   getQuickActionStates,
   getRecentCourseFiles,
+  getDueReviewFiles,
   chooseHomeLeaf,
   getRecentMarkdownFiles,
   isMarkdownVaultChange,

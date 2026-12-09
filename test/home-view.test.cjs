@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getDueReviewFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { PlaybackCheckpointStore } = require('../infrastructure/playback-checkpoint-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
@@ -787,6 +787,28 @@ test('已完成的课程在 Home 显示已完成徽标', () => {
   }
 });
 
+test('review_due 到期课程按日期排序，未来日期不出现', () => {
+  const now = new Date('2026-12-09T12:00:00').getTime();
+  const files = [
+    { path: 'a.md', stat: { mtime: 1 } },
+    { path: 'b.md', stat: { mtime: 2 } },
+    { path: 'c.md', stat: { mtime: 3 } },
+  ];
+  const frontmatter = {
+    'a.md': { review_due: '2026-12-08' },
+    'b.md': { review_due: '2026-12-10' },
+    'c.md': { review_due: '2026-12-01' },
+  };
+  const due = getDueReviewFiles(
+    { getMarkdownFiles: () => files },
+    { getFileCache: (file) => ({ frontmatter: frontmatter[file.path] }) },
+    now,
+    5,
+  );
+  assert.deepEqual(due.map((item) => item.file.path), ['c.md', 'a.md']);
+  assert.deepEqual(due.map((item) => item.due), ['2026-12-01', '2026-12-08']);
+});
+
 test('Home 的 vault 连续事件合并成一次列表刷新', async () => {
   const loaded = loadSettingTab();
   try {
@@ -885,3 +907,4 @@ test('Home CSS provides an explicit primary action and one-line supporting copy'
   assert.ok(styles.includes('.vm-home-review-selected'));
   assert.ok(styles.includes('container-name: vm-home'));
 });
+

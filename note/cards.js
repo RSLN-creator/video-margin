@@ -436,7 +436,9 @@ function parseExistingGeneratedCards(markdown) {
     if (ownerIndex < 0) continue;
 
     const ownerLine = lines[ownerIndex].trim();
-    const kindMatch = ownerLine.match(/·\s*(concept|formula|example|contrast)\s*\*\*$/);
+    // 卡片头可能带「· 待复核」；解析器必须容忍它，否则冲突卡会被当成坏卡，
+    // 重建时丢掉整条 SR 排期（真实缺陷：parseExistingGeneratedCards 返回 0）。
+    const kindMatch = ownerLine.match(/·\s*(concept|formula|example|contrast)(?:\s*·\s*待复核)?\s*\*\*$/);
     const unitKind = kindMatch ? kindMatch[1] : '';
     const cardKind = readCardCommentField(comment, 'kind');
     if (!unitKind || !['recall', 'output'].includes(cardKind)) continue;

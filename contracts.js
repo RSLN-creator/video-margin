@@ -577,6 +577,13 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
     if (draft.visualRequests.length > 3) {
       fail('visualRequests', '每段最多请求 3 张图；超过时请把独立例题拆到各自的请求里');
     }
+    const requestKinds = new Set(draft.visualRequests.map((request) => request?.kind).filter(Boolean));
+    if (requestKinds.size > 1) {
+      fail('visualRequests', '同一段的多条视觉请求必须使用同一种 kind，不能混用视频原图与外部图');
+    }
+    if (requestKinds.has(VISUAL_SOURCE.EXTERNAL) && draft.visualRequests.length > 1) {
+      fail('visualRequests', '联网外部图每段最多一条；多道例题请优先使用视频原图');
+    }
     draft.visualRequests.forEach((request, i) => {
       const field = 'visualRequests[' + i + ']';
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
