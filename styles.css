@@ -1786,3 +1786,63 @@ button.vm-settings-nav-link:focus-visible {
 .vm-settings-panel > .vm-settings-group:first-of-type > .vm-settings-subtitle:first-child {
   margin-top: 14px;
 }
+
+/* ---- Home 首屏密度（#21） ---- */
+
+/*
+ * 真机实测：Home 在 300px 侧栏里，六张 72px 高的操作卡就占掉 432px，
+ * "最近课程"掉到 y=779（首屏 802 的下沿），"继续播放"更在 y=1106。
+ * 工作台的首要内容是"接着学"，不是"看六个按钮"。
+ *
+ * 所以窄容器下把操作卡压成紧凑行：图标与标题同行、说明省略。
+ * 信息不删——说明仍在 title 与 aria-label 里，悬停/读屏都能拿到。
+ */
+/*
+ * 用**容器查询**而不是媒体查询。
+ *
+ * 真机实测：窗口宽 1024，但 Home 被放在 300px 的侧栏里。
+ * `@media (max-width: 520px)` 比的是视口宽度，永远不匹配——
+ * 于是紧凑样式一条都没生效（卡片仍是 72px、说明文字仍占三行）。
+ * 容器查询才是"这块内容有多窄"的正确判据。
+ */
+.vm-home { container-type: inline-size; container-name: vm-home; }
+
+
+/* 次要区块折叠：默认收起，不占首屏 */
+.vm-home-more { margin-top: 18px; }
+.vm-home-more > summary {
+  cursor: pointer;
+  padding: 8px 2px;
+  color: var(--text-muted);
+  font-size: .9em;
+  list-style: none;
+}
+.vm-home-more > summary::-webkit-details-marker { display: none; }
+.vm-home-more > summary::before { content: '▸ '; }
+.vm-home-more[open] > summary::before { content: '▾ '; }
+.vm-home-more > summary:hover { color: var(--text-normal); }
+
+/* ---- Home 窄容器紧凑布局（覆盖上方的 min-block-size 与 -webkit-line-clamp） ---- */
+
+/*
+ * 必须放在文件最后。
+ *
+ * 上方 `.vm-home-action { min-block-size: 72px }` 与
+ * `.vm-home-action-desc { display: -webkit-box }` 是通用规则；
+ * 容器查询里的紧凑样式如果写在它们之前，同特异性下会被后者覆盖——
+ * 真机实测就是这样：padding 改了、display 没改，卡片仍是 72px。
+ */
+.vm-home { container-type: inline-size; container-name: vm-home; }
+
+@container vm-home (max-width: 520px) {
+  .vm-home-actions { grid-template-columns: 1fr; gap: 6px; }
+  /* justify-content 必须显式写 left：Obsidian 的 button 默认居中，
+     紧凑行里图标与标题会被推到中间，和上面的左对齐标题脱节。 */
+  .vm-home-action { padding: 9px 12px; gap: 10px; border-radius: 9px; min-block-size: 0; justify-content: flex-start; text-align: left; }
+  .vm-home-action-copy { text-align: left; }
+  .vm-home-action-desc { display: none; }
+  .vm-home-action-title { font-size: .94em; }
+  .vm-home-section > h3 { margin-block: 14px 6px; }
+  .vm-home-title { font-size: 1.7em; }
+  .vm-home-more { margin-top: 14px; }
+}

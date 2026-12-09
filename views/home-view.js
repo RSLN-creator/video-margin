@@ -93,6 +93,18 @@ class VideoMarginHomeView extends ItemView {
       this.action(actions, action, () => this.runCommand(action.id));
     }
 
+    /*
+     * 最近课程与继续播放**直接展开**——它们是"接着学"的入口，
+     * 用户打开工作台最可能就是为这两件事。
+     *
+     * 最近更新的笔记与学习状态收进折叠区：这两块内容长（截图实测
+     * Home 在 300px 侧栏里总高 1579px，需要滚两屏），但每次打开都要看的是
+     * 上面那两块。折叠不是删内容，展开后一样在。
+     *
+     * 真机数据：改前"最近课程"在 y=779，已经掉出 802 的首屏；
+     * "继续播放"在 y=1106。所以不是"再加紧凑样式"能解决的，
+     * 必须让次要区块默认不占首屏。
+     */
     const courses = root.createDiv({ cls: 'vm-home-section' });
     courses.createEl('h3', { text: '最近课程' });
     this.recentCoursesEl = courses.createDiv({ cls: 'vm-home-recent' });
@@ -103,12 +115,15 @@ class VideoMarginHomeView extends ItemView {
     this.resumePlaybackEl = playback.createDiv({ cls: 'vm-home-recent' });
     this.renderResumePlayback();
 
-    const recent = root.createDiv({ cls: 'vm-home-section' });
+    const more = root.createEl('details', { cls: 'vm-home-more' });
+    more.createEl('summary', { text: '更多：最近笔记与学习状态' });
+
+    const recent = more.createDiv({ cls: 'vm-home-section' });
     recent.createEl('h3', { text: '最近更新的笔记' });
     this.recentEl = recent.createDiv({ cls: 'vm-home-recent' });
     this.renderRecent();
 
-    const status = root.createDiv({ cls: 'vm-home-section vm-home-status' });
+    const status = more.createDiv({ cls: 'vm-home-section vm-home-status' });
     status.createEl('h3', { text: '当前学习状态' });
     this.pipelineStatusEl = status.createDiv({ cls: 'vm-home-status-summary' });
     this.renderPipelineStatus(this.plugin.pipeline2?.state?.snapshot?.() || null);
