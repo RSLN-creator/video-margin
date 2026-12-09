@@ -116,4 +116,89 @@ async function paintGuestEdges(warp, guest, contents, isCurrent) {
   return true;
 }
 
-module.exports = { glassRefractionProfile, refractRimPixels, paintGuestEdges };
+/**
+ * 本地 <video> 的折射：直接从视频元素取像素，不需要 Electron 的 capturePage。
+ *
+ * 为什么必须有这条路径：`paintGuestEdges` 依赖 webview 的 webContents，
+ * 而库内本地视频根本没有 webview。于是本地播放时玻璃层只剩 CSS 的
+ * `backdrop-filter: blur()`——那是普通毛玻璃，不是折射。
+ * 用户明确说过"不能把普通半透明模糊称作 Liquid Glass"，指的就是这个场景。
+ *
+ * 取像素用 drawImage(video)：同源 `<video>` 允许绘制，且不打断播放。
+ * 若视频跨域或浏览器拒绝绘制，getImageData 会抛 SecurityError，
+ * 这里如实返回 false，由调用方退化到 CSS 模糊（并保留这一事实，不谎称折射）。
+ */
+async function paintVideoEdges(warp, video, isCurrent) {
+  if (!video || !warp.isConnected) return false;
+  const doc = warp.ownerDocument;
+  const view = doc.defaultView;
+  if (!view || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+
+  const before = warp.getBoundingClientRect();
+  const videoRect = video.getBoundingClientRect();
+  const width = Math.round(before.width);
+  const height = Math.round(before.height);
+  if (width < 4 || height < 4) return false;
+
+  // 玻璃层在视频上的相对位置 → 换算到视频像素坐标（object-fit 按 cover 近似）。
+  //
+  // 注意：玻璃层通常**跨在视频边缘外**（工具栏浮在视频上方，top 比视频更小），
+  // 所以不能用"采样区必须完全落在视频内"来否决——那会把最常见的形态全部拒掉，
+  // 表现就是玻璃永远是 CSS 模糊。正确做法是把采样区裁到视频可见部分，
+  // 再按裁切后的位置绘制到目标画布上。
+  const scale = Math.max(videoRect.width / video.videoWidth, videoRect.height / video.videoHeight);
+  if (!Number.isFinite(scale) || scale <= 0) return false;
+  const offsetX = (videoRect.width - video.videoWidth * scale) / 2;
+  const offsetY = (videoRect.height - video.videoHeight * scale) / 2;
+  const sx = (before.left - videoRect.left - offsetX) / scale;
+  const sy = (before.top - videoRect.top - offsetY) / scale;
+  const sw = width / scale;
+  const sh = height / scale;
+
+  // 与视频有效像素区求交；交集为空说明玻璃层完全在视频外，没有可折射的内容。
+  const clipX = Math.max(0, sx);
+  const clipY = Math.max(0, sy);
+  const clipRight = Math.min(video.videoWidth, sx + sw);
+  const clipBottom = Math.min(video.videoHeight, sy + sh);
+  if (clipRight - clipX < 1 || clipBottom - clipY < 1) return false;
+
+  // 交集在目标画布上的落点（玻璃层坐标）。
+  const destX = Math.round((clipX - sx) * scale);
+  const destY = Math.round((clipY - sy) * scale);
+  const destW = Math.max(1, Math.round((clipRight - clipX) * scale));
+  const destH = Math.max(1, Math.round((clipBottom - clipY) * scale));
+
+  let scratch;
+  try {
+    scratch = doc.createElement('canvas');
+    scratch.width = width;
+    scratch.height = height;
+    const sctx = scratch.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return false;
+    sctx.drawImage(video, clipX, clipY, clipRight - clipX, clipBottom - clipY,
+      destX, destY, Math.min(destW, width - destX), Math.min(destH, height - destY));
+    var sample = sctx.getImageData(0, 0, width, height);
+  } catch (_) {
+    // 跨域视频会触发 SecurityError（画布被污染）。这是可解释的降级，
+    // 不是"折射成功"——返回 false 让上层继续用 CSS 模糊。
+    return false;
+  }
+  if (!warp.isConnected || !isCurrent()) return false;
+
+  const profile = glassRefractionProfile(width, height);
+  const rim = refractRimPixels(sample.data, width, height, profile);
+  if (!rim.length) return false;
+
+  let canvas = warp.querySelector('canvas');
+  if (!canvas) canvas = warp.appendChild(doc.createElement('canvas'));
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, width, height);
+  sample.data.set(rim);
+  ctx.putImageData(sample, 0, 0);
+  return true;
+}
+
+module.exports = { glassRefractionProfile, refractRimPixels, paintGuestEdges, paintVideoEdges };

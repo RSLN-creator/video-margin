@@ -18,7 +18,7 @@ const { Plugin, Setting, Notice, MarkdownView, Modal } = require('obsidian');
 const { toggleTimelineMarkers } = require('./note-presentation');
 
 const L = require('./logic');
-const { paintGuestEdges } = require('./glass');
+const { paintGuestEdges, paintVideoEdges } = require('./glass');
 const { PlayerCapture } = require('./capture');
 const { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, isVideoFile } = require('./player');
 const { FollowSession, recordInterval } = require('./follow');
@@ -956,9 +956,16 @@ class VideoMarginPlugin extends Plugin {
     });
     bar.addEventListener('pointerleave', () => {
       s.hoverBar = false;
-      if (!s.panel) this.invalidateGuestGlass(s);
-      else s.barWarp.querySelector('canvas')?.remove();
+      /*
+       * 不要把折射层整个删掉。
+       *
+       * 工具栏平时是常驻可见的：鼠标移开就删 canvas，等于用户看到的绝大多数时间
+       * 都只是 CSS backdrop-blur——那正是"普通半透明模糊冒充 Liquid Glass"。
+       * 视频画面在播放中会变，所以移开后要**重画**一次新采样，而不是留着旧帧
+       * 或直接清空；面板打开时同样保持 bar 层可用。
+       */
       s.lastInteractAt = Date.now();
+      if (!s.panel) this.refreshGuestGlass(s);
     });
     bar.addEventListener('pointerdown', (event) => { if (event.pointerType !== 'touch' || !s.collapsed) touched(); });
     bar.addEventListener('focusin', touched);
@@ -979,6 +986,16 @@ class VideoMarginPlugin extends Plugin {
      * 所以把工具栏「浮」到视频上方并居中——折射才有内容可折。
      */
     this.applyLayout(s);
+    /*
+     * 玻璃折射不在这里一次性触发。
+     *
+     * 真机实测：mount() 之后 DOM 会被重建，此刻捕获的 <video> 立即 detach，
+     * 挂在它身上的 loadeddata 永远不会再触发；一次性 setTimeout 也可能正好
+     * 落在 readyState=0 的时刻，之后再也没有第二次机会。
+     * 结果就是工具栏长期停留在 CSS backdrop-blur（毛玻璃），
+     * 而用户明确区分过"真实折射"与"普通模糊"（#22）。
+     * 因此改为由 tick() 驱动：只要工具栏可见却没有 canvas，就再试一次。
+     */
     let hold;
     s.recEl.addEventListener('pointerdown', (event) => {
       if (event.pointerType === 'touch' && s.collapsed) hold = setTimeout(() => {
@@ -1200,15 +1217,53 @@ class VideoMarginPlugin extends Plugin {
   refreshGuestGlass(s) {
     if (this.settings.style !== 'liquid' || this.unloading) return;
     const guest = s.view.containerEl.querySelector('webview');
-    if (!guest || !this.playerCapture.trustedGuest(guest)) return;
+    // 本地库内视频没有 webview：走 <video> 取像素的折射路径。
+    // 不接这条分支时，本地播放的玻璃层只剩 CSS blur——那是毛玻璃不是折射，
+    // 而用户明确要求区分二者（#22）。
+    if (!guest) {
+      const video = s.view.containerEl.querySelector('video');
+      if (!video) return;
+      if (video.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
+      // 工具栏本身常驻显示，所以"鼠标移上去才折射"是不够的：
+      // 用户平时看到的就是一块纯 CSS 模糊。默认目标是 bar，
+      // 面板打开时才切到面板层。
+      const target = s.panel ? 'panel' : 'bar';
+      const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
+      if (!warp) return;
+      const epoch = s.glassEpoch;
+      const currentWarp = () => (s.panel ? s.panel.querySelector('.vm-glass-warp') : s.barWarp);
+      const isCurrent = () => !this.unloading && this.settings.style === 'liquid'
+        && s.glassEpoch === epoch && currentWarp() === warp
+        && s.view.containerEl.querySelector('video') === video && video.isConnected;
+      const captureKey = target === 'panel' ? 'panelGlassCapture' : 'barGlassCapture';
+      if (s.glassCapture) {
+        if (s.glassTarget !== warp) s.glassNext = target;
+        return;
+      }
+      s.glassTarget = warp;
+      const capture = paintVideoEdges(warp, video, isCurrent)
+        .catch(() => false)
+        .finally(() => {
+          if (s[captureKey] === capture) s[captureKey] = null;
+          if (s.glassCapture === capture) s.glassCapture = s.glassTarget = null;
+          const next = s.glassNext;
+          s.glassNext = null;
+          if (next) this.refreshGuestGlass(s);
+        });
+      s[captureKey] = s.glassCapture = capture;
+      return;
+    }
+    if (!this.playerCapture.trustedGuest(guest)) return;
     if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-    const target = s.panel ? 'panel' : s.hoverBar ? 'bar' : null;
-    const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : target === 'bar' ? s.barWarp : null;
+    // 与本地视频分支同理：工具栏常驻可见，默认目标就是 bar，
+    // 不能因为鼠标没悬停就退回纯 CSS 模糊。
+    const target = s.panel ? 'panel' : 'bar';
+    const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
     if (!warp) return;
     let source;
     try { source = guest.getURL(); } catch (_) { return; }
     const epoch = s.glassEpoch;
-    const currentWarp = () => s.panel ? s.panel.querySelector('.vm-glass-warp') : s.hoverBar ? s.barWarp : null;
+    const currentWarp = () => (s.panel ? s.panel.querySelector('.vm-glass-warp') : s.barWarp);
     const isCurrent = () => !this.unloading && this.settings.style === 'liquid'
       && s.glassEpoch === epoch && currentWarp() === warp
       && s.view.containerEl.querySelector('webview') === guest && guest.isConnected && guest.getURL() === source;
@@ -1225,7 +1280,7 @@ class VideoMarginPlugin extends Plugin {
         if (s.glassCapture === capture) s.glassCapture = s.glassTarget = null;
         const next = s.glassNext;
         s.glassNext = null;
-        if (next && next === (s.panel ? 'panel' : s.hoverBar ? 'bar' : null)) this.refreshGuestGlass(s);
+        if (next) this.refreshGuestGlass(s);
       });
     s[captureKey] = s.glassCapture = capture;
   }
@@ -1572,6 +1627,31 @@ class VideoMarginPlugin extends Plugin {
       const idle = Number(this.settings.collapseAfterSec) * 1000;
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
       void s.follow.sample();
+    }
+    // 玻璃折射：跟随画面刷新，而不是画一次就停。
+    //
+    // 两个真实问题都要覆盖：
+    //   1. 视图复用不会重跑 mount()，所以不能依赖"挂载时画一次"；
+    //   2. 视频在播放，只画一次会让玻璃停留在第一帧采样——
+    //      边缘拼贴与画面错位，看起来就是"假玻璃"（真机实测：
+    //      视频时间从 2.5s 走到 5.0s，折射像素却一点没变）。
+    //
+    // 节流：每 500ms 一拍，且只在播放中才重画。暂停时画面不动，
+    // 重画没有任何收益，白白消耗 CPU 与取像素开销。
+    if (this.settings.style === 'liquid') {
+      for (const s of this.sessions.values()) {
+        if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
+        const video = s.view?.containerEl?.querySelector?.('video');
+        const guest = s.view?.containerEl?.querySelector?.('webview');
+        // 本地视频：只在播放时刷新；暂停/无视频时若已有 canvas 就保持现状。
+        if (video && (video.paused || video.ended)) {
+          if (s.barWarp?.querySelector?.('canvas')) continue;
+        }
+        // webview 场景没有可靠播放信号，按拍刷新会持续取帧，成本偏高；
+        // 这里保持"有 canvas 即视为已画"，由 hover/面板路径负责更新。
+        if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
+        this.refreshGuestGlass(s);
+      }
     }
   }
 

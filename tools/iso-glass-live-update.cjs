@@ -1,0 +1,77 @@
+'use strict';
+
+/**
+ * 折射是否跟随画面更新（#22）。
+ *
+ * 只画一次是不够的：视频在播放，玻璃层里若一直是第一帧的采样，
+ * 边缘拼贴会明显错位——那和"假玻璃"是同一类问题，只是更难看出来。
+ *
+ * 判据：对同一块玻璃层隔一段时间取两次 canvas 像素，比较是否变化。
+ */
+
+const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
+
+const OPEN = `(async () => {
+  const p = app.plugins.plugins['video-margin'];
+  const file = app.vault.getFiles().find((f) => f.name === '测试视频.mp4');
+  for (const leaf of app.workspace.getLeavesOfType('video-margin-player')) {
+    try { leaf.detach(); } catch (e) { /* ignore */ }
+  }
+  await new Promise((r) => setTimeout(r, 400));
+  const leaf = app.workspace.getLeaf(true);
+  await leaf.setViewState({ type: 'video-margin-player', active: true, state: { source: { kind: 'file', path: file.path } } });
+  await app.workspace.revealLeaf(leaf);
+  app.workspace.setActiveLeaf(leaf, { focus: true });
+  const v = leaf.view.containerEl.querySelector('video');
+  if (v) {
+    try { v.currentTime = 0; await v.play(); } catch (e) { /* autoplay */ }
+  }
+  return { ok: true, ready: v?.readyState ?? null };
+})()`;
+
+const SNAP = `(() => {
+  const bars = [...document.querySelectorAll('.vm-bar')].filter((b) => b.getBoundingClientRect().width > 0);
+  const bar = bars[0];
+  const c = bar?.querySelector('.vm-glass-warp canvas');
+  if (!c) return { canvas: false };
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const d = ctx.getImageData(0, 0, c.width, Math.min(8, c.height));
+  // 取前 64 个像素做指纹（够区分帧变化，又不至于太大）
+  const sig = [];
+  for (let i = 0; i < Math.min(64 * 4, d.data.length); i += 4) sig.push(d.data[i], d.data[i + 1], d.data[i + 2]);
+  const video = bar.closest('.workspace-leaf-content')?.querySelector('video');
+  return { canvas: true, size: c.width + 'x' + c.height, sig, t: video?.currentTime ?? null, paused: video?.paused ?? null };
+})()`;
+
+(async () => {
+  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const cdp = await connect(page.webSocketDebuggerUrl);
+  console.log('打开:', JSON.stringify(await cdp.evaluate(OPEN).catch((e) => ({ error: String(e?.message || e) }))));
+  await sleep(2500);
+
+  const a = await cdp.evaluate(SNAP).catch((e) => ({ error: String(e?.message || e) }));
+  await sleep(2500);
+  const b = await cdp.evaluate(SNAP).catch((e) => ({ error: String(e?.message || e) }));
+
+  console.log('第一次:', JSON.stringify({ canvas: a.canvas, size: a.size, t: a.t }));
+  console.log('第二次:', JSON.stringify({ canvas: b.canvas, size: b.size, t: b.t }));
+
+  if (!a.canvas || !b.canvas) {
+    console.log('❌ 玻璃层没有 canvas');
+    process.exitCode = 1;
+  } else {
+    const same = JSON.stringify(a.sig) === JSON.stringify(b.sig);
+    const advanced = Number.isFinite(a.t) && Number.isFinite(b.t) && b.t > a.t + 0.5;
+    console.log(`视频时间推进: ${advanced ? '是' : '否'}（${a.t} → ${b.t}）`);
+    console.log(`折射像素变化: ${same ? '无变化' : '有变化'}`);
+    if (!advanced) {
+      console.log('⚠️ 视频没有推进，无法判断折射是否跟随画面（需要可播放的视频）');
+    } else if (same) {
+      console.log('❌ 画面在变但折射像素没变：玻璃停留在旧帧');
+      process.exitCode = 1;
+    } else {
+      console.log('✅ 折射跟随画面更新');
+    }
+  }
+  cdp.close();
+})().catch((e) => { console.error(e); process.exitCode = 1; });
