@@ -564,3 +564,54 @@ test('例题：多道题各自成条，"例如"这类行文词不算例题', () 
   assert.equal(prose.examples.length, 0, '"例如"是讲解用词，误判会让卡片里全是假例题');
 });
 
+
+/* ------------------------------------------------------------------ */
+/* 知识层级：子概念要挂到父概念下（#38）                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 用户要求建立「课程 → 章节 → 知识模块 → 知识点」的上下级关系。
+ * 重建路径此前把 parentConceptId 写死为空——`resolveParentConceptIds`
+ * 只在增量路径里调用过，重建从来没有。后果是卡片只有两级，
+ * 子概念与父概念断开，看起来还是散卡。
+ *
+ * 推断必须保守：只认"名字是另一个概念的前缀 + 紧跟分隔符"。
+ * 猜错父概念会让卡片挂到错误路径下，比没有父概念更糟。
+ */
+test('子概念按名称前缀挂到父概念下，并带出三级层级', () => {
+  const context = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '**电感**：描述线圈储存磁场能量的能力。',
+    '',
+    '**电感的自感系数**：由线圈几何形状与介质决定，符号 L。',
+  ].join('\n'), { courseId: 'course-em' });
+
+  const parent = context.concepts.find((item) => item.name === '电感');
+  const child = context.concepts.find((item) => item.name === '电感的自感系数');
+  assert.ok(parent && child);
+  assert.equal(child.parentConceptName, '电感');
+  assert.equal(child.parentConceptId, parent.conceptId,
+    '子概念必须指向真实存在的父概念 ID，否则层级只是字符串');
+  assert.equal(parent.parentConceptId, '', '父概念自己不该有父');
+});
+
+test('同前缀但不是子概念时不猜父子关系', () => {
+  const build = (lines) => rebuildFromMarkdown(
+    ['## 随堂笔记', '### 静电场', ...lines].join('\n'), { courseId: 'course-em' },
+  );
+
+  // "电场耦合系数" 与 "电场" 共享前缀，但没有分隔符 → 是另一个独立概念
+  const a = build(['**电场**：单位正电荷所受的力。', '', '**电场耦合系数**：独立的耦合量。']);
+  assert.equal(a.concepts.find((x) => x.name === '电场耦合系数').parentConceptId, '',
+    '无分隔符的同前缀词不能被当成子概念');
+
+  // "电容率" 同理：它不是"电容"的子概念
+  const b = build(['**电容**：导体储存电荷的能力。', '', '**电容率**：介质属性。']);
+  assert.equal(b.concepts.find((x) => x.name === '电容率').parentConceptId, '');
+
+  // 有分隔符才认
+  const c = build(['**磁场**：磁力作用的区域。', '', '**磁场与电流**：右手螺旋关系。']);
+  assert.equal(c.concepts.find((x) => x.name === '磁场与电流').parentConceptId,
+    c.concepts.find((x) => x.name === '磁场').conceptId);
+});
