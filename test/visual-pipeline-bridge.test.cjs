@@ -477,7 +477,7 @@ test('no-request and failed-embed cases remain distinguishable in diagnostic sna
   assert.equal(snapshot.outcome, VISUAL_OUTCOME.SKIPPED_NO_REQUEST);
   assert.equal(snapshot.requestCount, 0);
   assert.equal(snapshot.evidenceFrameCount, 1);
-  assert.equal(snapshot.draftMarkdownImageEmbedCountBeforeSanitization, 0);
+  assert.equal(snapshot.draftMarkdownUniqueImagePathCountBeforeSanitization, 0);
 
   const brokenEmbedder = { async embedVisuals() { throw new Error('插入器不可用'); } };
   const failedBridge = new VisualPipelineBridge({
