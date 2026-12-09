@@ -46,7 +46,16 @@ class VMSettingTab extends PluginSettingTab {
     const settingsTabs = [];
     // 当前主题的内容落点。section() 与 subSection() 都会更新它。
     let sectionHost = null;
-    const section = (id, title, advanced = false, iconId = null) => {
+    /*
+     * 当前主题里的分组是否默认折叠。
+     *
+     * 用户对「高级」的原始要求是**默认折叠**，PR #69 改成六个主题后只留下
+     * "高级只能有一个入口"，折叠这一行为本身失去了保护（Issue #88 点名）。
+     * 这里把折叠恢复成真实行为：高级主题的分组渲染成 <details>，默认关闭；
+     * 其余主题的分组仍是常显的二级标题。
+     */
+    let collapsibleGroups = false;
+    const section = (id, title, advanced = false, iconId = null, options = {}) => {
       const panel = el.createDiv({ cls: 'vm-settings-panel' });
       panel.id = `vm-settings-panel-${id}`;
       const displayTitle = title;
@@ -54,6 +63,7 @@ class VMSettingTab extends PluginSettingTab {
       if (advanced) {
         target = panel.createEl('details', { cls: 'vm-settings-advanced' });
         target.id = `vm-settings-${id}`;
+        target.open = false;
         target.createEl('summary', { text: title });
         sectionContainer = target;
       } else {
@@ -64,6 +74,7 @@ class VMSettingTab extends PluginSettingTab {
       // 换主题时必须重置分组锚点：否则下一个主题的 subSection 会把内容
       // 追加到上一个主题的分组容器里（DOM 上跨面板，肉眼表现为"设置项消失"）。
       sectionHost = sectionContainer;
+      collapsibleGroups = options.collapsibleGroups === true;
       const first = settingsPanels.length === 0;
       panel.style.display = first ? '' : 'none';
       panel.hidden = !first;
@@ -144,11 +155,22 @@ class VMSettingTab extends PluginSettingTab {
     const subSection = (title) => {
       const host = sectionHost || sectionContainer;
       const wrap = host.createDiv({ cls: 'vm-settings-group' });
-      const h = wrap.createEl('h4', { text: title, cls: 'vm-settings-subtitle' });
-      h.setAttribute('role', 'heading');
-      h.setAttribute('aria-level', '3');
-      sectionContainer = wrap;
-      return wrap;
+      // 高级主题里每个分组自带折叠：只有用户主动展开时，里面的控件才出现。
+      // 常显的二级标题会把「高级」变成一整页滚动内容，等于没折叠。
+      let body = wrap;
+      if (collapsibleGroups) {
+        const details = wrap.createEl('details', { cls: 'vm-settings-group-collapsible' });
+        details.open = false;
+        // summary 承担标题语义与键盘焦点，不再叠一个 H4，否则读屏会念两遍。
+        details.createEl('summary', { text: title, cls: 'vm-settings-subtitle' });
+        body = details.createDiv({ cls: 'vm-settings-group-body' });
+      } else {
+        const h = wrap.createEl('h4', { text: title, cls: 'vm-settings-subtitle' });
+        h.setAttribute('role', 'heading');
+        h.setAttribute('aria-level', '3');
+      }
+      sectionContainer = body;
+      return body;
     };
 
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
@@ -624,7 +646,10 @@ class VMSettingTab extends PluginSettingTab {
       );
 
     /* ---- 模型 ---- */
-    section('advanced', '高级', false, 'settings-2');
+    // 高级主题的四个分组默认折叠：这里是"很少改、改错代价大"的参数，
+    // 日常路径不该被它们挡住。展开状态不持久化——每次进设置都回到折叠，
+    // 避免用户上次展开过、下次误以为某项已生效。
+    section('advanced', '高级', false, 'settings-2', { collapsibleGroups: true });
     subSection('模型');
 
     new Setting(sectionContainer)

@@ -896,15 +896,11 @@ button.vm-mini-switch[aria-checked="true"]:active::after {
   font-family: var(--font-monospace);
 }
 
-.vm-btn-primary {
-  background: var(--vm-accent, #007aff) !important;
-  border-color: transparent !important;
-  color: #fff !important;
-}
-
-.vm-btn-danger {
-  color: var(--vm-danger, #ff3b30) !important;
-}
+/*
+ * 主操作 / 危险操作的配色统一放在下方
+ * "共用按钮的完整状态" 一节：那里用 button.vm-btn.vm-btn-* 抬高特异度，
+ * 并改用 host 主题强调色，避免这里原先写死的 #007aff 在换主题后不跟随。
+ */
 
 .vm-key-editor {
   display: grid;
@@ -1440,6 +1436,18 @@ button.vm-mini-switch::after {
 .vm-home-action-icon { color: var(--text-accent); font-size: 1.15rem; }
 .vm-home-action-copy { min-width: 0; }
 .vm-home-action-title { font-weight: 600; }
+/*
+ * 显式恢复换行。
+ *
+ * `.vm-home-action` 是 <button>，Chromium 的 UA 样式给它 `white-space: nowrap`，
+ * 子元素继承后 `.vm-home-action-desc` 的 `-webkit-line-clamp: 2` 永远不生效：
+ * 真机实测 656px 主栏里卡片宽 200px、文案区 123px，而文字需要 158px，
+ * 结果被裁成一行并从字符中间硬截断（截图里显示成「使用 Obsidian 文件打」）。
+ * button 内要折行的文本必须自己声明 normal，不能指望 clamp 兜住。
+ */
+.vm-home-action-copy,
+.vm-home-action-title,
+.vm-home-action-desc { white-space: normal; }
 .vm-home-action-desc { color: var(--text-muted); font-size: .82em; margin-top: 2px; }
 .vm-home-recent { display: grid; gap: 4px; }
 .vm-home-recent button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-normal); text-align: left; cursor: pointer; }
@@ -1711,8 +1719,18 @@ button.vm-settings-nav-link:focus-visible {
 
 .vm-home-status-summary {
   display: grid;
+  /*
+   * 两列都必须是 minmax(0, …)：默认 min-width:auto 让网格项不肯小于内容宽度，
+   * 150% 缩放下容器只剩 220px 时，单行状态文字把整块撑出 3px 横向溢出。
+   */
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-inline-size: 0;
+}
+
+.vm-home-status-summary > * {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 .vm-home-queue-line {
   min-inline-size: 0;
@@ -2024,6 +2042,16 @@ button.vm-settings-nav-link:focus-visible {
 
 .vm-home-recent button {
   min-block-size: 40px;
+  /*
+   * 必须显式 min-inline-size: 0。
+   *
+   * 它是 flex 容器，里面是 `flex:0 0 auto` 的时间标签 + 省略号标题。
+   * flex 子项与按钮自身的 `min-width` 默认是 auto（不肯小于内容宽度），
+   * 于是窄容器里按钮按内容撑到 237px，把 153px 的父级顶出 84px 横向溢出
+   * ——真机在 150% 缩放 + 300px 主区下复现，截图里"最近课程"整块拐出面板。
+   * 省略号规则（.vm-home-recent-name）本来就在，缺的只是允许收缩的许可。
+   */
+  min-inline-size: 0;
   border: 1px solid transparent;
   border-radius: var(--vm-ui-radius-sm);
   transition: background-color 130ms ease, border-color 130ms ease;
@@ -2114,6 +2142,75 @@ button.vm-settings-nav-link.is-active {
   padding-block: 11px;
 }
 
+/*
+ * 高级分组折叠（Issue #88 的默认折叠要求）。
+ *
+ * summary 承担标题语义，因此不再另画一条分隔线——折叠条目自身就是分组的
+ * 视觉边界。展开态用三角旋转提示方向，不改信息密度（内容一直在 DOM 里，
+ * 只是 <details> 关闭时不渲染），所以键盘与读屏行为由浏览器原生保证。
+ */
+.vm-settings-group-collapsible {
+  border-top: 1px solid var(--background-modifier-border-faint, var(--background-modifier-border));
+}
+
+.vm-settings-group-collapsible > summary.vm-settings-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 !important;
+  padding: 10px 2px;
+  border-bottom: 0;
+  color: var(--text-normal);
+  font-weight: 620;
+  cursor: pointer;
+  list-style: none; /* 关掉原生 marker，改用下面的显式指示器 */
+}
+
+/*
+ * 折叠指示器必须是显式的。
+ *
+ * 真机截图暴露过两次：
+ *   1) `summary` 一旦 `display: flex`，Chromium 就不渲染默认 `::marker`；
+ *   2) 换成 ::before 画 border 三角也不行——flex item 的 0×0 盒会被压成 0 宽，
+ *      三角直接消失。
+ * 所以这里用 mask 画一个实心三角，尺寸由 background-size 明确给定，
+ * 与 flex 的尺寸计算无关；展开时旋转。
+ */
+.vm-settings-group-collapsible > summary.vm-settings-subtitle::-webkit-details-marker { display: none; }
+
+.vm-settings-group-collapsible > summary.vm-settings-subtitle::before {
+  content: '';
+  flex: 0 0 8px;
+  inline-size: 8px;
+  block-size: 8px;
+  background-color: currentColor;
+  opacity: .7;
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M2 1l4 3-4 3z' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M2 1l4 3-4 3z' fill='%23000'/%3E%3C/svg%3E");
+  -webkit-mask-size: 8px 8px;
+  mask-size: 8px 8px;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  transition: transform 140ms ease;
+}
+
+.vm-settings-group-collapsible[open] > summary.vm-settings-subtitle::before {
+  transform: rotate(90deg);
+}
+
+.vm-settings-group-collapsible > summary.vm-settings-subtitle:hover { color: var(--vm-ui-accent); }
+
+.vm-settings-group-collapsible > summary.vm-settings-subtitle:focus-visible {
+  outline: 2px solid var(--vm-ui-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* 折叠体内恢复主题级的缩进，否则展开后内容会顶到面板边上。 */
+.vm-settings-group-body { padding-inline-start: 12px; }
+
+.vm-settings-group-body .setting-item:first-child { border-top: 0; }
+
 .vm-settings-panel :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select),
 .vm-panel-settings :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
   border-radius: var(--vm-ui-radius-sm);
@@ -2161,6 +2258,50 @@ button.vm-settings-nav-link.is-active {
 .vm-panel-settings .setting-item-control button {
   min-block-size: 30px;
   border-radius: 8px;
+}
+
+/*
+ * 共用按钮的完整状态（Issue #88 的"统一 hover / pressed / disabled / focus"）。
+ *
+ * `button.vm-btn` 原本只有 hover 与 active，没有 focus-visible，也没有 disabled：
+ * 密钥区的"测试/清除"在特定状态下是禁用语义，点下去却没有任何视觉反馈。
+ * 这里补齐四态，并按 primary / danger 给出可辨识但不刺眼的变体。
+ */
+button.vm-btn {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms var(--vm-spring, ease);
+}
+
+button.vm-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--vm-ui-accent, var(--interactive-accent)) 26%, transparent);
+}
+
+button.vm-btn:focus-visible {
+  outline: 2px solid var(--vm-ui-focus, var(--interactive-accent));
+  outline-offset: 2px;
+}
+
+button.vm-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* 主操作沿用 host 强调色，不用自绘的固定蓝，主题切换后仍然一致。 */
+button.vm-btn.vm-btn-primary {
+  background: var(--vm-ui-accent, var(--interactive-accent)) !important;
+  border-color: transparent !important;
+  color: var(--text-on-accent, #fff) !important;
+}
+
+button.vm-btn.vm-btn-danger:not(:disabled) {
+  color: var(--vm-ui-danger, var(--text-error, #ff3b30)) !important;
+  border-color: color-mix(in srgb, var(--vm-ui-danger, #ff3b30) 35%, transparent) !important;
 }
 
 /* One focus language across the workspace. Keep visible outlines for keyboard users. */

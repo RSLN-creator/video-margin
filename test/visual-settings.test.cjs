@@ -163,6 +163,31 @@ test('高级设置归入统一的「高级」主题，日常主题里不堆高�
 });
 
 
+test('高级主题的分组默认折叠，用户展开后才看得到控件', () => {
+  const { container } = render();
+  const panel = container.findAll((el) => el.id === 'vm-settings-panel-advanced')[0];
+  assert.ok(panel, '找不到「高级」面板');
+
+  // 四个分组各自是 <details>，且都不带 open——这是 Issue #88 点名的原始要求：
+  // 高级设置默认折叠。PR #69 之后只剩"高级只能有一个入口"的断言，折叠本身没人守。
+  const groups = panel.findAll((el) => el.hasClass('vm-settings-group-collapsible'));
+  const labels = groups.map((el) => el.children.find((child) => child.tagName === 'SUMMARY')?.text);
+  assert.deepEqual(labels, ['模型', '上下文', '其他', '写作偏好'],
+    `高级分组应各自可折叠，实得：${JSON.stringify(labels)}`);
+  for (const details of groups) {
+    assert.equal(details.open, false, `${details.children[0]?.text} 分组默认必须是折叠的`);
+  }
+
+  // 折叠不能靠 CSS 藏起来而 DOM 仍然可聚焦：常显主题里不该出现 vm-settings-group-collapsible。
+  const everyday = container.findAll((el) => el.hasClass('vm-settings-panel'))
+    .filter((el) => el.id !== 'vm-settings-panel-advanced');
+  for (const other of everyday) {
+    assert.equal(other.findAll((el) => el.hasClass('vm-settings-group-collapsible')).length, 0,
+      `${other.id} 不是高级主题，分组不该折叠`);
+  }
+});
+
+
 test('设置主题导航具有完整 tab/tabpanel ARIA 关联和 roving tabindex', () => {
   const { container } = render();
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));

@@ -718,7 +718,14 @@ test('quick actions resolve version-specific command ids instead of hard-coding 
 /* Shared UI foundation: static CSS contract for the real plugin UI.  */
 /* ------------------------------------------------------------------ */
 
-const UI_STYLES = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+/*
+ * 换行统一成 LF 再断言。
+ *
+ * 本仓库 `.gitattributes` 没有钉住 eol，本机 core.autocrlf=true 时工作区是 CRLF，
+ * CI 检出是 LF。上一版把这些契约按字面 LF 硬编码，于是同一份 CSS 在 CI 绿、
+ * 在本机红——测试守的变成了"检出的换行符"，不是样式契约。
+ */
+const UI_STYLES = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8').replace(/\r\n/g, '\n');
 
 test('Home, Settings and player surfaces share one Obsidian-aware token set', () => {
   for (const token of [
@@ -729,8 +736,8 @@ test('Home, Settings and player surfaces share one Obsidian-aware token set', ()
   ]) {
     assert.ok(UI_STYLES.includes(token), `missing shared UI token: ${token}`);
   }
-  assert.ok(UI_STYLES.includes('.vm-home,\n.vm-settings,\n.vm-panel,\n.vm-panel-settings,\n.vm-bar {'),
-    'shared tokens must be scoped to the actual product surfaces');
+  const surfaces = UI_STYLES.match(/^\.vm-home,\n\.vm-settings,\n\.vm-panel,\n\.vm-panel-settings,\n\.vm-bar \{/m);
+  assert.ok(surfaces, 'shared tokens must be scoped to the actual product surfaces');
   assert.ok(UI_STYLES.includes('--vm-ui-accent: var(--interactive-accent)'),
     'accent must follow the host Obsidian theme');
 });
@@ -761,10 +768,14 @@ test('accessibility has input-specific touch sizing and non-visual-mode fallback
 });
 
 test('toolbar sizing uses CSS pixels and a single desktop hit-size token', () => {
-  const hitTokens = UI_STYLES.split('\n').filter((line) => line.includes('--vm-hit:'));
-  assert.deepEqual(hitTokens, [
-    '  --vm-hit: 36px;            /* 控件视觉尺寸（点击仍由 44 高容器承接） */',
-  ], '36px is the single source of truth for the desktop icon hit size');
-  assert.equal(UI_STYLES.includes('44×44 pt') || UI_STYLES.includes('44x44 pt'), false,
+  // 断言声明的"值"与"唯一性"，不把行内注释逐字锁死：
+  // 注释可以改，"--vm-hit 只在一处定义"这条契约不能。
+  const hitDeclarations = UI_STYLES.split('\n')
+    .map((line) => line.match(/^\s*--vm-hit:\s*([^;]+);/))
+    .filter(Boolean)
+    .map((match) => match[1].trim());
+  assert.deepEqual(hitDeclarations, ['36px'],
+    '36px is the single source of truth for the desktop icon hit size');
+  assert.equal(/44\s*[×x]\s*44\s*pt/.test(UI_STYLES), false,
     'CSS px must not be mislabeled as Apple typographic points');
 });
