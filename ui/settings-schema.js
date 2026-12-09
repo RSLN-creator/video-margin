@@ -154,7 +154,10 @@ const DEFAULTS = {
   // 视觉素材（Q2）：默认关闭。开启后每段笔记会尝试从帧里裁出板书/示意图。
   // 注意这里只放**参数**：版面提取器与裁剪器是运行时能力，
   // 由 adapters/obsidian-pipeline 创建后注入——函数不能放进设置（无法序列化）。
-  visualAssets: false,
+  // 本地裁图只处理本机视频帧，不产生外部搜索费用；默认开启，
+  // 否则用户永远看不到“笔记里有一张对应板书/例题图”的产品能力。
+  // 外部搜图仍默认关闭（涉及网络、费用与许可）。
+  visualAssets: true,
   visualMaxAttempts: 3,
   /** 版面分析栅格宽度。640 的依据见 adapters/frame-layout.js 的 DEFAULT_GRID_WIDTH 注释。 */
   visualGridWidth: 640,

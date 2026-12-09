@@ -131,12 +131,13 @@ test('外部搜图与许可设置的开启/关闭都提示重载后才会重建�
   }
 });
 
-test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', () => {
+test('本地裁图默认开启，外部搜图仍默认关闭（本地不产生外部费用）', () => {
   // 直接读真实 DEFAULTS 模块，而不是在测试里复述一份可能漂移的值，
   // 也不是按源码切片去找它——切片在文件拆分后会静默失效（Issue #19）。
   const { DEFAULTS } = require('../ui/settings-schema');
-  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
-    assert.equal(DEFAULTS[field], false, `${field} 默认必须是 false`);
+  assert.equal(DEFAULTS.visualAssets, true, '本地裁图默认开启，用户才会看到板书/例题图');
+  for (const field of ['imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+    assert.equal(DEFAULTS[field], false, `${field} 默认必须是 false（外部费用/许可风险）`);
   }
 });
 
