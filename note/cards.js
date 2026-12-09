@@ -29,11 +29,25 @@ const UNIT_KIND = Object.freeze({
 });
 
 /** 该单元是否值得出输出卡（要求独立推导/解释/应用）。 */
+const hasText = (value) => Boolean(String(value == null ? '' : value).trim());
+
+/**
+ * 输出卡的成本必须与最终“问答都非空”一致。
+ * 概念：只有定义+（关系/条件/推导）才问“解释并说明”；
+ * 公式：只有条件、没有推导/步骤时，问“解释成立过程”会超出证据；
+ * 例题：仍需课堂步骤且不能是未完成状态。
+ */
 function deservesOutputCard(unit) {
   if (!unit) return false;
-  if (unit.kind === UNIT_KIND.FORMULA) return Boolean(unit.conditions || unit.derivation);
-  if (unit.kind === UNIT_KIND.EXAMPLE) return Boolean(String(unit.steps || unit.derivation || '').trim()) && unit.status !== 'open';
-  if (unit.kind === UNIT_KIND.CONCEPT) return Boolean(unit.conditions || unit.relations || unit.derivation);
+  if (unit.kind === UNIT_KIND.FORMULA) {
+    return hasText(unit.derivation) || hasText(unit.steps);
+  }
+  if (unit.kind === UNIT_KIND.EXAMPLE) {
+    return hasText(unit.steps || unit.derivation) && unit.status !== 'open';
+  }
+  if (unit.kind === UNIT_KIND.CONCEPT) {
+    return hasText(unit.definition) && (hasText(unit.relations) || hasText(unit.conditions) || hasText(unit.derivation));
+  }
   return false;
 }
 
@@ -281,7 +295,12 @@ function answerFor(unit) {
 }
 
 function outputQuestionFor(unit) {
-  if (unit.kind === UNIT_KIND.FORMULA) return `请推导或解释 ${unit.expression} 的成立过程，并说明适用条件。`;
+  if (unit.kind === UNIT_KIND.FORMULA) {
+    const asks = [];
+    if (hasText(unit.derivation || unit.steps)) asks.push('推导或解释它的成立过程');
+    if (hasText(unit.conditions)) asks.push('说明适用条件');
+    return `请${asks.join('，并')}：${unit.expression}。`;
+  }
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
@@ -291,10 +310,31 @@ function outputQuestionFor(unit) {
     const material = statement || title;
     return `${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
   }
-  return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
+  const asks = [`用自己的话解释 ${unit.name}`];
+  if (hasText(unit.relations)) asks.push('说明它与其他概念的关系');
+  if (hasText(unit.conditions)) asks.push('说明它的适用条件');
+  return `请${asks.join('，并')}。`;
 }
 
 function outputAnswerFor(unit) {
+  if (unit.kind === UNIT_KIND.FORMULA) {
+    return [
+      unit.derivation ? `推导过程：${unit.derivation}` : '',
+      unit.steps || '',
+      unit.conditions ? `适用条件：${unit.conditions}` : '',
+      unit.answerNote || '',
+    ].filter(Boolean).join('\n\n');
+  }
+  if (unit.kind === UNIT_KIND.CONCEPT) {
+    return [
+      unit.definition,
+      unit.relations ? `与其他概念的关系：${unit.relations}` : '',
+      unit.conditions ? `成立条件：${unit.conditions}` : '',
+      unit.derivation ? `推导：${unit.derivation}` : '',
+      unit.steps || '',
+      unit.pitfalls ? `易错点：${unit.pitfalls}` : '',
+    ].filter(Boolean).join('\n\n');
+  }
   const parts = [unit.derivation, unit.conditions ? `适用条件：${unit.conditions}` : '', unit.steps, unit.pitfalls ? `易错点：${unit.pitfalls}` : '']
     .filter(Boolean);
   return parts.join('\n\n') || unit.answer || '';

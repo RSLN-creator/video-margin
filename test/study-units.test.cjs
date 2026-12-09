@@ -183,6 +183,30 @@ test('比较方向相反的同名概念不被合并', () => {
   assert.equal(units.filter((unit) => unit.name === '场强与距离').length, 2);
 });
 
+test('数值阈值或单位不同时同名概念不被合并', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'num-a', name: '击穿电压', definitionSummary: '该电容器的击穿电压为 5 V', sectionPath: ['静电场'], evidenceRefs: ['a'] },
+    { conceptId: 'num-b', name: '击穿电压', definitionSummary: '该电容器的击穿电压为 10 V', sectionPath: ['静电场'], evidenceRefs: ['b'] },
+    { conceptId: 'unit-a', name: '额定值', definitionSummary: '该器件的额定值为 5 V', sectionPath: ['电路'], evidenceRefs: ['c'] },
+    { conceptId: 'unit-b', name: '额定值', definitionSummary: '该器件的额定值为 5 A', sectionPath: ['电路'], evidenceRefs: ['d'] },
+  );
+  const units = toStudyUnits(context);
+  assert.equal(units.filter((unit) => unit.name === '击穿电压').length, 2, '5 V 与 10 V 不能合并');
+  assert.equal(units.filter((unit) => unit.name === '额定值').length, 2, '5 V 与 5 A 不能合并');
+  assert.ok(units.filter((unit) => unit.name === '击穿电压' || unit.name === '额定值').every((unit) => unit.conflict === true));
+});
+
+test('静态/动态等条件限定不同时同名概念不被合并', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'static-a', name: '电容', definitionSummary: '静态条件下电容只由几何结构决定', sectionPath: ['静电场'], evidenceRefs: ['a'] },
+    { conceptId: 'static-b', name: '电容', definitionSummary: '动态条件下电容还受介质极化影响', sectionPath: ['静电场'], evidenceRefs: ['b'] },
+  );
+  const units = toStudyUnits(context);
+  assert.equal(units.filter((unit) => unit.name === '电容').length, 2);
+});
+
 test('截断时优先保留例题与公式，不因顺序靠后整类砍掉', () => {
   const units = toStudyUnits(sampleContext(), { maxUnits: 2 });
   assert.equal(units.length, 2);

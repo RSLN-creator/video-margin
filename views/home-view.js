@@ -163,7 +163,7 @@ class VideoMarginHomeView extends ItemView {
   renderReviewDue() {
     if (!this.reviewDueEl?.isConnected) return;
     this.reviewDueEl.empty();
-    const due = getDueReviewFiles(this.app.vault, this.app.metadataCache, Date.now(), 5);
+    const due = getDueReviewFiles(this.app.vault, this.app.metadataCache, Date.now(), Infinity);
     this.reviewDueEl.hidden = due.length === 0;
     if (!due.length) return;
 

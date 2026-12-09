@@ -81,8 +81,16 @@ test('切换媒体指纹清空已观看区间', () => {
   t.push({ tMs: 0, playing: true, wallClockMs: 0 });
   t.push({ tMs: 30000, playing: true, wallClockMs: 30000 });
   assert.ok(totalMs(t.watched) > 0);
+  assert.equal(t.snapshot().startedWallClockMs, 0, '首个播放采样记录开始时间');
   assert.equal(t.setFingerprint('part-2'), true);
   assert.equal(totalMs(t.watched), 0);
+  assert.equal(t.durationMs, 0, '换媒体后旧时长必须清空');
+  assert.equal(t.snapshot().startedWallClockMs, null);
+  // 新视频首帧 duration=0 时，不能按上一视频的 60s 裁剪新视频的 90s 位置。
+  t.push({ tMs: 60000, playing: true, wallClockMs: 1000 });
+  t.push({ tMs: 90000, playing: true, wallClockMs: 31000 });
+  assert.equal(totalMs(t.watched), 30000);
+  assert.equal(t.watched[0].endMs, 90000);
 });
 
 test('自然结束与跳播结束可区分', () => {
@@ -103,6 +111,7 @@ test('自然结束与跳播结束可区分', () => {
 test('快照可恢复，恢复后继续累积', () => {
   const a = new MediaTimeline({ durationMs: 60000 });
   a.setFingerprint('x');
+  a.durationMs = 60000; // setFingerprint 会清空旧媒体时长，这个测试单独验证恢复
   a.push({ tMs: 0, playing: true, wallClockMs: 0 });
   a.push({ tMs: 5000, playing: true, wallClockMs: 5000 });
 

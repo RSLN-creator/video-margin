@@ -135,6 +135,22 @@ test('sourceInterval 内没有资产时给出时间窗原因，不静默错配',
   assert.match(unmatched[0].reason, /时间窗/);
 });
 
+test('sourceInterval 是硬约束：窗外同主题素材也不能顶替', () => {
+  const outside = asset({ visualId: 'outside', atMs: 120000, alt: '静电场边界条件', relatedTopic: '静电场边界条件' });
+  const { matched, unmatched } = resolveRequests(
+    [{
+      kind: 'video_crop',
+      sourceInterval: { startMs: 0, endMs: 1000 },
+      relatedTopic: '静电场边界条件',
+      alt: '静电场边界条件',
+    }],
+    [outside],
+  );
+  assert.equal(matched.length, 0, '窗外素材主题再像也不能越窗匹配');
+  assert.equal(unmatched.length, 1);
+  assert.match(unmatched[0].reason, /时间窗/);
+});
+
 test('external 请求不能被 video_crop 资产顶替', () => {
   const videoAsset = asset({ visualId: 'video', source: 'video_crop', alt: '课堂电路图' });
   const { matched, unmatched } = resolveRequests(

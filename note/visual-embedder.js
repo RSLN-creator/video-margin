@@ -84,22 +84,29 @@ function resolveRequests(requests, assets) {
       && refs.includes(asset.evidenceId));
 
     // 第 2 档：题目时间窗。没有精确证据 ID 时，按 atMs 落在区间内且离中点最近选。
-    if (!hit && request.sourceInterval) {
-      const { startMs, endMs } = request.sourceInterval;
-      if (Number.isInteger(startMs) && Number.isInteger(endMs) && endMs >= startMs) {
-        const mid = (startMs + endMs) / 2;
-        hit = pool
-          .filter((asset) => !used.has(asset.visualId)
-            && kindCompatible(request, asset)
-            && Number.isInteger(asset.atMs)
-            && asset.atMs >= startMs
-            && asset.atMs <= endMs)
-          .sort((a, b) => Math.abs(a.atMs - mid) - Math.abs(b.atMs - mid))[0];
-      }
+    const interval = request.sourceInterval;
+    const hasInterval = Boolean(interval
+      && Number.isInteger(interval.startMs)
+      && Number.isInteger(interval.endMs)
+      && interval.endMs >= interval.startMs);
+    if (!hit && hasInterval) {
+      const { startMs, endMs } = interval;
+      const mid = (startMs + endMs) / 2;
+      hit = pool
+        .filter((asset) => !used.has(asset.visualId)
+          && kindCompatible(request, asset)
+          && Number.isInteger(asset.atMs)
+          && asset.atMs >= startMs
+          && asset.atMs <= endMs)
+        .sort((a, b) => Math.abs(a.atMs - mid) - Math.abs(b.atMs - mid))[0];
     }
 
+    // 时间窗是硬约束：模型明确说“题目在这个时间段”，窗外同主题图也不能顶替。
+    // 只有没有 sourceInterval（或区间非法）时才允许退回主题词匹配。
+    const topicFallbackAllowed = !hasInterval;
+
     // 第 3 档：外部资产在 resolver 阶段绑定的 topicKey（不依赖图片标题语言）
-    if (!hit && request.relatedTopic) {
+    if (!hit && topicFallbackAllowed && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
         && kindCompatible(request, asset)
@@ -108,7 +115,7 @@ function resolveRequests(requests, assets) {
     }
 
     // 第 4 档：遗留视频裁图的主题词命中（仅作弱匹配）
-    if (!hit && request.relatedTopic) {
+    if (!hit && topicFallbackAllowed && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
         && kindCompatible(request, asset)

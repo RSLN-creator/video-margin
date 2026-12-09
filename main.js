@@ -1954,7 +1954,10 @@ class VideoMarginPlugin extends Plugin {
       Object.assign(frontmatter, fields);
       // 完成日期/复习计划只补空：重复执行不能把第一次完成日或用户/复习流程
       // 已经改过的下次复习日期覆盖掉。
-      frontmatter.started_at = frontmatter.started_at || today;
+      // started_at 取首个真实播放采样的日期；没有采样时才退回今天，
+      // 不能用完成日冒充开课日（跨日学习会失真）。
+      const startedAt = Number.isFinite(result.startedAtMs) ? localDateString(result.startedAtMs) : today;
+      frontmatter.started_at = frontmatter.started_at || startedAt;
       frontmatter.completed_at = frontmatter.completed_at || today;
       frontmatter.review_due = frontmatter.review_due || due;
       frontmatter.review_plan = frontmatter.review_plan || '1,3,7,14';

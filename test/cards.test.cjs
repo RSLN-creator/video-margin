@@ -37,18 +37,24 @@ const units = [
   },
 ];
 
-test('记忆卡每单元一张，输出卡只在有推导/条件/例题时出', () => {
+test('记忆卡每单元一张，输出卡只在有可回答的证据时出', () => {
   const { cards } = renderCards(units, { deck: '数字逻辑' });
   const recall = cards.filter((c) => c.kind === 'recall');
   const output = cards.filter((c) => c.kind === 'output');
   assert.equal(recall.length, 4, '四个单元四张记忆卡');
-  // 与运算有推导、公式有条件、例题必出；补集只有定义 → 无输出卡
-  assert.equal(output.length, 3);
+  // 与运算有定义+推导、例题有课堂步骤、补集只有定义 → 2 张输出卡；
+  // 公式只有条件，没有推导/步骤，不让问面超出答案证据。
+  assert.equal(output.length, 2);
 });
 
 test('只讲某个定义、无条件的单元不出输出卡', () => {
   assert.equal(deservesOutputCard({ kind: 'concept', name: '补集', definition: '不属于' }), false);
-  assert.equal(deservesOutputCard({ kind: 'concept', name: '与运算', conditions: '二值' }), true);
+  assert.equal(deservesOutputCard({ kind: 'concept', name: '与运算', conditions: '二值' }), false,
+    '只有条件、没有定义时，问“解释概念”没有答案');
+  assert.equal(deservesOutputCard({ kind: 'concept', name: '与运算', definition: '两者都为 1', conditions: '二值' }), true);
+  assert.equal(deservesOutputCard({ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }), false,
+    '公式只有条件时，问“推导成立过程”没有答案');
+  assert.equal(deservesOutputCard({ kind: 'formula', name: 'f', expression: '$E=mc^2$', derivation: '由能量守恒', conditions: '真空' }), true);
   assert.equal(deservesOutputCard({ kind: 'example', name: '例 1' }), false, '只有例题标题没有课堂解题步骤，不应生成输出卡');
   assert.equal(deservesOutputCard({ kind: 'example', name: '例 1', steps: '先依据题设建立高斯面并应用高斯定理', status: 'completed' }), true);
 });
@@ -221,12 +227,34 @@ test('冲突卡的「待复核」头不破坏解析与 SR 排期保留', () => {
 });
 
 test('输出卡的问题要求推导或重做，不是复述定义', () => {
-  const { cards } = renderCards([{ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }]);
+  const { cards } = renderCards([{
+    kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空', derivation: '由能量守恒得到',
+  }]);
   const output = cards.find((c) => c.kind === 'output');
   assert.match(output.front, /推导|解释/);
   assert.ok(output.back.includes('真空'));
+  assert.ok(output.back.includes('能量守恒'));
 });
 
+
+test('概念输出卡只问答案里真有的字段', () => {
+  const { cards } = renderCards([{
+    kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
+    relations: '电场是电势的负梯度。', conditions: '仅适用于静电场。',
+  }]);
+  const output = cards.find((c) => c.kind === 'output');
+  assert.match(output.front, /关系/);
+  assert.match(output.front, /适用条件/);
+  assert.ok(output.back.includes('单位正电荷的电势能'));
+  assert.ok(output.back.includes('负梯度'));
+  assert.ok(output.back.includes('仅适用于静电场'));
+});
+
+test('概念只有条件时只出记忆卡，不出无法回答的输出卡', () => {
+  const { cards } = renderCards([{ kind: 'concept', name: '电势', conditions: '仅适用于静电场。' }]);
+  assert.equal(cards.filter((c) => c.kind === 'output').length, 0);
+  assert.equal(cards.filter((c) => c.kind === 'recall').length, 1);
+});
 
 test('例题问题呈现题目材料并考查求解过程，不在问句和答案中重复题干', () => {
   const { cards } = renderCards([{

@@ -809,6 +809,18 @@ test('review_due 到期课程按日期排序，未来日期不出现', () => {
   assert.deepEqual(due.map((item) => item.due), ['2026-12-01', '2026-12-08']);
 });
 
+test('待复习总数不被展示上限截断', () => {
+  const now = new Date('2026-12-09T12:00:00').getTime();
+  const files = Array.from({ length: 6 }, (_, i) => ({ path: `due-${i}.md`, stat: { mtime: i } }));
+  const due = getDueReviewFiles(
+    { getMarkdownFiles: () => files },
+    { getFileCache: (file) => ({ frontmatter: { review_due: '2026-12-08' } }) },
+    now,
+    Infinity,
+  );
+  assert.equal(due.length, 6, 'Home 的“待复习 · N”必须是总数，不是前 5 条');
+});
+
 test('Home 的 vault 连续事件合并成一次列表刷新', async () => {
   const loaded = loadSettingTab();
   try {

@@ -215,6 +215,7 @@ function relativeTime(timestamp, now = Date.now()) {
  */
 function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
   const today = localDateString(now);
+  const max = Number.isFinite(limit) ? Math.max(0, limit) : Infinity;
   return [...vault.getMarkdownFiles()]
     .map((file) => {
       let frontmatter = {};
@@ -227,7 +228,7 @@ function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
     })
     .filter((item) => item && item.due <= today)
     .sort((a, b) => a.due.localeCompare(b.due) || b.file.stat.mtime - a.file.stat.mtime)
-    .slice(0, Math.max(0, limit));
+    .slice(0, max);
 }
 
 module.exports = {

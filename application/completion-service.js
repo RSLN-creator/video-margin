@@ -57,6 +57,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     failedJobs: failed,
     totalJobs: scoped.length,
   });
+  result.startedAtMs = Number.isFinite(snapshot.startedWallClockMs) ? snapshot.startedWallClockMs : null;
 
   // cancelled 是终态但不是“写完”：全是取消时不能算笔记完成；
   // 有取消段时课程也不应标完成，否则用户会以为整节都落笔了。

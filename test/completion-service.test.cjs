@@ -31,6 +31,23 @@ test('自然播完 + 覆盖率达门槛 + 任务全部提交 → 课程完成', 
   assert.equal(result.jobs.committed, 2);
 });
 
+test('85% 是规格门槛：86% 自然结束完成，84% 不完成', () => {
+  const at86 = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ durationMs: 100_000, watched: [{ startMs: 0, endMs: 86_000 }] }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(at86.coveragePercent, 86);
+  assert.equal(at86.courseCompleted, true);
+  const at84 = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ durationMs: 100_000, watched: [{ startMs: 0, endMs: 84_000 }] }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(at84.courseCompleted, false);
+  assert.match(completionBlockedReason(at84), /覆盖率/);
+});
+
 test('拖到结尾但非自然结束不算完成；手动确认只放宽这一条', () => {
   const seeked = evaluateFileCompletion({
     targetPath: TARGET,
@@ -161,4 +178,30 @@ test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已
   assert.ok(frontmatter.tags.includes('课程'));
   assert.ok(frontmatter.tags.includes('已完成'));
   assert.match(frontmatter.review_due, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('started_at 用首个真实播放采样日期，不用完成日', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const plugin = Object.create(PluginClass.prototype);
+  plugin.app = {
+    fileManager: {
+      processFrontMatter: async (_file, fn) => {
+        frontmatter = { tags: [] };
+        fn(frontmatter);
+      },
+    },
+  };
+  const startedAtMs = new Date(2026, 11, 1, 12, 0, 0).getTime();
+  await plugin.writeCourseFrontmatter({ path: TARGET }, {
+    courseCompleted: true,
+    watchStatus: WATCH_STATUS.COMPLETE,
+    coveragePercent: 96,
+    noteStatus: NOTE_STATUS.COMPLETE,
+    learningStatus: 'not-reviewed',
+    startedAtMs,
+  });
+  assert.equal(frontmatter.started_at, '2026-12-01');
+  assert.notEqual(frontmatter.started_at, frontmatter.completed_at, '跨日学习时开始日不能等于完成日');
 });

@@ -17,8 +17,11 @@
 
 const { WATCH_STATUS, NOTE_STATUS, LEARNING_STATUS } = require('../contracts');
 
-/** 观看状态阈值。90% 为初始默认，可由设置覆盖。 */
-const DEFAULT_MAIN_CONTENT_THRESHOLD = 90;
+/**
+ * 观看状态阈值。规格 #105 要求 ≥85%；当前没有独立设置入口，
+ * 因此不写“可由设置覆盖”的暗示，也不偷偷抬高到 90%。
+ */
+const DEFAULT_MAIN_CONTENT_THRESHOLD = 85;
 
 /**
  * @param {object} input

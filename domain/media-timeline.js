@@ -68,6 +68,8 @@ class MediaTimeline {
     this.naturallyEnded = false;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
+    // 首个真实播放采样的墙上时钟；完成时写 started_at 用，不能用完成日冒充开始日。
+    this.startedWallClockMs = null;
     this.onFingerprintChange = null;
   }
 
@@ -83,6 +85,10 @@ class MediaTimeline {
     this.naturallyEnded = false;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
+    // 换媒体后旧时长若留着，新视频首帧 duration=0 时 push 会按旧时长裁剪，
+    // 新视频 0–旧时长之外的有效观看会被整段丢掉。
+    this.durationMs = 0;
+    this.startedWallClockMs = null;
     if (typeof this.onFingerprintChange === 'function') this.onFingerprintChange(sourceKey);
     return true;
   }
@@ -119,6 +125,9 @@ class MediaTimeline {
 
     let watched = false;
     const deltaMs = prev ? Math.max(0, tMs - prev.tMs) : 0;
+    if (sample.playing && this.startedWallClockMs == null && Number.isFinite(sample.wallClockMs)) {
+      this.startedWallClockMs = sample.wallClockMs;
+    }
     if (prev && sample.playing && !prev.seeking && deltaMs > 0) {
       this.watched = mergeRange(this.watched, prev.tMs, tMs);
       watched = true;
@@ -147,6 +156,7 @@ class MediaTimeline {
       watched: this.watched.map((r) => ({ startMs: r.startMs, endMs: r.endMs })),
       naturallyEnded: this.naturallyEnded,
       fingerprint: this.fingerprint,
+      startedWallClockMs: this.startedWallClockMs,
     };
   }
 
@@ -161,6 +171,7 @@ class MediaTimeline {
       : [];
     this.naturallyEnded = Boolean(state.naturallyEnded);
     this.fingerprint = typeof state.fingerprint === 'string' ? state.fingerprint : null;
+    this.startedWallClockMs = Number.isFinite(state.startedWallClockMs) ? state.startedWallClockMs : null;
     this.lastSample = null;
   }
 }

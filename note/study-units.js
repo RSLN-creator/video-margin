@@ -76,7 +76,27 @@ const PROTECTED_PAIRS = [
   ['真空', '介质'],
   ['正极', '负极'],
   ['正向', '反向'],
+  ['理想', '实际'],
+  ['低频', '高频'],
+  ['静态', '动态'],
+  ['线性', '非线性'],
+  ['均匀', '非均匀'],
+  ['各向同性', '各向异性'],
 ];
+
+/** 数字阈值与单位：只换数值/单位也是不同的知识，不能被相似度吞掉。 */
+const NUMBER_TOKEN = /\d+(?:\.\d+)?/g;
+const UNIT_TOKEN = /(?:[kMμunp]?(?:V|A|Ω|F|H|Hz|Wb|T|W|J|C|N|m|s|K|Pa)|伏|安|欧|法|亨|赫|韦|特|瓦|焦|库|牛|米|秒|开)/gi;
+
+function tokenSet(text, pattern, normalize = (v) => v) {
+  return new Set((String(text).match(pattern) || []).map(normalize));
+}
+
+function sameTokenSet(a, b) {
+  if (a.size !== b.size) return false;
+  for (const value of a) if (!b.has(value)) return false;
+  return true;
+}
 
 function hasProtectedDifference(a, b) {
   const left = String(a || '');
@@ -87,6 +107,13 @@ function hasProtectedDifference(a, b) {
     if (left.includes(x) && right.includes(y)) return true;
     if (left.includes(y) && right.includes(x)) return true;
   }
+  // 5 V / 10 V、5 V / 5 A 都是不同答案；单位缺失也算差异。
+  const leftNumbers = tokenSet(left, NUMBER_TOKEN, (v) => String(Number(v)));
+  const rightNumbers = tokenSet(right, NUMBER_TOKEN, (v) => String(Number(v)));
+  if (!sameTokenSet(leftNumbers, rightNumbers)) return true;
+  const leftUnits = tokenSet(left, UNIT_TOKEN);
+  const rightUnits = tokenSet(right, UNIT_TOKEN);
+  if (!sameTokenSet(leftUnits, rightUnits)) return true;
   return false;
 }
 
