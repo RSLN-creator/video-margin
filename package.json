@@ -9,7 +9,8 @@
     "test:future": "node --test test/organize.test.cjs test/cards.test.cjs",
     "check:catch": "node tools/check-empty-catch.cjs",
     "check:stats": "node tools/replay-stats.cjs --check",
-    "eval:paired": "node tools/golden-set-paired-live.cjs"
+    "eval:paired": "node tools/golden-set-paired-live.cjs",
+    "eval:unblind": "node tools/golden-set-unblind.cjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
