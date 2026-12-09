@@ -197,3 +197,59 @@ Do not migrate all prompts at once. Keep a feature flag or versioned strategy se
 - Independent review is defined by separate evidence-based output before peer conclusions are revealed, not by prompt persona labels.
 - The evaluation protocol includes paired baseline/candidate runs, blind human ratings, repeated runs, category-level reporting, cost/latency, and ablation.
 - No claim of improved quality is made until real-media evaluation meets the release gates.
+
+
+## 9. External research cross-check
+
+This design was checked against current primary engineering guidance and a peer-reviewed multi-agent debate evaluation. These sources inform principles; they do not prove that any one architecture will improve this product's output.
+
+### 9.1 Prefer the simplest composable system that meets the measured need
+
+Anthropic's *Building effective agents* distinguishes predefined workflows from agents that dynamically direct their own tool use. It recommends starting with the simplest possible solution and increasing complexity only when needed, explicitly recognizing the latency/cost trade-off. It describes prompt chaining, routing, parallelization and evaluator-optimizer as patterns to choose according to task shape, rather than as a universal multi-agent template.
+
+Implications here:
+- Retain the current one-pass flow as a measurable baseline.
+- Use bounded workflow stages for predictable operations; reserve model-directed autonomy for decisions where dynamic planning is useful.
+- Do not install a heavyweight agent framework merely to obtain role names or prompt templates.
+- Keep planner/role routing replaceable and observable.
+
+Reference: https://www.anthropic.com/research/building-effective-agents (published 2024-12-19; the page itself warns that its tooling landscape has changed since publication, so use the conceptual patterns, not old library recommendations).
+
+### 9.2 Evals must represent production tasks and run continuously
+
+OpenAI's evaluation best-practices guide recommends defining the objective, collecting representative data, specifying metrics, comparing runs, and continuously evaluating changes. It explicitly cautions against vibe-based evaluation, unrepresentative datasets, generic metrics used alone, and uncalibrated automatic graders. For pairwise judging it calls out response-order and verbosity bias, so candidate labels/order and output length need controls; automated graders should be calibrated against human annotations.
+
+Implications here:
+- Keep real-media and constructed edge cases separately labelled and report both.
+- Prefer paired comparisons with randomized A/B order and normalized scoring rubrics.
+- Treat automated scoring as a screening signal until it demonstrates agreement with human ratings on this project's own examples.
+- Add each verified production failure and user correction to a versioned regression set.
+
+Reference: https://developers.openai.com/api/docs/guides/evaluation-best-practices
+
+### 9.3 Multi-agent debate is an experiment, not a quality guarantee
+
+Smit et al., *Should we be going MAD? A Look at Multi-Agent Debate Strategies for LLMs*, Proceedings of the 41st International Conference on Machine Learning (PMLR 235, 2024), benchmarks debate strategies against alternatives and reports that multi-agent debate does not reliably outperform methods such as self-consistency or ensembling without careful protocol/hyperparameter tuning. Some tuned variants improve, but performance is sensitive to configuration.
+
+Implications here:
+- Do not assume that three reviewers produce three times the reliability.
+- Compare one critic, evidence reviewer + critic, and simpler alternatives on identical cases.
+- Measure whether reviewers find new, correct errors rather than merely increase disagreement or length.
+- Keep only roles with repeatable incremental value after cost and latency are counted.
+
+Reference: https://proceedings.mlr.press/v235/smit24a.html
+
+### 9.4 Do not hardwire a framework's orchestration primitives
+
+The current Google ADK multi-agent patterns guide explicitly says to evaluate patterns against project requirements. Its live documentation also notes that the Python/TypeScript SequentialAgent, ParallelAgent, and LoopAgent template workflow APIs are deprecated in favor of graph-based workflows.
+
+Implications here:
+- Define our own small, framework-neutral contracts and lifecycle semantics first.
+- Select an implementation library only after comparing maintenance status, provider flexibility, tracing, retry semantics, state handling, and testability.
+- Avoid coupling product data to any framework's session object or internal agent class.
+
+Reference: https://github.com/google/adk-docs/blob/main/docs/workflows/patterns.md
+
+### 9.5 What this means for "multiple people thinking"
+
+A multi-agent run is not equivalent to a multi-person review. Model roles can help surface different failure modes, but correlated model errors remain possible. For release decisions on real learning notes and product/spec claims, require independent human annotations (at least two reviewers for the initial benchmark), preserve disagreements, and calibrate any automated judge against those labels. Do not claim a team discussion occurred when only one model or one author produced the analysis.
