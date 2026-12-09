@@ -233,8 +233,8 @@ test('Home places the media entry first and keeps all six quick-action descripti
   assert.equal(states[5].available, false);
   assert.match(states[5].unavailableReason, /网页浏览器/);
   for (const action of states) {
-    assert.ok([...action.description].length <= 12,
-      `说明要保持单行节奏：「${action.title}」→「${action.description}」`);
+    assert.ok([...action.description].length <= 8,
+      `说明统一压短，避免窄卡片出现孤字行：「${action.title}」→「${action.description}」`);
     assert.ok(action.hint.length >= action.description.length,
       '完整说明放在 tooltip / aria-label，不挤占卡片排版');
   }

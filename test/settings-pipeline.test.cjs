@@ -347,6 +347,7 @@ test('复习卡设置提供生成/更新和打开两个真实动作，并复用�
           executeCommandById: (id) => commands.push(id),
         },
       },
+      reviewTargetFile: () => ({ path: '课程/电磁场.md' }),
     },
   });
   try {
@@ -435,6 +436,32 @@ test('AI 费用以分项表和总计呈现，未计价调用显式标记', () =>
     assert.ok(link, '官方价目表应为独立链接');
     assert.equal(link.attrs.target, '_blank');
     assert.match(link.attrs.rel || '', /noopener/);
+  } finally {
+    view.uninstall();
+  }
+});
+
+
+test('没有当前课程目标时复习卡按钮说明下一步，不调用不可执行的命令', async () => {
+  const commands = [];
+  const view = render({
+    plugin: {
+      app: {
+        vault: { getName: () => 'test-vault' },
+        commands: {
+          findCommand: (id) => ({ id }),
+          executeCommandById: (id) => commands.push(id),
+        },
+      },
+      reviewTargetFile: () => null,
+    },
+  });
+  try {
+    const record = view.records.find((item) => item.name === '复习卡');
+    const buttons = record.controls.filter((control) => control.kind === 'button');
+    await buttons[0].onClick();
+    assert.deepEqual(commands, []);
+    assert.ok(view.notices.some((notice) => /请先打开课程笔记|绑定目标笔记/.test(String(notice))));
   } finally {
     view.uninstall();
   }

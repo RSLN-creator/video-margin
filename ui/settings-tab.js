@@ -565,6 +565,11 @@ class VMSettingTab extends PluginSettingTab {
       .setName('复习卡')
       .setDesc('根据当前课程笔记生成卡片，或打开已有卡片。请先打开课程笔记，或在视频页绑定目标笔记。');
     const runReviewCommand = (commandId) => {
+      const target = this.plugin.reviewTargetFile?.();
+      if (!target) {
+        new Notice('请先打开课程笔记，或在视频页绑定目标笔记。');
+        return;
+      }
       const qualifiedId = 'video-margin:' + commandId;
       const command = this.plugin.app?.commands?.findCommand?.(qualifiedId);
       if (!command) {
