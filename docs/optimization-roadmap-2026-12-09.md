@@ -8,10 +8,10 @@
 | 项 | 值 | 证据 |
 |---|---|---|
 | 仓库 | `D:\9_Code_Workspace\obsidian-video-live-notes` | 本机工作区 |
-| 分支 / 基线 | `work/ui-global-pass2` / `28a4a4b`（基于 PR #90 head `57e71c2`） | `git log` |
+| 分支 / 基线 | `work/ui-global-pass2` / `58a8842`（基于 PR #90 head `57e71c2`） | `git log` |
 | 远端 PR | #90 Draft；已追加 Home、浮层、文案、#85/#86/#89 与 #105 | `gh pr view 90` |
-| 自动化测试 | `test:core` logic 52 + node 1224 = 1276 通过 / 0 失败；`test:future` 57 通过 / 0 失败 | 本轮本机执行 |
-| CI | PR #90 `verify` pass（run 48333323102） | `gh pr checks 90` |
+| 自动化测试 | `test:core` logic 52 + node 1225 = 1277 通过 / 0 失败；`test:future` 57 通过 / 0 失败 | 本轮本机执行 |
+| CI | PR #90 `verify` pass（run 48334168360） | `gh pr checks 90` |
 | 门禁 | `check:catch`、`check:stats` 通过 | 本轮本机执行 |
 | 真机 | Obsidian 1.15.1，隔离库 `_work/vm-isolated-vault` | CDP 实例 |
 | 正式库 | `D:\10_Study\0-Obsidian`，本轮不写入 | Obsidian 运行中 |
@@ -130,7 +130,7 @@
 
 > 对应：#104（例题级视觉关联）、#17（视觉设置与完整截图）。
 
-**2026-12-09 已提前落地**：visualAssets（本地裁图）默认开启，外部搜图仍默认关闭；visualRequests 仍限一段一张，一题多图/题目时间段关联尚未实现。
+**2026-12-09 已提前落地**：visualAssets（本地裁图）默认开启，外部搜图仍默认关闭；visualRequests 允许一段最多 3 条、每条带 problemId，嵌入器可把两张不同图分别插入正文。仍未实现：题目时间段 → 候选帧的显式关联、visualAssetIds 回填、低置信度用户确认、视觉模型能力路由。
 
 **目标**：题目、电路图、波形图与对应视频画面稳定关联，而不是“想起来才配一张”。
 
@@ -209,6 +209,7 @@
 1. 用户可观察的行为达到该层验收；
 2. 有对应级别的证据（单测 / 实机 / 真实课程 / 正式库）；
 3. 文档状态与代码一致，未验证项明确列出。
+
 
 
 
