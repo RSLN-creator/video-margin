@@ -73,7 +73,7 @@ function readKey() {
   const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
   if (!fs.existsSync(file)) return '';
   const text = fs.readFileSync(file, 'utf8');
-  const match = /^\\s*DEEPSEEK_API_KEY:\\s*(\\S+)\\s*$/m.exec(text);
+  const match = /^\s*DEEPSEEK_API_KEY:\s*(\S+)\s*$/m.exec(text);
   return match ? match[1].trim() : '';
 }
 
@@ -139,7 +139,7 @@ async function callModel({ key, model, system, message, signal }) {
     return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs };
   }
   const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
-  const fenced = /\x60\x60\x60(?:json)?\\s*([\\s\\S]*?)\x60\x60\x60/i.exec(text);
+  const fenced = /\x60\x60\x60(?:json)?\s*([\s\S]*?)\x60\x60\x60/i.exec(text);
   const candidate = fenced ? fenced[1].trim() : text;
   let parsed;
   try {
@@ -188,19 +188,27 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
   const baselineBuilt = buildAll([sample], { promptLib: baseline.promptLib, customPrompt })[0];
   const candidateBuilt = buildAll([sample], { promptLib: candidate.promptLib, customPrompt })[0];
   const evidenceHash = sha256(JSON.stringify(sample));
-  const baselineInput = sha256(`${baselineBuilt.system}\\n\\n${baselineBuilt.message}`);
-  const candidateInput = sha256(`${candidateBuilt.system}\\n\\n${candidateBuilt.message}`);
+  const baselineInput = sha256(`${baselineBuilt.system}\n\n${baselineBuilt.message}`);
+  const candidateInput = sha256(`${candidateBuilt.system}\n\n${candidateBuilt.message}`);
   const order = crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
   const outcomes = {};
   for (const variant of order) {
     const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
-    outcomes[variant] = await callModel({
-      key,
-      model,
-      system: built.system,
-      message: built.message,
-      signal: new AbortController().signal,
-    });
+    try {
+      outcomes[variant] = await callModel({
+        key,
+        model,
+        system: built.system,
+        message: built.message,
+        signal: new AbortController().signal,
+      });
+    } catch (error) {
+      outcomes[variant] = {
+        status: 'request-error',
+        reason: error?.message || String(error),
+        elapsedMs: null,
+      };
+    }
   }
   return {
     sampleKey: sample.key,
@@ -285,7 +293,7 @@ async function main() {
       pairs.push(pair);
       const baselineStatus = pair.baseline.status;
       const candidateStatus = pair.candidate.status;
-      process.stdout.write(`${baselineStatus} / ${candidateStatus} (order: ${pair.executionOrder.join(' → ')})\\n`);
+      process.stdout.write(`${baselineStatus} / ${candidateStatus} (order: ${pair.executionOrder.join(' → ')})\n`);
     }
   }
 
@@ -350,7 +358,7 @@ async function main() {
   }
 
   const failures = pairs.filter((pair) => pair.baseline.status !== 'ok' || pair.candidate.status !== 'ok').length;
-  console.log(`\\n配对完成：${pairs.length} 组，失败配对 ${failures} 组。`);
+  console.log(`\n配对完成：${pairs.length} 组，失败配对 ${failures} 组。`);
   console.log(`模型：${args.model}；baseline：${baseline.promptLib.PROMPT_VERSION}；candidate：${candidate.promptLib.PROMPT_VERSION}`);
   console.log(`输出目录：${outDir}`);
   console.log('请把各 reviewer JSON 分别交给不同评审者；blind-key 与 raw JSON 不得分享给评审者。');
