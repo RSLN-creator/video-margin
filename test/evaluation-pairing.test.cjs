@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
 
 const {
@@ -10,7 +13,14 @@ const {
   unblindReviewSubmissions,
 } = require('../ai/evaluation-pairing');
 const { buildEvidenceMessages } = require('../ai/golden-set-runner');
-const { loadPromptModule, parseArgs, runPair } = require('../tools/golden-set-paired-live.cjs');
+const {
+  loadPromptModule,
+  parseArgs,
+  runPair,
+  selectSamples,
+  createPrivateRunDirectory,
+  validateSamples,
+} = require('../tools/golden-set-paired-live.cjs');
 
 function makePromptLib(version, calls) {
   return {
@@ -221,7 +231,7 @@ test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate',
   assert.equal(args.baselineModule, 'ai/prompts/follow-note-baseline-3.5.1.js');
   assert.equal(args.candidateModule, 'ai/prompts/follow-note.js');
   assert.equal(args.runs, 1);
-  assert.equal(args.limit, 2, '默认仅运行两个构造样本，防止意外高额 API 调用');
+  assert.equal(args.limit, null, '未指定 limit 时由样本来源决定安全默认值');
   assert.equal(args.confirmDeepSeekSend, false);
   assert.deepEqual(args.reviewers, ['reviewer-1', 'reviewer-2']);
 
@@ -235,6 +245,8 @@ test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate',
 test('paired CLI rejects unsafe review configuration before making API calls', () => {
   assert.throws(() => parseArgs(['--runs', '0']), /1–10/);
   assert.throws(() => parseArgs(['--limit', 'not-a-number']), /非负整数/);
+  assert.throws(() => parseArgs(['--runs']), /缺少参数值/);
+  assert.throws(() => parseArgs(['--typo']), /未知参数/);
   assert.throws(() => parseArgs(['--reviewers', 'only_one']), /至少需要两个/);
   assert.throws(() => parseArgs(['--reviewers', 'same,same']), /不同的评审者/);
   assert.equal(parseArgs(['--confirm-deepseek-send']).confirmDeepSeekSend, true);
@@ -335,4 +347,53 @@ test('paired runner preserves a request failure as a failed side instead of drop
   assert.match(pair.baseline.reason, /simulated network failure/);
   assert.equal(pair.candidate.status, 'ok');
   assert.equal(pair.runIndex, 1);
+});
+
+
+test('sample selection uses a safe 2-item smoke default but never truncates an explicit dataset', () => {
+  const samples = Array.from({ length: 5 }, (_, index) => ({ key: `sample-${index}` }));
+  const noOptions = parseArgs([]);
+  assert.deepEqual(selectSamples(samples, noOptions), samples.slice(0, 2));
+
+  const explicitDataset = parseArgs(['--samples', '/private/samples.json']);
+  assert.deepEqual(selectSamples(samples, explicitDataset), samples);
+
+  const explicitLimit = parseArgs(['--samples', '/private/samples.json', '--limit', '2']);
+  assert.deepEqual(selectSamples(samples, explicitLimit), samples.slice(0, 2));
+
+  const allSamples = parseArgs(['--limit', '0']);
+  assert.deepEqual(selectSamples(samples, allSamples), samples);
+});
+
+test('custom sample validation rejects duplicate keys, malformed evidence, and unsupported languages', () => {
+  const valid = {
+    key: 'sample-1',
+    provenance: 'real-course',
+    outputLanguage: 'en',
+    subtitles: [{ id: 'cue-1', startMs: 0, endMs: 1000, text: 'Evidence.' }],
+  };
+  assert.equal(validateSamples([valid]).length, 1);
+  assert.throws(() => validateSamples([valid, { ...valid }]), /key 重复/);
+  assert.throws(() => validateSamples([{ ...valid, outputLanguage: 'xx' }]), /outputLanguage/);
+  assert.throws(() => validateSamples([{ ...valid, subtitles: [{ ...valid.subtitles[0], id: '' }] }]), /evidence id/);
+  assert.throws(() => validateSamples([{ ...valid, subtitles: [] }]), /没有字幕或画面证据/);
+});
+
+test('each evaluation run gets an isolated directory without changing the supplied parent permissions', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-eval-parent-'));
+  try {
+    const parentModeBefore = process.platform === 'win32' ? null : (fs.statSync(parent).mode & 0o777);
+    const first = createPrivateRunDirectory(parent, { timestamp: 'fixed', suffix: 'one' });
+    const second = createPrivateRunDirectory(parent, { timestamp: 'fixed', suffix: 'two' });
+    assert.notEqual(first, second);
+    assert.equal(fs.existsSync(first), true);
+    assert.equal(fs.existsSync(second), true);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(first).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(second).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(parent).mode & 0o777, parentModeBefore);
+    }
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
 });
