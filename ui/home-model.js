@@ -6,31 +6,77 @@ function getRecentMarkdownFiles(vault, limit = 8) {
     .slice(0, Math.max(0, limit));
 }
 
+/*
+ * Home 的六项快速操作。
+ *
+ * `ids` 是**候选命令**，不是单一命令名。原因（真机实测 1.15.1）：
+ * 核心命令的 id 会随版本改名，写死一个就在别的版本上变成灰按钮。
+ * 例如"新建数据库"A 写的是 `bases:create-new-base`，而 1.15.1 实际是
+ * `bases:new-file`——按钮长期不可用，界面上只表现为"点不动"。
+ *
+ * 解析规则：按顺序找第一个在宿主里真实存在的命令。全都不存在才算不可用，
+ * 此时 reason 要说出"这个能力需要哪个核心插件"，不能只说"命令未注册"。
+ */
 const HOME_ACTIONS = Object.freeze([
-  { id: 'file-explorer:new-file', icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N · Obsidian 原生命令' },
-  { id: 'bases:create-new-base', icon: 'database', title: '新建数据库', description: '使用 Obsidian Bases' },
-  { id: 'canvas:new-file', icon: 'layout-dashboard', title: '新建白板', description: '使用 Obsidian Canvas' },
-  { id: 'app:open-file', icon: 'folder-open', title: '打开文件', description: '使用 Obsidian 文件打开器' },
-  { id: 'webviewer:open', icon: 'globe', title: '网页浏览器', description: '打开 Obsidian 网页浏览器' },
-  { id: 'video-margin:open-player', icon: 'play-square', title: '打开媒体', description: '本地视频或网页视频' },
+  {
+    ids: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'],
+    icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N · Obsidian 原生命令',
+  },
+  {
+    ids: ['bases:new-file', 'bases:create-new-base'],
+    icon: 'database', title: '新建数据库', description: '使用 Obsidian Bases',
+  },
+  {
+    ids: ['canvas:new-file'],
+    icon: 'layout-dashboard', title: '新建白板', description: '使用 Obsidian Canvas',
+  },
+  {
+    ids: ['app:open-file'],
+    icon: 'folder-open', title: '打开文件', description: '使用 Obsidian 文件打开器',
+  },
+  {
+    ids: ['webviewer:open'],
+    icon: 'globe', title: '网页浏览器', description: '打开 Obsidian 网页浏览器',
+  },
+  {
+    ids: ['video-margin:open-player'],
+    icon: 'play-square', title: '打开媒体', description: '本地视频或网页视频',
+  },
 ]);
 
+/**
+ * 解析可用状态。
+ *
+ * 返回的 `id` 是**实际命中的那个命令**：宿主上可能只有候选里的某一个，
+ * 点击时必须执行真实存在的那条，否则按钮看起来可用、点下去什么也没发生。
+ */
 function getQuickActionStates(findCommand) {
   return HOME_ACTIONS.map((action) => {
-    const available = typeof findCommand === 'function' && Boolean(findCommand(action.id));
+    const candidates = Array.isArray(action.ids) ? action.ids : [action.id];
+    const resolved = typeof findCommand === 'function'
+      ? candidates.find((id) => {
+        try { return Boolean(findCommand(id)); } catch (_) { return false; }
+      })
+      : undefined;
+    const available = Boolean(resolved);
     return {
-      ...action,
+      id: resolved || candidates[0],
+      candidates,
+      icon: action.icon,
+      title: action.title,
+      description: action.description,
       available,
-      unavailableReason: available ? '' : unavailableReasonFor(action.id),
+      unavailableReason: available ? '' : unavailableReasonFor(candidates[0]),
     };
   });
 }
 
 function unavailableReasonFor(id) {
-  if (id === 'bases:create-new-base') return '需要当前 Obsidian 版本提供 Bases 命令；请启用/更新 Bases。';
-  if (id === 'webviewer:open') return '需要启用 Obsidian 核心插件「网页浏览器」。';
-  if (id === 'canvas:new-file') return '需要当前 Obsidian 版本提供 Canvas 命令。';
-  if (id === 'video-margin:open-player') return 'Video Margin 媒体播放器命令尚未注册。';
+  const first = String(id || '');
+  if (first.startsWith('bases:')) return '需要 Obsidian 自带「数据库 / Bases」；请在核心插件里启用它。';
+  if (first.startsWith('webviewer:')) return '需要启用 Obsidian 核心插件「网页浏览器」。';
+  if (first.startsWith('canvas:')) return '需要 Obsidian 自带「白板 / Canvas」；请在核心插件里启用它。';
+  if (first.startsWith('video-margin:')) return 'Video Margin 播放器命令尚未注册，请重载插件。';
   return '当前 Obsidian 未注册此命令；可从命令面板检查对应核心功能。';
 }
 
