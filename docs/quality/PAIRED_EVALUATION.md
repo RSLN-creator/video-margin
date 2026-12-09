@@ -56,11 +56,11 @@
 
 先配置本地 DeepSeek API Key，再显式运行：
 
-    npm run eval:paired -- --samples /private/eval/video-samples.json --runs 2 --reviewers reviewer_one,reviewer_two --out-dir /private/eval/run-001
+    npm run eval:paired -- --samples /private/eval/video-samples.json --runs 2 --reviewers reviewer_one,reviewer_two --out-dir /private/eval/run-001 --confirm-deepseek-send
 
-不提供 --samples 时会使用当前 24 条构造样本，只用于流程与结构试跑：
+不提供 --samples 时默认只使用前 2 条构造样本，避免无参数运行产生大量 API 费用；--limit 0 才会运行全部 24 条构造样本：
 
-    npm run eval:paired -- --limit 2 --runs 1 --out-dir /private/eval/smoke-run
+    npm run eval:paired -- --limit 2 --runs 1 --out-dir /private/eval/smoke-run --confirm-deepseek-send
 
 实验控制：
 
