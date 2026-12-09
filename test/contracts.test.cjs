@@ -291,10 +291,23 @@ test('visualRequests 校验来源类型、单段数量与证据白名单', () =>
     visualRequests: [{ kind: 'video_crop', sourceEvidenceRefs: ['unknown-frame'] }],
   }, { allowedEvidenceIds: allowed }), /引用了不存在的证据/);
 
+  assert.doesNotThrow(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [
+      { kind: 'video_crop', problemId: 'ex-1', sourceEvidenceRefs: ['evidence-frame-120000'] },
+      { kind: 'video_crop', problemId: 'ex-2', sourceEvidenceRefs: ['sub-001'] },
+    ],
+  }, { allowedEvidenceIds: allowed }), '一题一图最多允许 3 条请求');
+
   assert.throws(() => C.validateNoteDraft({
     ...base,
-    visualRequests: [{ kind: 'external' }, { kind: 'video_crop' }],
-  }, { allowedEvidenceIds: allowed }), /每段最多只能请求一张图/);
+    visualRequests: Array.from({ length: 4 }, (_, i) => ({ kind: 'video_crop', problemId: `ex-${i}` })),
+  }, { allowedEvidenceIds: allowed }), /每段最多请求 3 张图/);
+
+  assert.throws(() => C.validateNoteDraft({
+    ...base,
+    visualRequests: [{ kind: 'video_crop', problemId: '   ' }],
+  }, { allowedEvidenceIds: allowed }), /problemId/);
 
   assert.throws(() => C.validateNoteDraft({
     ...base,

@@ -241,8 +241,10 @@ test('提示词必须说明"什么时候该请求配图"，否则视觉链路永
   assert.ok(/单个公式/.test(prompt), '单个公式应写进正文，不该请求配图');
   // 4) 判据要可执行，而不是"看情况"
   assert.ok(/读者只看你写的文字，能不能还原这段信息/.test(prompt), '必须给出可自检的判据');
-  // 5) 一段最多一张，避免重复
-  assert.ok(/一段最多一个\s*visualRequests/.test(prompt), '必须限制单段请求数量');
+  // 5) 一段最多三张，且一题一图；避免重复，但允许多道例题各配各图
+  assert.ok(/一段最多 3 个\s*visualRequests/.test(prompt), '必须限制单段请求数量');
+  assert.ok(/每道独立例题\/每张独立图各写一条/.test(prompt), '必须要求一题一图');
+  assert.ok(/problemId/.test(prompt), '多图请求必须有题目身份');
 });
 
 test('公式必须忠实证据：提示词禁止依据学科常识补全', () => {

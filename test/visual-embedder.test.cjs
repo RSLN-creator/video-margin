@@ -88,6 +88,29 @@ test('同一资产不会被两条需求重复占用', () => {
   assert.match(unmatched[0].reason, /没有与证据/);
 });
 
+test('一题一图：两条请求匹配两张不同资产并都插入正文', async () => {
+  const first = asset({
+    visualId: 'problem-1', evidenceId: 'evidence-frame-120000',
+    assetId: 'sha256-aaaaaaaaaaaaaaaa', path: 'Video Notes/_assets/BV1xx/a.png', alt: '例题1电路',
+  });
+  const second = asset({
+    visualId: 'problem-2', evidenceId: 'evidence-frame-240000',
+    assetId: 'sha256-bbbbbbbbbbbbbbbb', path: 'Video Notes/_assets/BV1xx/b.png', alt: '例题2波形',
+  });
+  const draft = {
+    markdown: '例题1的电路如下。\n\n例题2的波形如下。',
+    visualRequests: [
+      { kind: 'video_crop', problemId: 'ex-1', sourceEvidenceRefs: ['evidence-frame-120000'] },
+      { kind: 'video_crop', problemId: 'ex-2', sourceEvidenceRefs: ['evidence-frame-240000'] },
+    ],
+  };
+  const result = await embedVisuals(draft, [first, second], { exists: async () => true });
+  assert.equal(result.inserted.length, 2, '两道题各一张图');
+  assert.equal((result.draft.markdown.match(/!\[\[/g) || []).length, 2);
+  assert.ok(result.draft.markdown.includes('a.png'));
+  assert.ok(result.draft.markdown.includes('b.png'));
+});
+
 test('解析不到的需求给出可读原因，而不是静默丢弃', () => {
   const { matched, unmatched } = resolveRequests(
     [{ sourceEvidenceRefs: ['evidence-frame-1'], alt: '电路图' }],

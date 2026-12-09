@@ -574,8 +574,8 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
   }
   if (draft.visualRequests !== undefined) {
     if (!Array.isArray(draft.visualRequests)) fail('visualRequests', 'visualRequests 必须是数组');
-    if (draft.visualRequests.length > 1) {
-      fail('visualRequests', '每段最多只能请求一张图；请合并为一个自包含的图示需求');
+    if (draft.visualRequests.length > 3) {
+      fail('visualRequests', '每段最多请求 3 张图；超过时请把独立例题拆到各自的请求里');
     }
     draft.visualRequests.forEach((request, i) => {
       const field = 'visualRequests[' + i + ']';
@@ -586,7 +586,7 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
         && !Object.values(VISUAL_SOURCE).includes(request.kind)) {
         fail(field + '.kind', field + '.kind 必须是 video_crop 或 external');
       }
-      for (const key of ['relatedTopic', 'purpose', 'alt']) {
+      for (const key of ['relatedTopic', 'purpose', 'alt', 'problemId']) {
         if (request[key] !== undefined && request[key] !== null) {
           requireNonEmptyString(request[key], field + '.' + key);
         }
