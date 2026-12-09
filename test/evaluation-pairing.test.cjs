@@ -189,6 +189,8 @@ test('unblinding maps independent A/B scores back to the correct prompt versions
   assert.equal(report.interRater.pairwisePreferenceAgreement, 1);
   assert.equal(report.byVariant.candidate.factualAccuracy.mean, 5);
   assert.equal(report.byVariant.baseline.factualAccuracy.mean, 2);
+  assert.equal(report.scoreAgreement.candidate.factualAccuracy.exactAgreementRate, 1);
+  assert.equal(report.scoreAgreement.baseline.factualAccuracy.meanAbsoluteDifference, 0);
   assert.equal(report.criticalErrors.length, 2);
   assert.ok(report.criticalErrors.every((item) => item.variant === 'baseline'));
 });
