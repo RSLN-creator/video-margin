@@ -45,6 +45,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
   const pending = scoped.filter((job) => !TERMINAL.has(job.status)).length;
   const failed = scoped.filter((job) => job.status === JOB_STATUS.FAILED).length;
   const committed = scoped.filter((job) => job.status === JOB_STATUS.COMMITTED).length;
+  const cancelled = scoped.filter((job) => job.status === JOB_STATUS.CANCELLED).length;
   const snapshot = timeline && typeof timeline === 'object' ? timeline : {};
 
   const result = evaluateCompletion({
@@ -55,6 +56,13 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     failedJobs: failed,
     totalJobs: scoped.length,
   });
+
+  // cancelled 是终态但不是“写完”：全是取消时不能算笔记完成；
+  // 有取消段时课程也不应标完成，否则用户会以为整节都落笔了。
+  if (result.noteStatus === NOTE_STATUS.COMPLETE && (committed === 0 || cancelled > 0)) {
+    result.noteStatus = NOTE_STATUS.PENDING;
+    result.courseCompleted = false;
+  }
 
   // 手动确认：覆盖率达到主内容门槛、笔记已全部提交时，允许不等自然播完。
   const watchOk = result.watchStatus === WATCH_STATUS.COMPLETE
@@ -68,7 +76,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     ...result,
     targetPath,
     manual: result.manual === true,
-    jobs: { total: scoped.length, pending, failed, committed },
+    jobs: { total: scoped.length, pending, failed, committed, cancelled },
   };
 }
 
@@ -81,6 +89,7 @@ function completionBlockedReason(result) {
   else if (result.watchStatus === WATCH_STATUS.MAIN_CONTENT) parts.push('已覆盖主要内容，但视频没有自然播完');
   if (result.jobs?.pending > 0) parts.push(`还有 ${result.jobs.pending} 段笔记未处理`);
   if (result.jobs?.failed > 0) parts.push(`${result.jobs.failed} 段笔记失败`);
+  if (result.jobs?.cancelled > 0) parts.push(`${result.jobs.cancelled} 段已取消`);
   if (result.jobs?.total === 0) parts.push('本课还没有已记录的知识片段');
   return parts.join('；') || '完成条件尚未满足';
 }

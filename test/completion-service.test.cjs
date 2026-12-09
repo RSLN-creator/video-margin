@@ -52,8 +52,8 @@ test('拖到结尾但非自然结束不算完成；手动确认只放宽这一�
   assert.equal(manual.watchStatus, WATCH_STATUS.MAIN_CONTENT, '手动确认不得伪造观看状态');
 });
 
-test('pending / blocked / failed 都会阻止完成', () => {
-  for (const status of [JOB_STATUS.QUEUED, JOB_STATUS.BLOCKED, JOB_STATUS.FAILED]) {
+test('pending / blocked / failed / cancelled 都会阻止完成', () => {
+  for (const status of [JOB_STATUS.QUEUED, JOB_STATUS.BLOCKED, JOB_STATUS.FAILED, JOB_STATUS.CANCELLED]) {
     const result = evaluateFileCompletion({
       targetPath: TARGET,
       timeline: timeline(),
@@ -63,6 +63,13 @@ test('pending / blocked / failed 都会阻止完成', () => {
     if (status === JOB_STATUS.FAILED) assert.equal(result.noteStatus, NOTE_STATUS.FAILED);
     else assert.equal(result.noteStatus, NOTE_STATUS.PENDING);
   }
+  const allCancelled = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline(),
+    jobs: [job(JOB_STATUS.CANCELLED)],
+  });
+  assert.equal(allCancelled.noteStatus, NOTE_STATUS.PENDING);
+  assert.match(completionBlockedReason(allCancelled), /取消/);
 });
 
 test('只统计目标笔记相同的任务，别的课程 pending 不阻塞本课', () => {
