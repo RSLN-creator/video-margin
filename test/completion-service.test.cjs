@@ -1,0 +1,148 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { JOB_STATUS, WATCH_STATUS, NOTE_STATUS } = require('../contracts');
+const {
+  evaluateFileCompletion,
+  jobsForTarget,
+  completionBlockedReason,
+} = require('../application/completion-service');
+
+const TARGET = '课程/电磁场.md';
+const timeline = (overrides = {}) => ({
+  durationMs: 600_000,
+  watched: [{ startMs: 0, endMs: 580_000 }],
+  naturallyEnded: true,
+  ...overrides,
+});
+const job = (status, targetPath = TARGET) => ({ jobId: `${status}-${Math.random()}`, status, targetPath });
+
+test('自然播完 + 覆盖率达门槛 + 任务全部提交 → 课程完成', () => {
+  const result = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline(),
+    jobs: [job(JOB_STATUS.COMMITTED), job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(result.watchStatus, WATCH_STATUS.COMPLETE);
+  assert.equal(result.noteStatus, NOTE_STATUS.COMPLETE);
+  assert.equal(result.courseCompleted, true);
+  assert.equal(result.coveragePercent, 96.67);
+  assert.equal(result.jobs.committed, 2);
+});
+
+test('拖到结尾但非自然结束不算完成；手动确认只放宽这一条', () => {
+  const seeked = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ naturallyEnded: false }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(seeked.watchStatus, WATCH_STATUS.MAIN_CONTENT);
+  assert.equal(seeked.courseCompleted, false);
+  assert.match(completionBlockedReason(seeked), /没有自然播完/);
+
+  const manual = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ naturallyEnded: false }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+    manual: true,
+  });
+  assert.equal(manual.courseCompleted, true);
+  assert.equal(manual.manual, true);
+  assert.equal(manual.watchStatus, WATCH_STATUS.MAIN_CONTENT, '手动确认不得伪造观看状态');
+});
+
+test('pending / blocked / failed 都会阻止完成', () => {
+  for (const status of [JOB_STATUS.QUEUED, JOB_STATUS.BLOCKED, JOB_STATUS.FAILED]) {
+    const result = evaluateFileCompletion({
+      targetPath: TARGET,
+      timeline: timeline(),
+      jobs: [job(JOB_STATUS.COMMITTED), job(status)],
+    });
+    assert.equal(result.courseCompleted, false, `${status} 不应完成`);
+    if (status === JOB_STATUS.FAILED) assert.equal(result.noteStatus, NOTE_STATUS.FAILED);
+    else assert.equal(result.noteStatus, NOTE_STATUS.PENDING);
+  }
+});
+
+test('只统计目标笔记相同的任务，别的课程 pending 不阻塞本课', () => {
+  const jobs = [
+    job(JOB_STATUS.COMMITTED),
+    job(JOB_STATUS.QUEUED, '课程/另一门课.md'),
+  ];
+  assert.equal(jobsForTarget(jobs, TARGET).length, 1);
+  const result = evaluateFileCompletion({ targetPath: TARGET, timeline: timeline(), jobs });
+  assert.equal(result.courseCompleted, true);
+  assert.equal(result.jobs.total, 1);
+});
+
+test('没有任务或没有视频时长时不谎称完成', () => {
+  const noJobs = evaluateFileCompletion({ targetPath: TARGET, timeline: timeline(), jobs: [] });
+  assert.equal(noJobs.courseCompleted, false);
+  assert.match(completionBlockedReason(noJobs), /没有已记录|没有任何/);
+
+  const noDuration = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: { durationMs: 0, watched: [], naturallyEnded: true },
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(noDuration.watchStatus, WATCH_STATUS.UNKNOWN);
+  assert.equal(noDuration.courseCompleted, false);
+});
+
+test('自然结束后自动写完成状态', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const file = { path: TARGET, extension: 'md' };
+  const follow = { binding: { file }, completionSnapshot: () => timeline() };
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    unloading: false,
+    followers: new Set([follow]),
+    pipeline2: { jobStore: { all: async () => [job(JOB_STATUS.COMMITTED)] } },
+    app: {
+      fileManager: {
+        processFrontMatter: async (_file, fn) => {
+          frontmatter = { tags: [] };
+          fn(frontmatter);
+        },
+      },
+    },
+    sync: () => {},
+    short: (error) => String(error?.message || error),
+  });
+  await plugin.handleFollowEnded(follow, timeline());
+  assert.ok(frontmatter, '自然结束且任务已提交时必须写 frontmatter');
+  assert.equal(frontmatter.course_status, 'completed');
+  assert.equal(frontmatter.watch_coverage, 96.67);
+});
+
+test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已完成标签', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const plugin = Object.create(PluginClass.prototype);
+  plugin.app = {
+    fileManager: {
+      processFrontMatter: async (_file, fn) => {
+        frontmatter = { tags: ['课程'], custom: 'keep-me' };
+        fn(frontmatter);
+      },
+    },
+  };
+  await plugin.writeCourseFrontmatter({ path: TARGET }, {
+    courseCompleted: true,
+    watchStatus: WATCH_STATUS.COMPLETE,
+    coveragePercent: 96.67,
+    noteStatus: NOTE_STATUS.COMPLETE,
+    learningStatus: 'not-reviewed',
+  });
+  assert.equal(frontmatter.course_status, 'completed');
+  assert.equal(frontmatter.watch_coverage, 96.67);
+  assert.equal(frontmatter.custom, 'keep-me');
+  assert.ok(frontmatter.tags.includes('课程'));
+  assert.ok(frontmatter.tags.includes('已完成'));
+  assert.match(frontmatter.review_due, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(frontmatter.review_plan, '1,3,7,14');
+});

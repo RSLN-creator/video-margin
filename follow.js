@@ -1,6 +1,7 @@
 'use strict';
 const L = require('./logic');
 const { changedArea } = require('./scene');
+const { MediaTimeline } = require('./domain/media-timeline');
 
 const MIN_ADAPTIVE_SECONDS = 5;
 // The sampled slide change covers 9 of 144 cells. Require a sharp onset to reject gradual board changes.
@@ -44,8 +45,13 @@ function makeSessionId() {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, maxPending = DEFAULT_MAX_PENDING }) {
+  constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, onEnded = null, maxPending = DEFAULT_MAX_PENDING }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, report, speechEnabled, intervalSeconds, adaptive });
+    // 观看时间轴：只记录"播放中连续推进"的区间。拖到结尾不算自然结束，
+    // 由 MediaTimeline 的 seekPending/settleMs 判定，不在这里重新发明。
+    this.timeline = new MediaTimeline();
+    this.onEnded = typeof onEnded === 'function' ? onEnded : null;
+    this.endedNotified = false;
     // persist：把片段变成**已落盘任务**（证据先持久化），不做模型请求。
     // generate：旧形态（采集即生成）。有 persist 时 generate 不再由本类调用——
     // 生成改由持久账本驱动的后台泵负责，这样模型慢不会反噬采集。
@@ -69,6 +75,50 @@ class FollowSession {
   /** 采集侧是否已经压到水位：是则暂停取新帧，但时钟继续走。 */
   get backpressured() {
     return this.jobs.length >= this.maxPending;
+  }
+
+  /**
+   * 把一帧喂给观看时间轴。
+   *
+   * 与采集窗口分开：时间轴只回答"这节课看了多少、是不是自然播完"，
+   * 不参与截图/分段；因此即使背压停止取帧，时钟仍应继续记录。
+   */
+  recordTimeline(frame) {
+    if (!frame || !Number.isFinite(frame.t)) return null;
+    if (this.binding?.key && this.timeline.fingerprint !== this.binding.key) {
+      this.timeline.setFingerprint(this.binding.key);
+      // 新分P/新视频是另一门课，上一段已经通知过结束，不能把标志带过去。
+      this.endedNotified = false;
+    }
+    if (Number.isFinite(frame.duration) && frame.duration > 0) {
+      this.timeline.durationMs = Math.round(frame.duration * 1000);
+    }
+    const step = this.timeline.push({
+      tMs: Math.max(0, Math.round(frame.t * 1000)),
+      playing: Boolean(frame.playing),
+      seeking: Boolean(frame.seeking),
+      ended: Boolean(frame.ended),
+      rate: frame.rate,
+      wallClockMs: Number.isFinite(frame.wallClockMs) ? frame.wallClockMs : Date.now(),
+    });
+    if (step.ended && this.timeline.naturallyEnded && !this.endedNotified) {
+      this.endedNotified = true;
+      // 等本次 sample 把最后一个片段 settle 进队后再通知宿主；
+      // 否则完成判定会漏掉刚结束的这一段，提前得出“都写完了”的结论。
+      queueMicrotask(() => {
+        try {
+          this.onEnded?.(this.completionSnapshot());
+        } catch (_) {
+          // 完成回调失败不能反向影响采集；宿主会把自己的异常写进诊断。
+        }
+      });
+    }
+    return step;
+  }
+
+  /** 当前观看会话的快照，供完成判定使用。 */
+  completionSnapshot() {
+    return this.timeline.snapshot();
   }
 
 
@@ -117,6 +167,7 @@ class FollowSession {
         return;
       }
       this.report({ position: frame.t, duration: frame.duration, playing: frame.playing });
+      this.recordTimeline(frame);
       const previous = this.previous;
       this.previous = { t: frame.t, src: frame.src, wall: performance.now() };
       const elapsed = previous ? (this.previous.wall - previous.wall) / 1000 : 0;

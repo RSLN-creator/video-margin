@@ -91,4 +91,25 @@ function toFrontmatterFields(result) {
   };
 }
 
-module.exports = { evaluateCompletion, toFrontmatterFields, DEFAULT_MAIN_CONTENT_THRESHOLD };
+/** 本地日期 YYYY-MM-DD；不用 UTC，避免中国时区在晚上写成前一天。 */
+function localDateString(ms = Date.now()) {
+  const date = new Date(ms);
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** 下次复习日期：默认一天后，后续可扩展成 1/3/7/14 天阶梯。 */
+function reviewDueFrom(nowMs = Date.now(), days = 1) {
+  const offset = (Number.isFinite(days) ? Math.trunc(days) : 1) * 86_400_000;
+  return localDateString(nowMs + offset);
+}
+
+module.exports = {
+  evaluateCompletion,
+  toFrontmatterFields,
+  localDateString,
+  reviewDueFrom,
+  DEFAULT_MAIN_CONTENT_THRESHOLD,
+};

@@ -6,6 +6,41 @@ const { sliceSubtitle, upsertManagedEntry, normalizeNoteMath, VM_MARK } = requir
 
 const frame = (t, color) => ({ t, dataUrl: String(t), feature: Array(576).fill(color), playing: true, rate: 1, duration: 200, src: 'player' });
 
+test('观看时间轴：连续播放到结尾才通知完成', async () => {
+  let ended = 0;
+  let snapshot = null;
+  const follow = new FollowSession({
+    identify: () => ({ key: 'k' }), snapshot: async () => frame(0, 1),
+    bind: async (source) => ({ ...source, cues: [] }), resetAudio: async () => {},
+    report: () => {}, speechEnabled: () => false, intervalSeconds: () => 5,
+    onEnded: (value) => { ended += 1; snapshot = value; },
+  });
+  follow.binding = { key: 'k', file: { path: '课程/测试.md' }, cues: [] };
+  follow.recordTimeline({ t: 0, duration: 100, playing: true, seeking: false, ended: false, rate: 1, wallClockMs: 0 });
+  follow.recordTimeline({ t: 50, duration: 100, playing: true, seeking: false, ended: false, rate: 1, wallClockMs: 50_000 });
+  follow.recordTimeline({ t: 99, duration: 100, playing: true, seeking: false, ended: true, rate: 1, wallClockMs: 99_000 });
+  await new Promise(setImmediate);
+  assert.equal(ended, 1, '自然播完应通知一次');
+  assert.equal(snapshot.naturallyEnded, true);
+  assert.deepEqual(snapshot.watched, [{ startMs: 0, endMs: 99_000 }]);
+});
+
+test('观看时间轴：拖到结尾不算自然结束，不触发完成通知', async () => {
+  let ended = 0;
+  const follow = new FollowSession({
+    identify: () => ({ key: 'k' }), snapshot: async () => frame(0, 1),
+    bind: async (source) => ({ ...source, cues: [] }), resetAudio: async () => {},
+    report: () => {}, speechEnabled: () => false, intervalSeconds: () => 5,
+    onEnded: () => { ended += 1; },
+  });
+  follow.binding = { key: 'k', file: { path: '课程/测试.md' }, cues: [] };
+  follow.recordTimeline({ t: 0, duration: 100, playing: true, seeking: false, ended: false, rate: 1, wallClockMs: 0 });
+  follow.recordTimeline({ t: 99, duration: 100, playing: true, seeking: false, ended: true, rate: 1, wallClockMs: 1_000 });
+  await new Promise(setImmediate);
+  assert.equal(ended, 0, '跳播后立刻 ended 不能算自然结束');
+  assert.equal(follow.completionSnapshot().naturallyEnded, false);
+});
+
 test('模型积压时仍持续采样，分 P 导航后的队列持有原身份', async () => {
   let release;
   const waiting = new Promise((resolve) => { release = resolve; });

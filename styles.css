@@ -3010,3 +3010,17 @@ button.vm-settings-nav-link.is-active {
 .vm-panel-settings .vm-player-settings-heading {
   color: var(--text-normal);
 }
+
+/* Course completion badge in Home: status beside the course, not a second button. */
+.vm-home-course-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--vm-ui-success, #2e7d32) 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vm-ui-success, #2e7d32) 9%, transparent);
+  color: var(--vm-ui-success, #2e7d32);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}

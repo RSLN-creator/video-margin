@@ -89,6 +89,16 @@
 验收：三类真实课程（电路/模电、数学/电磁场、概念课）各 20 段以上；队列故障恢复；
 真实播放器端到端；手写段落逐字保留。
 
+**2026-12-09 已落地（#105 的第一版）**：
+- `FollowSession` 接入 `MediaTimeline`，按真实播放连续区间记覆盖率；拖到结尾不算自然结束。
+- 新增 `application/completion-service.js`：只统计目标笔记相同的任务，pending/blocked/failed 都阻止完成；手动确认只放宽“必须自然播完”。
+- 自然结束后最多等 60 秒让生成泵落定，满足条件才写 `course_status/watch_status/watch_coverage/notes_status/learning_status`、`completed_at/review_due/review_plan` 和「已完成」标签，保留用户原有属性。
+- 命令「标记本课程完成（检查观看与笔记）」；Home 最近课程显示「已完成」徽标。
+- 证据：新增 7 项完成判定/写 frontmatter 测试；`test:core` 1223、`test:future` 57；隔离库 `iso-e2e` 真实 Obsidian 14/14 通过（卡片链路）。
+- 未做：完整真实课程“播放到自然结束 → 自动标完成”的端到端；留待下一轮真机。
+
+#103（时间戳证据与队列）仍是 L1 的下一项。
+
 ### L2 · 笔记知识层
 
 > 对应：#102（笔记质量门）、#37（总验收）。

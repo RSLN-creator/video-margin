@@ -34,7 +34,9 @@ const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
 const { rebuildFromMarkdown: rebuildContextFromMarkdown } = require('./domain/course-context');
-const { JOB_STATUS } = require('./contracts');
+const { JOB_STATUS, NOTE_STATUS } = require('./contracts');
+const { evaluateFileCompletion, completionBlockedReason } = require('./application/completion-service');
+const { toFrontmatterFields, localDateString, reviewDueFrom } = require('./domain/completion-policy');
 const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
@@ -646,6 +648,16 @@ class VideoMarginPlugin extends Plugin {
         const file = this.reviewTargetFile();
         if (!file) return false;
         if (!checking) void this.openReviewCards(file);
+        return true;
+      },
+    });
+    this.addCommand({
+      id: 'complete-course',
+      name: '标记本课程完成（检查观看与笔记）',
+      checkCallback: (checking) => {
+        const file = this.reviewTargetFile() || this.app.workspace.getActiveFile();
+        if (!file || file.extension !== 'md') return false;
+        if (!checking) void this.markCourseComplete(file, { manual: true }).catch((e) => new Notice(this.short(e)));
         return true;
       },
     });
@@ -1568,6 +1580,8 @@ class VideoMarginPlugin extends Plugin {
         sessionId: followSessionId,
         // B 站字幕偶发取不到时，在片段结算前补一次，避免整节课永久无字幕。
         onBeforeSettle: (binding) => this.ensureSubtitles(binding),
+        // 自然播完才进入完成判定；回调在最后一个片段 settle 之后触发。
+        onEnded: (snapshot) => { void this.handleFollowEnded(follow, snapshot); },
       });
       follow.binding = binding;
       this.followers.add(follow);
@@ -1883,6 +1897,101 @@ class VideoMarginPlugin extends Plugin {
     const label = await this.persistSegment(job, signal);
     await this.pumpGeneration(signal);
     return label;
+  }
+
+  /** 找到与某篇课程笔记关联的当前跟随会话。 */
+  followForFile(file) {
+    const path = file?.path;
+    if (!path) return null;
+    for (const follow of this.followers) {
+      if (follow?.binding?.file?.path === path) return follow;
+    }
+    for (const session of this.sessions.values()) {
+      if (session?.follow?.binding?.file?.path === path) return session.follow;
+    }
+    return null;
+  }
+
+  /** 只判定，不写文件。供命令、自动结束和测试共用。 */
+  async evaluateCourseCompletion(file, { manual = false, timeline = null } = {}) {
+    if (!file || file.extension !== 'md') return null;
+    const follow = this.followForFile(file);
+    const snapshot = timeline || follow?.completionSnapshot?.() || null;
+    const jobs = this.pipeline2?.jobStore?.all ? await this.pipeline2.jobStore.all() : [];
+    return evaluateFileCompletion({ targetPath: file.path, timeline: snapshot, jobs, manual });
+  }
+
+  /**
+   * 课程完成：判定 → 写 frontmatter → 提示下次复习。
+   *
+   * 不把“视频播完”直接当完成：观看覆盖率、队列清空、无失败任务都要满足；
+   * 手动确认只放宽“必须自然播完”，不放宽覆盖率和任务状态。
+   */
+  async markCourseComplete(file, { manual = false, quiet = false } = {}) {
+    const result = await this.evaluateCourseCompletion(file, { manual });
+    if (!result) {
+      if (!quiet) new Notice('请先打开一篇课程笔记。');
+      return null;
+    }
+    if (!result.courseCompleted) {
+      if (!quiet) new Notice(`还不能标记完成：${completionBlockedReason(result)}`, 9000);
+      return result;
+    }
+    await this.writeCourseFrontmatter(file, result);
+    if (!quiet) new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
+    this.sync();
+    return result;
+  }
+
+  /** 原子写 frontmatter；只覆盖本插件拥有的字段，保留用户属性与标签。 */
+  async writeCourseFrontmatter(file, result) {
+    const fileManager = this.app.fileManager;
+    if (!fileManager?.processFrontMatter) throw new Error('当前 Obsidian 不支持写入笔记属性');
+    const fields = toFrontmatterFields(result);
+    const today = localDateString();
+    const due = reviewDueFrom();
+    await fileManager.processFrontMatter(file, (frontmatter) => {
+      Object.assign(frontmatter, fields);
+      frontmatter.started_at = frontmatter.started_at || today;
+      frontmatter.completed_at = today;
+      frontmatter.review_due = due;
+      frontmatter.review_plan = '1,3,7,14';
+      const tags = Array.isArray(frontmatter.tags)
+        ? frontmatter.tags.slice()
+        : (frontmatter.tags ? String(frontmatter.tags).split(/[,\s]+/).filter(Boolean) : []);
+      if (!tags.includes('已完成')) tags.push('已完成');
+      frontmatter.tags = tags;
+    });
+  }
+
+  /**
+   * 自然播完后的收尾：生成泵可能还在跑，等任务落定再判完成。
+   * 不阻塞播放器，也不因为超时就谎称完成。
+   */
+  async handleFollowEnded(follow, snapshot) {
+    const file = follow?.binding?.file;
+    if (!file || this.unloading) return;
+    try {
+      for (let i = 0; i < 30; i += 1) {
+        if (this.unloading) return;
+        const result = await this.evaluateCourseCompletion(file, { timeline: snapshot });
+        if (!result) return;
+        if (result.courseCompleted) {
+          await this.writeCourseFrontmatter(file, result);
+          new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
+          this.sync();
+          return;
+        }
+        if (result.noteStatus === NOTE_STATUS.FAILED) {
+          new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      new Notice('课程已自然播完，但仍有片段在处理中；完成后可再次运行「标记本课程完成」。', 9000);
+    } catch (error) {
+      if (!this.unloading) new Notice(`完成判定失败：${this.short(error)}`, 8000);
+    }
   }
 
   /**

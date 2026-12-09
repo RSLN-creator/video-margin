@@ -756,6 +756,37 @@ test('toolbar sizing uses CSS pixels and a single desktop hit-size token', () =>
 });
 
 
+test('已完成的课程在 Home 显示已完成徽标', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const course = {
+      path: '课程/完成课.md', extension: 'md', basename: '完成课', stat: { mtime: 1_000_000 },
+    };
+    const view = Object.create(VideoMarginHomeView.prototype);
+    Object.assign(view, {
+      recentCoursesEl: makeHomeTestElement(),
+      plugin: { settings: { noteBindings: {} } },
+      app: {
+        vault: {
+          getMarkdownFiles: () => [course],
+          getAbstractFileByPath: () => null,
+        },
+        metadataCache: {
+          getFileCache: () => ({ frontmatter: { video: 'BV1xx', course_status: 'completed' } }),
+        },
+        workspace: { getLeaf: () => ({ openFile() {} }) },
+      },
+    });
+    view.renderRecentCourses();
+    const badge = findHomeElements(view.recentCoursesEl, (el) => el.className === 'vm-home-course-badge')[0];
+    assert.ok(badge, '已完成课程必须有可见状态');
+    assert.equal(badge.text, '已完成');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
 test('最近课程只显示一个复习卡动作，选择课程后顶部动作切换到对应笔记', async () => {
   const loaded = loadSettingTab();
   try {

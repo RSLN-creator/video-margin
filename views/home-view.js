@@ -249,6 +249,10 @@ class VideoMarginHomeView extends ItemView {
       });
       const open = row.createEl('button', { cls: 'vm-home-course-open', attr: { type: 'button' } });
       open.createSpan({ cls: 'vm-home-recent-name', text: file.basename || file.path });
+      const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      if (frontmatter.course_status === 'completed') {
+        open.createSpan({ cls: 'vm-home-course-badge', text: '已完成' });
+      }
       open.createSpan({ cls: 'vm-home-recent-time', text: relativeTime(file.stat.mtime) });
       open.addEventListener('click', () => {
         this.selectedCoursePath = file.path;
