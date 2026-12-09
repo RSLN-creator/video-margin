@@ -373,7 +373,7 @@ class VisualPipelineBridge {
   }
 
   /** 把正文转成"图没了但说清为什么不补"的形态。 */
-  async recordWithTextFallback(draft, { outcome, requests, topic, attempts, reason, planned = 0 }) {
+  async recordWithTextFallback(draft, { outcome, requests, topic, attempts, reason, planned = 0, ...trace }) {
     let markdown = String(draft?.markdown ?? '');
     try {
       const note = buildTextFallbackNote({ topic, reason, attempts });
@@ -382,7 +382,7 @@ class VisualPipelineBridge {
       this.report(error);
     }
     return this.record({ ...draft, markdown }, {
-      outcome, requests, topic, attempts, reason, planned,
+      outcome, requests, topic, attempts, reason, planned, ...trace,
     });
   }
 
