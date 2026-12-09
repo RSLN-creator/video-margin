@@ -20,7 +20,7 @@ const promptLib = require('../ai/prompts/follow-note');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
-const { customPromptFrom, DETAILS, EFFORTS, MODELS, TTS_VOICES } = require('./settings-schema');
+const { customPromptFrom, DETAILS, EFFORTS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
 
 class VMSettingTab extends PluginSettingTab {
   constructor(plugin) {
@@ -803,6 +803,20 @@ class VMSettingTab extends PluginSettingTab {
     /* ---- 用户写作偏好：全宽编辑 + 折叠预览 ---- */
     subSection('写作偏好');
 
+    const outputLanguageSetting = new Setting(sectionContainer)
+      .setName('输出语言')
+      .setDesc('控制新生成笔记的标题、正文与待核实内容。默认简体中文；跟随原语言会根据视频里的主要口语判断，不直接照抄可能经过翻译的字幕语言。');
+    outputLanguageSetting.addDropdown((dropdown) => {
+      for (const option of OUTPUT_LANGUAGES) dropdown.addOption(option.id, option.label);
+      dropdown
+        .setValue(promptLib.normalizeOutputLanguage(this.plugin.settings.outputLanguage))
+        .onChange(async (value) => {
+          this.plugin.settings.outputLanguage = promptLib.normalizeOutputLanguage(value);
+          await this.plugin.saveData(this.plugin.settings);
+          renderPreview();
+        });
+    });
+
     const promptSetting = new Setting(sectionContainer)
       .setName('提示词')
       .setDesc('写下希望笔记遵循的结构、公式和表达习惯。产品的证据与真实性规则始终优先。');
@@ -826,6 +840,8 @@ class VMSettingTab extends PluginSettingTab {
       const custom = customPromptFrom(this.plugin.settings);
       const sectionText = promptLib.buildPreferenceSection(custom);
       const hash = promptLib.preferenceHash(custom);
+      const outputLanguage = promptLib.normalizeOutputLanguage(this.plugin.settings.outputLanguage);
+      const outputLanguageSection = promptLib.buildOutputLanguageSection(outputLanguage);
       const meta = previewBox.createDiv({ cls: 'vm-preference-meta' });
       const addMeta = (label, value) => {
         const item = meta.createDiv({ cls: 'vm-preference-meta-item' });
@@ -833,12 +849,18 @@ class VMSettingTab extends PluginSettingTab {
         item.createDiv({ cls: 'vm-preference-meta-value', text: value });
       };
       addMeta('当前状态', sectionText ? '已应用自定义偏好' : '使用内置默认写法');
+      addMeta('输出语言', promptLib.outputLanguageLabel(outputLanguage));
       addMeta('提示词版本', String(promptLib.PROMPT_VERSION));
       addMeta('偏好哈希', hash);
 
       const details = previewBox.createEl('details', { cls: 'vm-preference-details' });
       details.createEl('summary', { text: '查看当前生效的完整提示词' });
       const detailBody = details.createDiv({ cls: 'vm-preference-details-body' });
+      detailBody.createEl('p', {
+        cls: 'setting-item-description',
+        text: '本次实际注入请求的输出语言契约：',
+      });
+      detailBody.createEl('pre', { cls: 'vm-preference-text' }).setText(outputLanguageSection);
       if (sectionText) {
         detailBody.createEl('p', {
           cls: 'setting-item-description',
