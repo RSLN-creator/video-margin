@@ -182,7 +182,7 @@ function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
+async function runPair({ key, model, sample, runIndex, baseline, candidate, invokeModel = callModel, chooseOrder = null }) {
   const customPrompt = [
     sample.customPrompt ?? '',
     sample.taskInstruction ? `本次用户明确任务指令：\n${sample.taskInstruction}` : '',
@@ -192,7 +192,10 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
   const evidenceHash = sha256(JSON.stringify(sample));
   const baselineInput = sha256(`${baselineBuilt.system}\n\n${baselineBuilt.message}`);
   const candidateInput = sha256(`${candidateBuilt.system}\n\n${candidateBuilt.message}`);
-  const order = crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+  const order = chooseOrder ? chooseOrder() : (crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline']);
+  if (!Array.isArray(order) || order.length !== 2 || new Set(order).size !== 2 || !order.includes('baseline') || !order.includes('candidate')) {
+    throw new Error('chooseOrder 必须返回 baseline/candidate 的完整排列');
+  }
   const allowedEvidenceIds = new Set([
     ...(sample.subtitles ?? []).map((cue) => cue.id),
     ...(sample.frames ?? []).map((frame) => frame.evidenceId),
@@ -201,7 +204,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
   for (const variant of order) {
     const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
     try {
-      outcomes[variant] = await callModel({
+      outcomes[variant] = await invokeModel({
         key,
         model,
         system: built.system,
