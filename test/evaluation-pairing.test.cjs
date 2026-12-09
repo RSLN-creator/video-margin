@@ -227,6 +227,127 @@ test('unblinding refuses incomplete ratings and duplicate reviewer submissions',
   );
 });
 
+/**
+ * 共同漏评必须失败。
+ *
+ * 这是 P1 的核心回归：只比较"评审者之间是否一致"时，两位评审都删掉同一个
+ * pair 仍然通过，报告会少一行样本却看着像完整实验。预期集合必须来自
+ * blind-key，缺一个就报错。
+ */
+test('unblinding rejects a pair both reviewers dropped', () => {
+  const pairs = [1, 2, 3].map((runIndex) => ({
+    sampleKey: 's1',
+    runIndex,
+    sample: { provenance: 'constructed' },
+    baseline: { status: 'ok', markdown: `A${runIndex}` },
+    candidate: { status: 'ok', markdown: `B${runIndex}` },
+  }));
+  const { packets, privateKey } = createBlindReviewPackets(pairs, {
+    reviewerIds: ['one', 'two'],
+    createId: (() => { let i = 0; return () => `gap-${++i}`; })(),
+  });
+  assert.equal(packets[0].pairs.length, 3, '前置条件：评审包本来有 3 对');
+
+  const fill = (packet, dropRowKey) => {
+    const copy = JSON.parse(JSON.stringify(packet));
+    for (const pair of copy.pairs) {
+      for (const side of ['A', 'B']) {
+        for (const dimension of REVIEW_DIMENSIONS) {
+          pair.review.scores[side][dimension.key] = dimension.key === 'researchQuality' ? null : 3;
+        }
+      }
+      pair.review.preference = 'tie';
+      pair.review.criticalErrors = [];
+      pair.review.rationale = 'No meaningful difference.';
+    }
+    if (!dropRowKey) return copy;
+    // pairId 逐评审者不同，所以"漏掉同一对样本"要按 sampleKey::runIndex 定位。
+    const droppedPairIds = privateKey
+      .filter((entry) => entry.reviewerId === copy.reviewerId
+        && `${entry.sampleKey}::${entry.runIndex}` === dropRowKey)
+      .map((entry) => entry.pairId);
+    assert.equal(droppedPairIds.length, 1, `前置条件：${copy.reviewerId} 在 ${dropRowKey} 上有唯一映射`);
+    copy.pairs = copy.pairs.filter((pair) => !droppedPairIds.includes(pair.pairId));
+    return copy;
+  };
+
+  // 两人删掉同一行样本 —— 他们的提交集合仍然彼此相同（只是 pairId 不同）。
+  const droppedRowKey = `${privateKey[0].sampleKey}::${privateKey[0].runIndex}`;
+  const [first, second] = packets.map((packet) => fill(packet, droppedRowKey));
+  // pairId 每位评审者各自独立（这正是盲化的目的），所以"集合相同"要按
+  // 样本行 (sampleKey::runIndex) 比较，不能按 pairId 字面量。
+  const rowKeyByPairId = new Map(privateKey.map((entry) => [
+    `${entry.reviewerId}|${entry.pairId}`,
+    `${entry.sampleKey}::${entry.runIndex}`,
+  ]));
+  const rowKeysOf = (packet) => packet.pairs
+    .map((pair) => rowKeyByPairId.get(`${packet.reviewerId}|${pair.pairId}`))
+    .sort();
+  assert.deepEqual(rowKeysOf(first), rowKeysOf(second), '前置条件：两人剩余样本行完全一致（旧实现会放行）');
+  assert.equal(first.pairs.length, 2, '前置条件：每人只剩 2 对');
+  assert.throws(
+    () => unblindReviewSubmissions([first, second], { mappings: privateKey }),
+    /未完整覆盖盲评配对|缺少/,
+  );
+
+  // 只删一个人的：提交集合彼此不一致，同样必须失败。
+  assert.throws(
+    () => unblindReviewSubmissions([fill(packets[0], droppedRowKey), fill(packets[1], null)], { mappings: privateKey }),
+    /未完整覆盖盲评配对|缺少/,
+  );
+
+  // 不删任何一对就应当通过，且 pairCount 等于真实配对数（不是"剩下的"）。
+  const complete = packets.map((packet) => fill(packet, null));
+  const report = unblindReviewSubmissions(complete, { mappings: privateKey });
+  assert.equal(report.pairCount, 3);
+  assert.equal(report.reviewerCount, 2);
+});
+
+test('unblinding rejects duplicate or colliding blind-key mappings', () => {
+  const pairs = [1, 2].map((runIndex) => ({
+    sampleKey: 's1',
+    runIndex,
+    sample: { provenance: 'constructed' },
+    baseline: { status: 'ok', markdown: `A${runIndex}` },
+    candidate: { status: 'ok', markdown: `B${runIndex}` },
+  }));
+  const { packets, privateKey } = createBlindReviewPackets(pairs, {
+    reviewerIds: ['one', 'two'],
+    createId: (() => { let i = 0; return () => `dup-${++i}`; })(),
+  });
+  const complete = packets.map((packet) => {
+    const copy = JSON.parse(JSON.stringify(packet));
+    for (const pair of copy.pairs) {
+      for (const side of ['A', 'B']) {
+        for (const dimension of REVIEW_DIMENSIONS) {
+          pair.review.scores[side][dimension.key] = dimension.key === 'researchQuality' ? null : 3;
+        }
+      }
+      pair.review.preference = 'tie';
+      pair.review.criticalErrors = [];
+      pair.review.rationale = 'No meaningful difference.';
+    }
+    return copy;
+  });
+
+  const duplicatedPairId = privateKey.map((entry) => ({ ...entry }));
+  duplicatedPairId[1].pairId = duplicatedPairId[0].pairId;
+  assert.throws(
+    () => unblindReviewSubmissions(complete, { mappings: duplicatedPairId }),
+    /盲化映射重复/,
+  );
+
+  // 两个 pairId 指向同一行 (sampleKey::runIndex)：逐对比较会变成重复计分。
+  const collidingRow = privateKey.map((entry) => ({ ...entry }));
+  const sameReviewer = collidingRow.filter((entry) => entry.reviewerId === collidingRow[0].reviewerId);
+  sameReviewer[1].sampleKey = sameReviewer[0].sampleKey;
+  sameReviewer[1].runIndex = sameReviewer[0].runIndex;
+  assert.throws(
+    () => unblindReviewSubmissions(complete, { mappings: collidingRow }),
+    /盲化映射指向同一配对/,
+  );
+});
+
 
 test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate', () => {
   const args = parseArgs([]);

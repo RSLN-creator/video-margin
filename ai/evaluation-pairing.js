@@ -244,6 +244,39 @@ function unblindReviewSubmissions(packets, keyDocument) {
   const mappings = keyDocument?.mappings;
   if (!Array.isArray(mappings) || mappings.length === 0) throw new Error('缺少 blind-key mappings');
 
+  // 每位评审者的**预期**配对集合来自 blind-key，而不是"其他评审者提交了什么"。
+  //
+  // 只比较评审者之间的提交集合无法证明覆盖完整：两位评审若共同漏掉同一个
+  // pair（或生成包之后有配对被误删），两组集合仍然完全相同，解盲会成功，
+  // 最终报告却少了原始运行数据里的样本——外观完整、实际是部分实验。
+  // 因此预期集合必须是盲化映射本身，提交集合要求与它**精确相等**：
+  // 少一个算缺评，多一个算越界（映射里没有这一对）。
+  //
+  // 映射也必须先自检唯一：同一 reviewerId 下重复的 pairId、或两个 pairId
+  // 指向同一行 (sampleKey::runIndex)，都会让"逐对比较"变成重复计分。
+  const expectedPairIdsByReviewer = new Map();
+  const expectedRowKeysByReviewer = new Map();
+  for (const mapping of mappings) {
+    const reviewerId = mapping?.reviewerId;
+    const pairId = mapping?.pairId;
+    if (typeof reviewerId !== 'string' || !reviewerId.trim()) throw new Error('盲化映射缺少 reviewerId');
+    if (typeof pairId !== 'string' || !pairId.trim()) throw new Error(`盲化映射缺少 pairId：${reviewerId}`);
+    let expected = expectedPairIdsByReviewer.get(reviewerId);
+    if (!expected) {
+      expected = new Set();
+      expectedPairIdsByReviewer.set(reviewerId, expected);
+      expectedRowKeysByReviewer.set(reviewerId, new Map());
+    }
+    if (expected.has(pairId)) throw new Error(`盲化映射重复：${reviewerId}/${pairId}`);
+    expected.add(pairId);
+    const expectedRowKey = `${mapping.sampleKey}::${mapping.runIndex}`;
+    const rowKeys = expectedRowKeysByReviewer.get(reviewerId);
+    if (rowKeys.has(expectedRowKey)) {
+      throw new Error(`盲化映射指向同一配对：${reviewerId}/${pairId} 与 ${rowKeys.get(expectedRowKey)}`);
+    }
+    rowKeys.set(expectedRowKey, pairId);
+  }
+
   const reviewers = new Set();
   const byPair = new Map();
   let expectedPairKeys = null;
@@ -261,7 +294,10 @@ function unblindReviewSubmissions(packets, keyDocument) {
     }
     if (reviewers.has(packet.reviewerId)) throw new Error(`重复评审者：${packet.reviewerId}`);
     reviewers.add(packet.reviewerId);
-    const reviewerPairKeys = [];
+    const expectedPairIds = expectedPairIdsByReviewer.get(packet.reviewerId);
+    if (!expectedPairIds) throw new Error(`评审者 ${packet.reviewerId} 不在 blind-key 映射中`);
+    const reviewerPairIds = [];
+    const reviewerRowKeys = [];
 
     for (const pair of packet.pairs) {
       const matchingMappings = mappings.filter((item) => item.reviewerId === packet.reviewerId && item.pairId === pair.pairId);
@@ -273,7 +309,8 @@ function unblindReviewSubmissions(packets, keyDocument) {
         throw new Error(`盲化映射 A/B 无效：${packet.reviewerId}/${pair.pairId}`);
       }
       const rowKey = `${mapping.sampleKey}::${mapping.runIndex}`;
-      reviewerPairKeys.push(rowKey);
+      reviewerPairIds.push(pair.pairId);
+      reviewerRowKeys.push(rowKey);
       let row = byPair.get(rowKey);
       if (!row) {
         row = {
@@ -332,9 +369,25 @@ function unblindReviewSubmissions(packets, keyDocument) {
       });
     }
 
-    const sortedKeys = reviewerPairKeys.sort();
-    if (expectedPairKeys === null) expectedPairKeys = sortedKeys;
-    else if (JSON.stringify(sortedKeys) !== JSON.stringify(expectedPairKeys)) {
+    // 覆盖完整性：提交集合必须与 blind-key 里该评审者的全部映射精确相等。
+    // 只比"评审者之间是否一致"会把"共同漏评"当成通过（见函数头注释）。
+    const missingPairIds = [...expectedPairIds].filter((pairId) => !reviewerPairIds.includes(pairId));
+    const unknownPairIds = reviewerPairIds.filter((pairId) => !expectedPairIds.has(pairId));
+    if (missingPairIds.length > 0 || unknownPairIds.length > 0) {
+      const parts = [];
+      if (missingPairIds.length > 0) parts.push(`缺少 ${missingPairIds.join(',')}`);
+      if (unknownPairIds.length > 0) parts.push(`多出 ${unknownPairIds.join(',')}`);
+      throw new Error(`评审者 ${packet.reviewerId} 未完整覆盖盲评配对：${parts.join('；')}`);
+    }
+    const duplicateRowKeys = reviewerRowKeys.filter((key, index) => reviewerRowKeys.indexOf(key) !== index);
+    if (duplicateRowKeys.length > 0) {
+      throw new Error(`评审者 ${packet.reviewerId} 对同一配对重复评分：${[...new Set(duplicateRowKeys)].join(',')}`);
+    }
+    // 跨评审者仍要求覆盖面相同：所有评审者都必须覆盖同一份运行数据。
+    // 这一条在逐人对照 blind-key 之后是冗余校验，保留是为了在映射本身
+    // 就遗漏某个配对时立刻报错，而不是产出一份"人人一致地不完整"的报告。
+    if (expectedPairKeys === null) expectedPairKeys = [...reviewerRowKeys].sort();
+    else if (JSON.stringify([...reviewerRowKeys].sort()) !== JSON.stringify(expectedPairKeys)) {
       throw new Error(`评审者 ${packet.reviewerId} 的样本集合与其他评审者不一致`);
     }
   }
