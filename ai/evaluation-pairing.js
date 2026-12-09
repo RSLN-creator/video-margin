@@ -3,16 +3,56 @@
 const { randomInt, randomUUID } = require('node:crypto');
 
 const REVIEW_DIMENSIONS = Object.freeze([
-  Object.freeze({ key: 'factualAccuracy', label: '事实准确性' }),
-  Object.freeze({ key: 'evidenceTraceability', label: '证据/时间戳可追溯性' }),
-  Object.freeze({ key: 'goalCompletion', label: '用户目标完成度' }),
-  Object.freeze({ key: 'languageCompliance', label: '输出语言与术语符合度' }),
-  Object.freeze({ key: 'coverage', label: '内容覆盖率与完整性' }),
-  Object.freeze({ key: 'teachingOrDecisionValue', label: '教学/决策价值' }),
-  Object.freeze({ key: 'structureReadability', label: '结构与可读性' }),
-  Object.freeze({ key: 'redundancyControl', label: '冗余控制与信息密度' }),
-  Object.freeze({ key: 'uncertaintyHandling', label: '不确定性与冲突处理' }),
-  Object.freeze({ key: 'researchQuality', label: '外部研究与来源质量（不适用时填 null）' }),
+  Object.freeze({
+    key: 'factualAccuracy',
+    label: '事实准确性',
+    anchors: Object.freeze({ 1: '存在实质性错误或编造', 3: '主体大致正确，但有重要遗漏/歧义', 5: '事实准确，边界与限定表达恰当' }),
+  }),
+  Object.freeze({
+    key: 'evidenceTraceability',
+    label: '证据/时间戳可追溯性',
+    anchors: Object.freeze({ 1: '关键断言无法追溯或错误归属', 3: '部分关键内容有证据，引用不完整', 5: '关键断言均能追溯到正确证据/时间/来源' }),
+  }),
+  Object.freeze({
+    key: 'goalCompletion',
+    label: '用户目标完成度',
+    anchors: Object.freeze({ 1: '偏离或未完成明确任务', 3: '完成核心任务但漏掉重要约束', 5: '满足明确目标、格式、范围和限制' }),
+  }),
+  Object.freeze({
+    key: 'languageCompliance',
+    label: '输出语言与术语符合度',
+    anchors: Object.freeze({ 1: '明显违反指定输出语言', 3: '语言大体正确但混用/术语不稳定', 5: '全篇遵守目标语言，专业术语准确一致' }),
+  }),
+  Object.freeze({
+    key: 'coverage',
+    label: '内容覆盖率与完整性',
+    anchors: Object.freeze({ 1: '遗漏多数关键内容', 3: '覆盖主要点但遗漏关键关系或步骤', 5: '重要内容和关系完整，无明显缺口' }),
+  }),
+  Object.freeze({
+    key: 'teachingOrDecisionValue',
+    label: '教学/决策价值',
+    anchors: Object.freeze({ 1: '读者无法据此理解或行动', 3: '有帮助但解释/依据不足', 5: '能支持独立理解、复现或作出有依据的决策' }),
+  }),
+  Object.freeze({
+    key: 'structureReadability',
+    label: '结构与可读性',
+    anchors: Object.freeze({ 1: '结构混乱、难以理解', 3: '可读但层次或衔接有明显问题', 5: '层次清楚、衔接自然、脱离原视频仍可读' }),
+  }),
+  Object.freeze({
+    key: 'redundancyControl',
+    label: '冗余控制与信息密度',
+    anchors: Object.freeze({ 1: '大量重复或低信息内容', 3: '有可删冗余但不妨碍理解', 5: '信息密度高且无损失性删减' }),
+  }),
+  Object.freeze({
+    key: 'uncertaintyHandling',
+    label: '不确定性与冲突处理',
+    anchors: Object.freeze({ 1: '把未知当事实或掩盖冲突', 3: '指出部分不确定，但边界不完整', 5: '清楚区分已知/推断/未知并保留未解冲突' }),
+  }),
+  Object.freeze({
+    key: 'researchQuality',
+    label: '外部研究与来源质量（不适用时填 null）',
+    anchors: Object.freeze({ 1: '来源虚构/不可靠或与断言无关', 3: '来源相关但权威性或支持力度有限', 5: '来源权威、可追溯且直接支持对应断言' }),
+  }),
 ]);
 
 function requireString(value, field) {
@@ -181,6 +221,16 @@ function validateReviewSubmission(packet) {
     }
     if (!Array.isArray(review.criticalErrors)) {
       errors.push(`${id}: criticalErrors 必须是数组`);
+    } else {
+      for (const [index, error] of review.criticalErrors.entries()) {
+        if (!error || typeof error !== 'object' || Array.isArray(error)) {
+          errors.push(`${id}: criticalErrors[${index}] 必须是对象`);
+          continue;
+        }
+        if (!['A', 'B'].includes(error.side)) errors.push(`${id}: criticalErrors[${index}].side 必须是 A 或 B`);
+        if (typeof error.type !== 'string' || !error.type.trim()) errors.push(`${id}: criticalErrors[${index}].type 不能为空`);
+        if (typeof error.description !== 'string' || !error.description.trim()) errors.push(`${id}: criticalErrors[${index}].description 不能为空`);
+      }
     }
     if (typeof review.rationale !== 'string') {
       errors.push(`${id}: rationale 必须是字符串`);
@@ -318,6 +368,31 @@ function unblindReviewSubmissions(packets, keyDocument) {
       }];
     })),
   ]));
+  const scoreAgreement = Object.fromEntries(['baseline', 'candidate'].map((variant) => [
+    variant,
+    Object.fromEntries(REVIEW_DIMENSIONS.map((dimension) => {
+      let comparisons = 0;
+      let exactMatches = 0;
+      let absoluteDifference = 0;
+      for (const row of rows) {
+        for (let i = 0; i < row.reviewers.length; i += 1) {
+          for (let j = i + 1; j < row.reviewers.length; j += 1) {
+            const left = row.reviewers[i].scores[variant][dimension.key];
+            const right = row.reviewers[j].scores[variant][dimension.key];
+            if (left === null || right === null) continue;
+            comparisons += 1;
+            if (left === right) exactMatches += 1;
+            absoluteDifference += Math.abs(left - right);
+          }
+        }
+      }
+      return [dimension.key, {
+        comparisons,
+        exactAgreementRate: comparisons ? Math.round((exactMatches / comparisons) * 1000) / 1000 : null,
+        meanAbsoluteDifference: comparisons ? Math.round((absoluteDifference / comparisons) * 100) / 100 : null,
+      }];
+    })),
+  ]));
   const possibleReviewerPairs = rows.reduce((sum, row) => (
     sum + (row.reviewers.length * (row.reviewers.length - 1)) / 2
   ), 0);
@@ -332,6 +407,7 @@ function unblindReviewSubmissions(packets, keyDocument) {
     reviewerCount: reviewers.size,
     pairCount: rows.length,
     byVariant,
+    scoreAgreement,
     preferenceCounts,
     interRater: {
       comparableReviewerPairs: possibleReviewerPairs,
@@ -339,7 +415,8 @@ function unblindReviewSubmissions(packets, keyDocument) {
       pairwisePreferenceAgreement: possibleReviewerPairs
         ? Math.round((matchingReviewerPairs / possibleReviewerPairs) * 1000) / 1000
         : null,
-      note: '这是偏好选择的一致率，不是 Cohen kappa，也不代表评分维度的一致性。',
+      note: '这是偏好选择的原始一致率，不是 Cohen kappa。',
+      scoreAgreementNote: 'scoreAgreement 提供各维度的精确分数一致率与平均绝对差；样本量小时仅作描述统计。',
     },
     criticalErrors,
     rows,
