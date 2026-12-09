@@ -130,22 +130,64 @@ function loadPromptModule(modulePath) {
   return { promptLib, resolved };
 }
 
-function loadSamples(filePath) {
-  if (!filePath) return GOLDEN_SAMPLES;
-  const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
-  const samples = Array.isArray(raw) ? raw : raw?.samples;
-  if (!Array.isArray(samples) || samples.length === 0) throw new Error('--samples 必须是非空数组或 { samples: [] }');
+function validateSamples(samples) {
+  if (!Array.isArray(samples) || samples.length === 0) throw new Error('样本必须是非空数组');
+  const sampleKeys = new Set();
   for (const sample of samples) {
-    if (!sample?.key) throw new Error('每个样本必须有 key');
-    if (!sample?.provenance) throw new Error(`样本 ${sample.key} 必须显式标注 provenance`);
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw new Error('样本必须是对象');
+    if (typeof sample.key !== 'string' || !sample.key.trim()) throw new Error('每个样本必须有非空 key');
+    if (sampleKeys.has(sample.key)) throw new Error(`样本 key 重复：${sample.key}`);
+    sampleKeys.add(sample.key);
+    if (!sample.provenance) throw new Error(`样本 ${sample.key} 必须显式标注 provenance`);
     if (!['real-course', 'real-media', 'real-note', 'constructed'].includes(sample.provenance)) {
       throw new Error(`样本 ${sample.key} 的 provenance 不受支持：${sample.provenance}`);
     }
     if (sample.outputLanguage && !['zh-CN', 'en', 'source'].includes(sample.outputLanguage)) {
       throw new Error(`样本 ${sample.key} 的 outputLanguage 不受支持：${sample.outputLanguage}`);
     }
+    if (sample.subtitles !== undefined && !Array.isArray(sample.subtitles)) {
+      throw new Error(`样本 ${sample.key} 的 subtitles 必须是数组`);
+    }
+    if (sample.frames !== undefined && !Array.isArray(sample.frames)) {
+      throw new Error(`样本 ${sample.key} 的 frames 必须是数组`);
+    }
+    const evidenceIds = new Set();
+    for (const [index, cue] of (sample.subtitles ?? []).entries()) {
+      if (!cue || typeof cue.id !== 'string' || !cue.id.trim()) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 缺少 evidence id`);
+      }
+      if (evidenceIds.has(cue.id)) throw new Error(`样本 ${sample.key} 的 evidence id 重复：${cue.id}`);
+      evidenceIds.add(cue.id);
+      if (!Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs) || cue.endMs < cue.startMs) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 时间范围无效`);
+      }
+      if (typeof cue.text !== 'string' || !cue.text.trim()) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 文本为空`);
+      }
+    }
+    for (const [index, frame] of (sample.frames ?? []).entries()) {
+      if (!frame || typeof frame.evidenceId !== 'string' || !frame.evidenceId.trim()) {
+        throw new Error(`样本 ${sample.key} 的 frames[${index}] 缺少 evidenceId`);
+      }
+      if (evidenceIds.has(frame.evidenceId)) throw new Error(`样本 ${sample.key} 的 evidence id 重复：${frame.evidenceId}`);
+      evidenceIds.add(frame.evidenceId);
+      if (!Number.isFinite(frame.atMs) || frame.atMs < 0) {
+        throw new Error(`样本 ${sample.key} 的 frames[${index}] 时间无效`);
+      }
+    }
+    if (!evidenceIds.size) throw new Error(`样本 ${sample.key} 没有字幕或画面证据`);
+    if (sample.taskInstruction !== undefined && typeof sample.taskInstruction !== 'string') {
+      throw new Error(`样本 ${sample.key} 的 taskInstruction 必须是字符串`);
+    }
   }
   return samples;
+}
+
+function loadSamples(filePath) {
+  if (!filePath) return validateSamples(GOLDEN_SAMPLES);
+  const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+  const samples = Array.isArray(raw) ? raw : raw?.samples;
+  return validateSamples(samples);
 }
 
 async function callModel({ key, model, system, message, signal, allowedEvidenceIds }) {
@@ -420,6 +462,7 @@ if (require.main === module) {
 module.exports = {
   parseArgs,
   loadSamples,
+  validateSamples,
   loadPromptModule,
   selectSamples,
   createPrivateRunDirectory,
