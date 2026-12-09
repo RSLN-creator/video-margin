@@ -663,3 +663,50 @@ test('ending a local video still clears the previous checkpoint after the final 
     loaded.uninstall();
   }
 });
+
+/*
+ * 核心命令 id 会随 Obsidian 版本改名，写死一个就在别的版本上变成灰按钮。
+ *
+ * 真机实测（Obsidian 1.15.1）：`bases:create-new-base` 不存在，
+ * 该版本实际是 `bases:new-file`。于是「新建数据库」长期不可用，
+ * 而界面只表现为"点不动"，不查命令表根本看不出原因。
+ *
+ * 修复方式不是把字符串改成我这台机器上的那个——那会在别的版本上重新变灰。
+ * 而是每个操作给一组候选，按序取第一个真实命中的命令。
+ * 下面四种宿主形态都必须得到正确结果。
+ */
+test('quick actions resolve version-specific command ids instead of hard-coding one', () => {
+  const resolve = (ids) => {
+    const set = new Set(ids);
+    return getQuickActionStates((id) => (set.has(id) ? { id } : null));
+  };
+  const basesOf = (states) => states.find((item) => item.title === '新建数据库');
+
+  // 1.15.1 的真实形态
+  const modern = resolve([
+    'file-explorer:new-file', 'bases:new-file', 'canvas:new-file',
+    'app:open-file', 'webviewer:open', 'video-margin:open-player',
+  ]);
+  assert.equal(basesOf(modern).available, true, '1.15.1 用的是 bases:new-file，必须命中');
+  assert.equal(basesOf(modern).id, 'bases:new-file', '点击必须执行真实存在的那个 id');
+  assert.equal(modern.filter((item) => item.available).length, 6, '六项都要可用');
+
+  // 旧版本形态：只有旧名也算可用
+  const legacy = resolve([
+    'file-explorer:new-file', 'bases:create-new-base', 'canvas:new-file',
+    'app:open-file', 'webviewer:open', 'video-margin:open-player',
+  ]);
+  assert.equal(basesOf(legacy).id, 'bases:create-new-base', '旧名仍要能用，不能只为新版本写死');
+
+  // 两个都存在时优先新的（顺序即优先级）
+  const both = resolve([
+    'file-explorer:new-file', 'bases:new-file', 'bases:create-new-base', 'canvas:new-file',
+    'app:open-file', 'webviewer:open', 'video-margin:open-player',
+  ]);
+  assert.equal(basesOf(both).id, 'bases:new-file');
+
+  // 完全没有 Bases：如实说需要启用核心插件，而不是笼统"命令未注册"
+  const none = resolve(['file-explorer:new-file', 'canvas:new-file', 'app:open-file', 'webviewer:open', 'video-margin:open-player']);
+  assert.equal(basesOf(none).available, false);
+  assert.match(basesOf(none).unavailableReason, /Bases|数据库/, '不可用原因要指出该启用哪个核心功能');
+});
