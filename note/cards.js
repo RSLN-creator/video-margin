@@ -39,9 +39,9 @@ const hasText = (value) => Boolean(String(value == null ? '' : value).trim());
  */
 function deservesOutputCard(unit) {
   if (!unit) return false;
-  if (unit.kind === UNIT_KIND.FORMULA) {
-    return hasText(unit.derivation) || hasText(unit.steps);
-  }
+  // 公式的记忆卡已经按“条件/推导”分支提问；再出一张“推导成立过程”的输出卡
+  // 会变成两张同义卡，复习量翻倍。公式只保留记忆卡。
+  if (unit.kind === UNIT_KIND.FORMULA) return false;
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     return hasText(unit.steps || unit.derivation) && unit.status !== 'open';
   }
@@ -261,7 +261,7 @@ function questionFor(unit) {
   if (hasRelations) {
     return `${context}知识点「${unit.name}」与哪些概念相关？它们之间是什么关系？`;
   }
-  return `${context}知识点「${unit.name}」的定义与物理意义是什么？请给出课堂记录支持的具体表述。`;
+  return `${context}知识点「${unit.name}」的定义是什么？请给出课堂记录支持的具体表述。`;
 }
 
 /**
@@ -295,12 +295,6 @@ function answerFor(unit) {
 }
 
 function outputQuestionFor(unit) {
-  if (unit.kind === UNIT_KIND.FORMULA) {
-    const asks = [];
-    if (hasText(unit.derivation || unit.steps)) asks.push('推导或解释它的成立过程');
-    if (hasText(unit.conditions)) asks.push('说明适用条件');
-    return `请${asks.join('，并')}：${unit.expression}。`;
-  }
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
@@ -313,18 +307,11 @@ function outputQuestionFor(unit) {
   const asks = [`用自己的话解释 ${unit.name}`];
   if (hasText(unit.relations)) asks.push('说明它与其他概念的关系');
   if (hasText(unit.conditions)) asks.push('说明它的适用条件');
+  if (hasText(unit.derivation)) asks.push('说明它的推导或由来');
   return `请${asks.join('，并')}。`;
 }
 
 function outputAnswerFor(unit) {
-  if (unit.kind === UNIT_KIND.FORMULA) {
-    return [
-      unit.derivation ? `推导过程：${unit.derivation}` : '',
-      unit.steps || '',
-      unit.conditions ? `适用条件：${unit.conditions}` : '',
-      unit.answerNote || '',
-    ].filter(Boolean).join('\n\n');
-  }
   if (unit.kind === UNIT_KIND.CONCEPT) {
     return [
       unit.definition,

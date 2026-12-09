@@ -54,7 +54,8 @@ test('只讲某个定义、无条件的单元不出输出卡', () => {
   assert.equal(deservesOutputCard({ kind: 'concept', name: '与运算', definition: '两者都为 1', conditions: '二值' }), true);
   assert.equal(deservesOutputCard({ kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空' }), false,
     '公式只有条件时，问“推导成立过程”没有答案');
-  assert.equal(deservesOutputCard({ kind: 'formula', name: 'f', expression: '$E=mc^2$', derivation: '由能量守恒', conditions: '真空' }), true);
+  assert.equal(deservesOutputCard({ kind: 'formula', name: 'f', expression: '$E=mc^2$', derivation: '由能量守恒', conditions: '真空' }), false,
+    '公式记忆卡已经问推导/条件，再出输出卡会重复');
   assert.equal(deservesOutputCard({ kind: 'example', name: '例 1' }), false, '只有例题标题没有课堂解题步骤，不应生成输出卡');
   assert.equal(deservesOutputCard({ kind: 'example', name: '例 1', steps: '先依据题设建立高斯面并应用高斯定理', status: 'completed' }), true);
 });
@@ -226,14 +227,15 @@ test('冲突卡的「待复核」头不破坏解析与 SR 排期保留', () => {
   assert.equal(preserved.preservedScheduleCards, 1, '重建时必须带回原 SR 排期');
 });
 
-test('输出卡的问题要求推导或重做，不是复述定义', () => {
+test('公式只出记忆卡，不再出同义的推导输出卡', () => {
   const { cards } = renderCards([{
     kind: 'formula', name: 'f', expression: '$E=mc^2$', conditions: '真空', derivation: '由能量守恒得到',
   }]);
-  const output = cards.find((c) => c.kind === 'output');
-  assert.match(output.front, /推导|解释/);
-  assert.ok(output.back.includes('真空'));
-  assert.ok(output.back.includes('能量守恒'));
+  assert.equal(cards.filter((c) => c.kind === 'output').length, 0);
+  const recall = cards.find((c) => c.kind === 'recall');
+  assert.match(recall.front, /适用条件与推导要点/);
+  assert.ok(recall.back.includes('真空'));
+  assert.ok(recall.back.includes('能量守恒'));
 });
 
 
@@ -241,19 +243,30 @@ test('概念输出卡只问答案里真有的字段', () => {
   const { cards } = renderCards([{
     kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
     relations: '电场是电势的负梯度。', conditions: '仅适用于静电场。',
+    derivation: '由保守力做功与路径无关引入。',
   }]);
   const output = cards.find((c) => c.kind === 'output');
   assert.match(output.front, /关系/);
   assert.match(output.front, /适用条件/);
+  assert.match(output.front, /推导/);
   assert.ok(output.back.includes('单位正电荷的电势能'));
   assert.ok(output.back.includes('负梯度'));
   assert.ok(output.back.includes('仅适用于静电场'));
+  assert.ok(output.back.includes('保守力做功'));
 });
 
 test('概念只有条件时只出记忆卡，不出无法回答的输出卡', () => {
   const { cards } = renderCards([{ kind: 'concept', name: '电势', conditions: '仅适用于静电场。' }]);
   assert.equal(cards.filter((c) => c.kind === 'output').length, 0);
   assert.equal(cards.filter((c) => c.kind === 'recall').length, 1);
+});
+
+test('概念只有定义时记忆卡不问没有证据的「物理意义」', () => {
+  const { cards } = renderCards([{ kind: 'concept', name: '电势', definition: '单位正电荷的电势能。' }]);
+  const recall = cards.find((c) => c.kind === 'recall');
+  assert.equal(/物理意义/.test(recall.front), false);
+  assert.match(recall.front, /定义是什么/);
+  assert.ok(recall.back.includes('单位正电荷的电势能'));
 });
 
 test('例题问题呈现题目材料并考查求解过程，不在问句和答案中重复题干', () => {
@@ -807,7 +820,8 @@ test('概念卡按 conditions / relations 分支提问，都缺时才退回定�
   assert.match(withRelations, /相关|关系/, '有关系就该问关系');
 
   const plain = ask({});
-  assert.match(plain, /定义与物理意义/, '两样都没有时才退回定义题');
+  assert.match(plain, /定义是什么/, '两样都没有时才退回定义题');
+  assert.equal(/物理意义/.test(plain), false, '没有物理意义证据就不问物理意义');
 
   // 三种分支都必须带章节上下文：脱离课程的"X 是什么"正是用户批评的散卡。
   for (const front of [withConditions, withRelations, plain]) {
