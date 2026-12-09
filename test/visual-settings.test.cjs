@@ -271,12 +271,12 @@ test('视觉开关名称遵循一致动词句式，不把计费括号放进标�
   const names = fields.map((field) => records.find((record) =>
     record.controls.some((control) => control.kind === 'toggle' && control.field === field))?.name);
   assert.deepEqual(names, ['保存课堂截图', '联网补充参考图', '使用画面检索', '允许使用待核实图片']);
-  assert.equal(names.some((name) => /：|\\(|（/.test(name)), false);
+  assert.equal(names.some((name) => /：|\(|（/.test(name)), false);
   assert.ok(records.find((record) => record.name === '联网补充参考图')?.desc.includes('付费'));
 });
 
 test('设置页布局契约：导航不吸顶、控件列固定、细分线使用有效主题变量', () => {
-  const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8').replace(/\\r\\n/g, '\\n');
+  const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8').replace(/\r\n/g, '\n');
   const responsiveAt = styles.lastIndexOf('@container vm-settings (max-width: 520px)');
   const mainRule = (selector) => {
     const index = styles.lastIndexOf(selector, responsiveAt);
@@ -285,9 +285,9 @@ test('设置页布局契约：导航不吸顶、控件列固定、细分线使�
   };
   const nav = mainRule('.vm-settings-nav {');
   assert.match(nav, /position: static/);
-  assert.match(nav, /grid-template-columns: repeat\\(6/);
-  assert.match(mainRule('.vm-settings-panel .setting-item {'), /minmax\\(180px, 220px\\)/);
-  assert.match(mainRule('.vm-settings-panel .setting-item.vm-setting-fullwidth {'), /grid-template-columns: minmax\\(0, 1fr\\)/);
+  assert.match(nav, /grid-template-columns: repeat\(6/);
+  assert.match(mainRule('.vm-settings-panel .setting-item {'), /minmax\(180px, 220px\)/);
+  assert.match(mainRule('.vm-settings-panel .setting-item.vm-setting-fullwidth {'), /grid-template-columns: minmax\(0, 1fr\)/);
   assert.equal(styles.includes('--background-modifier-border-faint'), false);
   assert.match(mainRule('button.vm-settings-nav-link {'), /border: 0/);
   assert.match(mainRule('button.vm-settings-nav-link {'), /box-shadow: inset/);

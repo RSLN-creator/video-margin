@@ -2761,7 +2761,7 @@ ${payload}`,
         this.settings.style = value;
         this.reapplyStyle();
         await refresh();
-      }));
+      });
     });
   }
 
