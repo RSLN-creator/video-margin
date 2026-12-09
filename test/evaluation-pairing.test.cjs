@@ -210,6 +210,8 @@ test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate',
   assert.equal(args.baselineModule, 'ai/prompts/follow-note-baseline-3.5.1.js');
   assert.equal(args.candidateModule, 'ai/prompts/follow-note.js');
   assert.equal(args.runs, 1);
+  assert.equal(args.limit, 2, '默认仅运行两个构造样本，防止意外高额 API 调用');
+  assert.equal(args.confirmDeepSeekSend, false);
   assert.deepEqual(args.reviewers, ['reviewer-1', 'reviewer-2']);
 
   const baseline = loadPromptModule(args.baselineModule);
@@ -223,4 +225,5 @@ test('paired CLI rejects unsafe review configuration before making API calls', (
   assert.throws(() => parseArgs(['--runs', '0']), /1–10/);
   assert.throws(() => parseArgs(['--reviewers', 'only_one']), /至少需要两个/);
   assert.throws(() => parseArgs(['--reviewers', 'same,same']), /不同的评审者/);
+  assert.equal(parseArgs(['--confirm-deepseek-send']).confirmDeepSeekSend, true);
 });
