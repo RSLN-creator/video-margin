@@ -42,7 +42,8 @@ function parseArgs(argv) {
     baselineModule: DEFAULT_BASELINE,
     candidateModule: DEFAULT_CANDIDATE,
     samples: null,
-    limit: 0,
+    limit: 2,
+    confirmDeepSeekSend: false,
     runs: 1,
     outDir: null,
     reviewers: ['reviewer-1', 'reviewer-2'],
@@ -54,6 +55,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--candidate-module' && value) args.candidateModule = argv[++i];
     else if (argv[i] === '--samples' && value) args.samples = argv[++i];
     else if (argv[i] === '--limit' && value) args.limit = Number(argv[++i]) || 0;
+    else if (argv[i] === '--confirm-deepseek-send') args.confirmDeepSeekSend = true;
     else if (argv[i] === '--runs' && value) args.runs = Number(argv[++i]) || 0;
     else if (argv[i] === '--out-dir' && value) args.outDir = argv[++i];
     else if (argv[i] === '--reviewers' && value) args.reviewers = argv[++i].split(',').map((x) => x.trim()).filter(Boolean);
@@ -276,6 +278,9 @@ function summarize(pairs) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (!args.confirmDeepSeekSend) {
+    throw new Error('真实模型评测会把样本发送给 DeepSeek；确认授权后添加 --confirm-deepseek-send 才会继续');
+  }
   const key = readKey();
   if (!key) throw new Error('未找到 DEEPSEEK_API_KEY（环境变量或 ~/.dsh/.credentials.yaml）');
 
@@ -336,7 +341,7 @@ async function main() {
     disclosure: [
       '这是一项模型输出对照实验，不是人工评分结论。',
       '真实模型调用使用同一模型名、max_tokens、temperature 和 thinking 配置；baseline/candidate 调用顺序在每个样本重复内随机化。',
-      '默认 Golden Set 全部是 constructed；只有显式提供并标记的真实样本才会计入 real-course / real-media。',
+      '默认只抽取前 2 条构造样本做小规模试跑；--limit 0 才会运行完整构造集。只有显式提供并标记的真实样本才会计入 real-course / real-media。',
       '当前 runner 不向模型发送 frame 像素；含 frames 的样本只能用于字幕/文本路径评测，不得作为视觉能力证据。',
       '自动机器判据不能替代人工事实、逻辑、教学价值与证据归属评分。',
       '请求及原始输出可能含个人/版权材料；只在具备发送和评审授权时执行，并限制输出目录访问。',
