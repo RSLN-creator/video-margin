@@ -94,7 +94,7 @@
 - 新增 `application/completion-service.js`：只统计目标笔记相同的任务，pending/blocked/failed 都阻止完成；手动确认只放宽“必须自然播完”。
 - 自然结束后最多等 60 秒让生成泵落定，满足条件才写 `course_status/watch_status/watch_coverage/notes_status/learning_status`、`completed_at/review_due/review_plan` 和「已完成」标签，保留用户原有属性。
 - 命令「标记本课程完成（检查观看与笔记）」；Home 最近课程显示「已完成」徽标。
-- 证据：新增 7 项完成判定/写 frontmatter 测试；`test:core` 1223、`test:future` 57；隔离库 `iso-e2e` 真实 Obsidian 14/14 通过（卡片链路）。
+- 证据：新增 7 项完成判定/写 frontmatter 测试；`test:core` 1224、`test:future` 57；隔离库 `iso-e2e` 真实 Obsidian 14/14 通过（卡片链路）。
 - 未做：完整真实课程“播放到自然结束 → 自动标完成”的端到端；留待下一轮真机。
 
 #103（时间戳证据与队列）仍是 L1 的下一项。
@@ -207,6 +207,7 @@
 1. 用户可观察的行为达到该层验收；
 2. 有对应级别的证据（单测 / 实机 / 真实课程 / 正式库）；
 3. 文档状态与代码一致，未验证项明确列出。
+
 
 
 
