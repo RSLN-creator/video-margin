@@ -755,7 +755,7 @@ test('最近课程只显示一个复习卡动作，选择课程后顶部动作�
       plugin: {
         settings: { noteBindings: { first: first.path, second: second.path } },
         reviewCardsPath: (file) => `${file.path} · 复习卡.md`,
-        makeReviewCards: (file) => calls.push(['generate', file.path]),
+        makeReviewCards: (file) => { calls.push(['generate', file.path]); existingCards.add(file.path + ' · 复习卡.md'); },
         openReviewCards: (file) => calls.push(['open', file.path]),
       },
       app: {
@@ -782,6 +782,12 @@ test('最近课程只显示一个复习卡动作，选择课程后顶部动作�
     assert.equal(review.textContent, '生成复习卡');
     await review.listeners.click();
     assert.deepEqual(calls, [['generate', first.path]]);
+    const generatedActions = findHomeElements(view.recentCoursesEl, (el) =>
+      el.className.includes('vm-home-review-actions'))[0];
+    const generatedReview = findHomeElements(generatedActions, (el) =>
+      el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(generatedReview.textContent, '打开复习卡',
+      '生成完成后首页必须立即识别出卡片文件并切换为打开动作');
 
     const selectors = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-select'));
     assert.equal(selectors.length, 2);
