@@ -55,7 +55,10 @@ function parseArgs(argv) {
     else if (argv[i] === '--baseline-module' && value) args.baselineModule = argv[++i];
     else if (argv[i] === '--candidate-module' && value) args.candidateModule = argv[++i];
     else if (argv[i] === '--samples' && value) args.samples = argv[++i];
-    else if (argv[i] === '--limit' && value) args.limit = Number(argv[++i]) || 0;
+    else if (argv[i] === '--limit' && value) {
+      args.limit = Number(argv[++i]);
+      if (!Number.isInteger(args.limit) || args.limit < 0) throw new Error('--limit 必须是非负整数；0 表示全部样本');
+    }
     else if (argv[i] === '--confirm-deepseek-send') args.confirmDeepSeekSend = true;
     else if (argv[i] === '--runs' && value) args.runs = Number(argv[++i]) || 0;
     else if (argv[i] === '--out-dir' && value) args.outDir = argv[++i];
@@ -313,7 +316,7 @@ async function main() {
     ? path.resolve(args.outDir)
     : fs.mkdtempSync(path.join(os.tmpdir(), 'video-margin-paired-eval-'));
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  try { fs.chmodSync(outDir, 0o700); } catch { /* Windows may not support POSIX permission bits. */ }
+  if (process.platform !== 'win32') fs.chmodSync(outDir, 0o700);
 
   const rawReport = {
     schemaVersion: 1,
