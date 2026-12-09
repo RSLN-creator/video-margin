@@ -176,8 +176,156 @@ function validateReviewSubmission(packet) {
   return { valid: errors.length === 0, errors };
 }
 
+function unblindReviewSubmissions(packets, keyDocument) {
+  if (!Array.isArray(packets) || packets.length < 2) throw new Error('至少需要两份独立评审提交');
+  const mappings = keyDocument?.mappings;
+  if (!Array.isArray(mappings) || mappings.length === 0) throw new Error('缺少 blind-key mappings');
+
+  const reviewers = new Set();
+  const byPair = new Map();
+  const scoreTotals = {
+    baseline: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [d.key, { sum: 0, count: 0 }])),
+    candidate: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [d.key, { sum: 0, count: 0 }])),
+  };
+  const preferenceCounts = { baseline: 0, candidate: 0, tie: 0, 'insufficient-evidence': 0 };
+  const criticalErrors = [];
+
+  for (const packet of packets) {
+    const validation = validateReviewSubmission(packet);
+    if (!validation.valid) {
+      throw new Error(`评审提交 ${packet?.reviewerId ?? '<unknown>'} 未通过校验：${validation.errors.join('; ')}`);
+    }
+    if (reviewers.has(packet.reviewerId)) throw new Error(`重复评审者：${packet.reviewerId}`);
+    reviewers.add(packet.reviewerId);
+
+    for (const pair of packet.pairs) {
+      const mapping = mappings.find((item) => item.reviewerId === packet.reviewerId && item.pairId === pair.pairId);
+      if (!mapping) throw new Error(`找不到盲化映射：${packet.reviewerId}/${pair.pairId}`);
+      const rowKey = `${mapping.sampleKey}::${mapping.runIndex}`;
+      let row = byPair.get(rowKey);
+      if (!row) {
+        row = {
+          sampleKey: mapping.sampleKey,
+          runIndex: mapping.runIndex,
+          baselineVersion: mapping.baselineVersion,
+          candidateVersion: mapping.candidateVersion,
+          reviewers: [],
+        };
+        byPair.set(rowKey, row);
+      }
+      if (row.reviewers.some((item) => item.reviewerId === packet.reviewerId)) {
+        throw new Error(`评审者重复提交配对：${packet.reviewerId}/${rowKey}`);
+      }
+
+      for (const blindSide of ['A', 'B']) {
+        const variant = mapping[blindSide];
+        for (const dimension of REVIEW_DIMENSIONS) {
+          const value = pair.review.scores[blindSide][dimension.key];
+          if (value === null) continue;
+          scoreTotals[variant][dimension.key].sum += value;
+          scoreTotals[variant][dimension.key].count += 1;
+        }
+      }
+      const preference = pair.review.preference === 'A'
+        ? mapping.A
+        : pair.review.preference === 'B'
+          ? mapping.B
+          : pair.review.preference;
+      preferenceCounts[preference] += 1;
+      for (const error of pair.review.criticalErrors) {
+        const side = typeof error === 'object' && error ? error.side : null;
+        criticalErrors.push({
+          reviewerId: packet.reviewerId,
+          sampleKey: mapping.sampleKey,
+          runIndex: mapping.runIndex,
+          variant: side === 'A' || side === 'B' ? mapping[side] : 'unspecified',
+          error,
+        });
+      }
+      row.reviewers.push({
+        reviewerId: packet.reviewerId,
+        preference,
+        scores: {
+          baseline: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [
+            d.key,
+            pair.review.scores[mapping.A === 'baseline' ? 'A' : 'B'][d.key],
+          ])),
+          candidate: Object.fromEntries(REVIEW_DIMENSIONS.map((d) => [
+            d.key,
+            pair.review.scores[mapping.A === 'candidate' ? 'A' : 'B'][d.key],
+          ])),
+        },
+        rationale: pair.review.rationale,
+        reviewerNotes: pair.review.reviewerNotes,
+      });
+    }
+  }
+
+  const rows = [...byPair.values()].sort((a, b) => (
+    a.sampleKey.localeCompare(b.sampleKey) || a.runIndex - b.runIndex
+  ));
+  for (const row of rows) {
+    const preferences = row.reviewers.map((review) => review.preference);
+    const possiblePairs = (preferences.length * (preferences.length - 1)) / 2;
+    let agreements = 0;
+    for (let i = 0; i < preferences.length; i += 1) {
+      for (let j = i + 1; j < preferences.length; j += 1) {
+        if (preferences[i] === preferences[j]) agreements += 1;
+      }
+    }
+    row.interRater = {
+      reviewerCount: preferences.length,
+      unanimous: preferences.length > 1 && preferences.every((value) => value === preferences[0]),
+      pairwisePreferenceAgreement: possiblePairs ? agreements / possiblePairs : null,
+    };
+  }
+
+  const byVariant = Object.fromEntries(['baseline', 'candidate'].map((variant) => [
+    variant,
+    Object.fromEntries(REVIEW_DIMENSIONS.map((dimension) => {
+      const value = scoreTotals[variant][dimension.key];
+      return [dimension.key, {
+        count: value.count,
+        mean: value.count ? Math.round((value.sum / value.count) * 100) / 100 : null,
+      }];
+    })),
+  ]));
+  const possibleReviewerPairs = rows.reduce((sum, row) => (
+    sum + (row.reviewers.length * (row.reviewers.length - 1)) / 2
+  ), 0);
+  const matchingReviewerPairs = rows.reduce((sum, row) => (
+    sum + (row.interRater.pairwisePreferenceAgreement ?? 0)
+      * (row.reviewers.length * (row.reviewers.length - 1)) / 2
+  ), 0);
+
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    reviewerCount: reviewers.size,
+    pairCount: rows.length,
+    byVariant,
+    preferenceCounts,
+    interRater: {
+      comparableReviewerPairs: possibleReviewerPairs,
+      matchingPreferences: matchingReviewerPairs,
+      pairwisePreferenceAgreement: possibleReviewerPairs
+        ? Math.round((matchingReviewerPairs / possibleReviewerPairs) * 1000) / 1000
+        : null,
+      note: '这是偏好选择的一致率，不是 Cohen kappa，也不代表评分维度的一致性。',
+    },
+    criticalErrors,
+    rows,
+    limitations: [
+      '该报告只汇总人工提交的评分；它不证明评审者具有专业资格。',
+      '两位评审者的分歧必须保留并进一步仲裁；不要只以多数投票决定事实真伪。',
+      '样本规模较小时，均值和一致率只作描述统计，不作显著性结论。',
+    ],
+  };
+}
+
 module.exports = {
   REVIEW_DIMENSIONS,
   createBlindReviewPackets,
   validateReviewSubmission,
+  unblindReviewSubmissions,
 };
