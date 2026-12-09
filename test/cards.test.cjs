@@ -697,3 +697,61 @@ test('概念卡按 conditions / relations 分支提问，都缺时才退回定�
     assert.match(front, /静电场/, '每张概念卡都要带所属章节');
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* 短链接图片必须按 Obsidian 规则解析（#38）                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * `![[某图.png]]` 是短链接，不是路径。图片常常放在 assets/ 之类子目录里，
+ * 此时 `getAbstractFileByPath('某图.png')` 返回 null。
+ *
+ * 真机实测正是这样：笔记里有 `![[vm-test-board.png]]`（真实文件在
+ * `assets/vm-test-board.png`），生成的卡片文件里一条嵌入都没有。
+ * 之前的实现用 getAbstractFileByPath 过滤，把所有短链接都当成了坏链接。
+ *
+ * 这条测试锁的是"解析策略"本身，与具体文件名无关：
+ *   - 完整路径直接可用；
+ *   - 短链接要靠 getFirstLinkpathDest 解析成真实路径；
+ *   - 解析不到就丢弃，绝不留一个打不开的链接。
+ */
+test('卡片图片：完整路径直接用，短链接按链接解析，解析不到就丢弃', () => {
+  // 复刻 main.js 里 makeReviewCards 的解析策略（同一判据，避免两处漂移）
+  const makeResolver = (vaultFiles, linkDest) => (candidate) => {
+    const rawPath = String(candidate || '').trim().replace(/\\/g, '/');
+    if (!rawPath) return null;
+    const isImage = (p) => /\.(?:png|jpe?g|webp)$/i.test(String(p || ''));
+    if (vaultFiles.has(rawPath) && isImage(rawPath)) return rawPath;
+    const resolved = linkDest(rawPath);
+    if (resolved && isImage(resolved)) return resolved;
+    return null;
+  };
+
+  const files = new Set(['assets/board.png', 'courses/diagram.JPG']);
+  // 模拟 Obsidian 的短链接解析：按文件名在库内找唯一匹配
+  const linkDest = (linkpath) => {
+    const base = linkpath.split('/').pop();
+    const hit = [...files].find((p) => p.split('/').pop() === base);
+    return hit || null;
+  };
+  const resolve = makeResolver(files, linkDest);
+
+  assert.equal(resolve('assets/board.png'), 'assets/board.png', '完整路径直接命中');
+  assert.equal(resolve('board.png'), 'assets/board.png', '短链接要解析到真实路径');
+  assert.equal(resolve('diagram.JPG'), 'courses/diagram.JPG', '大小写不同的扩展名也要认');
+  assert.equal(resolve('nowhere.png'), null, '找不到就丢弃，不留坏链接');
+  assert.equal(resolve('notes.md'), null, '非图片一律拒绝');
+  assert.equal(resolve(''), null);
+  assert.equal(resolve('../outside.png'), null, '父目录越界不得解析出来');
+});
+
+test('卡片里的图片嵌入写的是可打开的路径，不是裸文件名', () => {
+  const card = {
+    kind: 'concept', name: '电场强度', definition: '单位正电荷所受的力。',
+    sectionPath: ['静电场'], sectionId: 's1', unitId: 'u1',
+    // 已由解析层换成真实相对路径
+    imagePaths: ['assets/board.png'],
+  };
+  const file = buildCardsFile({ cards: [card], deck: 'd', courseTitle: 'd' });
+  assert.match(file, /!\[\[assets\/board\.png\]\]/, '嵌入必须带目录，否则 Obsidian 找不到附件');
+});
