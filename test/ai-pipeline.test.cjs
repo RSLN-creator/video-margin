@@ -380,3 +380,29 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
   // 传 undefined / 空对象等价于无参，不得因为解构默认值漏写而抛错
   assert.equal(buildSystemPrompt({}).length, buildSystemPrompt().length);
 });
+
+
+test('媒体类型自适应：非学科视频不再被强制写成课堂知识流水账', () => {
+  const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION } = require('../ai/prompts/follow-note');
+  const system = buildSystemPrompt();
+  assert.match(system, /多媒体学习与内容整理助手/);
+  assert.match(system, /只有判断为学科课程\/教程时/);
+  assert.match(system, /音乐\/歌曲\/翻唱\/现场演出/);
+  assert.match(system, /播客\/访谈\/讨论/);
+  assert.match(system, /产品评测\/横向比较/);
+  assert.match(system, /不要逐片段重复人物发型/);
+  assert.match(system, /不能每个 chunk 都重新写/);
+  assert.match(system, /相同的待核实事项应合并/);
+  assert.match(PROMPT_VERSION, /^3\\.5\\.2$/);
+
+  const message = buildUserMessage({
+    title: '又到了白色相簿的季节——翻唱「届かない恋」',
+    rangeText: '00:17–00:33',
+    contextView: '前一段已确认是同一首歌的演唱画面。',
+    sequence: '[字幕] 気づけば いつのまにか',
+  });
+  assert.match(message, /视频\/课程标题：又到了白色相簿/);
+  assert.match(message, /本段媒体时间区间：00:17–00:33/);
+  assert.match(message, /已有相关上下文（用于连续性、指代与去重/);
+  assert.doesNotMatch(message, /课程：又到了白色相簿/);
+});
