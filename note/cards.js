@@ -187,7 +187,15 @@ function questionFor(unit) {
     // StudyUnit.name is often just the first 60 chars of questionSummary.
     // Use the full statement once instead of printing its prefix a second time.
     const material = statement || title;
-    return '题目材料：' + material + '\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。';
+    // 问句只问"怎么解"，题干作为材料单独一行。
+    //
+    // 曾经是 `题目材料：<题干>\n\n请独立求解：…`：
+    //   - "题目材料："是照抄课本的口语标签，用户明确不要；
+    //   - 它的位置让问句以题干开头，读起来像"让你复述题目"，
+    //     而真正要考的是解题路径；
+    //   - 三行里有两行是同一个题干（name 常是 questionSummary 的前 60 字）。
+    // 现在题干只出现一次，问句本身直接指向求解动作。
+    return `${material}\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。`;
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
   const scope = [unit.courseTitle, ...(Array.isArray(unit.sectionPath) ? unit.sectionPath : []), unit.parentConceptName]
@@ -221,8 +229,9 @@ function outputQuestionFor(unit) {
     const statement = String(unit.question || '').trim();
     // StudyUnit.name is often just the first 60 chars of questionSummary.
     // Use the full statement once instead of printing its prefix a second time.
+    // 与 recall 卡同一原则：题干只出现一次，问句直接指向"不看答案重做"。
     const material = statement || title;
-    return '题目材料：' + material + '\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。';
+    return `${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
   }
   return `用自己的话解释 ${unit.name}，并给出一个能说明它的例子。`;
 }

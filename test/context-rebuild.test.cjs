@@ -467,3 +467,100 @@ test('Markdown-rebuilt IDs distinguish same-name concepts in different chapters'
   assert.equal(potentials.length, 2);
   assert.notEqual(potentials[0].conceptId, potentials[1].conceptId);
 });
+
+/* ------------------------------------------------------------------ */
+/* 板书图片与例题：真实笔记的两种写法都要认（#38 / #17）               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 这两组曾在真机笔记上完全失效，而单测全绿——因为测试只覆盖了
+ * 「图片与定义同一段」和「例题是独立标题」两种理想写法。
+ * 真实笔记里图片几乎总是单独成段，例题则大量写成行内「例题：…」。
+ */
+
+test('板书图片：wiki 嵌入与 Markdown 标准语法都要关联到概念', () => {
+  const build = (imageLine) => rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '**电场强度**：单位正电荷所受的力。',
+    '',
+    imageLine,
+  ].join('\n'), { courseId: 'course-em' });
+
+  assert.deepEqual(build('![[board-01.png]]').concepts[0].imagePaths, ['board-01.png'],
+    '图片单独成段时也必须关联到上面的定义');
+  assert.deepEqual(build('![[board-01.PNG]]').concepts[0].imagePaths, ['board-01.PNG'],
+    '扩展名大小写不敏感：真机笔记两种都出现过');
+  assert.deepEqual(build('![](assets/board-01.png)').concepts[0].imagePaths, ['assets/board-01.png'],
+    '标准 Markdown 图片语法是最常见写法，不能只认 wiki 嵌入');
+  assert.deepEqual(build('![板书](assets/b.png)').concepts[0].imagePaths, ['assets/b.png'],
+    '带 alt 文本的图片同样要认');
+});
+
+test('板书图片：越界引用与跨节图片不得关联', () => {
+  const build = (imageLine, extra = []) => rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '**电场强度**：单位正电荷所受的力。',
+    '',
+    imageLine,
+    ...extra,
+  ].join('\n'), { courseId: 'course-em' });
+
+  assert.deepEqual(build('![](../outside.png)').concepts[0].imagePaths, [],
+    '父目录是越界引用，卡片不能把库外文件写进 Markdown');
+  assert.deepEqual(build('![](/abs/x.png)').concepts[0].imagePaths, [],
+    '绝对路径同样越界');
+  assert.deepEqual(
+    build('', ['### 下一节', '![[other.png]]']).concepts[0].imagePaths,
+    [],
+    '下一个标题之后的图片属于别的小节，不能错配到本节概念',
+  );
+});
+
+test('例题：行内「例题：…」与独立标题两种写法都要重建', () => {
+  const inline = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '例题：已知点电荷 q=2C，求距其 2m 处的电场强度。',
+    '解：E=kq/r²=9e9*2/4=4.5e9 N/C。',
+  ].join('\n'), { courseId: 'course-em' });
+  assert.equal(inline.examples.length, 1, '行内例题是生成器的主要写法，必须识别');
+  assert.match(inline.examples[0].questionSummary, /求距其 2m 处的电场强度/);
+  assert.match(String(inline.examples[0].currentStep), /E=kq\/r²/, '课堂记录的解题步骤必须保留（字段是 currentStep）');
+  assert.deepEqual(inline.examples[0].sectionPath, ['静电场']);
+
+  const headed = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '#### 例题1',
+    '已知 q=2C，求 2m 处 E。',
+    '解：E=kq/r²。',
+  ].join('\n'), { courseId: 'course-em' });
+  assert.equal(headed.examples.length, 1, '独立标题写法不能被行内规则顶掉');
+  assert.match(String(headed.examples[0].currentStep), /E=kq\/r²/);
+});
+
+test('例题：多道题各自成条，"例如"这类行文词不算例题', () => {
+  const two = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '例题：求 E1，已知 q=2C。',
+    '解：E1=kq/r²。',
+    '',
+    '例题：求 E2，已知 q=3C。',
+    '解：E2=kq/r²。',
+  ].join('\n'), { courseId: 'course-em' });
+  assert.equal(two.examples.length, 2, '两道例题不能并成一条');
+  assert.match(two.examples[0].questionSummary, /E1/);
+  assert.match(two.examples[1].questionSummary, /E2/);
+
+  const prose = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 静电场',
+    '例如我们可以取无穷远为零势点。',
+    '这句话是讲解，不是题目。',
+  ].join('\n'), { courseId: 'course-em' });
+  assert.equal(prose.examples.length, 0, '"例如"是讲解用词，误判会让卡片里全是假例题');
+});
+

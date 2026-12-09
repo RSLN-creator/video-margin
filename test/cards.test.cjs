@@ -146,9 +146,13 @@ test('例题问题呈现题目材料并考查求解过程，不在问句和答�
   }]);
   const recall = cards.find((card) => card.kind === 'recall');
   assert.ok(recall);
-  assert.match(recall.front, /题目材料：求点电荷的电场强度分布/);
-  assert.match(recall.front, /独立求解/);
+  // 题干必须以原文出现且只出现一次：它是材料，不是问题。
+  assert.match(recall.front, /求点电荷的电场强度分布/);
   assert.equal((recall.front.match(/求点电荷的电场强度分布/g) || []).length, 1);
+  // 问句本身要指向"怎么解"，不能只剩材料或让用户复述题目。
+  assert.match(recall.front, /独立求解/);
+  // "题目材料："是照抄课本的口语标签，用户明确要求去掉；问句直接从材料进入求解动作。
+  assert.equal(/题目材料：/.test(recall.front), false, '不得再出现"题目材料："前缀');
   assert.equal(recall.back.includes('题目：'), false);
   assert.match(recall.back, /球对称性/);
 });
@@ -607,4 +611,42 @@ test('身份不变则保留排期，身份变（改名/换章节）则重新开�
     file,
   );
   assert.equal(renamed.preservedScheduleCards, 0, '改名是另一张卡，不能继承旧到期日');
+});
+
+/*
+ * 问句文案改版必须不丢排期。
+ *
+ * 例题卡曾以「题目材料：」开头，用户要求去掉。改文案的直接风险是：
+ * 问句变了 → 指纹变了 → 旧卡的 due 注释被当成"这是另一张卡"而丢弃。
+ * 好在排期靠 sourceUnitId 关联，不靠问句文本；这条测试把该前提钉住。
+ * 若将来有人把 front 也算进身份，这里会立刻红——那正是需要提醒的时刻。
+ */
+test('去掉「题目材料：」前缀后，旧卡的两张排期都完整保留', () => {
+  const unit = {
+    kind: 'example', name: '求 E', question: '已知 q=2C 求 2m 处 E。',
+    steps: 'E=kq/r²。', sectionPath: ['静电场'], sectionId: 'sec-1',
+    unitId: 'example-rebuilt-x1', courseId: 'course-em',
+  };
+  const current = renderCards([unit], { deck: 'd', courseTitle: 'd', courseId: 'course-em' }).cards;
+  assert.equal(current.length, 2, '前置：例题应出 recall + output 两张');
+
+  // 旧格式：两张卡的问句前面都带「题目材料：」。
+  const legacyFile = [
+    '#flashcards/d', '',
+    '<!-- vm-card:1 id:c:example-rebuilt-x1:recall kind:recall sectionId:sec-1 unitId:example-rebuilt-x1 sourceUnitId:example-rebuilt-x1 -->',
+    '**d · 静电场 · 记忆 · example**', '',
+    `题目材料：${current[0].front}`, '?', current[0].back, '<!--SR:!2026-12-20,3,250-->', '',
+    '<!-- vm-card:2 id:c:example-rebuilt-x1:output kind:output sectionId:sec-1 unitId:example-rebuilt-x1 sourceUnitId:example-rebuilt-x1 -->',
+    '**d · 静电场 · 输出 · example**', '',
+    `题目材料：${current[1].front}`, '?', current[1].back, '<!--SR:!2026-12-25,5,250-->', '',
+  ].join('\n');
+
+  const migrated = preserveExistingCardState(current, legacyFile);
+  assert.equal(migrated.preservedScheduleCards, 2, '改文案不能让已评分的复习记录消失');
+  assert.deepEqual(
+    migrated.cards.map((card) => card.scheduleComments[0]),
+    ['<!--SR:!2026-12-20,3,250-->', '<!--SR:!2026-12-25,5,250-->'],
+    '两张卡各自的到期日要原样对应，不能串',
+  );
+  assert.ok(migrated.cards.every((card) => !/题目材料：/.test(card.front)), '新问句不再带旧前缀');
 });
