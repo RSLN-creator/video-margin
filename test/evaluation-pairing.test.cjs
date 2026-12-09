@@ -198,8 +198,19 @@ test('unblinding refuses incomplete ratings and duplicate reviewer submissions',
     () => unblindReviewSubmissions(packets, { mappings: privateKey }),
     /未通过校验/,
   );
+  const completed = JSON.parse(JSON.stringify(packets[0]));
+  for (const pair of completed.pairs) {
+    for (const side of ['A', 'B']) {
+      for (const dimension of REVIEW_DIMENSIONS) {
+        pair.review.scores[side][dimension.key] = dimension.key === 'researchQuality' ? null : 3;
+      }
+    }
+    pair.review.preference = 'tie';
+    pair.review.criticalErrors = [];
+    pair.review.rationale = 'No meaningful difference.';
+  }
   assert.throws(
-    () => unblindReviewSubmissions([packets[0], packets[0]], { mappings: privateKey }),
+    () => unblindReviewSubmissions([completed, completed], { mappings: privateKey }),
     /重复评审者/,
   );
 });
