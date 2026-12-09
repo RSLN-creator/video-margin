@@ -615,3 +615,57 @@ test('同前缀但不是子概念时不猜父子关系', () => {
   assert.equal(c.concepts.find((x) => x.name === '磁场与电流').parentConceptId,
     c.concepts.find((x) => x.name === '磁场').conceptId);
 });
+
+/* ------------------------------------------------------------------ */
+/* 定义提取：跳过引导句 / 保留实质内容 / 拒绝题干与课堂叙述（#38）      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 下面每条都来自真实课程笔记的实测（课程/E1 首次播放.md）。
+ * 改前「高斯定律」这张核心卡的答案是
+ *   "是麦克斯韦方程组中非常重要的组成部分之一"
+ * ——只交代了它属于哪个体系，没回答"它是什么"。
+ */
+test('第一句是引导句时，取后续实质定义而不是引导句', () => {
+  const context = rebuildFromMarkdown([
+    '**高斯定律**是麦克斯韦方程组中非常重要的组成部分之一。',
+    '它说明的事情是：已知一个面上所有点的电场强度，把这些电场强度做积分加起来，',
+    '得到的就是这个面所包含的那部分空间的总的电荷量。',
+  ].join(''), { courseId: 'c' });
+  const concept = context.concepts.find((c) => c.name === '高斯定律');
+  assert.ok(concept);
+  assert.match(concept.definitionSummary, /积分|电荷量/,
+    '引导句之后的实质内容才是定义');
+  assert.equal(/非常重要的组成部分之一$/.test(concept.definitionSummary), false,
+    '不能把纯引导句当答案');
+});
+
+test('题干式的"已知…求…"不是定义，不能当答案', () => {
+  const context = rebuildFromMarkdown('**余弦定理**已知 a=3,b=4，求 c。', { courseId: 'c' });
+  const concept = context.concepts.find((c) => c.name === '余弦定理');
+  assert.ok(concept);
+  assert.equal(concept.definitionSummary, '',
+    '求解任务的开头不是定义；没有定义就留空，别把题干当答案');
+});
+
+test('课堂叙述（"在讲…之前，老师先提出…"）不是定义', () => {
+  const context = rebuildFromMarkdown(
+    '**标量电位和电偶极子**在讲这两个概念之前，老师先提出静电场的保守性，于是直接给结论。',
+    { courseId: 'c' },
+  );
+  const concept = context.concepts.find((c) => c.name === '标量电位和电偶极子');
+  assert.ok(concept);
+  assert.equal(concept.definitionSummary, '',
+    '描述"老师怎么讲"的句子不是知识本身，不能当定义');
+});
+
+test('定义句尾的教学提示被裁掉，答案保持干净', () => {
+  const context = rebuildFromMarkdown(
+    '**电场强度**是单位正电荷所受的力——老师强调，这里要记住方向。',
+    { courseId: 'c' },
+  );
+  const concept = context.concepts.find((c) => c.name === '电场强度');
+  assert.ok(concept);
+  assert.equal(/老师强调/.test(concept.definitionSummary), false, '教学提示不应进答案');
+  assert.match(concept.definitionSummary, /单位正电荷/);
+});

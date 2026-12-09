@@ -602,7 +602,18 @@ function looksLikeDefinition(text) {
   // 以连接词开头 = 别人的后半句
   if (/^(?:和|与|及|或|并且|而且|但是|而是)/.test(s)) return false;
   // 题干 / 续句 / 动作句
-  if (/^(?:求|已知|设|解|试|请|——|--|—|所以|因此|于是|则|把|将|令|代入|利用|根据|通过|借助)/.test(s)) return false;
+  if (/^(?:求|设|解|试|请|——|--|—|所以|因此|于是|则|把|将|令|代入|利用|根据|通过|借助)/.test(s)) return false;
+  /*
+   * `已知…` 要分两种（真机实测）：
+   *   - 题干：`已知 q=2C，求 2m 处 E` —— 是求解任务的开始；
+   *   - 定义：`已知一个面上所有点的电场强度，积分加起来得到的就是总电荷量` ——
+   *     是「高斯定律」正文，含"得到/可知/就是/则"这类结论词。
+   * 曾把两种一律拒绝，导致高斯定律这张核心卡被整条丢掉。
+   */
+  if (/^已知/.test(s)) {
+    const hasConclusion = /得到|可得|可知|就是|因此|则|等于|成立/.test(s);
+    if (!hasConclusion) return false;
+  }
   // 讲解口吻：不是"X 是/指/表示/定义为"这类判断，而是转述老师说了什么
   if (/^(?:老师|画面|板书|视频|这里|接下来|下面|我们|大家)/.test(s)) return false;
   // 断句特征：以"的。"之类的残尾开头已拦；再拦"…为。"这种只剩虚词
@@ -610,7 +621,31 @@ function looksLikeDefinition(text) {
   // 讲解口吻的转述：`老师说…`、`并说明后面会讲到…`、`在讲这两个概念之前…`
   // 这类句子描述"课堂发生了什么"，不是知识本身。
   if (/^(?:并说明|并指出|并强调|接着说|然后说|顺便|此处|这里|上面|之前)/.test(s)) return false;
-  if (/说这是|会讲到|先提出|强调|提到/.test(s) && s.length > 20) return false;
+  /*
+   * 讲解口吻的转述：只在该词**出现在开头**时才拒绝。
+   *
+   * 曾经是"含 `强调/提到` 且长度 > 20 就拒绝"，那会误杀真实定义：
+   * 课堂定义句常在结尾带一句提示——
+   *   `如果已知一个面上所有点的电场强度…得到的就是总电荷量——老师强调，这里要记住…`
+   * 前半是有效定义，后半是提醒。因为整句含"强调"就把整条丢掉，
+   * 等于把「高斯定律」这种核心概念整张卡删掉（真机实测确实发生了）。
+   *
+   * 判据应是"这句话是不是在转述老师说了什么"，而不是"句子里有没有这个词"。
+   */
+  if (/^(?:说这是|会讲到|先提出|强调|提到)/.test(s)) return false;
+  if (/^(?:并说明|并指出|并强调)/.test(s)) return false;
+  /*
+   * 课堂叙述：讲的是"老师怎么讲"，不是"这个知识是什么"。
+   *
+   * 真机实测（`课程/E1 首次播放.md`）：
+   *   `在讲这两个概念之前，老师先提出**静电场的保守性**，说这是大家很熟悉的概念，
+   *    于是直接给结论：**保守性就意味着旋度为零**`
+   * 这条被当成了「标量电位和电偶极子」的定义——它连主语都不是那个概念。
+   *
+   * 判据：以"在讲/讲到/回到/说到/前面提到"开头，或以"老师先/老师又/老师接着"起句。
+   */
+  if (/^(?:在讲|讲到|回到|说到|前面提到|前面说过|上节课|这节|本节)/.test(s)) return false;
+  if (/^老师(?:先|又|接着|再|还|继续|强调|指出|提醒|说)/.test(s)) return false;
 
   /*
    * 以下两条来自真实课程笔记的实测（18 张卡里的两张坏答案）。
@@ -660,24 +695,65 @@ function definitionAfter(text, fromIndex) {
     .replace(/^\s*[：:，,。.\-–—]\s*/, '')
     .replace(/^和\s*/, '')
     .trim();
-  // 到第一个句末；行内公式里的分号不算句末，所以先按 $...$ 切段再取首句。
-  const withoutInline = flattened.replace(/\$[^$\n]*\$/g, '§');
-  const firstSentence = /^([^。！？!?\n]{2,200})/.exec(withoutInline);
-  let picked = (firstSentence ? firstSentence[1] : withoutInline).trim();
-  // 把占位符换回真实公式（按出现顺序取原句里的公式）
+  // 按句末切句；行内公式里的分号不算句末，先遮罩再切。
+  const withoutInline = flattened.replace(/\$[^$\n]*\$/g, '\u00a7');
+  const sentences = withoutInline.split(/(?<=[。！？!?])/).map((s) => s.trim()).filter(Boolean);
+  if (!sentences.length) return '';
+
   const inlineMath = flattened.match(/\$[^$\n]*\$/g) || [];
   let cursor = 0;
-  picked = picked.replace(/§/g, () => inlineMath[cursor++] ?? '');
+  const restore = (s) => s.replace(/\u00a7/g, () => inlineMath[cursor++] ?? '');
+
+  /*
+   * 引导句识别：这类句子只交代"它是某某体系的一部分"，不给出实质内容。
+   * 真机实测：第一句就是"是麦克斯韦方程组中非常重要的组成部分之一"。
+   *
+   * 判据刻意窄：只认"组成部分 / 之一 / 非常重要的"这类不携带定义信息的修饰，
+   * 避免把真正的短定义也跳过。
+   */
+  const isFiller = (s) => {
+    const t = s.replace(/^[：:，,。\s]+/, '').trim();
+    if (!/[\u4e00-\u9fa5]/.test(t)) return false;
+    if (/组成部分|之一[。]?$|非常重要的|常见的.{0,4}之一/.test(t) && t.length <= 40) return true;
+    return false;
+  };
+
+  let picked = '';
+  let skippedFiller = false;
+  for (const sentence of sentences) {
+    const restored = restore(sentence);
+    if (isFiller(restored)) { skippedFiller = true; continue; }
+    picked = restored;
+    break;
+  }
+  // 全是引导句 → 退回第一句，交给 looksLikeDefinition 判断
+  if (!picked) {
+    cursor = 0;
+    picked = restore(sentences[0]);
+  } else if (skippedFiller) {
+    // 跳过引导句后，剥掉"它说明的事情是："这类引出从句的尾巴
+    picked = picked.replace(/^它?(?:说明|描述|表示|指出)的?(?:事情|内容)?是\s*[：:]\s*/, '');
+  }
+
+  picked = picked.trim();
   // 以并列连接词开头说明这是别人的后半句，不是它的定义
   if (/^(?:和|与|及|或|、)/.test(picked)) return '';
   // 以**另一个加粗术语**开头，说明这段解释的是那个词而非当前术语
-  // （真实笔记：`由**自由电荷**和**极化电荷**共同产生` → 自由电荷的定义取到
-  //  "**极化电荷**共同产生"，那是并列项，不是定义）。
   if (/^\*\*/.test(picked)) return '';
-  // 太短的残句不是定义（真实笔记里"共同产生"被当成过定义）。
-  // 8 字是"一个能独立成立的短定义"的下限，例如"电场强度的面积分"。
+  // 太短的残句不是定义
   if (picked.replace(/\s+/g, '').length < 8) return '';
-  return picked.replace(/[。；;，,]\s*$/, '').trim();
+  return picked
+    .replace(/^[：:，,\s]+/, '')
+    /*
+     * 裁掉句尾的教学提示：`——老师强调，这里要记住是**总的电荷量**`。
+     *
+     * 这类尾巴是课堂上的叮嘱，不是定义的一部分。留下的答案背起来更干净。
+     * 只从"——"或"，老师"处切，不碰正文里的破折号解释。
+     */
+    .replace(/\s*(?:——|—)\s*老师(?:强调|指出|提醒|说)[\s\S]*$/, '')
+    .replace(/[，,]\s*老师(?:强调|指出|提醒|说)[\s\S]*$/, '')
+    .replace(/[。；;，,]\s*$/, '')
+    .trim();
 }
 /**
  * 章节标题的**去重键**（不是显示名）。
