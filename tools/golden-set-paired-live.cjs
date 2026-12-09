@@ -1,0 +1,373 @@
+'use strict';
+
+/**
+ * 成对盲评运行器。
+ *
+ * 真实模型 API 调用只在用户本地显式运行；CI 只测试纯函数/格式。
+ * 默认使用冻结的 3.5.1 baseline 与当前候选 prompt 模块。
+ *
+ * 示例：
+ *   DEEPSEEK_API_KEY=... node tools/golden-set-paired-live.cjs --limit 2 --runs 2
+ *   node tools/golden-set-paired-live.cjs --samples /private/eval/samples.json --runs 3
+ *
+ * --samples JSON 可以是数组或 { "samples": [...] }。
+ * 每个样本至少包含 key 与 subtitles/frames，并且必须显式标注 provenance。
+ * real-course / real-media 样本应仅在你有权发送给 DeepSeek 并授权给评审者阅读时使用。
+ *
+ * 输出写到操作系统临时目录（或 --out-dir），避免把真实课堂材料误提交进仓库：
+ *   *.reviewer-*.json：匿名评审包，可单独交给不同评审者
+ *   *.blind-key.json：私有映射，全部评审完成前不得分享
+ *   *.raw.json：包含 baseline/candidate 标签及模型元数据，只有协调者可读
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const { GOLDEN_SAMPLES } = require('../ai/golden-set');
+const { buildAll, requestStats } = require('../ai/golden-set-runner');
+const { evaluateNote } = require('../ai/note-quality-rubric');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
+const { createBlindReviewPackets } = require('../ai/evaluation-pairing');
+
+const API_BASE = 'https://api.deepseek.com';
+const DEFAULT_MODEL = 'deepseek-flash';
+const DEFAULT_BASELINE = 'ai/prompts/follow-note-baseline-3.5.1.js';
+const DEFAULT_CANDIDATE = 'ai/prompts/follow-note.js';
+
+function parseArgs(argv) {
+  const args = {
+    model: DEFAULT_MODEL,
+    baselineModule: DEFAULT_BASELINE,
+    candidateModule: DEFAULT_CANDIDATE,
+    samples: null,
+    limit: 0,
+    runs: 1,
+    outDir: null,
+    reviewers: ['reviewer-1', 'reviewer-2'],
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const value = argv[i + 1];
+    if (argv[i] === '--model' && value) args.model = argv[++i];
+    else if (argv[i] === '--baseline-module' && value) args.baselineModule = argv[++i];
+    else if (argv[i] === '--candidate-module' && value) args.candidateModule = argv[++i];
+    else if (argv[i] === '--samples' && value) args.samples = argv[++i];
+    else if (argv[i] === '--limit' && value) args.limit = Number(argv[++i]) || 0;
+    else if (argv[i] === '--runs' && value) args.runs = Number(argv[++i]) || 0;
+    else if (argv[i] === '--out-dir' && value) args.outDir = argv[++i];
+    else if (argv[i] === '--reviewers' && value) args.reviewers = argv[++i].split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  if (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 10) {
+    throw new Error('--runs 必须是 1–10 的整数');
+  }
+  if (args.limit < 0) throw new Error('--limit 不能小于 0');
+  if (args.reviewers.length < 2 || new Set(args.reviewers).size !== args.reviewers.length) {
+    throw new Error('--reviewers 至少需要两个不同的评审者 ID');
+  }
+  return args;
+}
+
+function readKey() {
+  if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY.trim();
+  const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
+  if (!fs.existsSync(file)) return '';
+  const text = fs.readFileSync(file, 'utf8');
+  const match = /^\\s*DEEPSEEK_API_KEY:\\s*(\\S+)\\s*$/m.exec(text);
+  return match ? match[1].trim() : '';
+}
+
+function loadPromptModule(modulePath) {
+  const resolved = path.resolve(process.cwd(), modulePath);
+  // eslint-disable-next-line import/no-dynamic-require, global-require
+  const promptLib = require(resolved);
+  for (const field of ['buildSystemPrompt', 'buildUserMessage', 'preferenceHash', 'PROMPT_VERSION']) {
+    if (!promptLib || (typeof promptLib[field] !== 'function' && field !== 'PROMPT_VERSION')) {
+      throw new Error(`提示词模块缺少导出：${field} (${resolved})`);
+    }
+  }
+  if (!promptLib.PROMPT_VERSION) throw new Error(`提示词模块没有 PROMPT_VERSION：${resolved}`);
+  return { promptLib, resolved };
+}
+
+function loadSamples(filePath) {
+  if (!filePath) return GOLDEN_SAMPLES;
+  const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+  const samples = Array.isArray(raw) ? raw : raw?.samples;
+  if (!Array.isArray(samples) || samples.length === 0) throw new Error('--samples 必须是非空数组或 { samples: [] }');
+  for (const sample of samples) {
+    if (!sample?.key) throw new Error('每个样本必须有 key');
+    if (!sample?.provenance) throw new Error(`样本 ${sample.key} 必须显式标注 provenance`);
+    if (!['real-course', 'real-media', 'real-note', 'constructed'].includes(sample.provenance)) {
+      throw new Error(`样本 ${sample.key} 的 provenance 不受支持：${sample.provenance}`);
+    }
+  }
+  return samples;
+}
+
+async function callModel({ key, model, system, message, signal }) {
+  const config = resolveModelRequestConfig({ task: 'golden' });
+  const started = Date.now();
+  const response = await fetch(`${API_BASE}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: message },
+      ],
+      max_tokens: config.maxTokens,
+      stream: false,
+      thinking: { type: 'disabled' },
+      temperature: 0.3,
+    }),
+    signal,
+  });
+  const elapsedMs = Date.now() - started;
+  const raw = await response.text();
+  if (!response.ok) {
+    return { status: 'request-failed', code: `HTTP_${response.status}`, reason: raw.slice(0, 400), elapsedMs };
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs };
+  }
+  const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
+  const fenced = /\x60\x60\x60(?:json)?\\s*([\\s\\S]*?)\x60\x60\x60/i.exec(text);
+  const candidate = fenced ? fenced[1].trim() : text;
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch (error) {
+    return {
+      status: 'parse-failed',
+      reason: error.message,
+      raw: text.slice(0, 600),
+      elapsedMs,
+      usage: data?.usage ?? null,
+      actualModel: data?.model ?? null,
+    };
+  }
+  const markdown = parsed?.markdown ?? parsed?.draft?.markdown ?? '';
+  if (typeof markdown !== 'string' || !markdown.trim()) {
+    return {
+      status: 'parse-failed',
+      reason: '合法 JSON 中没有非空 markdown 字段',
+      raw: text.slice(0, 600),
+      elapsedMs,
+      usage: data?.usage ?? null,
+      actualModel: data?.model ?? null,
+    };
+  }
+  return {
+    status: 'ok',
+    markdown,
+    evaluation: evaluateNote(markdown),
+    elapsedMs,
+    finishReason: data?.choices?.[0]?.finish_reason ?? null,
+    usage: data?.usage ?? null,
+    actualModel: data?.model ?? null,
+  };
+}
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+async function runPair({ key, model, sample, runIndex, baseline, candidate }) {
+  const customPrompt = [
+    sample.customPrompt ?? '',
+    sample.taskInstruction ? `本次用户明确任务指令：\n${sample.taskInstruction}` : '',
+  ].filter(Boolean).join('\n\n');
+  const baselineBuilt = buildAll([sample], { promptLib: baseline.promptLib, customPrompt })[0];
+  const candidateBuilt = buildAll([sample], { promptLib: candidate.promptLib, customPrompt })[0];
+  const evidenceHash = sha256(JSON.stringify(sample));
+  const baselineInput = sha256(`${baselineBuilt.system}\\n\\n${baselineBuilt.message}`);
+  const candidateInput = sha256(`${candidateBuilt.system}\\n\\n${candidateBuilt.message}`);
+  const order = crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+  const outcomes = {};
+  for (const variant of order) {
+    const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
+    outcomes[variant] = await callModel({
+      key,
+      model,
+      system: built.system,
+      message: built.message,
+      signal: new AbortController().signal,
+    });
+  }
+  return {
+    sampleKey: sample.key,
+    evidenceHash,
+    runIndex,
+    sample: {
+      title: sample.title ?? '',
+      categories: sample.categories ?? [],
+      provenance: sample.provenance ?? 'unspecified',
+      outputLanguage: sample.outputLanguage ?? 'zh-CN',
+      goal: sample.goal ?? 'follow-note',
+      sourceLanguage: sample.sourceLanguage ?? null,
+      taskInstruction: sample.taskInstruction ?? '',
+      subtitles: sample.subtitles ?? [],
+      contextView: sample.contextView ?? '',
+      speechGap: sample.speechGap ?? '',
+      range: sample.range ?? null,
+      frameEvidence: (sample.frames ?? []).map((frame) => ({
+        evidenceId: frame.evidenceId ?? null,
+        atMs: frame.atMs ?? null,
+        note: frame.note ?? null,
+      })),
+      evidenceLimitations: (sample.frames ?? []).length
+        ? ['当前 paired harness 的 frame 仅作为时间标记；实际图像像素没有发送给模型。']
+        : [],
+    },
+    baseline: {
+      promptVersion: baseline.promptLib.PROMPT_VERSION,
+      promptModule: path.basename(baseline.resolved),
+      requestHash: baselineInput,
+      stats: requestStats(baselineBuilt),
+      ...outcomes.baseline,
+    },
+    candidate: {
+      promptVersion: candidate.promptLib.PROMPT_VERSION,
+      promptModule: path.basename(candidate.resolved),
+      requestHash: candidateInput,
+      stats: requestStats(candidateBuilt),
+      ...outcomes.candidate,
+    },
+    executionOrder: order,
+  };
+}
+
+function summarize(pairs) {
+  const variants = ['baseline', 'candidate'];
+  return Object.fromEntries(variants.map((variant) => {
+    const rows = pairs.map((pair) => pair[variant]);
+    const successful = rows.filter((row) => row.status === 'ok');
+    const sum = (selector) => successful.reduce((total, row) => total + (Number(selector(row)) || 0), 0);
+    return [variant, {
+      successCount: successful.length,
+      failureCount: rows.length - successful.length,
+      averageLatencyMs: successful.length ? Math.round(sum((row) => row.elapsedMs) / successful.length) : null,
+      inputTokens: sum((row) => row.usage?.prompt_tokens),
+      outputTokens: sum((row) => row.usage?.completion_tokens),
+      totalTokens: sum((row) => row.usage?.total_tokens),
+    }];
+  }));
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const key = readKey();
+  if (!key) throw new Error('未找到 DEEPSEEK_API_KEY（环境变量或 ~/.dsh/.credentials.yaml）');
+
+  const baseline = loadPromptModule(args.baselineModule);
+  const candidate = loadPromptModule(args.candidateModule);
+  if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION
+      && baseline.resolved === candidate.resolved) {
+    throw new Error('baseline 与 candidate 指向相同提示词模块，不能执行成对对照');
+  }
+  let samples = loadSamples(args.samples);
+  if (args.limit > 0) samples = samples.slice(0, args.limit);
+  if (!samples.length) throw new Error('没有可运行的样本');
+
+  const pairs = [];
+  for (const sample of samples) {
+    for (let runIndex = 1; runIndex <= args.runs; runIndex += 1) {
+      process.stdout.write(`· ${sample.key} #${runIndex}: baseline/candidate … `);
+      const pair = await runPair({ key, model: args.model, sample, runIndex, baseline, candidate });
+      pairs.push(pair);
+      const baselineStatus = pair.baseline.status;
+      const candidateStatus = pair.candidate.status;
+      process.stdout.write(`${baselineStatus} / ${candidateStatus} (order: ${pair.executionOrder.join(' → ')})\\n`);
+    }
+  }
+
+  const blinded = createBlindReviewPackets(pairs, { reviewerIds: args.reviewers });
+  const generatedAt = new Date().toISOString();
+  const outDir = args.outDir
+    ? path.resolve(args.outDir)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'video-margin-paired-eval-'));
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const rawReport = {
+    schemaVersion: 1,
+    generatedAt,
+    model: args.model,
+    request: {
+      maxTokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
+      temperature: 0.3,
+      thinking: 'disabled',
+    },
+    promptVersions: {
+      baseline: baseline.promptLib.PROMPT_VERSION,
+      candidate: candidate.promptLib.PROMPT_VERSION,
+    },
+    sampleProvenance: samples.reduce((acc, sample) => {
+      const keyName = sample.provenance ?? 'unspecified';
+      acc[keyName] = (acc[keyName] ?? 0) + 1;
+      return acc;
+    }, {}),
+    runCountPerSample: args.runs,
+    pairCount: pairs.length,
+    summary: summarize(pairs),
+    pairs,
+    disclosure: [
+      '这是一项模型输出对照实验，不是人工评分结论。',
+      '真实模型调用使用同一模型名、max_tokens、temperature 和 thinking 配置；baseline/candidate 调用顺序在每个样本重复内随机化。',
+      '默认 Golden Set 全部是 constructed；只有显式提供并标记的真实样本才会计入 real-course / real-media。',
+      '当前 runner 不向模型发送 frame 像素；含 frames 的样本只能用于字幕/文本路径评测，不得作为视觉能力证据。',
+      '自动机器判据不能替代人工事实、逻辑、教学价值与证据归属评分。',
+      '请求及原始输出可能含个人/版权材料；只在具备发送和评审授权时执行，并限制输出目录访问。',
+    ],
+  };
+
+  const prefix = path.join(outDir, 'paired-evaluation');
+  const files = {
+    raw: `${prefix}.raw.json`,
+    blindKey: `${prefix}.blind-key.json`,
+    reviewers: blinded.packets.map((packet) => ({
+      reviewerId: packet.reviewerId,
+      file: `${prefix}.${packet.reviewerId}.json`,
+      packet,
+    })),
+  };
+  fs.writeFileSync(files.raw, JSON.stringify(rawReport, null, 2), { mode: 0o600 });
+  fs.writeFileSync(files.blindKey, JSON.stringify({
+    schemaVersion: 1,
+    generatedAt,
+    warning: '私有解盲映射：所有评审提交前不得分享或打开。',
+    mappings: blinded.privateKey,
+  }, null, 2), { mode: 0o600 });
+  for (const reviewer of files.reviewers) {
+    fs.writeFileSync(reviewer.file, JSON.stringify(reviewer.packet, null, 2), { mode: 0o600 });
+  }
+
+  const failures = pairs.filter((pair) => pair.baseline.status !== 'ok' || pair.candidate.status !== 'ok').length;
+  console.log(`\\n配对完成：${pairs.length} 组，失败配对 ${failures} 组。`);
+  console.log(`模型：${args.model}；baseline：${baseline.promptLib.PROMPT_VERSION}；candidate：${candidate.promptLib.PROMPT_VERSION}`);
+  console.log(`输出目录：${outDir}`);
+  console.log('请把各 reviewer JSON 分别交给不同评审者；blind-key 与 raw JSON 不得分享给评审者。');
+  if (failures) process.exitCode = 1;
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error('成对评测失败：', error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  parseArgs,
+  loadSamples,
+  loadPromptModule,
+  runPair,
+  summarize,
+};
