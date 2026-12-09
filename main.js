@@ -2344,14 +2344,39 @@ ${payload}`,
       // Pass the same stable course identity used by the generated card file so
       // Markdown-rebuilt concept/formula/example IDs remain stable per course.
       const context = rebuildContextFromMarkdown(raw, { courseId });
-      // 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
+      /*
+       * 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
+       *
+       * 关键：`![[某图.png]]` 是 Obsidian 的**短链接**，不是路径。
+       * 图片常常放在 `assets/` 之类的子目录里，此时
+       * `getAbstractFileByPath('某图.png')` 返回 null，所有图都会被这里过滤掉——
+       * 真机实测就是这样：笔记里有 `![[vm-test-board.png]]`，
+       * 生成的卡片文件里一条嵌入都没有，而 `imagePaths` 在重建阶段是好的。
+       *
+       * 正确做法是用链接解析 API：`getFirstLinkpathDest(linkpath, sourcePath)`
+       * 会按 Obsidian 自己的规则（同目录优先、再全库按名匹配）找到真实文件。
+       * 解析成功后把路径换成**真实相对路径**，卡片里写的嵌入才点得开。
+       */
+      const resolveImage = (candidate) => {
+        const raw = String(candidate || '').trim().replace(/\\/g, '/');
+        if (!raw) return null;
+        const isImage = (p) => /\.(?:png|jpe?g|webp)$/i.test(String(p || ''));
+        // 1) 先当完整路径试（`![](attachments/x.png)` 这种写法拿到的就是路径）
+        const direct = this.app.vault.getAbstractFileByPath(raw);
+        if (direct && isImage(direct.path || raw)) return direct.path || raw;
+        // 2) 再按短链接解析（`![[x.png]]`）：相对来源笔记所在目录查找
+        const linkpath = raw.replace(/^\.\//, '');
+        const resolved = this.app.metadataCache?.getFirstLinkpathDest?.(linkpath, file.path)
+          || this.app.vault.getFirstLinkpathDest?.(linkpath, file.path)
+          || null;
+        if (resolved && isImage(resolved.path)) return resolved.path;
+        // 3) 都不行就丢弃：卡片里留一个打不开的链接比没有图更糟
+        return null;
+      };
       for (const collection of [context.concepts, context.formulas, context.examples]) {
         for (const unit of collection || []) {
           const candidates = [...new Set([...(Array.isArray(unit.imagePaths) ? unit.imagePaths : []), unit.imagePath].filter(Boolean))];
-          unit.imagePaths = candidates.filter((assetPath) => {
-            const asset = this.app.vault.getAbstractFileByPath(assetPath);
-            return Boolean(asset && /\.(?:png|jpe?g|webp)$/i.test(String(asset.path || assetPath)));
-          });
+          unit.imagePaths = candidates.map(resolveImage).filter(Boolean);
           unit.imagePath = unit.imagePaths[0] || '';
         }
       }
