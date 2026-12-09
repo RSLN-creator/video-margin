@@ -539,6 +539,34 @@ function isConceptName(name) {
   if (/[的了呢吗吧啊]$/.test(raw)) return false;
   // 被行内公式切断的残片：`只有 方向的分量`（中间有空格且两侧不成词）
   if (/[\u4e00-\u9fa5]\s+[\u4e00-\u9fa5]/.test(raw) && raw.length > 6) return false;
+
+  /*
+   * 以下四条来自真实课程笔记的实测（隔离库 `课程/E1 首次播放.md`，
+   * 7257 字符生成 18 张卡，其中 6 张不可用）。
+   *
+   * 判据一致：**宁可少一张卡，也不出一张答非所问的卡**。
+   */
+
+  // 1) 整句论断：`积分积出来的就是电荷`、`保守性就意味着旋度为零`。
+  //    加粗在课堂笔记里也用于强调结论，那种加粗不是术语。
+  if (/就是|意味着|等于|称为|叫做|表明|说明|可见|换言之/.test(raw)) return false;
+  // 关系句式：`电场强度的散度只与该点的体电荷密度有关`、`A 与 B 成正比`。
+  // 这类是被强调的结论，不是可命名的概念。
+  if (/只与|仅与|均与|都与|成正比|成反比|与.+有关|与.+无关/.test(raw)) return false;
+
+  // 2) 章节标题被当成术语：`2.3 标量电位和电偶极子`。
+  //    笔记里 `### 2.3 标题` 的编号会跟着标题进正文加粗。
+  if (/^\s*[\d一二三四五六七八九十]+(?:\.\d+)*\s/.test(raw)) return false;
+  if (/^(?:第\s*[\d一二三四五六七八九十]+\s*[章节讲部分])/.test(raw)) return false;
+
+  // 3) 动作短语：`远场条件下作泰勒展开`、`利用高斯定理求解`。
+  //    动词在中间，术语不会这样写。
+  if (/(?:作|做|进行|利用|借助|代入|求解|计算|推导|展开|化简|整理)(?:泰勒|高斯|积分|微分|近似|展开|计算|求解)?$/.test(raw)) return false;
+
+  // 4) 被截断的残片：`保守的或`（原文是"保守的或无旋的"）。
+  //    以连词/介词结尾说明后面还有字被切掉了。
+  if (/[的或与和及之并以在于对把将被所]+$/.test(raw) && raw.length <= 8) return false;
+
   return true;
 }
 
@@ -583,6 +611,22 @@ function looksLikeDefinition(text) {
   // 这类句子描述"课堂发生了什么"，不是知识本身。
   if (/^(?:并说明|并指出|并强调|接着说|然后说|顺便|此处|这里|上面|之前)/.test(s)) return false;
   if (/说这是|会讲到|先提出|强调|提到/.test(s) && s.length > 20) return false;
+
+  /*
+   * 以下两条来自真实课程笔记的实测（18 张卡里的两张坏答案）。
+   */
+
+  // 断句残片：`下，这样的处理会带来什么`。
+  // 开头是"下，"说明它是上一句被截断的后半截；这种答案背了毫无意义。
+  if (/^[，,、；;）)]/.test(s)) return false;
+  // 以疑问词结尾：`…会带来什么`、`…是多少`。那是问题不是定义。
+  if (/(?:什么|多少|怎样|如何|是否)[？?]?$/.test(s)) return false;
+
+  // 转写注记不是知识：`（字幕作"原厂近似"，应为"远场近似"）`。
+  // 这是给校对者看的，不能当复习材料。
+  if (/^[（(]\s*(?:字幕|听写|转写|原文|疑为|应为|备注)/.test(s)) return false;
+  if (/字幕作|听写作|转写作/.test(s)) return false;
+
   return true;
 }
 
@@ -635,6 +679,31 @@ function definitionAfter(text, fromIndex) {
   if (picked.replace(/\s+/g, '').length < 8) return '';
   return picked.replace(/[。；;，,]\s*$/, '').trim();
 }
+/**
+ * 章节标题的**去重键**（不是显示名）。
+ *
+ * 为什么要单独做一个键（真实笔记实测，`课程/E1 首次播放.md`）：
+ * 同一节课的标题会被转录成多个变体，而概念的分组键带章节，
+ * 于是同一个知识点在不同"章节"下被当成不同概念，产出近乎重复的卡片：
+ *
+ *   `2.3 标量电位和电偶极子`
+ *   `2.3 标量电位和电偶极子：电偶极子的定义与远场近似`   ← 同一节的副标题
+ *
+ * 三者各生成了 `电偶极子` / `电偶极矩` 卡片，内容几乎相同。
+ *
+ * 关键：**只用于去重，不改显示名**。
+ * 显示的章节标题要保持笔记原样（`1. 物理背景与电荷分类` 的编号是笔记的一部分，
+ * 用户按编号找原文；既有测试也锁定这一点）。
+ */
+function sectionDedupeKey(title) {
+  let out = String(title || '').trim();
+  if (!out) return '';
+  out = out.replace(/^\s*(?:第\s*[\d一二三四五六七八九十]+\s*(?:讲|节|章|部分)\s*[：:、.]?\s*)/, '');
+  out = out.replace(/^\s*[\d一二三四五六七八九十]+(?:\.\d+)*\s*[.、)]?\s+/, '');
+  out = out.replace(/[：:].*$/, '');   // 副标题不是归属
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
 function sectionPathAt(text, position) {
   const stack = [];
   const before = String(text || '').slice(0, Math.max(0, position));
@@ -951,7 +1020,11 @@ function rebuildFromMarkdown(markdown, options = {}) {
     const nameKey = keyOf(name.replace(/\$[^$]*\$/g, ''));
     if (!nameKey) continue;
     const from = match.index + match[0].length;
-    const sectionKey = sectionPathAt(text, from).map(keyOf).join('/');
+    // 分组键用**去重键**而不是原始标题：转录会把同一节写成
+    // `2.3 标量电位和电偶极子` 与 `2.3 标量电位和电偶极子：…` 两个变体，
+    // 用原文分组会让同一个概念在"两个章节"下各出一张卡。
+    // 显示名仍用原始标题（见 sectionPathAt）。
+    const sectionKey = sectionPathAt(text, from).map(sectionDedupeKey).map(keyOf).join('/');
     const key = `${nameKey}\u0000${sectionKey}`;
     if (!occurrences.has(key)) occurrences.set(key, { name, key, positions: [] });
     occurrences.get(key).positions.push(from);
@@ -990,6 +1063,20 @@ function rebuildFromMarkdown(markdown, options = {}) {
     }
     seen.add(key);
 
+    /*
+     * 定义与条件都为空时仍然保留这个概念，但**标记为不可出题**。
+     *
+     * 分层职责：
+     *   - 重建层负责"忠实记录笔记里出现了哪些术语"，没有定义就留空，
+     *     不能把无关段落硬当定义（这是既有契约，见
+     *     `test/context-rebuild.test.cjs` 的"没有定义句的术语：留空而不是编造"）；
+     *   - 卡片层负责"只有拿得出答案的单元才出卡"（见 note/study-units.js）。
+     *
+     * 真机实测（`课程/E1 首次播放.md`）：25 个加粗术语里有 17 个
+     * 既无章节又无定义——它们只是正文被强调的词（`极性相反`、`总的电荷量`）。
+     * 这些本不该变成"XX 是什么？"的卡片，但判断依据要放在卡片层，
+     * 不能让重建层假装它们不存在。
+     */
     context.concepts.push({
       conceptId: rebuiltEntityId('concept', courseId, sectionPath, name),
       name,

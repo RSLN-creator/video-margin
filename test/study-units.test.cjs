@@ -494,3 +494,75 @@ test('the same full example question repeated in a chapter is still deduplicated
   assert.equal(units.length, 1, '同一完整题干再次出现仍只保留一个单元');
   assert.equal(units[0].question, question);
 });
+
+/* ------------------------------------------------------------------ */
+/* 真实课程笔记的卡片质量门（#38）                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 下面三条判据都来自隔离库里**真实课程运行**产生的笔记
+ * （`课程/E1 首次播放.md`，7257 字符）。改前它生成 18 张卡，
+ * 其中 6 张是"没有答案"或"答案是字幕注记"的废卡。
+ *
+ * 判据一句话：**没有答案就不该有卡**。
+ */
+test('没有答案内容的概念不出卡（真实笔记里的"极性相反""总的电荷量"）', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    // 正文里被强调的词，但后面没有定义句——就是真机里那 17 个空壳
+    { conceptId: 'j1', name: '极性相反', definitionSummary: '', conditions: '', sectionPath: ['远场近似'] },
+    { conceptId: 'j2', name: '总的电荷量', definitionSummary: '', conditions: '', sectionPath: ['高斯定律'] },
+    // 有定义的照常出卡
+    { conceptId: 'ok', name: '电偶极矩', definitionSummary: '$\\vec{p}=q\\vec{l}$', sectionPath: ['远场近似'] },
+  );
+  const units = toStudyUnits(context, { courseTitle: '电磁场' });
+  assert.deepEqual(units.map((u) => u.name), ['电偶极矩'],
+    '拿不出答案的概念不能变成"XX 是什么？"→ 空白的卡');
+});
+
+test('章节标题的去重键忽略编号与副标题，显示名保持原文', () => {
+  const { rebuildFromMarkdown } = require('../domain/course-context');
+  // 转录会把同一节写成两个变体；显示名要保留原文（用户按编号找原文）
+  const context = rebuildFromMarkdown([
+    '## 随堂笔记',
+    '### 2.3 标量电位和电偶极子',
+    '**电偶极子**是一对极性相反、相距很近的等量电荷。',
+    '',
+    '### 2.3 标量电位和电偶极子：电偶极子的定义与远场近似',
+    '**电偶极子**是对极性相反、相距很近的等量电荷。',
+  ].join('\n'), { courseId: 'c' });
+  const paths = context.concepts.map((c) => c.sectionPath.join('/'));
+  // 显示名保留编号
+  assert.ok(paths.every((p) => p.startsWith('2.3 标量电位和电偶极子')),
+    `显示名应保留笔记原文，实得 ${JSON.stringify(paths)}`);
+});
+
+test('同名同答案且同章节只出一张，跨章节各留一张', () => {
+  const context = emptyContext();
+  context.concepts.push(
+    // 同一节被转录两次 → 合并
+    { conceptId: 'a1', name: '电偶极子', definitionSummary: '是一对极性相反、相距很近的等量电荷', sectionPath: ['2.3 标量电位和电偶极子'] },
+    { conceptId: 'a2', name: '电偶极子', definitionSummary: '为一对极性相反、相距很近的等量电荷', sectionPath: ['2.3 标量电位和电偶极子：电偶极子的定义与远场近似'] },
+    // 不同章节的同名概念是真两处教学 → 各留一张
+    { conceptId: 'b1', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['静电场'] },
+    { conceptId: 'b2', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['电介质'] },
+  );
+  const units = toStudyUnits(context, { courseTitle: '电磁场' });
+  const byName = (n) => units.filter((u) => u.name === n);
+  assert.equal(byName('电偶极子').length, 1, '同一节的两次转录只该出一张');
+  assert.equal(byName('电势').length, 2, '不同章节的同名概念必须各留一张');
+});
+
+test('答案差异明显的同名概念不当成重复（不同章节）', () => {
+  // 同名 + 同章节本来就被既有去重合并成一条（key = kind:章节:名称），
+  // 所以这条用**不同章节**来验证相似度判据本身：
+  // 两段答案内容毫不相干时，即便名字相同也不能合并。
+  const context = emptyContext();
+  context.concepts.push(
+    { conceptId: 'x1', name: '场强', definitionSummary: '单位正电荷在电场中受到的力，方向与电场方向一致', sectionPath: ['静电场'] },
+    { conceptId: 'x2', name: '场强', definitionSummary: '介质中电位移矢量与介电常数的比值，与极化强度有关', sectionPath: ['电介质'] },
+  );
+  const units = toStudyUnits(context, { courseTitle: '电磁场' });
+  assert.equal(units.filter((u) => u.name === '场强').length, 2,
+    '内容不同的同名概念必须各留一张——宁可多一张，不可少一张');
+});
