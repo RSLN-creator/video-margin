@@ -234,6 +234,7 @@ test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate',
 
 test('paired CLI rejects unsafe review configuration before making API calls', () => {
   assert.throws(() => parseArgs(['--runs', '0']), /1–10/);
+  assert.throws(() => parseArgs(['--limit', 'not-a-number']), /非负整数/);
   assert.throws(() => parseArgs(['--reviewers', 'only_one']), /至少需要两个/);
   assert.throws(() => parseArgs(['--reviewers', 'same,same']), /不同的评审者/);
   assert.equal(parseArgs(['--confirm-deepseek-send']).confirmDeepSeekSend, true);
