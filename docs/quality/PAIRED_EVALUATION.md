@@ -50,7 +50,7 @@
 - outputLanguage 可填 zh-CN、en 或 source。
 - taskInstruction 是用户本次明确要求；对照两版时会逐字放入同一份请求，避免只给候选额外信息。
 - 同一个 key 必须唯一。相同样本在 baseline 与 candidate 之间保持一致。
-- 本 runner 是文本/字幕通路。即使提供 frames，也不会读取图片像素或把图片发给模型。
+- 本 runner 是文本/字幕通路。即使提供 frames，也不会读取图片像素或把图片发给模型。\n- 未提供 `--samples` 时只跑前 2 条构造样本；提供自己的 `--samples` 文件时默认运行整份文件，除非明确设置 `--limit`。
 
 ## 3. 执行成对实验
 
@@ -58,7 +58,7 @@
 
     npm run eval:paired -- --samples /private/eval/video-samples.json --runs 2 --reviewers reviewer_one,reviewer_two --out-dir /private/eval/run-001 --confirm-deepseek-send
 
-不提供 --samples 时默认只使用前 2 条构造样本，避免无参数运行产生大量 API 费用；--limit 0 才会运行全部 24 条构造样本：
+不提供 --samples 时默认只使用前 2 条构造样本，避免无参数运行产生大量 API 费用；提供 --samples 时默认跑完整份自有数据集，可用 --limit 显式抽样，--limit 0 表示不截断：
 
     npm run eval:paired -- --limit 2 --runs 1 --out-dir /private/eval/smoke-run --confirm-deepseek-send
 
@@ -84,17 +84,17 @@ researchQuality 不适用时填 null。严重错误应以对象记录，例如�
 
 ## 5. 解盲与汇总
 
-所有评审者都保存完整提交后，由协调者运行：
+每次运行都会在 --out-dir 下自动创建一个独立的、仅本次评测使用的私有子目录；命令行会打印其完整路径。下面的路径应替换为该目录：\n\n所有评审者都保存完整提交后，由协调者运行：
 
-    npm run eval:unblind -- --key /private/eval/run-001/paired-evaluation.blind-key.json --reviews /private/eval/run-001/paired-evaluation.reviewer-1.json,/private/eval/run-001/paired-evaluation.reviewer-2.json --out /private/eval/run-001/human-review-summary.json
+    npm run eval:unblind -- --key /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.blind-key.json --reviews /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-1.json,/private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-2.json --out /private/eval/run-001/video-margin-paired-eval-<run-id>/human-review-summary.json
 
-工具会校验评分完整性，并报告 baseline/candidate 各维度均值、偏好次数、偏好选择的一致率、严重错误和逐样本评审记录。当前一致率是原始偏好一致率，不是 Cohen's kappa，也不能代表专家资格或事实正确性。样本少时只作描述统计，不作显著性结论。
+工具会校验评分完整性，并报告 baseline/candidate 各维度均值、每个评分维度的精确一致率/平均绝对分差、偏好次数、偏好选择的一致率、严重错误和逐样本评审记录。当前偏好一致率是原始一致率，不是 Cohen's kappa；分数一致率与分差也只是描述性统计，不能代表专家资格或事实正确性。样本少时不作显著性结论。
 
 评审分歧必须保留；重要事实争议要回到证据和来源仲裁，不能用多数投票取代事实核验。自动机器筛查与人工评分要分开报告。
 
 ## 6. 数据与安全
 
-真实字幕、视频标题、上下文和生成正文会发送给 DeepSeek；原始结果及盲评包会写入本机。只上传你有权发送给该服务、并允许评审者查看的材料。不要把私人课堂、身份信息、商业机密或受版权限制的整段材料放入样本，除非你有相应授权。默认输出到临时目录，指定 --out-dir 时应使用仅评测协调者可访问的私有目录。
+真实字幕、视频标题、上下文和生成正文会发送给 DeepSeek；原始结果及盲评包会写入本机。只上传你有权发送给该服务、并允许评审者查看的材料。不要把私人课堂、身份信息、商业机密或受版权限制的整段材料放入样本，除非你有相应授权。默认输出到临时目录；指定 --out-dir 时，该路径被当作父目录，工具会在其中创建一个独立的 0700 权限子目录（支持 POSIX 权限的平台）。每个输出文件按 0600 权限创建，避免覆盖此前评测。
 
 ## 7. 质量晋级门槛
 
