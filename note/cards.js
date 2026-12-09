@@ -306,6 +306,22 @@ function safeCardImagePaths(card) {
   )))];
 }
 
+/**
+ * 只输出课程根标签（不带章节）。
+ *
+ * 用在文件第一行：Spaced Repetition 要求标签出现在文件开头，
+ * 否则整份文件不会被解析成卡片（真机实测，见 buildCardsFile 注释）。
+ */
+function deckTagForCourse(deck) {
+  const root = String(deck || '').trim()
+    .replace(/[\\/:*?"<>|#^[\]]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48);
+  return root ? '#flashcards/' + root : '#flashcards';
+}
+
 function deckTagForSection(deck, sectionPath) {
   const cleanPart = (value) => String(value || '').trim()
     .replace(/[\\/:*?"<>|#^[\]]/g, '-')
@@ -529,6 +545,18 @@ function preserveExistingCardState(cards, existingMarkdown) {
 
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
   const lines = [];
+  /*
+   * 牌组标签必须是**文件第一行**。
+   *
+   * 这是真机实测出来的硬约束（#38）：先前把标签放在标题、来源、说明之后
+   * （第 7 行左右），Spaced Repetition 完全没解析出任何卡片——
+   * 它的 `fullDeckTree` 里根本没有本课程的牌组，卡片一张都不进复习队列。
+   * 同一个 Vault 里能被识别的旧卡片文件，标签都在第 1 行。
+   *
+   * 为什么先前没人发现：单测只检查"文件里有没有 #flashcards 标签"，
+   * 那对位置毫无要求；而"SR 会不会认"必须在真实插件里才测得出。
+   */
+  lines.push(deckTagForCourse(deck), '');
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
   if (notePath) lines.push('> 来源笔记：[[' + notePath + ']]', '');
   lines.push('共 ' + cards.length + ' 张。课程牌组包含所有章节子牌组；可按章节单独复习，也可在课程总牌组复习。', '');
@@ -539,8 +567,14 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     const sectionLabel = sectionPath.length ? sectionPath.join(' / ') : '待归类';
     const sectionKey = sectionPath.join('/');
     if (sectionKey !== previousSection) {
-      // Each tag applies to subsequent cards until the next deck tag.
-      // Hierarchical tags keep each chapter visible under its course parent.
+      /*
+       * 换章节时必须重新声明标签。
+       *
+       * SR 的标签作用域是"从这里开始往下，直到下一个标签"。
+       * 只在文件开头写一次课程根标签，后面章节的卡片就会全部落进课程牌组、
+       * 章节子牌组永远是空的；反过来只在章节处写，前面已写好的卡片会归错。
+       * 每换一次章节就补一行标签，作用域才对得上。
+       */
       lines.push(deckTagForSection(deck, sectionPath), '');
       lines.push('## ' + sectionLabel, '');
       previousSection = sectionKey;
