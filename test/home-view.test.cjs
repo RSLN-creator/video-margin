@@ -718,6 +718,8 @@ test('quick actions resolve version-specific command ids instead of hard-coding 
 /* Shared UI foundation: static CSS contract for the real plugin UI.  */
 /* ------------------------------------------------------------------ */
 
+const fs = require('node:fs');
+const path = require('node:path');
 const UI_STYLES = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
 
 test('Home, Settings and player surfaces share one Obsidian-aware token set', () => {
@@ -726,12 +728,11 @@ test('Home, Settings and player surfaces share one Obsidian-aware token set', ()
     '--vm-ui-radius-sm', '--vm-ui-radius-md', '--vm-ui-radius-lg',
     '--vm-ui-border', '--vm-ui-surface', '--vm-ui-accent', '--vm-ui-focus',
   ]) {
-    assert.match(UI_STYLES, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `missing shared UI token: ${token}`);
+    assert.ok(UI_STYLES.includes(token), `missing shared UI token: ${token}`);
   }
-  assert.match(UI_STYLES, /\.vm-home,\s*\n\.vm-settings,\s*\n\.vm-panel,\s*\n\.vm-panel-settings\s*\{/,
+  assert.ok(UI_STYLES.includes('.vm-home,\n.vm-settings,\n.vm-panel,\n.vm-panel-settings {'),
     'shared tokens must be scoped to the actual product surfaces');
-  assert.match(UI_STYLES, /--vm-ui-accent:\\s*var\\(--interactive-accent\\)/,
+  assert.ok(UI_STYLES.includes('--vm-ui-accent: var(--interactive-accent)'),
     'accent must follow the host Obsidian theme');
 });
 
@@ -744,23 +745,27 @@ test('shared UI styling covers Home actions, Settings tabs and player popover', 
   ]) {
     assert.ok(UI_STYLES.includes(selector), `missing styled interaction/surface: ${selector}`);
   }
-  assert.match(UI_STYLES, /\.vm-home-action-icon \.svg-icon\s*\{/);
-  assert.match(UI_STYLES, /\.vm-settings-panel \.setting-item-description/);
+  assert.ok(UI_STYLES.includes('.vm-home-action-icon .svg-icon {'));
+  assert.ok(UI_STYLES.includes('.vm-settings-panel .setting-item-description'));
 });
 
 test('accessibility has input-specific touch sizing and non-visual-mode fallbacks', () => {
-  assert.match(UI_STYLES, /@media\s*\(pointer:\s*coarse\)/,
-    'touch hit targets must be enlarged by input type, not desktop-wide');
-  assert.match(UI_STYLES, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
-  assert.match(UI_STYLES, /@media\s*\(prefers-reduced-transparency:\s*reduce\)/);
-  assert.match(UI_STYLES, /@media\s*\(forced-colors:\s*active\)/);
-  assert.match(UI_STYLES, /:focus-visible/,
-    'keyboard focus must remain visible');
+  for (const media of [
+    '@media (pointer: coarse)',
+    '@media (prefers-reduced-motion: reduce)',
+    '@media (prefers-reduced-transparency: reduce)',
+    '@media (forced-colors: active)',
+  ]) assert.ok(UI_STYLES.includes(media), `missing accessibility mode: ${media}`);
+  assert.ok(UI_STYLES.includes(':focus-visible'), 'keyboard focus must remain visible');
+  assert.ok(UI_STYLES.includes('.vm-bar button.vm-step-btn'),
+    'touch mode must include toolbar controls');
 });
 
 test('toolbar sizing uses CSS pixels and a single desktop hit-size token', () => {
-  assert.equal((UI_STYLES.match(/--vm-hit:\s*36px;/g) || []).length, 1,
-    '36px is the single source of truth for the desktop icon hit size');
-  assert.doesNotMatch(UI_STYLES, /44[×x]44\s*pt/,
+  const hitTokens = UI_STYLES.split('\n').filter((line) => line.includes('--vm-hit:'));
+  assert.deepEqual(hitTokens, [
+    '  --vm-hit: 36px;            /* 控件视觉尺寸（点击仍由 44 高容器承接） */',
+  ], '36px is the single source of truth for the desktop icon hit size');
+  assert.equal(UI_STYLES.includes('44×44 pt') || UI_STYLES.includes('44x44 pt'), false,
     'CSS px must not be mislabeled as Apple typographic points');
 });
