@@ -1,6 +1,6 @@
 'use strict';
 // 探针：视觉桥为什么读到 0 帧 —— 逐层检查 readFrameBytes。
-const { listTargets, connect } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 const CODE = `(async () => {
   const plugin = app.plugins.plugins['video-margin'];
@@ -31,7 +31,7 @@ const CODE = `(async () => {
 })()`;
 
 (async () => {
-  const target = (await listTargets()).find((t) => t.type === 'page');
+  const target = pickMainTarget(await listTargets());
   if (!target) { console.log('无实例'); process.exitCode = 2; return; }
   const cdp = await connect(target.webSocketDebuggerUrl);
   console.log(JSON.stringify(await cdp.evaluate(CODE), null, 2));

@@ -21,7 +21,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');
 
 const results = [];
 function check(name, ok, detail) {
@@ -33,7 +33,7 @@ function check(name, ok, detail) {
 const BV = 'BV1Jc6TYoEzQ';
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

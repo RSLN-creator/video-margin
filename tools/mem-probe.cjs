@@ -22,7 +22,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');
 
 const OUT_DIR = path.join(__dirname, '..', '_diag', 'mem');
 const CYCLES = (() => {
@@ -36,7 +36,7 @@ const mb = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10
 
 (async () => {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例（先启动隔离库）'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

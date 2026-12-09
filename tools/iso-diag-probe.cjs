@@ -10,10 +10,10 @@
  * 直接把函数 `toString()` 回来比对，是最快也最确定的做法。
  */
 
-const { listTargets, connect } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

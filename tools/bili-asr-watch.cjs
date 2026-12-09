@@ -4,7 +4,7 @@
  * 启动跟随并观察（B 站 webview）。启动与观察分成两次 evaluate，
  * 避免长时间 evaluate 被外层超时打断——之前整轮跑空就是这个原因。
  */
-const { connect, listTargets, sleep } = require('./cdp-real-course.cjs');
+const { connect, listTargets, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -19,7 +19,7 @@ function readJobs() {
 }
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   const cdp = await connect(page.webSocketDebuggerUrl);
 
   // 重载插件以读取新的 useSubtitles 设置

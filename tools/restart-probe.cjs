@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { listTargets, connect, ISO_VAULT } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, ISO_VAULT } = require('./cdp-real-course.cjs');
 
 const OUT_DIR = 'D:\\9_Code_Workspace\\_diag\\visual-probe';
 const STATE_DIR = path.join(ISO_VAULT, '.obsidian', 'plugins', 'video-margin', 'pipeline2');
@@ -93,7 +93,7 @@ function readLedgerRaw() {
 }
 
 async function withCdp(fn) {
-  const target = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const target = pickMainTarget(await listTargets());
   if (!target) throw new Error('没有可连接的 Obsidian 实例');
   const cdp = await connect(target.webSocketDebuggerUrl);
   try { return await fn(cdp); } finally { cdp.close(); }

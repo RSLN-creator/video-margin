@@ -11,7 +11,7 @@
 
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const { listTargets, connect } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 const MAIN = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault\\.obsidian\\plugins\\video-margin\\main.js';
 
@@ -20,7 +20,7 @@ const MAIN = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault\\.obsidian\\plugins
   console.log('main.js mtime:', st.mtime.toISOString(), `${st.size} 字节`);
 
   // 用插件的 loadedAt（若有）与进程信息推断启动时刻
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

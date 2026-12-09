@@ -15,7 +15,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { waitForTarget, connect, listTargets, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
+const { waitForTarget, connect, listTargets, pickMainTarget, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -58,7 +58,7 @@ function snapshotNote(p) {
 }
 
 (async () => {
-  let page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  let page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接的 page target，请先运行 cdp-real-course.cjs'); process.exitCode = 1; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
   console.log(`已连接：${page.title}`);

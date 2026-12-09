@@ -9,12 +9,12 @@
  * 问题就在函数；如果 options 是旧的，问题在读取。
  */
 
-const { listTargets, connect } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 const BV = 'BV1Jc6TYoEzQ';
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

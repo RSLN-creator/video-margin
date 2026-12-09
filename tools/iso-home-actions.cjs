@@ -17,7 +17,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');
 
 const EXPECTED = [
   { label: '新建笔记', candidates: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'] },
@@ -29,7 +29,7 @@ const EXPECTED = [
 ];
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

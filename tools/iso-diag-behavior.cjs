@@ -12,10 +12,10 @@
  * 看它拒绝/接受，与 dist 的预期比较——比取源码更可靠（不怕压缩改名）。
  */
 
-const { listTargets, connect } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

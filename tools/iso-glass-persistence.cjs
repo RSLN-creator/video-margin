@@ -8,7 +8,7 @@
  * 若只有 hover 才折射，用户平时看到的就只是 CSS blur。
  */
 
-const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');
 
 const OPEN = `(async () => {
   const p = app.plugins.plugins['video-margin'];
@@ -42,7 +42,7 @@ const SAMPLE = `(() => {
 })()`;
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   const cdp = await connect(page.webSocketDebuggerUrl);
   console.log('打开:', JSON.stringify(await cdp.evaluate(OPEN).catch((e) => ({ error: String(e?.message || e) }))));
 

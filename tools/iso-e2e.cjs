@@ -22,7 +22,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { launch, waitForTarget, connect, listTargets, sleep } = require('./cdp-real-course.cjs');
+const { launch, waitForTarget, connect, listTargets, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
 
 const NOTE_REL = '课程/最终验证 P6.md';
 /**
@@ -232,7 +232,7 @@ async function run(cdp) {
   const reuse = process.argv.includes('--reuse');
   let cdp;
   if (reuse) {
-    const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    const page = pickMainTarget(await listTargets());
     if (!page) { console.error('没有可复用实例'); process.exitCode = 2; return; }
     cdp = await connect(page.webSocketDebuggerUrl);
   } else {

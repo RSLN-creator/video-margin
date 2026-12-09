@@ -17,7 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { connect, listTargets, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
+const { connect, listTargets, pickMainTarget, sleep, ISO_VAULT } = require('./cdp-real-course.cjs');
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -48,7 +48,7 @@ function noteState(p) {
 }
 
 (async () => {
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接的 page target'); process.exitCode = 1; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 

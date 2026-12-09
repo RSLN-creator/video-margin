@@ -17,7 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { listTargets, connect, ISO_VAULT } = require('./cdp-real-course.cjs');
+const { listTargets, pickMainTarget, connect, ISO_VAULT } = require('./cdp-real-course.cjs');
 
 const NOTE_PATH = '课程/视觉链路验证.md';
 const OUT_DIR = 'D:\\9_Code_Workspace\\_diag\\visual-probe';
@@ -35,7 +35,7 @@ const INITIAL = [
 
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const page = (await listTargets()).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  const page = pickMainTarget(await listTargets());
   if (!page) { console.log('无实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
