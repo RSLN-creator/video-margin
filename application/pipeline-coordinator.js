@@ -26,6 +26,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const visualDiagnostics = require('./visual-diagnostics');
 
 const {
   JOB_STATUS,
@@ -1065,6 +1066,19 @@ class PipelineCoordinator {
         courseKey: job.courseAssetKey || courseAssetKey(job.courseId),
         signal,
       });
+      if (result?.visual && job?.jobId && typeof this.jobStore.patch === 'function') {
+        const diagnostic = visualDiagnostics.summarizeVisualAttempt(
+          result.visual,
+          result.draft ?? draft,
+          { requests: draft?.visualRequests, bundle },
+        );
+        try {
+          await this.jobStore.patch(job.jobId, { visualDiagnostics: diagnostic });
+        } catch (error) {
+          this.stateErrors.push(error);
+          if (this.stateErrors.length > 20) this.stateErrors.shift();
+        }
+      }
       return result?.draft ?? draft;
     } catch (error) {
       // bridge 自己的契约是永不抛错，这里是第二道防线：

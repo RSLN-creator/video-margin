@@ -197,6 +197,9 @@ class VisualPipelineBridge {
     let assets = [];
     let planInfo = null;
     let external = null;
+    let layoutAnalyzedCount = 0;
+    let layoutNotes = [];
+    let materializeFailures = [];
     if (requestKind === VISUAL_SOURCE.EXTERNAL) {
       // 显式 external 只走联网补充链，不读取/分析课堂帧。
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
@@ -205,9 +208,13 @@ class VisualPipelineBridge {
       try {
         // video_crop 与无 kind 的旧任务都从课堂帧规划；后者保留历史外搜回退。
         const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
+        layoutAnalyzedCount = Object.keys(layouts).length;
+        layoutNotes = notes;
         planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
         planInfo.layoutNotes = notes;
-        assets = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
+        const materialized = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
+        assets = materialized.assets;
+        materializeFailures = materialized.failures;
       } catch (error) {
         this.report(error);
         this.lastError = error?.message ?? String(error);
@@ -221,6 +228,21 @@ class VisualPipelineBridge {
       if (external.ok && external.assets.length) assets = external.assets;
     }
 
+    const planFrames = Array.isArray(planInfo?.frames) ? planInfo.frames : (Array.isArray(planInfo?.planned) ? planInfo.planned : []);
+    const trace = {
+      layoutAnalyzedCount,
+      layoutNotes,
+      plannedFrameCount: planFrames.length,
+      candidateCount: planFrames.reduce((sum, frame) => sum + (Array.isArray(frame?.candidates) ? frame.candidates.length : 0), 0),
+      planSkipped: Array.isArray(planInfo?.skipped) ? planInfo.skipped.slice(0, 12) : [],
+      planReasons: Array.isArray(planInfo?.reasons) ? planInfo.reasons.slice(0, 12) : [],
+      materializeFailures,
+      assetRecords: assets.slice(0, 12).map((asset) => ({
+        path: asset.path, assetId: asset.assetId, source: asset.source, kind: asset.kind,
+        evidenceId: asset.evidenceId, atMs: asset.atMs,
+      })),
+    };
+
     if (!assets.length) {
       const parts = [];
       if (requestKind !== VISUAL_SOURCE.EXTERNAL) {
@@ -232,6 +254,7 @@ class VisualPipelineBridge {
       if (external) parts.push('外部图片补充失败：' + (external.reason || '未产出可用资产'));
       const reason = parts.join('；') || '没有产出任何可用的图片资产';
       return this.recordFailureOrFallback(draft, topicKey, {
+        ...trace,
         requests: requests.length,
         reason,
         planned: planInfo?.frames?.length ?? planInfo?.planned?.length ?? 0,
@@ -248,6 +271,7 @@ class VisualPipelineBridge {
     } catch (error) {
       this.report(error);
       return this.recordFailureOrFallback(draft, topicKey, {
+        ...trace,
         requests: requests.length,
         reason: '图片插入失败：' + (error?.message ?? error),
       });
@@ -260,8 +284,12 @@ class VisualPipelineBridge {
       this.budget.record(topicKey, { outcome: ATTEMPT_OUTCOME.SUCCEEDED });
     }
     if (!insertedCount) return this.recordFailureOrFallback(draft, topicKey, {
+      ...trace,
       requests: requests.length,
       reason: '候选图均未能插入正文',
+      skipped: skippedCount,
+      skipReasons: (embedded.skipped || []).map((item) => item?.reason).filter(Boolean),
+      unmatchedReasons: (embedded.unmatched || []).map((item) => item?.reason).filter(Boolean),
     });
     if (skippedCount > 0) outcome = VISUAL_OUTCOME.PARTIAL;
 
@@ -278,10 +306,13 @@ class VisualPipelineBridge {
       alt: item.alt,
     }));
     return this.record({ ...embedded.draft, visualAssets }, {
+      ...trace,
       outcome,
       requests: requests.length,
       inserted: insertedCount,
       skipped: skippedCount,
+      skipReasons: (embedded.skipped || []).map((item) => item?.reason).filter(Boolean),
+      unmatchedReasons: (embedded.unmatched || []).map((item) => item?.reason).filter(Boolean),
       pendingNote: Boolean(embedded.pendingNote),
       assetIds: embedded.inserted.map((item) => item.assetId).filter(Boolean),
     });
@@ -293,7 +324,7 @@ class VisualPipelineBridge {
    * 两种处理的分界就是配额：还有次数就保留"待补充图示"（下次可能拿到），
    * 用完了就必须转文字——否则读者会一直看到"待补充"却永远补不上。
    */
-  recordFailureOrFallback(draft, topicKey, { requests, reason, planned = 0 }) {
+  recordFailureOrFallback(draft, topicKey, { requests, reason, planned = 0, ...trace }) {
     const after = this.budget.record(topicKey, { outcome: ATTEMPT_OUTCOME.TRIED, reason });
     if (after.exhausted) {
       return this.recordWithTextFallback(draft, {
@@ -303,6 +334,7 @@ class VisualPipelineBridge {
         attempts: after.attempts,
         reason,
         planned,
+        ...trace,
       });
     }
     return this.recordWithPendingNote(draft, {
@@ -310,6 +342,7 @@ class VisualPipelineBridge {
       requests,
       reason,
       planned,
+      ...trace,
       attemptsUsed: after.attempts,
       attemptsLeft: after.remaining,
     });
@@ -489,9 +522,10 @@ class VisualPipelineBridge {
     const planned = Array.isArray(planInfo?.frames)
       ? planInfo.frames
       : (Array.isArray(planInfo?.planned) ? planInfo.planned : []);
-    if (!planned.length) return [];
+    if (!planned.length) return { assets: [], failures: [] };
     const key = courseKey || job?.courseId || 'unknown-course';
     const assets = [];
+    const failures = [];
 
     for (const frame of planned) {
       if (signal?.aborted) break;
@@ -509,16 +543,35 @@ class VisualPipelineBridge {
         for (const item of produced) {
           if (item && item.path) assets.push(item);
         }
+        if (Array.isArray(result?.failures)) {
+          for (const failure of result.failures) failures.push({
+            frameEvidenceId: frame.frameEvidenceId,
+            atMs: frame.atMs,
+            code: failure?.code || '',
+            reason: failure?.reason || '候选图片处理失败',
+          });
+        }
         if (result && result.ok === false) {
-          this.report(new Error(`帧 ${frame.frameEvidenceId} 裁切失败：${result.reason ?? '未知原因'}`));
+          const reason = result.reason ?? '未知原因';
+          failures.push({ frameEvidenceId: frame.frameEvidenceId, atMs: frame.atMs, code: result.code || '', reason });
+          this.report(new Error(`帧 ${frame.frameEvidenceId} 裁切失败：${reason}`));
         }
       } catch (error) {
+        failures.push({
+          frameEvidenceId: frame.frameEvidenceId,
+          atMs: frame.atMs,
+          code: error?.code || '',
+          reason: error?.message ?? String(error),
+        });
         this.report(error);
       }
     }
 
     // 只保留视频裁切来源：外部图片走 Q3 独立链路，混进来会让来源不可判定
-    return assets.filter((a) => a && a.source === VISUAL_SOURCE.VIDEO_CROP);
+    return {
+      assets: assets.filter((a) => a && a.source === VISUAL_SOURCE.VIDEO_CROP),
+      failures,
+    };
   }
 
   record(draft, visual) {

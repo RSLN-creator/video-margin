@@ -25,6 +25,7 @@ const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { PlaybackCheckpointStore } = require('./infrastructure/playback-checkpoint-store');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
+const visualDiagnostics = require('./application/visual-diagnostics');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
@@ -2666,6 +2667,25 @@ ${payload}`,
   async debugDump() {
     const view = this.activeView();
     const out = { active: Boolean(view), at: new Date().toISOString() };
+    try {
+      const visualJobs = this.pipeline2?.jobStore?.all
+        ? await this.pipeline2.jobStore.all()
+        : [];
+      const visualBridge = this.pipeline2?.coordinator?.visualBridge || null;
+      out.visualPipeline = {
+        settings: {
+          visualAssets: this.settings.visualAssets === true,
+          imageSearchText: this.settings.imageSearchText === true,
+          imageSearchByImage: this.settings.imageSearchByImage === true,
+        },
+        bridgeConfigured: Boolean(visualBridge),
+        bridgeEnabled: Boolean(visualBridge?.enabled),
+        lastAttempt: visualBridge?.last || null,
+        jobs: visualDiagnostics.summarizeVisualJobs(visualJobs),
+      };
+    } catch (error) {
+      out.visualPipelineError = String(error?.message ?? error);
+    }
     try {
       const host = view?.containerEl;
       const content = host?.querySelector('.view-content');

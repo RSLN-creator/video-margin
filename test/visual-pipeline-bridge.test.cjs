@@ -12,6 +12,7 @@ const { test } = require('node:test');
 
 const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock } = require('../application/visual-pipeline-bridge');
 const embedder = require('../note/visual-embedder');
+const visualDiagnostics = require('../application/visual-diagnostics');
 
 function asset(overrides = {}) {
   return {
@@ -440,3 +441,70 @@ test('external 需求未开启联网搜图时，不回退到现场截图或谎�
   assert.ok(result.draft.markdown.includes('待补充图示'));
 });
 
+
+
+test('visual pipeline returns stage counts and asset paths for post-run diagnosis', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest();
+  const bundle = { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] };
+  const result = await bridge.enrich({}, draft, { bundle });
+
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.visual.plannedFrameCount, 1);
+  assert.equal(result.visual.assetRecords.length, 1);
+  assert.equal(result.visual.assetRecords[0].path, asset().path);
+  assert.equal(result.visual.inserted, 1);
+  assert.equal(result.visual.skipped, 0);
+});
+
+test('no-request and failed-embed cases remain distinguishable in diagnostic snapshots', async () => {
+  const noRequest = await new VisualPipelineBridge({ embedder }).enrich(
+    {},
+    { markdown: '没有请求插图。', visualRequests: [] },
+    { bundle: { frames: [{ evidenceId: 'f1', atMs: 1000, path: 'frame.png' }] } },
+  );
+  const snapshot = visualDiagnostics.summarizeVisualAttempt(
+    noRequest.visual,
+    noRequest.draft,
+    { bundle: { frames: [{ evidenceId: 'f1', atMs: 1000, path: 'frame.png' }] } },
+  );
+  assert.equal(snapshot.outcome, VISUAL_OUTCOME.SKIPPED_NO_REQUEST);
+  assert.equal(snapshot.requestCount, 0);
+  assert.equal(snapshot.evidenceFrameCount, 1);
+  assert.equal(snapshot.markdownImageEmbedCount, 0);
+
+  const brokenEmbedder = { async embedVisuals() { throw new Error('插入器不可用'); } };
+  const failedBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: brokenEmbedder,
+  });
+  const failed = await failedBridge.enrich({}, draftWithRequest());
+  assert.equal(failed.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.match(failed.visual.reason, /插入失败/);
+});
+
+test('diagnostic job summary preserves pipeline stage without copying note or subtitle bodies', () => {
+  const summary = visualDiagnostics.summarizeVisualJobs([{
+    jobId: 'job:1',
+    status: 'committed',
+    targetPath: 'Notes/course.md',
+    range: { startMs: 0, endMs: 30000 },
+    visualDiagnostics: {
+      outcome: 'failed',
+      requestCount: 1,
+      evidenceFrameCount: 2,
+      plannedFrameCount: 1,
+      reason: '候选图均未能插入正文',
+      markdownImageEmbedCount: 0,
+    },
+    draft: { markdown: 'PRIVATE NOTE BODY', visualRequests: [{ kind: 'video_crop' }] },
+  }]);
+  assert.equal(summary.visualRelevantJobs, 1);
+  assert.equal(summary.jobsWithVisualDiagnostics, 1);
+  assert.equal(summary.jobs[0].visualDiagnostics.plannedFrameCount, 1);
+  assert.equal(JSON.stringify(summary).includes('PRIVATE NOTE BODY'), false);
+});
