@@ -987,26 +987,15 @@ class VideoMarginPlugin extends Plugin {
      */
     this.applyLayout(s);
     /*
-     * 挂载后立刻画一次玻璃折射。
+     * 玻璃折射不在这里一次性触发。
      *
-     * 只靠 pointerenter 触发是不够的：工具栏平时就显示在那儿，
-     * 用户若不悬停，看到的永远只是 CSS backdrop-blur——那是毛玻璃，不是折射。
-     * 用户明确区分过这两者（#22）。
-     *
-     * 用 rAF 等一帧：刚落进 DOM 的元素在这一拍还没有布局尺寸，
-     * 直接量会得到 0×0，折射算不出来（真机踩过）。
+     * 真机实测：mount() 之后 DOM 会被重建，此刻捕获的 <video> 立即 detach，
+     * 挂在它身上的 loadeddata 永远不会再触发；一次性 setTimeout 也可能正好
+     * 落在 readyState=0 的时刻，之后再也没有第二次机会。
+     * 结果就是工具栏长期停留在 CSS backdrop-blur（毛玻璃），
+     * 而用户明确区分过"真实折射"与"普通模糊"（#22）。
+     * 因此改为由 tick() 驱动：只要工具栏可见却没有 canvas，就再试一次。
      */
-    /*
-     * 玻璃折射：标记为"待绘制"，由 tick（500ms）驱动重试。
-     *
-     * 为什么不用 loadeddata 事件或一次性 setTimeout：
-     * 真机实测 mount() 之后 DOM 会被重建，当时捕获的 <video> 引用随即 detach，
-     * 它身上的 loadeddata 永远不会再触发；一次性延迟也可能恰好落在
-     * readyState=0 的时刻，之后就再也没有第二次机会——
-     * 用户看到的就是"工具栏一直是毛玻璃"（#22 的核心问题）。
-     * 轮询直到真的画出 canvas 为止，成本是每拍一次便宜的判断。
-     */
-    s.glassPending = !guest;
     let hold;
     s.recEl.addEventListener('pointerdown', (event) => {
       if (event.pointerType === 'touch' && s.collapsed) hold = setTimeout(() => {
