@@ -84,8 +84,8 @@ function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null,
     assetCount: assets.length,
     assets,
     draftMarkdownImageEmbedStage: 'visual-bridge-output-before-sanitization',
-    draftMarkdownImageEmbedCountBeforeSanitization: embeddedPaths.length,
-    draftMarkdownImageEmbedPathsBeforeSanitization: embeddedPaths.slice(0, 12),
+    draftMarkdownUniqueImagePathCountBeforeSanitization: embeddedPaths.length,
+    draftMarkdownImagePathsBeforeSanitization: embeddedPaths.slice(0, 12),
   };
 }
 
