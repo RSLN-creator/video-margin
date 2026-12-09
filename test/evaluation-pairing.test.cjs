@@ -336,7 +336,7 @@ test('paired runner sends the same evidence and task instruction to both prompt 
     createId: (() => { let i = 0; return () => `frame-pair-${++i}`; })(),
   });
   assert.equal(packets[0].pairs[0].sourceEvidence.frames[0].evidenceId, 'frame-1');
-  assert.match(packets[0].pairs[0].sourceEvidence.limitations[0], /图像像素没有发送/);
+  assert.match(packets[0].pairs[0].sourceEvidence.limitations[0], /没有向模型发送 frame 像素/);
 });
 
 test('paired runner preserves a request failure as a failed side instead of dropping the pair', async () => {
