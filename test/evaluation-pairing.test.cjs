@@ -281,6 +281,13 @@ test('paired runner sends the same evidence and task instruction to both prompt 
       endMs: 2000,
       text: 'The electric field is conservative.',
     }],
+    frames: [{
+      evidenceId: 'frame-1',
+      atMs: 1500,
+      path: '/not-loaded/frame.png',
+      sha256: 'a'.repeat(64),
+      note: 'A diagram is visible.',
+    }],
     range: { startMs: 1000, endMs: 2000 },
   };
 
@@ -311,6 +318,7 @@ test('paired runner sends the same evidence and task instruction to both prompt 
   assert.ok(invokeCalls.every((call) => call.key === 'not-a-real-secret'));
   assert.ok(invokeCalls.every((call) => call.model === 'pinned-model-name'));
   assert.ok(invokeCalls.every((call) => call.allowedEvidenceIds.has('cue-1')));
+  assert.ok(invokeCalls.every((call) => call.allowedEvidenceIds.has('frame-1')));
   assert.equal(baselineCalls.length, 1);
   assert.equal(candidateCalls.length, 1);
   assert.equal(baselineCalls[0].customPrompt, candidateCalls[0].customPrompt);
@@ -320,6 +328,15 @@ test('paired runner sends the same evidence and task instruction to both prompt 
   assert.equal(pair.evidenceHash.length, 64);
   assert.equal(pair.baseline.usage.total_tokens, 150);
   assert.equal(pair.candidate.actualModel, 'pinned-model-name');
+  assert.equal(pair.sample.frames.length, 1);
+  assert.equal(pair.sample.frames[0].evidenceId, 'frame-1');
+
+  const { packets } = createBlindReviewPackets([pair], {
+    reviewerIds: ['reviewer_one', 'reviewer_two'],
+    createId: (() => { let i = 0; return () => `frame-pair-${++i}`; })(),
+  });
+  assert.equal(packets[0].pairs[0].sourceEvidence.frames[0].evidenceId, 'frame-1');
+  assert.match(packets[0].pairs[0].sourceEvidence.limitations[0], /图像像素没有发送/);
 });
 
 test('paired runner preserves a request failure as a failed side instead of dropping the pair', async () => {
