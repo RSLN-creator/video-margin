@@ -2178,7 +2178,11 @@ button.vm-settings-nav-link.is-active {
   .vm-home-recent button,
   .vm-home-course-review,
   button.vm-settings-nav-link,
-  .vm-panel-settings .setting-item-control button {
+  .vm-panel-settings .setting-item-control button,
+  .vm-bar button.vm-ibtn,
+  .vm-bar button.vm-step-btn,
+  .vm-bar button.vm-rec {
+    min-inline-size: 44px;
     min-block-size: 44px;
   }
 
