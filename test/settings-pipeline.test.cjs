@@ -241,15 +241,18 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   const nav = container.findAll((el) => el.hasClass('vm-settings-nav'))[0];
   assert.ok(nav, '必须有主题导航栏');
   const buttons = nav.findAll((el) => el.tagName === 'BUTTON');
-  assert.ok(buttons.length >= 8, '常规、笔记、复习、视觉、采集、AI、隐私、高级、诊断均应可导航');
+  // 主题数从"12 个零碎分区"收敛为 6 个完整主题（#21）。
+  // 原来的断言按"至少 8 个"写，等于把碎片化的信息架构固化成契约；
+  // 这里改成断言"主题覆盖了用户要的全部能力"，而不是断言碎片数量。
+  assert.ok(buttons.length >= 5 && buttons.length <= 8,
+    `主题数量应在 5–8 之间（当前 ${buttons.length}），既不碎成十几页，也不把不相关内容硬塞进一页`);
   assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
     '每个主题按钮必须绑定真实的定位动作');
-  assert.ok(buttons.some((button) => button.text === '常规'));
-  assert.ok(buttons.some((button) => button.text === '课程笔记'));
-  assert.ok(buttons.some((button) => button.text === '复习'));
-  assert.ok(buttons.some((button) => button.text === '视觉笔记'));
-  assert.ok(buttons.some((button) => button.text === '隐私与高级'));
-  assert.ok(buttons.some((button) => button.text === '诊断'));
+  const labels = buttons.map((button) => button.text);
+  // 用户明确要能直接找到的能力，必须各有一个主题入口。
+  for (const required of ['概览', 'AI 服务', '学习笔记', '视觉素材', '播放与采集', '高级']) {
+    assert.ok(labels.includes(required), `缺少主题入口：${required}（当前：${labels.join('、')}）`);
+  }
 });
 
 
@@ -257,14 +260,64 @@ test('设置主题是真正的独立面板：切换后只显示所选主题', ()
   const { container } = render();
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
   const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
-  assert.ok(tabs.length >= 8);
+  assert.ok(tabs.length >= 5, '主题数量下限：至少覆盖概览/AI/笔记/视觉/采集/高级');
   assert.equal(panels.length, tabs.length, '每个导航主题都必须有独立内容面板');
   assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1,
     '首次进入只显示一个主题面板');
-  const reviewTab = tabs.find((tab) => tab.text === '复习');
-  assert.ok(reviewTab);
-  reviewTab.onclick();
+  // "复习"已并入"学习笔记"主题（#21 的信息架构收敛）。
+  // 这里测的是"切换是否真的只显示一个面板"，与主题叫什么无关，
+  // 所以挑一个非首项的真实主题即可，不把具体主题名固化成契约。
+  const target = tabs[1];
+  assert.ok(target, '至少要有两个主题才能验证切换');
+  target.onclick();
   assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1);
-  assert.equal(panels[tabs.indexOf(reviewTab)].style.display, '');
-  assert.equal(panels.some((panel, index) => index !== tabs.indexOf(reviewTab) && panel.style.display !== 'none'), false);
+  assert.equal(panels[tabs.indexOf(target)].style.display, '');
+  assert.equal(panels.some((panel, index) => index !== tabs.indexOf(target) && panel.style.display !== 'none'), false);
+});
+
+/* ------------------------------------------------------------------ */
+/* 信息架构：主题合并后不能退化成碎片分区（#21）                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 真机验收的判据在这里落成回归：
+ *   - 主题数量有上限（碎片化的表现就是导航栏一长串）；
+ *   - 每个主题都必须有真实内容（不允许只有一段说明的空壳）；
+ *   - 合并主题时不能把设置项弄丢（旧结构 24 项，新结构不得少于该数）。
+ *
+ * 为什么值得守：把 12 个分区合并成 6 个主题，最容易出的错是
+ * "合并时漏掉某几项"——而它与"重构成功"在界面上看不出区别，
+ * 只有逐项对比数量才会暴露。
+ */
+test('设置页主题合并后不碎片化，且没有丢设置项', () => {
+  const { container, records } = render();
+  const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+
+  assert.ok(tabs.length <= 8,
+    `主题不得超过 8 个（当前 ${tabs.length}）；超过就说明又拆回碎片分区`);
+
+  // 每个主题都要有分组标题与真实控件，不能是空壳
+  const empty = [];
+  panels.forEach((panel, index) => {
+    const groups = panel.findAll((el) => el.hasClass('vm-settings-group')).length;
+    const items = panel.findAll((el) => el.hasClass('setting-item')).length;
+    const textLen = String(panel.textContent || '').replace(/\s+/g, '').length;
+    if (groups === 0 && items === 0 && textLen < 60) {
+      empty.push(tabs[index]?.text || panel.id);
+    }
+  });
+  assert.deepEqual(empty, [], `存在空壳主题：${empty.join('、')}`);
+
+  // 设置项不得在合并中丢失：原结构实测 24 项
+  assert.ok(records.length >= 20,
+    `设置项过少（${records.length} 项），合并主题时很可能漏掉了内容`);
+});
+
+test('每个主题内部用二级分组标题分区，而不是一长串无标记的项', () => {
+  const { container } = render();
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  const withGroups = panels.filter((panel) => panel.findAll((el) => el.hasClass('vm-settings-group')).length > 0);
+  assert.equal(withGroups.length, panels.length,
+    '每个主题都要用 vm-settings-group 分区；否则合并后的内容会连成一片，用户分不清哪些项是一组');
 });

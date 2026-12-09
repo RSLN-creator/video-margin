@@ -45,8 +45,12 @@ test('四个视觉设置字段都在设置页有真实开关', () => {
 
 test('视觉区块有独立标题，用户能找到它', () => {
   const { container } = render();
-  const headings = container.findAll((el) => el.tagName === 'H3').map((el) => el.text);
-  assert.ok(headings.includes('视觉笔记'), `缺少「视觉笔记」区块标题，实得：${JSON.stringify(headings)}`);
+  // #21 把碎片分区收敛成 6 个主题，"视觉笔记"改名为"视觉素材"（内容不变）。
+  // 断言的是"用户能找到视觉相关设置"，所以按主题名或组内小标题都接受，
+  // 不把某个具体措辞固化成契约。
+  const headings = container.findAll((el) => el.tagName === 'H3' || el.tagName === 'H4').map((el) => el.text);
+  assert.ok(headings.some((h) => /视觉/.test(h)),
+    `缺少视觉区块标题，实得：${JSON.stringify(headings)}`);
 });
 
 test('本地裁图的说明承诺「配图失败不影响正文」', () => {
@@ -135,16 +139,19 @@ test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', ()
 });
 
 
-test('高级设置分区默认折叠，并能从顶部分类导航定位', () => {
+test('高级设置归入统一的「高级」主题，日常主题里不堆高级项', () => {
   const { container } = render();
-  const advanced = container.findAll((el) => el.tagName === 'DETAILS');
-  const labels = advanced.map((el) => el.children.find((child) => child.tagName === 'SUMMARY')?.text);
-  assert.deepEqual(labels, ['模型（高级）', '上下文（高级）', '其他（高级）', '写作偏好（高级）']);
-  for (const details of advanced) {
-    assert.equal(Object.hasOwn(details.attrs, 'open'), false, '高级分区不能带 open 属性');
-  }
   const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => el.text);
-  for (const label of labels) assert.ok(nav.includes(label), `导航缺少高级分区：${label}`);
+  // #21：四个「（高级）」分区合并成一个「高级」主题，内部再用二级标题分组。
+  // 这样导航栏不再出现四个都叫"高级"的入口，也不需要折叠才能看到内容。
+  assert.ok(nav.includes('高级'), `导航缺少「高级」主题，实得：${JSON.stringify(nav)}`);
+  assert.equal(nav.filter((label) => /高级/.test(label)).length, 1,
+    '高级只能是一个主题入口，不能又拆成四个');
+  // 高级主题内部的四个分组必须都在，否则合并就把内容弄丢了。
+  const subtitles = container.findAll((el) => el.hasClass('vm-settings-subtitle')).map((el) => el.text);
+  for (const group of ['模型', '上下文', '其他', '写作偏好']) {
+    assert.ok(subtitles.includes(group), `高级主题里缺少分组：${group}（实得：${JSON.stringify(subtitles)}）`);
+  }
 });
 
 
@@ -152,7 +159,7 @@ test('设置主题导航具有完整 tab/tabpanel ARIA 关联和 roving tabindex
   const { container } = render();
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
   const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
-  assert.ok(tabs.length >= 7, '应覆盖常规、采集/播放、课程、视觉、复习、AI、隐私/高级和诊断主题');
+  assert.ok(tabs.length >= 5, '应覆盖概览、AI、学习笔记、视觉素材、播放与采集、高级');
   assert.equal(tabs.length, panels.length);
   for (const [index, tab] of tabs.entries()) {
     const panel = panels[index];

@@ -1709,3 +1709,45 @@ button.vm-settings-nav-link:focus-visible {
   border-color: color-mix(in srgb, var(--text-error) 35%, var(--background-modifier-border));
   color: var(--text-error);
 }
+
+/* ---- 设置页主题分组（#21 S2B 级信息架构） ---- */
+
+/*
+ * 二级分组标题：把合并后的主题内部再分区。
+ * 刻意比主题标题（1.08em）小、比设置项名（13px）大，形成三级层次：
+ *   页面标题 36px → 主题标题 18px → 分组 15px → 设置项 13px。
+ * 字号用 rem 而非 em：设置页会嵌在 Obsidian 自己的容器里，
+ * em 会跟着父级继承值漂移，三级层次就不稳定了。
+ */
+.vm-settings-subtitle {
+  margin: 22px 0 10px;
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 0.94rem;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+.vm-settings-group { display: block; }
+.vm-settings-group + .vm-settings-group { margin-top: 6px; }
+
+/*
+ * 分组内的设置项去掉外框：外框留给"分组"这一层。
+ * 否则一个主题里既有卡片边框又有分组标题，视觉上会碎成两层。
+ */
+.vm-settings-group .setting-item {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 0;
+  margin: 0;
+}
+.vm-settings-group .setting-item + .setting-item {
+  border-top: 1px solid var(--background-modifier-border-faint, var(--background-modifier-border));
+}
+
+/* 主题面板之间的呼吸感：合并主题后内容更长，需要明确的段落间隔 */
+.vm-settings-panel > .vm-settings-section-title { margin-top: 4px; }
+.vm-settings-panel > .vm-settings-subtitle:first-child { margin-top: 8px; }
