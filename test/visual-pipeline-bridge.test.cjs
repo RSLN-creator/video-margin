@@ -93,8 +93,29 @@ test('extractLayouts 把版面提取器已有的几何证据传给完整性判�
     exclusions: [{ bbox: layout.exclusions[0].bbox, kind: 'player-ui' }],
     contentBox: layout.contentBox,
   });
-  assert.equal('textLines' in result.evidence['frame-a'], false, '不能把合并文本块冒充逐行文字证据');
+  assert.equal('textLines' in result.evidence['frame-a'], false, '旧版提取器没有逐行字段时不能伪造');
   assert.equal('fillRatio' in result.evidence['frame-a'], false, '没有计算像素填充率就不能伪造');
+});
+
+test('extractLayouts 将新版提取器的墨迹行几何框传给逐行检查，不填充 OCR 文本', async () => {
+  const bytes = Buffer.from('frame');
+  const line = { bbox: { x: 0.1, y: 0.2, w: 0.3, h: 0.025 }, groupId: 'text-0', text: '' };
+  const bridge = new VisualPipelineBridge({
+    embedder,
+    assetStore: { readBytes: async () => bytes },
+    layoutExtractor: async () => ({ ok: true, layout: {
+      frameWidth: 1280,
+      frameHeight: 720,
+      textLines: [line],
+      textBlocks: [{ id: 'text-0', bbox: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }, text: '', kind: null, lines: 1 }],
+      figureBlocks: [],
+      exclusions: [],
+      contentBox: { x: 0, y: 0, w: 1, h: 1 },
+    } }),
+  });
+  const result = await bridge.extractLayouts({ frames: [{ evidenceId: 'frame-b', atMs: 2000, path: 'frame.png' }] });
+  assert.deepEqual(result.evidence['frame-b'].textLines, [{ bbox: line.bbox, groupId: 'text-0', text: '' }]);
+  assert.deepEqual(result.evidence['frame-b'].textBlocks, [{ id: 'text-0', bbox: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }, text: '', kind: null }]);
 });
 
 /* ---------------- 零成本路径 ---------------- */

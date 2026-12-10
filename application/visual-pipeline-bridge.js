@@ -401,12 +401,19 @@ class VisualPipelineBridge {
       }
       layouts[evidenceId] = analyzed.layout;
       // 把提取器真实提供的几何证据传给完整性判定：
-      // textBlocks 是合并后的版面块，不是 OCR 行或文字内容；figureBlocks 是图形区域估计。
-      // 不构造不存在的 textLines/fillRatio，缺失证据仍由 evaluator 如实扣分。
+      // textLines 是检测到的墨迹行边界（无 OCR 文本）；textBlocks 是合并后的版面块。
+      // figureBlocks 是图形区域估计；不构造不存在的 OCR 文本或 fillRatio。
       const layout = analyzed.layout;
       evidence[evidenceId] = {
         frameWidth: layout.frameWidth ?? null,
         frameHeight: layout.frameHeight ?? null,
+        ...(Array.isArray(layout.textLines) ? {
+          textLines: layout.textLines.map((line) => ({
+            bbox: line.bbox,
+            groupId: line.groupId ?? null,
+            text: line.text ?? '',
+          })),
+        } : {}),
         ...(Array.isArray(layout.textBlocks) ? {
           textBlocks: layout.textBlocks.map((block) => ({
             id: block.id ?? null,
