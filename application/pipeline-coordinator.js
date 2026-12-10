@@ -319,7 +319,8 @@ class PipelineCoordinator {
    * 一律不记，否则用户会永久丢掉那一段内容。
    */
   async recordCoverage(job) {
-    if (!this.coverage || typeof this.coverage.append !== 'function') return null;
+    if (!this.coverage
+      || (typeof this.coverage.appendMany !== 'function' && typeof this.coverage.append !== 'function')) return null;
     const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath || !job.media || !job.range) return null;
     const ranges = Array.isArray(job.coverageRanges) && job.coverageRanges.length
