@@ -213,7 +213,7 @@ test('partial replay judges historical evidence in gaps but excludes overlapping
       currentRanges: [{ startMs: 40_000, endMs: 50_000 }, { startMs: 80_000, endMs: 90_000 }],
       bundle: { subtitles: [{ text: '共射放大器电压增益如何计算' }] },
       entries,
-      judgements: [{ entryId: 'gap-relevant', relevance: 3 }],
+      judgements: [{ entryId: 'gap-relevant', relevance: 3, rationale: 'The gap segment explains the same gain relation needed by the current query.' }],
       noRelevantEvidence: false,
     }],
   };
