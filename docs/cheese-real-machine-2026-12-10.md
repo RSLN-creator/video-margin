@@ -22,14 +22,30 @@
 匿名请求 `player/v2?aid=&cid=` 返回 `code:0` 但 `subtitles: []`，且 `need_login_subtitle: true`。
 这只能说明"需要登录态"，**不能**推断登录后有无字幕。
 
-登录态只存在于 Obsidian webview 的 cookie 里，本次没能完成在控制台内的确证执行：
+登录态只存在于 Obsidian webview 的 cookie 里。本轮多次尝试在真机上触发字幕获取，均未成功：
 
-- 控制台通道可用（已用 `1+1` 验证，消息数 139→140），
-- 但 `Ctrl+Shift+I` 打开的 DevTools 与主窗口争焦点，坐标换算反复失败，
-  探测脚本虽已发出（消息数增至 145）但未能读回输出。
+| 尝试 | 结果 |
+|---|---|
+| DevTools 控制台执行探测脚本 | 控制台可打开、「无错误」可读，但与主窗口争焦点导致坐标换算反复失败，脚本已发出却读不回输出 |
+| 「打开视频」输入付费课程链接 | 输入框获得焦点但程序化输入不生效（剪贴板与 Unicode 输入都被吞），无法提交 |
+| 命令 `capture-once` / `dump-subtitles` | 被 `checkCallback` 拒绝——`when()` 要求**活动视图是媒体视图**，而焦点在 B 站 webview 里时拿不到 |
+| advanced-uri 执行上述命令 | 同上，仍是"无活动媒体视图" |
 
-**这是最重要的未完成项**：若付费课程确实无字幕，则必须走 ASR（`asrFallback`），
-笔记质量与成本都与普通视频不同。
+结论：**付费课程能否取到字幕，必须在一次真正开启的跟随中才能判定**，本轮未完成。
+这条结论已写成代码里的持久诊断（`subtitle-probe.jsonl`），下次只要真跑一次跟随就会留下记录。
+
+## 2.1 本轮为此新增的诊断（已部署）
+
+`main.js` 的 `recordSubtitleOutcome()` 在每次 `ensureSubtitles()` 之后追加一行到
+`<vault>/.obsidian/plugins/video-margin/pipeline2/subtitle-probe.jsonl`：
+
+```json
+{"at":"…","key":"bilibili:cheese:ep1658776","status":"login","cues":0,"cheese":true}
+```
+
+`status` 区分 `available` / `empty` / `login` / `error`——**`login` 与 `empty` 的处置方向完全相反**：
+前者要用户登录，后者说明这集确实没字幕、只能走 ASR。这条诊断让下次不必开控制台猜。
+文件按 200 行截断；写入失败不影响字幕获取本身。
 
 ## 3. 当前正式库状态
 

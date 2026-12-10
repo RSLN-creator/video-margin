@@ -1696,6 +1696,48 @@ class VideoMarginPlugin extends Plugin {
     } catch (_) {
       binding.subtitleStatus = 'error';
     }
+    // 字幕是笔记质量的命门，但它的结果只在内存里，出库后无法回溯。
+    // 尤其付费课程：`login` 与 `empty` 的含义天差地别——前者是"需要登录"，
+    // 后者是"这集确实没有字幕、只能走 ASR"。写一行到库内诊断，
+    // 让真机跑一次就留下可核对的结果，不必开着控制台猜。
+    this.recordSubtitleOutcome(binding);
+  }
+
+  /**
+   * 把一次字幕获取的结果追加到 `<vault>/.obsidian/plugins/video-margin/pipeline2/subtitle-probe.jsonl`。
+   *
+   * 只记判断所需的最小集合：谁、什么状态、多少条、是不是付费课程。
+   * 不记字幕正文（可能含课堂原话）。
+   */
+  recordSubtitleOutcome(binding) {
+    try {
+      const adapter = this.app.vault.adapter;
+      // 新版用 read+write（要截断），不再依赖 append。
+      if (!adapter?.read || !adapter?.write) return;
+      const line = JSON.stringify({
+        at: new Date().toISOString(),
+        key: binding?.key || null,
+        status: binding?.subtitleStatus || null,
+        cues: Array.isArray(binding?.cues) ? binding.cues.length : 0,
+        cheese: String(binding?.key || '').startsWith('bilibili:cheese:'),
+      });
+      const path = `${this.app.vault.configDir}/plugins/video-margin/pipeline2/subtitle-probe.jsonl`;
+      void (async () => {
+        // 读-截断-重写，避免长期跟进把文件撑大。上限 200 行足够排查一轮问题。
+        let lines = [];
+        try {
+          const raw = await adapter.read(path);
+          lines = String(raw || '').split('\n').filter(Boolean);
+        } catch (_) {
+          // 文件还不存在：第一次写入，正常情况
+        }
+        lines.push(line);
+        if (lines.length > 200) lines = lines.slice(lines.length - 200);
+        await adapter.write(path, `${lines.join('\n')}\n`);
+      })().catch(() => {});
+    } catch (_) {
+      // 诊断写入失败不能影响字幕获取本身
+    }
   }
 
   /** 按 binding 找到当前承载它的媒体视图（补取字幕需要 view 才能拿到 webview）。 */

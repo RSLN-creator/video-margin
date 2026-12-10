@@ -109,3 +109,83 @@ test('源码里不得出现为了滚动而抢焦点的写法', () => {
   assert.ok(body.includes('scrollIntoView'), '方法体提取失败（没找到滚动调用）');
   assert.doesNotMatch(body, /setActiveLeaf|\.focus\(\)/, '滚动实现里绝不允许切换活动叶子或主动聚焦');
 });
+
+/* ------------------------------------------------------------------ */
+/* 字幕诊断落盘：付费课程的字幕结论必须能出库核对                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 为什么需要这条：字幕是笔记质量的命门，但结果只存在内存里。
+ * 付费课程下 `login`（需要登录）与 `empty`（确实没有字幕、要走 ASR）
+ * 是完全不同的处置方向，靠回忆或截图都不可靠。
+ */
+function makeProbePlugin(initial = null) {
+  const { PluginClass } = loadSettingTab();
+  const plugin = Object.create(PluginClass.prototype);
+  const files = new Map();
+  if (initial) files.set(initial.path, initial.content);
+  plugin.app = {
+    vault: {
+      configDir: '.obsidian',
+      adapter: {
+        read: async (p) => {
+          if (!files.has(p)) throw new Error('ENOENT');
+          return files.get(p);
+        },
+        write: async (p, value) => { files.set(p, value); },
+      },
+    },
+  };
+  return { plugin, files };
+}
+
+const PROBE_PATH = '.obsidian/plugins/video-margin/pipeline2/subtitle-probe.jsonl';
+
+/** 等到诊断文件出现（异步读-截断-重写是 fire-and-forget，不能靠猜几拍）。 */
+async function waitForFile(files, path, timeoutMs = 800) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (files.has(path)) return files.get(path);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return files.get(path);
+}
+
+test('字幕结果写入库内诊断，付费课程标记清楚', async () => {
+  const { plugin, files } = makeProbePlugin();
+  plugin.recordSubtitleOutcome({ key: 'bilibili:cheese:ep1658776', subtitleStatus: 'login', cues: [] });
+
+  const raw = await waitForFile(files, PROBE_PATH);
+  assert.ok(raw, '必须真的写入诊断文件，否则真机无从核对');
+  const entry = JSON.parse(raw.trim().split('\n')[0]);
+  assert.equal(entry.key, 'bilibili:cheese:ep1658776');
+  assert.equal(entry.status, 'login', 'login 与 empty 必须区分——前者要登录，后者只能走 ASR');
+  assert.equal(entry.cues, 0);
+  assert.equal(entry.cheese, true, '付费课程要能一眼认出');
+});
+
+test('诊断只留最近 200 行，长期跟进不撑大文件', async () => {
+  const lines = Array.from({ length: 200 }, (_, i) => JSON.stringify({ at: `t${i}`, key: 'k', status: 'empty', cues: 0, cheese: false }));
+  const { plugin, files } = makeProbePlugin({ path: PROBE_PATH, content: `${lines.join('\n')}\n` });
+  plugin.recordSubtitleOutcome({ key: 'k-new', subtitleStatus: 'available', cues: [1, 2, 3] });
+
+  // 文件已存在，必须等到内容真的变成"以新记录结尾"，不能只看文件存在。
+  const deadline = Date.now() + 800;
+  let all = [];
+  while (Date.now() < deadline) {
+    const raw = files.get(PROBE_PATH) || '';
+    all = String(raw).trim().split('\n').filter(Boolean);
+    if (all.length && JSON.parse(all[all.length - 1]).key === 'k-new') break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(all.length, 200, '超过 200 行要截断，否则文件会无限增长');
+  const last = JSON.parse(all[all.length - 1]);
+  assert.equal(last.key, 'k-new', '新记录必须保留在末尾');
+  assert.equal(last.cues, 3);
+});
+
+test('诊断写入失败不影响字幕获取', () => {
+  const { plugin } = makeProbePlugin();
+  plugin.app.vault.adapter.write = async () => { throw new Error('磁盘满'); };
+  assert.doesNotThrow(() => plugin.recordSubtitleOutcome({ key: 'k', subtitleStatus: 'empty', cues: [] }));
+});
