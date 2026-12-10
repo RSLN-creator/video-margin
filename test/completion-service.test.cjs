@@ -19,6 +19,33 @@ const timeline = (overrides = {}) => ({
 });
 const job = (status, targetPath = TARGET) => ({ jobId: `${status}-${Math.random()}`, status, targetPath });
 
+test('one-pass target job counts equal the filter-based reference', () => {
+  const statuses = [JOB_STATUS.QUEUED, JOB_STATUS.BLOCKED, JOB_STATUS.FAILED, JOB_STATUS.COMMITTED, JOB_STATUS.CANCELLED, 'FUTURE_STATUS'];
+  const targets = [TARGET, '课程/另一门课.md'];
+  const terminal = [JOB_STATUS.COMMITTED, JOB_STATUS.FAILED, JOB_STATUS.CANCELLED];
+  const reference = (jobs) => {
+    const scoped = jobsForTarget(jobs, TARGET);
+    return {
+      total: scoped.length,
+      pending: scoped.filter((item) => !terminal.includes(item.status)).length,
+      failed: scoped.filter((item) => item.status === JOB_STATUS.FAILED).length,
+      committed: scoped.filter((item) => item.status === JOB_STATUS.COMMITTED).length,
+      cancelled: scoped.filter((item) => item.status === JOB_STATUS.CANCELLED).length,
+      blocked: scoped.filter((item) => item.status === JOB_STATUS.BLOCKED).length,
+    };
+  };
+  for (let sample = 0; sample < statuses.length ** 4; sample += 1) {
+    let value = sample;
+    const jobs = [];
+    for (let index = 0; index < 4; index += 1) {
+      const status = statuses[value % statuses.length];
+      value = Math.floor(value / statuses.length);
+      jobs.push({ status, targetPath: targets[(sample >> index) & 1] });
+    }
+    const result = evaluateFileCompletion({ targetPath: TARGET, jobs, timeline: null });
+    assert.deepEqual(result.jobs, reference(jobs), 'sample ' + sample);
+  }
+});
 test('自然播完 + 覆盖率达门槛 + 任务全部提交 → 课程完成', () => {
   const result = evaluateFileCompletion({
     targetPath: TARGET,
@@ -207,13 +234,7 @@ test('started_at 用首个真实播放采样日期，不用完成日', async () 
   assert.notEqual(frontmatter.started_at, frontmatter.completed_at, '跨日学习时开始日不能等于完成日');
 });
 
-/**
- * 复习日期必须按本地日历日递增。
- *
- * 旧实现用 `nowMs + days * 86_400_000` 再转本地日期：跨夏令时切换日一天只有
- * 23 或 25 小时，24 小时整会落到前一天/后一天，复习计划整体错一天。
- * 这里用进程级 TZ 跑真实 DST 边界（Ameria/New_York 的 2026-03-08 与 2026-11-01）。
- */
+// Regression: fixed 24-hour arithmetic must not shift local review dates across DST.
 test('reviewDueFrom 按本地日历日递增，跨夏令时不错一天', { skip: process.platform === 'win32' ? false : false }, () => {
   // 用 Intl 确认当前进程时区是否真的会切换；不会切换时退化为日历一致性检查。
   const probe = new Date(2026, 0, 1).getTimezoneOffset();
