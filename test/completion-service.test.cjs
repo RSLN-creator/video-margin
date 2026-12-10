@@ -1,0 +1,246 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { JOB_STATUS, WATCH_STATUS, NOTE_STATUS } = require('../contracts');
+const {
+  evaluateFileCompletion,
+  jobsForTarget,
+  completionBlockedReason,
+} = require('../application/completion-service');
+const { reviewDueFrom, localDateString } = require('../domain/completion-policy');
+
+const TARGET = '课程/电磁场.md';
+const timeline = (overrides = {}) => ({
+  durationMs: 600_000,
+  watched: [{ startMs: 0, endMs: 580_000 }],
+  naturallyEnded: true,
+  ...overrides,
+});
+const job = (status, targetPath = TARGET) => ({ jobId: `${status}-${Math.random()}`, status, targetPath });
+
+test('自然播完 + 覆盖率达门槛 + 任务全部提交 → 课程完成', () => {
+  const result = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline(),
+    jobs: [job(JOB_STATUS.COMMITTED), job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(result.watchStatus, WATCH_STATUS.COMPLETE);
+  assert.equal(result.noteStatus, NOTE_STATUS.COMPLETE);
+  assert.equal(result.courseCompleted, true);
+  assert.equal(result.coveragePercent, 96.67);
+  assert.equal(result.jobs.committed, 2);
+});
+
+test('85% 是规格门槛：86% 自然结束完成，84% 不完成', () => {
+  const at86 = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ durationMs: 100_000, watched: [{ startMs: 0, endMs: 86_000 }] }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(at86.coveragePercent, 86);
+  assert.equal(at86.courseCompleted, true);
+  const at84 = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ durationMs: 100_000, watched: [{ startMs: 0, endMs: 84_000 }] }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(at84.courseCompleted, false);
+  assert.match(completionBlockedReason(at84), /覆盖率/);
+});
+
+test('拖到结尾但非自然结束不算完成；手动确认只放宽这一条', () => {
+  const seeked = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ naturallyEnded: false }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(seeked.watchStatus, WATCH_STATUS.MAIN_CONTENT);
+  assert.equal(seeked.courseCompleted, false);
+  assert.match(completionBlockedReason(seeked), /没有自然播完/);
+
+  const manual = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline({ naturallyEnded: false }),
+    jobs: [job(JOB_STATUS.COMMITTED)],
+    manual: true,
+  });
+  assert.equal(manual.courseCompleted, true);
+  assert.equal(manual.manual, true);
+  assert.equal(manual.watchStatus, WATCH_STATUS.MAIN_CONTENT, '手动确认不得伪造观看状态');
+});
+
+test('pending / blocked / failed / cancelled 都会阻止完成', () => {
+  for (const status of [JOB_STATUS.QUEUED, JOB_STATUS.BLOCKED, JOB_STATUS.FAILED, JOB_STATUS.CANCELLED]) {
+    const result = evaluateFileCompletion({
+      targetPath: TARGET,
+      timeline: timeline(),
+      jobs: [job(JOB_STATUS.COMMITTED), job(status)],
+    });
+    assert.equal(result.courseCompleted, false, `${status} 不应完成`);
+    if (status === JOB_STATUS.FAILED) assert.equal(result.noteStatus, NOTE_STATUS.FAILED);
+    else assert.equal(result.noteStatus, NOTE_STATUS.PENDING);
+    if (status === JOB_STATUS.BLOCKED) {
+      assert.equal(result.jobs.blocked, 1);
+      assert.match(completionBlockedReason(result), /人工处理/);
+    }
+  }
+  const allCancelled = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: timeline(),
+    jobs: [job(JOB_STATUS.CANCELLED)],
+  });
+  assert.equal(allCancelled.noteStatus, NOTE_STATUS.PENDING);
+  assert.match(completionBlockedReason(allCancelled), /取消/);
+});
+
+test('只统计目标笔记相同的任务，别的课程 pending 不阻塞本课', () => {
+  const jobs = [
+    job(JOB_STATUS.COMMITTED),
+    job(JOB_STATUS.QUEUED, '课程/另一门课.md'),
+  ];
+  assert.equal(jobsForTarget(jobs, TARGET).length, 1);
+  const result = evaluateFileCompletion({ targetPath: TARGET, timeline: timeline(), jobs });
+  assert.equal(result.courseCompleted, true);
+  assert.equal(result.jobs.total, 1);
+});
+
+test('没有任务或没有视频时长时不谎称完成', () => {
+  const noJobs = evaluateFileCompletion({ targetPath: TARGET, timeline: timeline(), jobs: [] });
+  assert.equal(noJobs.courseCompleted, false);
+  assert.match(completionBlockedReason(noJobs), /没有已记录|没有任何/);
+
+  const noDuration = evaluateFileCompletion({
+    targetPath: TARGET,
+    timeline: { durationMs: 0, watched: [], naturallyEnded: true },
+    jobs: [job(JOB_STATUS.COMMITTED)],
+  });
+  assert.equal(noDuration.watchStatus, WATCH_STATUS.UNKNOWN);
+  assert.equal(noDuration.courseCompleted, false);
+});
+
+test('自然结束后自动写完成状态', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const file = { path: TARGET, extension: 'md' };
+  const follow = { binding: { file }, completionSnapshot: () => timeline() };
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    unloading: false,
+    followers: new Set([follow]),
+    pipeline2: { jobStore: { all: async () => [job(JOB_STATUS.COMMITTED)] } },
+    app: {
+      fileManager: {
+        processFrontMatter: async (_file, fn) => {
+          frontmatter = { tags: [] };
+          fn(frontmatter);
+        },
+      },
+    },
+    sync: () => {},
+    short: (error) => String(error?.message || error),
+  });
+  await plugin.handleFollowEnded(follow, timeline());
+  assert.ok(frontmatter, '自然结束且任务已提交时必须写 frontmatter');
+  assert.equal(frontmatter.course_status, 'completed');
+  assert.equal(frontmatter.watch_coverage, 96.67);
+});
+
+test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已完成标签', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const plugin = Object.create(PluginClass.prototype);
+  plugin.app = {
+    fileManager: {
+      processFrontMatter: async (_file, fn) => {
+        frontmatter = {
+          tags: ['课程'], custom: 'keep-me',
+          completed_at: '2026-01-01', review_due: '2026-01-02', review_plan: 'custom-plan',
+        };
+        fn(frontmatter);
+      },
+    },
+  };
+  await plugin.writeCourseFrontmatter({ path: TARGET }, {
+    courseCompleted: true,
+    watchStatus: WATCH_STATUS.COMPLETE,
+    coveragePercent: 96.67,
+    noteStatus: NOTE_STATUS.COMPLETE,
+    learningStatus: 'not-reviewed',
+  });
+  assert.equal(frontmatter.course_status, 'completed');
+  assert.equal(frontmatter.watch_coverage, 96.67);
+  assert.equal(frontmatter.custom, 'keep-me');
+  assert.equal(frontmatter.completed_at, '2026-01-01', '首次完成日不能被重复执行覆盖');
+  assert.equal(frontmatter.review_due, '2026-01-02', '下次复习不能被重复执行覆盖');
+  assert.equal(frontmatter.review_plan, 'custom-plan', '用户/流程改过的复习计划必须保留');
+  assert.ok(frontmatter.tags.includes('课程'));
+  assert.ok(frontmatter.tags.includes('已完成'));
+  assert.match(frontmatter.review_due, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('started_at 用首个真实播放采样日期，不用完成日', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const plugin = Object.create(PluginClass.prototype);
+  plugin.app = {
+    fileManager: {
+      processFrontMatter: async (_file, fn) => {
+        frontmatter = { tags: [] };
+        fn(frontmatter);
+      },
+    },
+  };
+  const startedAtMs = new Date(2026, 11, 1, 12, 0, 0).getTime();
+  await plugin.writeCourseFrontmatter({ path: TARGET }, {
+    courseCompleted: true,
+    watchStatus: WATCH_STATUS.COMPLETE,
+    coveragePercent: 96,
+    noteStatus: NOTE_STATUS.COMPLETE,
+    learningStatus: 'not-reviewed',
+    startedAtMs,
+  });
+  assert.equal(frontmatter.started_at, '2026-12-01');
+  assert.notEqual(frontmatter.started_at, frontmatter.completed_at, '跨日学习时开始日不能等于完成日');
+});
+
+/**
+ * 复习日期必须按本地日历日递增。
+ *
+ * 旧实现用 `nowMs + days * 86_400_000` 再转本地日期：跨夏令时切换日一天只有
+ * 23 或 25 小时，24 小时整会落到前一天/后一天，复习计划整体错一天。
+ * 这里用进程级 TZ 跑真实 DST 边界（Ameria/New_York 的 2026-03-08 与 2026-11-01）。
+ */
+test('reviewDueFrom 按本地日历日递增，跨夏令时不错一天', { skip: process.platform === 'win32' ? false : false }, () => {
+  // 用 Intl 确认当前进程时区是否真的会切换；不会切换时退化为日历一致性检查。
+  const probe = new Date(2026, 0, 1).getTimezoneOffset();
+  const probeSummer = new Date(2026, 6, 1).getTimezoneOffset();
+  const hasDst = probe !== probeSummer;
+
+  assert.equal(reviewDueFrom(new Date(2026, 5, 10, 9, 0).getTime(), 0), '2026-06-10', 'days=0 是当天');
+  assert.equal(reviewDueFrom(new Date(2026, 5, 10, 9, 0).getTime(), 1), '2026-06-11', '次日按日历日');
+  // 月末/年末进位走 Date#setDate()，不是手算月份
+  assert.equal(reviewDueFrom(new Date(2026, 11, 31, 23, 30).getTime(), 1), '2027-01-01', '跨年进位');
+  assert.equal(reviewDueFrom(new Date(2026, 1, 28, 23, 30).getTime(), 1), '2026-03-01', '非闰年 2 月进位');
+
+  if (!hasDst) return;
+  // 春季切换日（23:30 起算）：旧实现会给出 03-09。
+  assert.equal(reviewDueFrom(new Date(2026, 2, 7, 23, 30).getTime(), 1), '2026-03-08', '春季 DST 边界只前进一个日历日');
+  // 秋季切换日（00:30 起算）：旧实现会给出 11-01。
+  assert.equal(reviewDueFrom(new Date(2026, 10, 1, 0, 30).getTime(), 1), '2026-11-02', '秋季 DST 边界只前进一个日历日');
+  // 阶梯 1/3/7/14 跨同一段边界仍逐级正确
+  assert.deepEqual(
+    [1, 3, 7, 14].map((d) => reviewDueFrom(new Date(2026, 2, 7, 23, 30).getTime(), d)),
+    ['2026-03-08', '2026-03-10', '2026-03-14', '2026-03-21'],
+    '复习计划阶梯跨 DST 不错位',
+  );
+});
+
+test('localDateString 与 reviewDueFrom 对非法输入不产出 NaN 日期', () => {
+  assert.match(localDateString(Number.NaN), /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(reviewDueFrom(Number.NaN, 1), /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(reviewDueFrom(Date.now(), Number.NaN), /^\d{4}-\d{2}-\d{2}$/, 'days 非法时退回 1 天');
+});
