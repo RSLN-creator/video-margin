@@ -50,7 +50,12 @@ function isHistoricalEntry(entry, media, range, currentRanges = []) {
     const entryPage = pageOrdinal(entry.pageId);
     // A page-less identity cannot safely establish cross-part order.
     if (currentPage === null || entryPage === null) {
-      return entry.sourceKey === sourceKeyOf(media) && entry.endMs <= range.startMs;
+      const overlapsCurrent = currentRanges.some((current) => (
+        entry.startMs < current.endMs && entry.endMs > current.startMs
+      ));
+      return entry.sourceKey === sourceKeyOf(media)
+        && !overlapsCurrent
+        && entry.endMs <= range.startMs;
     }
     if (entryPage < currentPage) return true;
     if (entryPage > currentPage) return false;
