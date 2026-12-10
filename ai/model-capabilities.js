@@ -32,6 +32,7 @@ function normalizeModelMetadata(raw) {
     outputModalities: stringArray(raw.output_modalities),
     supportedEffortLevels: stringArray(effort.supported_levels),
     defaultEffortLevel: typeof effort.default_level === 'string' ? effort.default_level : null,
+    apiCapabilities: raw.api_capabilities && typeof raw.api_capabilities === 'object' ? raw.api_capabilities : null,
   };
 }
 
@@ -77,7 +78,7 @@ function calculateModelBudgets({
       providerInputCapacity: null,
       maxInputTokens: null,
       maxOutputTokens: outputTokens,
-      preferredOutputTokens: outputTokens,
+      preferredOutputTokens: null,
       taskOutputCap: taskCap,
       source: 'task-profile-fallback',
     };
@@ -92,8 +93,9 @@ function calculateModelBudgets({
   const providerInputCapacity = Math.max(0, contextWindow - maxOutputTokens);
   const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
   const taskCap = positiveInteger(taskOutputCap);
-  const scaledTaskTarget = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : maxOutputTokens;
-  const preferredOutputTokens = Math.min(maxOutputTokens, scaledTaskTarget);
+  // With live provider metadata the hard ceiling is authoritative; no fixed
+  // task-length target is imposed. The model chooses its actual response length.
+  const preferredOutputTokens = null;
   const maxInputTokens = Math.min(configuredInput, Math.max(0, contextWindow - maxOutputTokens));
 
   return {
