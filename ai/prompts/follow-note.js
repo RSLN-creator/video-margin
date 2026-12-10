@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { buildOutputPatternReference } = require('./output-pattern-catalog');
 
 /**
  * 跟随笔记提示词。
@@ -41,7 +42,7 @@ const { createHash } = require('node:crypto');
  *   完整笔记用于跨章节理解、去重、指代和纠错，当前片段证据仍独立标注；
  *   历史正文不得冒充当前片段新证据。prompt/version 与 Job 记录同步递增。
  */
-const PROMPT_VERSION = '3.4.0';
+const PROMPT_VERSION = '3.5.0';
 
 const SYSTEM = `你是一名专业的学科教师、教材编写者和学习内容组织者。你要依据本段真实的课堂证据，把它写成一段逻辑完整、解释充分、脱离视频也能独立读懂的中文教材正文。
 
@@ -317,9 +318,10 @@ function buildUserMessage({
   if (speechGap) {
     parts.push(`## 本段语音证据缺失\n${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
+  parts.push(buildOutputPatternReference());
   const preference = buildPreferenceSection(customPrompt);
   if (preference) parts.push(preference);
-  parts.push('依据以上证据，按输出格式返回 JSON。');
+  parts.push('依据以上证据返回 JSON。表达方式由本段知识结构和用户目标决定；可以自然段、标题、公式、表格、列表、Mermaid、时间轴或原图组合，也可以不使用任何额外结构。不得把参考目录变成固定模板。');
   return parts.join('\n\n');
 }
 
