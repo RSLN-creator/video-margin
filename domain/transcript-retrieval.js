@@ -221,11 +221,9 @@ function retrieveRelevantTranscriptEvidence({
     usedChars += Array.from(line).length + 1;
   }
 
-  const text = lines.length
-    ? '## 全片历史相关证据（仅供理解与关联，不是本段新事实）\n'
-      + lines.join('\n')
-      + '\n这些记录来自当前片段之前的课程媒体时间。可用于消解指代、联系已讲概念、发现前后矛盾和避免重复；不得把它们写成当前片段刚刚观察到或讲授的事实。引用时保留对应分P与时间。'
-    : '';
+  // The prompt builder owns the section heading and evidence-use contract;
+  // this helper returns only bounded, source-attributed rows.
+  const text = lines.join('\n');
 
   return {
     text,
