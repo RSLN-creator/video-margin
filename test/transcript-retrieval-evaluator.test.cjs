@@ -119,6 +119,12 @@ test('dataset validation enforces the persistent archive evidence source contrac
   assert.throws(() => validateDataset(invalidType), /evidenceType must be subtitle or transcript/);
 });
 
+test('relevant judgements require an explicit information-need rationale', () => {
+  const dataset = fixture();
+  delete dataset.cases[0].judgements[0].rationale;
+  assert.throws(() => validateDataset(dataset), /rationale must be a non-empty string/);
+});
+
 test('committed synthetic dataset example conforms to the evaluator contract', () => {
   const examplePath = path.join(__dirname, '..', 'docs', 'transcript-retrieval-golden-set.example.json');
   const example = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
@@ -132,11 +138,35 @@ test('dataset validation requires exhaustive historical candidate judgements', (
   assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate/);
 });
 
-test('real-course Gold Sets require dual human annotation and adjudication', () => {
+test('real-course Gold Sets require per-item dual ratings and adjudicated disagreements', () => {
   const dataset = fixture();
   dataset.provenance = 'real-course';
-  dataset.annotation = { method: 'human', annotatorCount: 1, adjudicated: false, rubricVersion: 'v1' };
-  assert.throws(() => validateDataset(dataset), />=2 human annotators and adjudicated/);
+  dataset.annotation = {
+    method: 'human', annotatorCount: 2, annotatorIds: ['reviewer-a', 'reviewer-b'],
+    adjudicated: true, rubricVersion: 'v1',
+  };
+  for (const judgement of dataset.cases[0].judgements) {
+    judgement.ratings = [
+      { annotatorId: 'reviewer-a', relevance: judgement.relevance },
+      { annotatorId: 'reviewer-b', relevance: judgement.relevance },
+    ];
+    if (judgement.relevance > 0) judgement.rationale = 'Adjudicated relevance rationale.';
+  }
+  dataset.cases[0].judgements[0].ratings[1].relevance = 2;
+  dataset.cases[0].judgements[0].adjudicationNote = 'Reviewer disagreement resolved against the rubric.';
+  assert.equal(validateDataset(dataset), dataset);
+
+  const missingRating = structuredClone(dataset);
+  missingRating.cases[0].judgements[0].ratings.pop();
+  assert.throws(() => validateDataset(missingRating), /one independent rating per annotator/);
+
+  const missingAdjudication = structuredClone(dataset);
+  delete missingAdjudication.cases[0].judgements[0].adjudicationNote;
+  assert.throws(() => validateDataset(missingAdjudication), /adjudicationNote must be a non-empty string/);
+
+  const invalidMetadata = structuredClone(dataset);
+  invalidMetadata.annotation.annotatorIds = ['reviewer-a', 'reviewer-a'];
+  assert.throws(() => validateDataset(invalidMetadata), /unique annotatorIds list/);
 });
 
 test('evaluation excludes future/current and foreign course/note rows before retrieval', () => {
