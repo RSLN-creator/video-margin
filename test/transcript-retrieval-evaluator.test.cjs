@@ -12,6 +12,7 @@ const {
   validateDataset,
 } = require('../domain/transcript-retrieval-evaluation');
 const {
+  assertDistinctInputAndOutput,
   evaluateFile,
   parseArgs,
   writeReport,
@@ -154,6 +155,40 @@ test('evaluation excludes future/current and foreign course/note rows before ret
   assert.equal(report.protocol.noModelCalls, true);
 });
 
+test('partial replay judges historical evidence in gaps but excludes overlapping ranges', () => {
+  const entries = [
+    entry({ id: 'gap-relevant', pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', startMs: 55_000, endMs: 60_000, text: '共射放大器电压增益由负载决定' }),
+    entry({ id: 'current-overlap', pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', startMs: 45_000, endMs: 46_000, text: '共射放大器电压增益当前片段' }),
+    entry({ id: 'future', pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', startMs: 92_000, endMs: 94_000, text: '共射放大器电压增益后续讲解' }),
+  ];
+  const dataset = {
+    schemaVersion: 1,
+    datasetId: 'partial-replay-gaps',
+    provenance: 'constructed',
+    corpusCoverage: 'complete',
+    k: 1,
+    annotation: { method: 'expert', rubricVersion: 'v1', adjudicated: true },
+    cases: [{
+      id: 'partial-query',
+      courseId: 'course-a',
+      targetPath: 'notes/course-a.md',
+      media: { provider: 'bilibili', sourceKey: 'bilibili:BV1xx411c7mD#p2', videoId: 'BV1xx411c7mD', pageId: 'p2' },
+      range: { startMs: 20_000, endMs: 100_000 },
+      currentRanges: [{ startMs: 40_000, endMs: 50_000 }, { startMs: 80_000, endMs: 90_000 }],
+      bundle: { subtitles: [{ text: '共射放大器电压增益如何计算' }] },
+      entries,
+      judgements: [{ entryId: 'gap-relevant', relevance: 3 }],
+      noRelevantEvidence: false,
+    }],
+  };
+  const item = evaluateDataset(dataset).cases[0];
+  assert.deepEqual(item.retrieval.selectedEntryIds, ['gap-relevant']);
+  assert.equal(item.candidateAudit.historicalRows, 1);
+  assert.equal(item.candidateAudit.currentOverlapRows, 1);
+  assert.equal(item.candidateAudit.futureRows, 1);
+  assert.equal(item.metrics.recallAtK, 1);
+});
+
 test('no-relevant cases report undefined recall, MRR and nDCG rather than false zero', () => {
   const report = calculateRankingMetrics([0, 0], [0, 0, 0], 2);
   assert.equal(report.precisionAtK, 0);
@@ -189,6 +224,12 @@ test('CLI validates paths, emits reproducible reports and protects private outpu
     assert.throws(() => require('../tools/transcript-retrieval-evaluator.cjs').main(
       ['--dataset', datasetPath, '--out', datasetPath, '--force'], { stdout: { write() {} } }
     ), /must not overwrite/);
+    assert.doesNotThrow(() => assertDistinctInputAndOutput(
+      datasetPath, path.join(directory, 'new-output-folder', 'report.json')
+    ));
+    const hardLinkPath = path.join(directory, 'dataset-hardlink.json');
+    fs.linkSync(datasetPath, hardLinkPath);
+    assert.throws(() => assertDistinctInputAndOutput(datasetPath, hardLinkPath), /must not alias/);
     writeReport(outputPath, { replaced: true }, { force: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(outputPath, 'utf8')), { replaced: true });
     if (process.platform !== 'win32') {
