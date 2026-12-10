@@ -286,8 +286,8 @@ class PlayerCapture {
       if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true, captureFailureReason: 'capturePage-blank' });
       if (!described.dataUrl) return failed('capturePage-no-data');
       return Object.assign(data, described, { captureFailed: false });
-    } catch (_) {
-      return failed();
+    } catch (error) {
+      return failed(error?.message || 'capturePage-error');
     }
   }
   audio(view, from, end, reset = false) {
