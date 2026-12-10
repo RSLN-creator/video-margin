@@ -33,7 +33,7 @@ const {
 } = require('../contracts');
 
 /** 提取器版本，写进资产 provenance 便于追溯"这张图是哪版提取器算的"。 */
-const EXTRACTOR_VERSION = 'frame-layout/1';
+const EXTRACTOR_VERSION = 'frame-layout/2';
 
 /**
  * 分析栅格宽度。
@@ -476,11 +476,12 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
         last.bottom = line.bottom;
         last.box = unionBox(last.box, lineBox);
         last.lines += 1;
+        last.lineBoxes.push(lineBox);
         void heightRatio;
         continue;
       }
     }
-    groups.push({ top: line.top, bottom: line.bottom, box: lineBox, lines: 1 });
+    groups.push({ top: line.top, bottom: line.bottom, box: lineBox, lines: 1, lineBoxes: [lineBox] });
   }
 
   return groups
@@ -495,6 +496,8 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
       text: '',
       kind: null,
       lines: group.lines,
+      lineBoxes: group.lineBoxes,
+
     }))
     // 太小的块读不出内容，但保留在返回值里会让规划层多试几次无效裁剪
     .filter((block) => block.bbox.w * block.bbox.h >= options.minTextBlockArea)
@@ -606,6 +609,11 @@ function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options
     }));
 }
 
+function boxesIntersect(a, b) {
+  return Math.max(a.x, b.x) < Math.min(a.x + a.w, b.x + b.w)
+    && Math.max(a.y, b.y) < Math.min(a.y + a.h, b.y + b.h);
+}
+
 function touches(a, b) {
   const gapX = Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w));
   const gapY = Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h));
@@ -662,6 +670,32 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
   // 表面上是"这一帧没有值得裁的内容"，实际是板书被自己的排除区吃掉了。
   // 正确做法：把块被 UI 覆盖的那一段裁掉，剩下的部分仍然是有价值的候选。
   const filtered = trimAgainstExclusions(rawTextBlocks, playerBars, opts);
+  // Keep row-level geometry for conservative truncation checks. The frame-layout
+  // adapter detects ink rows; it does not recognize their text (text remains '').
+  const textLines = [];
+  const textBlocks = filtered.map((block) => {
+    const visibleLines = (Array.isArray(block.lineBoxes) ? block.lineBoxes : []).flatMap((lineBox) => {
+      const raw = {
+        x: lineBox.x / width,
+        y: lineBox.y / height,
+        w: lineBox.w / width,
+        h: lineBox.h / height,
+      };
+      // A row touched by a player overlay is not evidence of a complete readable line.
+      if (playerBars.some((bar) => boxesIntersect(raw, bar.bbox))) return [];
+      const top = Math.max(raw.y, block.bbox.y);
+      const bottom = Math.min(raw.y + raw.h, block.bbox.y + block.bbox.h);
+      if (bottom <= top) return [];
+      return [{
+        bbox: { x: raw.x, y: top, w: raw.w, h: bottom - top },
+        groupId: block.id,
+        text: '',
+      }];
+    });
+    textLines.push(...visibleLines);
+    const { lineBoxes, ...publicBlock } = block;
+    return { ...publicBlock, lines: visibleLines.length };
+  });
 
   return {
     ok: true,
@@ -671,7 +705,8 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
       frameWidth: size.width,
       frameHeight: size.height,
       contentBox,
-      textBlocks: filtered,
+      textBlocks,
+      textLines,
       figureBlocks,
       exclusions: playerBars,
       // 提取器自报的诊断：规划层与验收文档都用得上，不参与几何判定
@@ -679,7 +714,8 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
         extractor: EXTRACTOR_VERSION,
         gridWidth: width,
         gridHeight: height,
-        textBlocks: filtered.length,
+        textBlocks: textBlocks.length,
+        textLines: textLines.length,
         rawTextBlocks: rawTextBlocks.length,
         figureBlocks: figureBlocks.length,
         exclusions: playerBars.length,

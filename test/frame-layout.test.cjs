@@ -188,6 +188,8 @@ test('板书行被切成文本块，纯色区域不产生文本块', () => {
   assert.ok(first.bbox.y > 0.2 && first.bbox.y < 0.3, `文本块应在 y≈0.25，实际 ${first.bbox.y}`);
   assert.ok(first.bbox.h < 0.25, `三行应合成一块而不是整屏，实际 h=${first.bbox.h}`);
   assert.equal(first.lines >= 2, true, '相邻行应合并成同一块');
+  assert.equal(first.lineBoxes.length, first.lines, '合并时必须保留每一条原始行框');
+  assert.ok(first.lineBoxes.every((line) => line.w > 0 && line.h > 0));
   assert.equal(typeof first.id, 'string');
 });
 
@@ -219,6 +221,14 @@ test('extractLayout 输出归一化版面线索，坐标全部落在 0..1', asyn
   assert.equal(layout.frameWidth, 200);
   assert.equal(layout.frameHeight, 200);
   assert.ok(layout.textBlocks.length >= 1, '应当找出文本块');
+  assert.ok(layout.textLines.length >= 1, '还必须保留可用于逐行完整性检查的行框');
+  assert.ok(layout.textLines.every((line) => line.text === ''), '行框不是 OCR，不能伪造识别文字');
+  assert.ok(layout.textLines.every((line) => line.groupId && layout.textBlocks.some((block) => block.id === line.groupId)));
+  for (const line of layout.textLines) {
+    assert.ok(line.bbox.x >= 0 && line.bbox.x + line.bbox.w <= 1.0001);
+    assert.ok(line.bbox.y >= 0 && line.bbox.y + line.bbox.h <= 1.0001);
+  }
+  assert.equal(layout.diagnostic.textLines, layout.textLines.length);
   for (const block of layout.textBlocks) {
     assert.ok(block.bbox.x >= 0 && block.bbox.x + block.bbox.w <= 1.0001, 'x 越界');
     assert.ok(block.bbox.y >= 0 && block.bbox.y + block.bbox.h <= 1.0001, 'y 越界');
@@ -284,6 +294,11 @@ test('顶部横幅不得把整块板书一起吃掉（实机缺陷）', async ()
     const overlapTop = Math.max(block.bbox.y, bar.bbox.y);
     const overlapBottom = Math.min(block.bbox.y + block.bbox.h, bar.bbox.y + bar.bbox.h);
     assert.ok(overlapBottom - overlapTop <= 0.02, `文本块仍与 UI 条重叠：${JSON.stringify(block.bbox)}`);
+  }
+  for (const line of result.layout.textLines) {
+    const overlapTop = Math.max(line.bbox.y, bar.bbox.y);
+    const overlapBottom = Math.min(line.bbox.y + line.bbox.h, bar.bbox.y + bar.bbox.h);
+    assert.ok(overlapBottom <= overlapTop, `被 UI 遮挡的行不应作为完整文本行证据：${JSON.stringify(line.bbox)}`);
   }
 });
 
