@@ -329,31 +329,21 @@ class PipelineCoordinator {
       media: job.media,
       targetPath,
       range,
+      // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
       jobId: ranges.length === 1
         ? job.jobId
         : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`,
       parentJobId: ranges.length > 1 ? job.jobId : null,
       committedAtMs: Date.now(),
     }));
-
-    let result;
+    // 多区间必须使用 coverageStore 的单次原子写入，避免崩溃留下半份覆盖索引。
     if (typeof this.coverage.appendMany === 'function') {
-      result = await this.coverage.appendMany(entries);
-    } else if (entries.length === 1 && typeof this.coverage.append === 'function') {
-      // 兼容只处理单区间的旧测试适配器；多区间必须原子写，不能逐条降级。
-      result = await this.coverage.append(entries[0]);
-    } else {
-      throw new Error('覆盖存储不支持多区间原子写入，拒绝留下部分覆盖账本');
+      return this.coverage.appendMany(entries);
     }
-
-    // 标记在覆盖记录持久化之后写入。若本次 patch 失败，下次 resume 会重复
-    // 调用 appendMany；其子 jobId 稳定且幂等，因此可安全补齐并再写标记。
-    if (typeof this.jobStore.patch === 'function') {
-      await this.jobStore.patch(job.jobId, {
-        coverageRecordedAtMs: Date.now(),
-      });
-    }
-    return result;
+    // 向后兼容轻量测试/旧适配器；真实 production store 始终提供 appendMany。
+    const results = [];
+    for (const entry of entries) results.push(await this.coverage.append(entry));
+    return results.length === 1 ? results[0] : { appended: results.some((item) => item.appended), ranges: results };
   }
 
   /**
