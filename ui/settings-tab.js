@@ -22,7 +22,7 @@ const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
-const { customPromptFrom, DETAILS, EFFORTS, MODELS, TTS_VOICES } = require('./settings-schema');
+const { customPromptFrom, DETAILS, EFFORTS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
 
 class VMSettingTab extends PluginSettingTab {
   constructor(plugin) {
@@ -821,6 +821,20 @@ class VMSettingTab extends PluginSettingTab {
     /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
     subSection('写作偏好');
 
+    new Setting(sectionContainer)
+      .setName('输出语言')
+      .setDesc('控制新生成笔记的标题、正文和待核实内容。默认简体中文；“跟随视频原语言”根据素材中的主要口语判断，不直接把可能经过翻译的字幕语言当成原语言。')
+      .addDropdown((dropdown) => {
+        for (const option of OUTPUT_LANGUAGES) dropdown.addOption(option.id, option.label);
+        dropdown
+          .setValue(promptLib.normalizeOutputLanguage(this.plugin.settings.outputLanguage))
+          .onChange(async (value) => {
+            this.plugin.settings.outputLanguage = promptLib.normalizeOutputLanguage(value);
+            await this.plugin.saveData(this.plugin.settings);
+            renderPreview();
+          });
+      });
+
     /**
      * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
      *
@@ -839,6 +853,8 @@ class VMSettingTab extends PluginSettingTab {
       const custom = customPromptFrom(this.plugin.settings);
       const section = promptLib.buildPreferenceSection(custom);
       const hash = promptLib.preferenceHash(custom);
+      const outputLanguage = promptLib.normalizeOutputLanguage(this.plugin.settings.outputLanguage);
+      const outputLanguageSection = promptLib.buildOutputLanguageSection(outputLanguage);
 
       const line = previewBox.createDiv({ cls: 'vm-key-line' });
       if (section) {
@@ -849,6 +865,12 @@ class VMSettingTab extends PluginSettingTab {
         line.createSpan({ text: '当前使用内置默认写法 · ' });
       }
       line.createSpan({ cls: 'vm-key-where', text: `提示词版本 ${promptLib.PROMPT_VERSION} · 偏好哈希 ${hash}` });
+      line.createSpan({ cls: 'vm-key-where', text: `输出语言：${promptLib.outputLanguageLabel(outputLanguage)}` });
+      previewBox.createEl('p', {
+        cls: 'setting-item-description',
+        text: '本次生成会额外注入以下独立语言契约（与用户偏好分开，且不可被偏好覆盖）：',
+      });
+      previewBox.createEl('pre', { cls: 'vm-preference-text' }).setText(outputLanguageSection);
       if (!section) {
         previewBox.createEl('p', {
           cls: 'setting-item-description',
