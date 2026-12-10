@@ -68,9 +68,22 @@ function assertDistinctInputAndOutput(inputPath, outputPath) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const inputReal = fs.realpathSync(inputResolved);
-  const outputParentReal = fs.realpathSync(path.dirname(outputResolved));
-  if (inputReal === path.join(outputParentReal, path.basename(outputResolved))) {
+  const realPathWithMissingTail = (filePath) => {
+    let cursor = path.resolve(filePath);
+    const missing = [];
+    while (true) {
+      try {
+        return path.join(fs.realpathSync(cursor), ...missing.reverse());
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        const parent = path.dirname(cursor);
+        if (parent === cursor) throw error;
+        missing.push(path.basename(cursor));
+        cursor = parent;
+      }
+    }
+  };
+  if (realPathWithMissingTail(inputResolved) === realPathWithMissingTail(outputResolved)) {
     throw new Error('Report output must not alias the input dataset');
   }
 }
