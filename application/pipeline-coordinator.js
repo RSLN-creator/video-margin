@@ -946,7 +946,7 @@ class PipelineCoordinator {
    *
    * 返回三种结果，调用方必须区分：
    *   { ok: true,  transcript }   成功，带上覆盖区间
-   *   { ok: false, reason, skipped: true }  不该转（有字幕 / 无音频 / 关闭）
+   *   { ok: false, reason, skipped: true }  不该转（对应音频片段已有字幕 / 无音频 / 关闭）
    *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
    */
   async transcribe(bundle, job, { signal = null } = {}) {
@@ -970,18 +970,22 @@ class PipelineCoordinator {
         : { ok: false, skipped: true, reason: '本段没有音频证据' };
     }
 
-    const pending = segments.filter((segment) => segment?.audioPath
+    const candidates = segments.filter((segment) => segment?.audioPath
       && segment.range
       && !already.some((item) => item.startMs <= segment.range.startMs
         && item.endMs >= segment.range.endMs));
-    if (!pending.length) return { ok: true, transcripts: already, cached: true };
+    if (!candidates.length) return { ok: true, transcripts: already, cached: true };
 
-    // 保持原有安全规则：本段只要有字幕，就不叠加整段机器 ASR，
-    // 避免同一课堂内容同时出现两份可能不一致的文本。新增片段已经在 ingest 入口过滤。
-    if ((bundle.subtitles?.length ?? 0) > 0) {
+    // 保持字幕优先：某段音频只要已有字幕与其时间相交，就不再为该段追加 ASR，
+    // 避免同一时间同时出现两份不同来源的文本；但不让一段字幕跳过其他无字幕的增量音频。
+    const pending = candidates.filter((segment) => !(bundle.subtitles || []).some((cue) =>
+      Number(cue.startMs) < segment.range.endMs
+      && Number(cue.endMs) > segment.range.startMs));
+    const skippedForSubtitles = candidates.length - pending.length;
+    if (!pending.length) {
       return already.length
         ? { ok: true, transcripts: already, cached: true }
-        : { ok: false, skipped: true, reason: '本段已有字幕，不需要语音转写' };
+        : { ok: false, skipped: true, reason: '新增音频时间片已有字幕覆盖，不需要语音转写' };
     }
 
     const transcripts = already.slice();
@@ -1035,10 +1039,18 @@ class PipelineCoordinator {
       return {
         ok: true,
         transcripts: normalizeTranscripts(transcripts),
-        reason: failures.length ? failures.join('；') : '',
+        reason: [
+          ...failures,
+          ...(skippedForSubtitles ? [`${skippedForSubtitles} 个新增音频片段已有字幕，按字幕优先规则跳过 ASR`] : []),
+        ].join('；'),
       };
     }
     if (failures.length) return { ok: false, reason: failures.join('；') };
+    if (skippedForSubtitles === candidates.length) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '新增音频时间片已有字幕覆盖，不需要语音转写' };
+    }
     return already.length
       ? { ok: true, transcripts: already, cached: true }
       : { ok: false, skipped: true, reason: '没有可转写的新增音频样本' };
