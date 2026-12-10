@@ -30,7 +30,7 @@ test('every generation request receives the compact output-format reference', ()
   });
   assert.match(PROMPT_VERSION, /^3\.5\.0$/);
   assert.match(message, /输出呈现方式参考/);
-  assert.match(message, /闭卷例题/);
+  assert.match(message, /完整例题/);
   assert.match(message, /原图/);
   assert.match(message, /不得把参考目录变成固定模板/);
   assert.match(message, /本段直接证据/);
