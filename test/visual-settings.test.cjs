@@ -53,6 +53,61 @@ test('视觉区块有独立标题，用户能找到它', () => {
     `缺少视觉区块标题，实得：${JSON.stringify(headings)}`);
 });
 
+test('reasoning dropdown follows selected model official levels and normalizes stale settings', async () => {
+  const fetchedAt = new Date().toISOString();
+  const view = render({
+    settings: {
+      model: 'deepseek-flash',
+      effort: 'max',
+      modelCatalogCache: {
+        fetchedAt,
+        source: 'test',
+        models: [
+          { id: 'deepseek-flash', inputModalities: ['text', 'image'], supportedEffortLevels: ['low', 'high', 'max'], defaultEffortLevel: 'high' },
+          { id: 'deepseek-v4-pro', inputModalities: ['text'], supportedEffortLevels: ['low'], defaultEffortLevel: 'low' },
+        ],
+      },
+    },
+  });
+  const dropdownFor = (field) => view.records
+    .flatMap((record) => record.controls)
+    .find((control) => control.kind === 'dropdown' && control.field === field);
+  const modelDropdown = dropdownFor('model');
+  const effortDropdown = dropdownFor('effort');
+  assert.ok(modelDropdown);
+  assert.ok(effortDropdown);
+  assert.deepEqual(effortDropdown.options.map(([value]) => value), ['none', 'low', 'high', 'max']);
+  assert.equal(effortDropdown.value, 'max');
+
+  await modelDropdown.onChange('deepseek-v4-pro');
+  assert.equal(view.plugin.settings.model, 'deepseek-v4-pro');
+  assert.equal(view.plugin.settings.effort, 'low',
+    'a saved max choice unsupported by the newly selected model must normalize to its official default');
+  assert.deepEqual(effortDropdown.options.map(([value]) => value), ['none', 'low']);
+  assert.equal(effortDropdown.value, 'low');
+  view.uninstall();
+});
+
+test('unknown selected model effort metadata preserves the saved value but labels it unverified', () => {
+  const view = render({
+    settings: {
+      model: 'deepseek-v4-pro',
+      effort: 'max',
+      modelCatalogCache: {
+        fetchedAt: new Date().toISOString(),
+        source: 'test',
+        models: [{ id: 'deepseek-v4-pro', supportedEffortLevels: null, defaultEffortLevel: null }],
+      },
+    },
+  });
+  const effortDropdown = view.records.flatMap((record) => record.controls)
+    .find((control) => control.kind === 'dropdown' && control.field === 'effort');
+  assert.deepEqual(effortDropdown.options.map(([value]) => value), ['none', 'max']);
+  assert.match(effortDropdown.options[1][1], /未验证/);
+  assert.equal(effortDropdown.value, 'max');
+  view.uninstall();
+});
+
 test('语义选框是明确标价、默认关闭且可单独启停的实验设置', async () => {
   const view = render();
   const record = toggleFor(view.records, 'visualSemanticSelection');

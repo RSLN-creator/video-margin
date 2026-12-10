@@ -17,12 +17,12 @@
 
 const { PluginSettingTab, Setting, Notice, setIcon } = require('obsidian');
 const promptLib = require('../ai/prompts/follow-note');
-const { findModelMetadata } = require('../ai/model-capabilities');
+const { findModelMetadata, resolveReasoningEffort } = require('../ai/model-capabilities');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
-const { customPromptFrom, DETAILS, EFFORTS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
+const { customPromptFrom, DETAILS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
 
 class VMSettingTab extends PluginSettingTab {
   constructor(plugin) {
@@ -656,6 +656,39 @@ class VMSettingTab extends PluginSettingTab {
       modelOptions.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
     }
 
+    const reasoningState = () => resolveReasoningEffort(
+      findModelMetadata(this.plugin.settings.modelCatalogCache?.models, this.plugin.settings.model),
+      this.plugin.settings.effort,
+    );
+    let reasoningDropdown = null;
+    const refreshReasoningDropdown = () => {
+      const state = normalizeEffortForCurrentModel();
+      if (!reasoningDropdown) return state;
+      // Rebuild the live native select when the selected model or official cache changes.
+      const selectEl = reasoningDropdown.selectEl;
+      if (selectEl) {
+        while (selectEl.firstChild) selectEl.removeChild(selectEl.firstChild);
+      }
+      if (Array.isArray(reasoningDropdown.options)) reasoningDropdown.options.length = 0;
+      for (const option of state.options) reasoningDropdown.addOption(option.id, option.label);
+      reasoningDropdown.setValue(state.value);
+      return state;
+    };
+    const normalizeEffortForCurrentModel = () => {
+      const state = reasoningState();
+      if (state.corrected) this.plugin.settings.effort = state.value;
+      return state;
+    };
+
+    // A cached official catalog is authoritative. Correct an incompatible legacy
+    // setting before a request can be made; unknown metadata preserves the saved
+    // value but the UI labels it as unverified instead of guessing.
+    const initialEffortState = normalizeEffortForCurrentModel();
+    if (initialEffortState.corrected) {
+      void this.plugin.saveData(this.plugin.settings);
+      new Notice(`当前模型不支持已保存的 reasoning 档位，已调整为 ${initialEffortState.value}。`);
+    }
+
     new Setting(sectionContainer)
       .setName('模型')
       .setDesc('从上次成功获取的官方模型目录中选择；首次刷新后重新打开设置页以更新下拉列表。视觉能力以模型元数据为准。')
@@ -663,7 +696,11 @@ class VMSettingTab extends PluginSettingTab {
         for (const item of modelOptions) d.addOption(item.id, item.label);
         d.setValue(this.plugin.settings.model).onChange(async (v) => {
           this.plugin.settings.model = v;
+          const effortState = refreshReasoningDropdown();
           await this.plugin.saveData(this.plugin.settings);
+          if (effortState.corrected) {
+            new Notice(`模型 ${v} 不支持原 reasoning 档位，已调整为 ${effortState.value}。`);
+          }
           renderModelCapability();
           renderTokenBudget();
         });
@@ -685,7 +722,12 @@ class VMSettingTab extends PluginSettingTab {
         `单次回复输出上限 max_tokens：${formatTokens(metadata.maxOutputTokens)}`,
         `本次输出预算预留后可分配输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - resolveModelRequestConfig({ task: 'follow', settings: this.plugin.settings }).maxTokens) : null)}`,
         `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
-        `Reasoning 支持档位：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}；当前选择 ${this.plugin.settings.effort || 'none'}：${this.plugin.settings.effort === 'none' ? '关闭思考' : Array.isArray(metadata.supportedEffortLevels) ? (metadata.supportedEffortLevels.includes(this.plugin.settings.effort) ? '官方支持' : '官方未声明支持') : '暂无法确认'}`,
+        (() => {
+          const state = reasoningState();
+          return state.known
+            ? `Reasoning 官方支持档位：${state.supportedLevels.join(', ') || '无'}；默认 ${metadata.defaultEffortLevel || '未提供'}；当前 ${state.value}：${state.value === 'none' ? '关闭思考' : '官方支持'}`
+            : `Reasoning 档位：官方未提供；当前保存值 ${state.value}（未验证），不会据此推断模型能力`;
+        })(),
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
       ];
       for (const line of lines) capabilityHost.createDiv({ text: line });
@@ -701,10 +743,14 @@ class VMSettingTab extends PluginSettingTab {
       try {
         const result = await this.plugin.model.fetchModelCatalog();
         this.plugin.settings.modelCatalogCache = result;
+        const effortState = refreshReasoningDropdown();
         await this.plugin.saveData(this.plugin.settings);
+        if (effortState.corrected && !silent) {
+          new Notice(`当前模型不支持原 reasoning 档位，已调整为 ${effortState.value}。`);
+        }
         renderModelCapability();
         renderTokenBudget();
-        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；请重新打开设置页以更新模型和 reasoning 选项。`);
+        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；reasoning 选项已按当前模型更新。`);
       } catch (error) {
         if (!silent) new Notice(`官方模型能力刷新失败：${error.message}。保留上次成功缓存。`, 8000);
       } finally {
@@ -734,12 +780,21 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
-      .setDesc('可选档位以当前模型官方元数据为准，详情显示在上方；若已保存的档位未获官方支持，生成前会明确拒绝该配置。none 表示关闭思考。')
+      .setDesc('下拉选项按当前模型的官方 effort.supported_levels 动态生成；none 始终可选。若官方元数据缺失，仅保留当前保存值并标记未验证，不猜测其他档位。切换模型或刷新目录会立即重建选项。')
       .addDropdown((d) => {
-        for (const item of EFFORTS) d.addOption(item.id, item.label);
-        d.setValue(this.plugin.settings.effort).onChange(async (v) => {
-          this.plugin.settings.effort = v;
+        reasoningDropdown = d;
+        // Keep the settings sandbox and production control bound to the persisted effort field.
+        d.setValue(this.plugin.settings.effort);
+        refreshReasoningDropdown();
+        d.onChange(async (v) => {
+          const metadata = findModelMetadata(this.plugin.settings.modelCatalogCache?.models, this.plugin.settings.model);
+          const resolved = resolveReasoningEffort(metadata, v);
+          this.plugin.settings.effort = resolved.value;
           await this.plugin.saveData(this.plugin.settings);
+          if (resolved.corrected) {
+            new Notice(`当前模型不支持 ${v}，已调整为 ${resolved.value}。`);
+          }
+          refreshReasoningDropdown();
           renderModelCapability();
         });
       });
