@@ -375,7 +375,7 @@ function createEvidenceBundle({
     frames: pics,
     transcripts: speech,
     audioPath,
-    audioSegments: audioSegments.slice(),
+    ...(audioSegments.length ? { audioSegments: audioSegments.slice() } : {}),
     ...(incrementalRanges !== null ? { incrementalRanges: incrementalRanges.slice() } : {}),
     sourceFingerprint,
   });
