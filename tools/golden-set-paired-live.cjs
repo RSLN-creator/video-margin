@@ -325,16 +325,29 @@ function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-async function runPair({ key, model, sample, runIndex, baseline, candidate, invokeModel = callModel, chooseOrder = null }) {
+async function runPair({
+  key, model, sample, runIndex, baseline, candidate, budget, timeoutMs = 90000,
+  invokeModel = callModel, chooseOrder = null,
+}) {
+  if (!budget || !Number.isSafeInteger(budget.maxOutputTokens) || !Number.isSafeInteger(budget.maxInputTokens)) {
+    throw new Error('runPair 必须接收已由官方模型元数据计算的输入/输出预算');
+  }
   const customPrompt = [
     sample.customPrompt ?? '',
-    sample.taskInstruction ? `本次用户明确任务指令：\n${sample.taskInstruction}` : '',
-  ].filter(Boolean).join('\n\n');
+    sample.taskInstruction ? `本次用户明确任务指令：
+${sample.taskInstruction}` : '',
+  ].filter(Boolean).join('
+
+');
   const baselineBuilt = buildAll([sample], { promptLib: baseline.promptLib, customPrompt })[0];
   const candidateBuilt = buildAll([sample], { promptLib: candidate.promptLib, customPrompt })[0];
   const evidenceHash = sha256(JSON.stringify(sample));
-  const baselineInput = sha256(`${baselineBuilt.system}\n\n${baselineBuilt.message}`);
-  const candidateInput = sha256(`${candidateBuilt.system}\n\n${candidateBuilt.message}`);
+  const baselineInput = sha256(`${baselineBuilt.system}
+
+${baselineBuilt.message}`);
+  const candidateInput = sha256(`${candidateBuilt.system}
+
+${candidateBuilt.message}`);
   const order = chooseOrder ? chooseOrder() : (crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline']);
   if (!Array.isArray(order) || order.length !== 2 || new Set(order).size !== 2 || !order.includes('baseline') || !order.includes('candidate')) {
     throw new Error('chooseOrder 必须返回 baseline/candidate 的完整排列');
@@ -343,9 +356,29 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
     ...(sample.subtitles ?? []).map((cue) => cue.id),
     ...(sample.frames ?? []).map((frame) => frame.evidenceId),
   ].filter(Boolean));
+  const builds = { baseline: baselineBuilt, candidate: candidateBuilt };
+  const inputHashes = { baseline: baselineInput, candidate: candidateInput };
+  const inputEstimates = Object.fromEntries(['baseline', 'candidate'].map((variant) => {
+    const built = builds[variant];
+    return [variant, estimateInputTokens({
+      text: `${built.system}
+${built.message}`,
+      imageCount: 0, // 该评测器不读取或发送 frame 像素
+    })];
+  }));
   const outcomes = {};
   for (const variant of order) {
-    const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
+    const built = builds[variant];
+    const estimate = inputEstimates[variant];
+    if (estimate.estimatedTotalTokens > budget.maxInputTokens) {
+      outcomes[variant] = {
+        status: 'input-budget-exceeded',
+        reason: `输入估算 ${estimate.estimatedTotalTokens} 超过配置输入预算 ${budget.maxInputTokens}；证据未裁剪或删除`,
+        elapsedMs: 0,
+        estimatedInputTokens: estimate.estimatedTotalTokens,
+      };
+      continue;
+    }
     try {
       outcomes[variant] = await invokeModel({
         key,
@@ -354,12 +387,16 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
         message: built.message,
         signal: new AbortController().signal,
         allowedEvidenceIds,
+        maxTokens: budget.maxOutputTokens,
+        timeoutMs,
       });
+      outcomes[variant].estimatedInputTokens = estimate.estimatedTotalTokens;
     } catch (error) {
       outcomes[variant] = {
         status: 'request-error',
         reason: error?.message || String(error),
         elapsedMs: null,
+        estimatedInputTokens: estimate.estimatedTotalTokens,
       };
     }
   }
@@ -370,6 +407,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
     sample: {
       title: sample.title ?? '',
       categories: sample.categories ?? [],
+      mediaType: sample.mediaType ?? 'unknown',
       provenance: sample.provenance ?? 'unspecified',
       outputLanguage: sample.outputLanguage ?? 'zh-CN',
       goal: sample.goal ?? 'follow-note',
@@ -378,6 +416,7 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
       taskInstruction: sample.taskInstruction ?? '',
       subtitles: sample.subtitles ?? [],
       contextView: sample.contextView ?? '',
+      courseNoteContext: sample.courseNoteContext ?? '',
       speechGap: sample.speechGap ?? '',
       range: sample.range ?? null,
       frames: (sample.frames ?? []).map((frame) => ({
@@ -389,23 +428,37 @@ async function runPair({ key, model, sample, runIndex, baseline, candidate, invo
         ? ['当前 paired harness 的 frame 仅作为时间标记；实际图像像素没有发送给模型。']
         : [],
     },
+    budget: {
+      inputPercent: budget.inputPercent,
+      outputPercent: budget.outputPercent,
+      inputTokens: budget.maxInputTokens,
+      outputMaxTokens: budget.maxOutputTokens,
+      providerOutputLimit: budget.providerOutputLimit,
+      contextWindow: budget.contextWindow,
+      source: budget.source,
+    },
     baseline: {
       promptVersion: baseline.promptLib.PROMPT_VERSION,
       promptModule: path.basename(baseline.resolved),
-      requestHash: baselineInput,
+      promptSha256: baseline.sha256,
+      requestHash: inputHashes.baseline,
       stats: requestStats(baselineBuilt),
+      ...inputEstimates.baseline,
       ...outcomes.baseline,
     },
     candidate: {
       promptVersion: candidate.promptLib.PROMPT_VERSION,
       promptModule: path.basename(candidate.resolved),
-      requestHash: candidateInput,
+      promptSha256: candidate.sha256,
+      requestHash: inputHashes.candidate,
       stats: requestStats(candidateBuilt),
+      ...inputEstimates.candidate,
       ...outcomes.candidate,
     },
     executionOrder: order,
   };
 }
+
 
 function summarize(pairs) {
   const variants = ['baseline', 'candidate'];
@@ -413,16 +466,29 @@ function summarize(pairs) {
     const rows = pairs.map((pair) => pair[variant]);
     const successful = rows.filter((row) => row.status === 'ok');
     const sum = (selector) => successful.reduce((total, row) => total + (Number(selector(row)) || 0), 0);
+    const costRows = successful.filter((row) => row.cost
+      && Array.isArray(row.cost.hit) && Array.isArray(row.cost.miss) && Array.isArray(row.cost.output));
+    const costLow = costRows.reduce((total, row) => total
+      + row.cost.hit[0] + row.cost.miss[0] + row.cost.output[0], 0);
+    const costHigh = costRows.reduce((total, row) => total
+      + row.cost.hit[1] + row.cost.miss[1] + row.cost.output[1], 0);
     return [variant, {
       successCount: successful.length,
       failureCount: rows.length - successful.length,
       averageLatencyMs: successful.length ? Math.round(sum((row) => row.elapsedMs) / successful.length) : null,
+      estimatedInputTokens: sum((row) => row.estimatedInputTokens),
       inputTokens: sum((row) => row.usage?.prompt_tokens),
       outputTokens: sum((row) => row.usage?.completion_tokens),
       totalTokens: sum((row) => row.usage?.total_tokens),
+      costKnownCount: costRows.length,
+      estimatedCostUsd: costRows.length ? {
+        low: Math.round(costLow * 1e8) / 1e8,
+        high: Math.round(costHigh * 1e8) / 1e8,
+      } : null,
     }];
   }));
 }
+
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
