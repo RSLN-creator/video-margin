@@ -404,7 +404,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       maxChars: dataset.maxChars ?? 1800,
       relevanceScale: '0=irrelevant, 1=weak, 2=relevant, 3=highly relevant',
       duplicateGrouping: 'same sourceKey + media interval + normalized text; relevance=max grade',
-      aggregation: 'macro average across cases; no-relevant cases excluded from recall/MRR/nDCG',
+      aggregation: 'macro average across cases; no-relevant cases excluded from recall/MRR@K/nDCG',
       noModelCalls: true,
     },
     summary: {
@@ -412,7 +412,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       noRelevantEvidenceCaseCount: cases.length - relevantCases.length,
       meanPrecisionAtK: roundMetric(mean(metrics.map((item) => item.precisionAtK))),
       meanRecallAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.recallAtK))),
-      meanMrrAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.mrr))),
+      meanMrrAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.mrrAtK))),
       meanNdcgAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.ndcgAtK))),
       meanSelectedGroups: roundMetric(mean(cases.map((item) => item.candidateAudit.selectedGroups))),
       futureLeakageGroups: futureGroups,
