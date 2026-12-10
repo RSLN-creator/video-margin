@@ -202,6 +202,26 @@ test('frontmatter 写真实覆盖率，不写 progress:100', () => {
 });
 
 
+test('ended 帧 playing=false 时仍计入最后一段连续播放，跳播结尾不计入', () => {
+  const normal = new MediaTimeline({ durationMs: 10_000 });
+  normal.setFingerprint('course:normal');
+  normal.push({ tMs: 0, playing: true, wallClockMs: 0 });
+  normal.push({ tMs: 8_400, playing: true, wallClockMs: 8_400 });
+  const ended = normal.push({ tMs: 10_000, playing: false, ended: true, wallClockMs: 10_000 });
+  assert.equal(ended.ended, true);
+  assert.equal(normal.coverage(), 100);
+  assert.equal(normal.snapshot().naturallyEnded, true);
+
+  const sought = new MediaTimeline({ durationMs: 10_000 });
+  sought.setFingerprint('course:sought');
+  sought.push({ tMs: 0, playing: true, wallClockMs: 0 });
+  sought.push({ tMs: 8_000, playing: true, wallClockMs: 8_000 });
+  sought.push({ tMs: 9_900, playing: false, seeking: true, wallClockMs: 8_100 });
+  sought.push({ tMs: 10_000, playing: false, ended: true, wallClockMs: 8_200 });
+  assert.equal(sought.snapshot().naturallyEnded, false);
+  assert.equal(sought.coverage(), 80);
+});
+
 test('MediaTimeline 记录首个播放采样时间，并在换媒体时重置且可恢复', () => {
   const timeline = new MediaTimeline();
   assert.equal(timeline.snapshot().startedWallClockMs, null);
