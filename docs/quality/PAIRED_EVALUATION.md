@@ -1,112 +1,159 @@
-# 成对盲评：真实模型提示词对照协议
+# 成对盲评：生产 Prompt Profile 对照协议
 
-本工具对应 Issue #110 的 Phase B。它建立的是可复现的候选对照和人工评审入口，不是已经完成的质量验证，也不等同于多人实时讨论。
+本工具对应 Issue #110 的质量评测阶段。它提供可复现的成对生成、随机 A/B 盲化、独立评分和解盲汇总。**工具具备不等于候选质量已被验证；CI 通过也不等于模型生成质量提升。**
 
-## 1. 当前基准与可证明范围
+## 1. 比较对象与可证明范围
 
-- ai/golden-set.js 当前 24 条样本均为 constructed，不是用户真实课程逐句字幕。
-- 现有 runner 把帧作为时间标记，不发送图片像素。任何带 frames 的运行都不能证明视觉理解能力。
-- 本工具只运行当前 follow-note 生产提示词模块。因此它当前适合比较学习笔记的提示词版本和语言契约，不代表已经验证音乐检索、产品参数研究、B 站嵌入或自主 Agent 工作流。
-- 默认对照是冻结的 3.5.1 baseline 与当前 3.6.0 candidate。后续每个候选都应有递增的 PROMPT_VERSION，baseline 文件需保留，禁止事后改写历史版本。
-- 构造样本、真实课堂字幕、真实媒体和从真实笔记改编的样本必须按 provenance 分开报告。
+默认比较：
+
+- **Baseline**：冻结的 `ai/prompts/follow-note-baseline-3.5.1.js`，Prompt 3.5.1。
+- **Candidate**：当前生产模块 `ai/prompts/follow-note.js`，当前版本 3.8.0。
+
+这是一次**端到端生产 Prompt Profile 比较**，不是单变量因果实验。Candidate 包含当前媒体类型适配、独立输出语言契约、完整目标笔记上下文接口和自适应格式参考；Baseline 保留历史 3.5.1 写法，不具备这些新增行为。因此即使 Candidate 胜出，也只能说明这组组合改动在本样本集与本次请求参数下整体表现较好，不能把改善单独归因于媒体分类、语言契约或格式参考中的某一项。若需要知道某一项的独立贡献，应再设计消融组，其他条件保持不变。
+
+当前 `ai/golden-set.js` 有 24 条样本，**24/24 均为 constructed**，不是用户真实课程逐句字幕。不能把构造样本写成真实课程结果。样本来源必须按 `provenance` 分开统计：
+- `constructed`：教材级构造样本。
+- `real-course`：真实课堂原始字幕/ASR，且经过人工抽查。
+- `real-media`：真实非课堂媒体证据。
+- `real-note`：从真实笔记改编的样本；不等同于原始课堂字幕。
+
+本工具只向模型发送文本消息。即使样本填写 `frames`，帧也只作为时间标记，不会读取图片路径、不会发送图片像素；因此带帧样本**不能证明视觉理解、智能裁图或公式图像识别能力**。该范围由 #125 单独用真实像素评测。
+
+Candidate 的生成器可以接收 `courseNoteContext`。样本只有在实际填写完整目标笔记内容时，才能评估历史笔记上下文的收益；Baseline 3.5.1 不消费这个字段。因此包含该字段的结果也是上述端到端 Profile 比较，不能当作“同一输入、仅修改文字 Prompt”的单变量实验。
 
 ## 2. 准备样本
 
-可以将自有样本保存为私有 JSON，结构为数组或带 samples 字段的对象：
+可以将自有样本放在仓库外的私有 JSON 文件中，格式为数组或带 `samples` 字段的对象：
 
+```json
+{
+  "samples": [
     {
-      "samples": [
+      "key": "real-english-lecture-001",
+      "provenance": "real-course",
+      "mediaType": "lecture",
+      "categories": ["electromagnetics", "formula-derivation"],
+      "title": "Electromagnetic fields",
+      "goal": "follow-note",
+      "sourceLanguage": "en",
+      "transcriptLanguage": "en",
+      "outputLanguage": "en",
+      "taskInstruction": "Create a self-contained study note in English. Preserve technical terms and do not invent missing derivation steps.",
+      "range": { "startMs": 120000, "endMs": 190000 },
+      "subtitles": [
         {
-          "key": "real-english-lecture-001",
-          "provenance": "real-course",
-          "categories": ["electromagnetics", "formula-derivation"],
-          "title": "Electromagnetic fields",
-          "goal": "follow-note",
-          "sourceLanguage": "en",
-          "transcriptLanguage": "en",
-          "outputLanguage": "en",
-          "taskInstruction": "Create a self-contained study note in English. Preserve technical terms and do not invent missing derivation steps.",
-          "range": { "startMs": 120000, "endMs": 190000 },
-          "subtitles": [
-            {
-              "id": "cue-001",
-              "startMs": 120000,
-              "endMs": 126000,
-              "text": "The electric field in an electrostatic field is conservative."
-            }
-          ],
-          "frames": [],
-          "contextView": "",
-          "speechGap": ""
+          "id": "cue-001",
+          "startMs": 120000,
+          "endMs": 126000,
+          "text": "The electric field in an electrostatic field is conservative."
         }
-      ]
+      ],
+      "frames": [],
+      "contextView": "",
+      "courseNoteContext": "可选：当前目标笔记的完整原文。只有 candidate 3.8.0 会使用该字段。",
+      "speechGap": ""
     }
+  ]
+}
+```
 
-字段要求：
-
-- provenance 必须是 real-course、real-media、real-note 或 constructed。
-- 只有确实来自视频原始字幕/ASR 并经过抽查的样本才标 real-course。模型概括、人工补写或从笔记改编的字幕不能标成真实课堂原文。
-- sourceLanguage 与 transcriptLanguage 分开填写；翻译字幕不代表视频原声语言。
-- outputLanguage 可填 zh-CN、en 或 source。
-- taskInstruction 是用户本次明确要求；对照两版时会逐字放入同一份请求，避免只给候选额外信息。
-- 同一个 key 必须唯一。相同样本在 baseline 与 candidate 之间保持一致。
-- 本 runner 是文本/字幕通路。即使提供 frames，也不会读取图片像素或把图片发给模型。\n- 未提供 `--samples` 时只跑前 2 条构造样本；提供自己的 `--samples` 文件时默认运行整份文件，除非明确设置 `--limit`。
+字段规则：
+- `key` 在数据集内唯一；字幕/帧的 evidence ID 在样本内唯一，所有时间必须是非负毫秒值。
+- `provenance` 必须准确标注；人工重写、模型总结或从笔记改编的文字不得伪装成原始字幕。
+- `sourceLanguage` 与 `transcriptLanguage` 分开填写；翻译字幕不代表视频原声语言。
+- `outputLanguage` 可以是 `zh-CN`、`en` 或 `source`。
+- `taskInstruction` 是这次用户明确任务；Baseline 与 Candidate 接收同一条任务指令。
+- `courseNoteContext` 可放完整的当前目标笔记；不得用摘要冒充完整原文。
+- `frames` 只能提供时间标记，不能证明视觉内容已进入模型请求。
 
 ## 3. 执行成对实验
 
-先配置本地 DeepSeek API Key，再显式运行：
+真实模型调用会把样本发送到 DeepSeek。必须显式加 `--confirm-deepseek-send`，且只允许发送你有权发送并授权评审者查看的资料。
 
-    npm run eval:paired -- --samples /private/eval/video-samples.json --runs 2 --reviewers reviewer_one,reviewer_two --out-dir /private/eval/run-001 --confirm-deepseek-send
+默认小规模 smoke run（前 2 条构造样本）：
 
-不提供 --samples 时默认只使用前 2 条构造样本，避免无参数运行产生大量 API 费用；提供 --samples 时默认跑完整份自有数据集，可用 --limit 显式抽样，--limit 0 表示不截断：
+```bash
+npm run eval:paired -- --limit 2 --runs 1 --confirm-deepseek-send
+```
 
-    npm run eval:paired -- --limit 2 --runs 1 --out-dir /private/eval/smoke-run --confirm-deepseek-send
+使用自有数据集并按实际设置预算运行：
 
-实验控制：
+```bash
+npm run eval:paired -- \
+  --samples /private/eval/video-samples.json \
+  --runs 2 \
+  --input-budget-percent 90 \
+  --output-budget-percent 100 \
+  --timeout-ms 90000 \
+  --reviewers reviewer_one,reviewer_two \
+  --out-dir /private/eval/run-001 \
+  --confirm-deepseek-send
+```
 
-- baseline/candidate 使用同一模型请求参数：模型名、max_tokens、temperature、thinking 设置。
-- 每一组重复实验中，baseline/candidate 调用顺序随机化；请求顺序会写入 raw report。
-- 同一组记录样本证据哈希、两版请求哈希、提示词版本、模型实际回报名、token usage、延迟、失败与机器筛查结果。
-- --runs 允许重复运行，以观察生成波动；建议真实基准至少跑 2–3 次，但需考虑 API 成本。
-- 任一侧请求失败仍会保存配对及失败原因，并以非零状态退出；不能静默丢掉失败样本。
+参数：
+- `--model`：默认 `deepseek-flash`。必须出现在 DeepSeek 官方 `GET /models` 列表中，且提供有效的 `context_window` 和 `max_output_tokens`。
+- `--input-budget-percent`：输入预算比例，10–100%，默认 100。
+- `--output-budget-percent`：输出预算比例，10–100%，默认 100。
+- `--timeout-ms`：每次模型请求超时，5000–300000ms，默认 90000。
+- `--runs`：每条样本重复次数，1–10。
+- `--samples`：显式提供文件时默认运行完整数据集；可再用 `--limit` 抽样。没有 `--samples` 时默认只跑前 2 条构造样本；`--limit 0` 表示不截断。
+- `--reviewers`：至少两位不同评审者 ID。
+- `--out-dir`：父目录；工具会在其中创建唯一、权限隔离的本次运行子目录。
+
+预算和输入估算：
+- 运行开始时读取官方 `/models`，记录模型 `context_window` 与 `max_output_tokens`。
+- `output-budget-percent` 作用于官方最大输出上限，结果直接作为 Chat Completions 的 `max_tokens`。
+- `input-budget-percent` 作用于预留所选输出上限后剩余的上下文窗口。
+- 每条样本的 Baseline/Candidate 分别进行输入预检；任何一侧超过输入预算时，该侧标为 `input-budget-exceeded`，不发送请求，不裁剪字幕、完整笔记或其他证据。
+- 输入预检使用 DeepSeek 公布的字符比例启发式，不是官方 tokenizer；最终实际 Token 数以响应中的 `usage` 为准。
+- 两个版本使用相同的模型、官方元数据、输入/输出比例、`max_tokens`、temperature、thinking 配置和超时。每组调用顺序独立随机化。
+- 报告保存模型元数据时间、两份 Prompt 文件 SHA-256、每条样本证据哈希、每一版请求哈希、估算输入 Token、实际 usage、延迟和可识别时的估算成本区间。未知模型价格会显示未知，不编造金额。
 
 ## 4. 独立盲评
 
-程序输出：
+工具输出在私有运行目录下：
+- `paired-evaluation.reviewer-*.json`：匿名评审包；不同评审者看到的 A/B 顺序分别随机化。
+- `paired-evaluation.blind-key.json`：私有 A/B 与 Baseline/Candidate 映射。
+- `paired-evaluation.raw.json`：原始输出、错误、版本和实验元数据，只由协调者保管。
 
-- paired-evaluation.reviewer-1.json / reviewer-2.json：内容相同但 A/B 顺序分别随机化的匿名评审包。
-- paired-evaluation.blind-key.json：私有版本映射，全部盲评完成前不得分享。
-- paired-evaluation.raw.json：原始模型输出、prompt version 和实验元数据，禁止发给评审者。
+匿名包不包含 Prompt 版本、Baseline/Candidate 字样、模块路径或 provider 错误细节。失败输出只显示为不可用；若某侧无法生成，评审者可选 `insufficient-evidence`。不同评审者必须独立评分，不能先讨论，也不能打开 raw 或 blind-key。
 
-将每份 reviewer JSON 分别交给不同评审者。评审者应先独立完成，不提前讨论或看版本映射。每个维度分别对 A 与 B 打 1–5 分，再选择 A、B、tie 或 insufficient-evidence。评分维度包括事实准确性、证据可追溯、任务完成、语言、覆盖、教学/决策价值、结构、冗余、不确定性处理和研究质量。
+每对样本需分别对 A 和 B 进行 1–5 分评分，并选择 A、B、tie 或 insufficient-evidence。维度包括：
+- 事实准确性、证据/时间戳可追溯性、用户目标完成度、输出语言符合度；
+- 内容覆盖率、教学/决策价值、结构可读性、冗余控制；
+- 不确定性与冲突处理、外部研究与来源质量（不适用时为 null）。
 
-researchQuality 不适用时填 null。严重错误应以对象记录，例如包含 side=A、type=unsupported-claim 和 description=缺少证据，不能只写笼统印象。
+严重错误以结构化对象记录 side、type 和 description。不能只写笼统印象。评审者看不到图片像素这一限制也会体现在匿名包中。
 
 ## 5. 解盲与汇总
 
-每次运行都会在 --out-dir 下自动创建一个独立的、仅本次评测使用的私有子目录；命令行会打印其完整路径。下面的路径应替换为该目录：\n\n所有评审者都保存完整提交后，由协调者运行：
+每位评审者保存并提交完整的 reviewer JSON 后，由协调者运行：
 
-    npm run eval:unblind -- --key /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.blind-key.json --reviews /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-1.json,/private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-2.json --out /private/eval/run-001/video-margin-paired-eval-<run-id>/human-review-summary.json
+```bash
+npm run eval:unblind -- \
+  --key /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.blind-key.json \
+  --reviews /private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-1.json,/private/eval/run-001/video-margin-paired-eval-<run-id>/paired-evaluation.reviewer-2.json \
+  --out /private/eval/run-001/video-margin-paired-eval-<run-id>/human-review-summary.json
+```
 
-工具会校验评分完整性，并报告 baseline/candidate 各维度均值、每个评分维度的精确一致率/平均绝对分差、偏好次数、偏好选择的一致率、严重错误和逐样本评审记录。当前偏好一致率是原始一致率，不是 Cohen's kappa；分数一致率与分差也只是描述性统计，不能代表专家资格或事实正确性。样本少时不作显著性结论。
+解盲校验要求每位评审者的提交集合与 blind-key 中其全部映射精确相等，不能共同漏评；映射自身的重复 pair ID 或重复样本也会报错。报告会包含各维度均值、精确评分一致率、平均绝对分差、偏好次数、偏好一致率、严重错误和逐样本结果。偏好一致率是原始一致率，不是 Cohen's kappa；小样本只作描述统计，不作显著性结论。
 
-解盲的完整性判据是"每位评审者的提交集合 == blind-key 中该评审者的全部映射"，不是"评审者之间集合相同"。两位评审共同漏掉同一对样本时，后者会放行并产出少一行样本、外观却完整的报告；前者直接失败并列出缺少/多出的配对。blind-key 自身也做唯一性检查：同一评审者下重复的 pairId，或两个 pairId 指向同一行 `sampleKey::runIndex`，都在解盲前报错。解盲失败是正确结果，不要通过删样本或放宽校验绕过。
+评审分歧必须保留；重要事实争议要回到证据仲裁，不能用多数投票取代事实核验。机器筛查分数与人工评分分别呈现。
 
-评审分歧必须保留；重要事实争议要回到证据和来源仲裁，不能用多数投票取代事实核验。自动机器筛查与人工评分要分开报告。
+## 6. 数据和安全
 
-## 6. 数据与安全
+字幕、视频标题、完整笔记上下文及生成正文会发送给 DeepSeek；原始结果与评审包会写入本机。请只使用有权限发送和允许评审者查看的材料。不要把私人课堂、身份信息、商业机密或未经授权的版权材料放入数据集。
 
-真实字幕、视频标题、上下文和生成正文会发送给 DeepSeek；原始结果及盲评包会写入本机。只上传你有权发送给该服务、并允许评审者查看的材料。不要把私人课堂、身份信息、商业机密或受版权限制的整段材料放入样本，除非你有相应授权。默认输出到临时目录；指定 --out-dir 时，该路径被当作父目录，工具会在其中创建一个独立的 0700 权限子目录（支持 POSIX 权限的平台）。每个输出文件按 0600 权限创建，避免覆盖此前评测。
+每次运行在父目录下创建独立子目录；POSIX 平台目录权限为 0700，输出文件权限为 0600。raw 与 blind-key 不得交给评审者。默认输出到操作系统临时目录；不要把运行结果或含真实课堂数据的样本提交到仓库。
 
 ## 7. 质量晋级门槛
 
-本工具不会自行宣布 candidate 胜出。生产晋级前至少要有：
-
-1. 真实任务样本覆盖目标场景；constructed 与 real-media 结果分开呈现。
-2. 同一输入上的配对运行、重复次数、模型和请求参数完整可追溯。
+本工具不会自行宣布 Candidate 胜出。生产晋级前至少要有：
+1. 目标媒体和任务均有真实样本；构造样本与真实样本分开报告。
+2. 同一证据上的配对运行、重复次数、模型、Prompt 文件哈希和请求参数完整可追溯。
 3. 至少两位独立评审者完成盲评，评分完整，分歧得到记录。
-4. 按任务/媒体/语言分别呈现结果；不能以总体平均数掩盖某类任务回退。
-5. 事实造假、虚构来源、用户指定语言错误、证据归属错误、误删用户内容等严重失败作为硬门槛。
-6. 对新增 critic/researcher 等角色做消融，证明收益大于额外延迟与成本。
+4. 按媒体类型、任务目标和输出语言分别呈现结果，不能用总体均值掩盖局部退化。
+5. 事实编造、虚构来源、用户指定语言错误、证据归属错误、误删用户内容等严重失败作为硬门槛。
+6. 需要引入 critic/researcher 等额外角色时，另做消融，证明质量收益大于延迟和成本。
 
-在真实样本和人工评审尚未收集前，只能称“工具已具备”，不能称“提示词已被验证更好”。
+真实样本与人工评分尚未收集前，只能称“盲评工具已具备”，不能称“Prompt 已被验证更好”。
