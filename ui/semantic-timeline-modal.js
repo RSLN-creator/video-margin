@@ -92,19 +92,22 @@ class SemanticTimelineModal extends Modal {
 
     const anchors = card.createDiv({ cls: 'vm-semantic-timeline-anchors' });
     const visibleAnchors = (Array.isArray(entry.anchors) ? entry.anchors : []).slice(0, 8);
+    const evidenceLabels = { subtitle: '字幕', transcript: 'ASR', frame: '截图' };
     for (const anchor of visibleAnchors) {
       const target = playbackTarget(entry, anchor);
+      const time = formatMediaTime(anchor.startMs);
+      const evidenceLabel = evidenceLabels[anchor.evidenceType] || '证据';
       const button = anchors.createEl('button', {
         cls: 'vm-semantic-timeline-jump',
-        text: formatMediaTime(anchor.startMs),
+        text: time + ' · ' + evidenceLabel,
         attr: {
           type: 'button',
-          'aria-label': '回看 ' + entry.label + '，' + formatMediaTime(anchor.startMs),
+          'aria-label': '回看 ' + entry.label + '，' + evidenceLabel + '，' + time,
         },
       });
       button.disabled = !target || (target.kind === 'file'
         && !isVideoFile(this.app.vault.getAbstractFileByPath(target.path)));
-      button.title = button.disabled ? '当前来源无法确认可精确跳转的媒体位置' : '回看此证据时间';
+      button.title = button.disabled ? '当前来源无法确认可精确跳转的媒体位置' : '回看此' + evidenceLabel + '时间';
       button.addEventListener('click', () => {
         if (button.disabled) return;
         void this.openTarget(target);
