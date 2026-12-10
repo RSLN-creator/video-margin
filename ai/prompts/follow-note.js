@@ -348,16 +348,16 @@ function buildUserMessage({
   outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
 }) {
   const parts = [];
-  if (title) parts.push(\`视频/课程标题：\${title}\`);
-  if (rangeText) parts.push(\`本段媒体时间区间：\${rangeText}\`);
+  if (title) parts.push(`视频/课程标题：${title}`);
+  if (rangeText) parts.push(`本段媒体时间区间：${rangeText}`);
   const fullNote = String(courseNoteContext || '').trim();
   if (fullNote) {
-    parts.push(\`## 当前目标笔记的完整已有内容（用于整体理解，不是本段新证据）\n\${fullNote}\n\n这份笔记包含此前已写知识、章节和可能的手工补充。请用它理解概念依赖、跨章节关系、已有解释和重复内容；不要机械重写。它不是本段课堂事实来源，也不保证历史内容绝对正确：若本段直接证据足以发现前文错误，应明确纠正；不得把历史文字当成当前片段新观察到的内容。\`);
+    parts.push(`## 当前目标笔记的完整已有内容（用于整体理解，不是本段新证据）\n${fullNote}\n\n这份笔记包含此前已写知识、章节和可能的手工补充。请用它理解概念依赖、跨章节关系、已有解释和重复内容；不要机械重写。它不是本段课堂事实来源，也不保证历史内容绝对正确：若本段直接证据足以发现前文错误，应明确纠正；不得把历史文字当成当前片段新观察到的内容。`);
   }
-  if (contextView) parts.push(\`## 已有相关上下文（用于连续性、指代与去重，不是本段事实来源）\n\${contextView}\`);
-  parts.push(\`## 本段直接证据（按媒体时间排序，画面图片紧随对应标记）\n\${sequence}\`);
+  if (contextView) parts.push(`## 已有相关上下文（用于连续性、指代与去重，不是本段事实来源）\n${contextView}`);
+  parts.push(`## 本段直接证据（按媒体时间排序，画面图片紧随对应标记）\n${sequence}`);
   if (speechGap) {
-    parts.push(\`## 本段语音证据缺失\n\${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。\`);
+    parts.push(`## 本段语音证据缺失\n${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
   parts.push(buildOutputPatternReference());
   const preference = buildPreferenceSection(customPrompt);
