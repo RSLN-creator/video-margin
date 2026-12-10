@@ -369,8 +369,6 @@ function evaluateCase(testCase, dataset) {
 
   return {
     id: testCase.id,
-    courseId: testCase.courseId,
-    targetPath: testCase.targetPath,
     noRelevantEvidence: testCase.noRelevantEvidence,
     metrics: Object.fromEntries(Object.entries(metrics).map(([key, value]) => [
       key, typeof value === 'number' ? roundMetric(value) : value,
@@ -431,7 +429,12 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       corpusCoverage: dataset.corpusCoverage,
       schemaVersion: dataset.schemaVersion,
       sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
-      annotation: dataset.annotation,
+      annotation: {
+        method: dataset.annotation.method,
+        annotatorCount: dataset.annotation.annotatorCount ?? null,
+        adjudicated: dataset.annotation.adjudicated,
+        rubricVersion: dataset.annotation.rubricVersion,
+      },
     },
     protocol: {
       k: dataset.k,
