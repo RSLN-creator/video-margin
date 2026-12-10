@@ -225,7 +225,7 @@ function retrieveRelevantTranscriptEvidence({
       : text;
     const line = prefix + clipped;
     lines.push(line);
-    selectedEvidence.push({ entryIds: item.entryIds.slice(), score: item.score });
+    selectedEvidence.push({ entryIds: item.entry.entryIds.slice(), score: item.score });
     usedChars += Array.from(line).length + 1;
   }
 
