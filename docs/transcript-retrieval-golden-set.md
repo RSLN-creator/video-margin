@@ -25,14 +25,14 @@ The adjacent JSON file is a synthetic schema example, not a real-course quality 
 
 - Precision@K: relevant retrieved groups divided by configured K (fixed denominator).
 - Recall@K: relevant retrieved groups divided by all judged relevant historical groups.
-- MRR: reciprocal rank of the first relevant result.
+- MRR@K@K: reciprocal rank of the first relevant result.
 - nDCG@K: graded ranking quality using gain 2^relevance - 1.
 - Future leakage: selected future groups; must remain zero.
 - Current overlap: evidence overlapping current incremental ranges; must remain zero.
 - Out of scope: foreign course or target-note rows; these are excluded before retrieval and must never be selected.
 - Character usage and selected archive IDs support prompt-budget and evidence-level audits.
 
-No-relevant cases use null for Recall/MRR/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
+No-relevant cases use null for Recall/MRR@K@K/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
 
 ## Annotation protocol
 
