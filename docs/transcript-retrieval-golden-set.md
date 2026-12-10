@@ -19,7 +19,7 @@ Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevan
 
 A real-course Gold Set requires at least two independent human annotators and adjudicated disagreements. Sampled corpora can support ranking experiments, but their Recall is pool recall only and must not be presented as complete-course recall. Use complete only when the candidate pool contains all historical archive rows for the target course and note.
 
-The adjacent JSON file is a synthetic schema example, not a real-course quality claim.
+The adjacent JSON file is a synthetic dataset example, not a JSON Schema or a real-course quality claim.
 
 ## Metrics and audit
 
