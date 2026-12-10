@@ -41,7 +41,7 @@ function sourceKeyOf(media) {
   return String(media?.sourceKey ?? '');
 }
 
-function isHistoricalEntry(entry, media, range) {
+function isHistoricalEntry(entry, media, range, currentRanges = []) {
   if (!entry || !media || !range) return false;
   if (entry.provider !== media.provider) return false;
   if (media.provider === 'bilibili') {
@@ -54,10 +54,18 @@ function isHistoricalEntry(entry, media, range) {
     }
     if (entryPage < currentPage) return true;
     if (entryPage > currentPage) return false;
-    return entry.endMs <= range.startMs;
+    const overlapsCurrent = currentRanges.some((current) => (
+      entry.startMs < current.endMs && entry.endMs > current.startMs
+    ));
+    return !overlapsCurrent && entry.endMs <= range.startMs;
   }
   // Local media and other providers have one media timeline per source identity.
-  return entry.sourceKey === sourceKeyOf(media) && entry.endMs <= range.startMs;
+  const overlapsCurrent = currentRanges.some((current) => (
+    entry.startMs < current.endMs && entry.endMs > current.startMs
+  ));
+  return entry.sourceKey === sourceKeyOf(media)
+    && !overlapsCurrent
+    && entry.endMs <= range.startMs;
 }
 
 function formatTime(ms) {
@@ -151,6 +159,7 @@ function retrieveRelevantTranscriptEvidence({
   range,
   bundle = {},
   contextText = '',
+  currentRanges = null,
   maxResults = 8,
   maxChars = 1800,
 } = {}) {
@@ -170,7 +179,15 @@ function retrieveRelevantTranscriptEvidence({
     return { text: '', candidates: 0, selected: 0, usedChars: 0, queryTerms: 0 };
   }
 
-  const historical = entries.filter((entry) => isHistoricalEntry(entry, media, range));
+  const ranges = Array.isArray(currentRanges) && currentRanges.length
+    ? currentRanges.filter((item) => Number.isSafeInteger(item?.startMs)
+      && Number.isSafeInteger(item?.endMs) && item.endMs > item.startMs)
+    : [{ startMs: range.startMs, endMs: range.endMs }];
+  const historyStartMs = ranges.length
+    ? Math.max(...ranges.map((item) => item.startMs))
+    : range.startMs;
+  const historyRange = { ...range, startMs: historyStartMs };
+  const historical = entries.filter((entry) => isHistoricalEntry(entry, media, historyRange, ranges));
   const grouped = groupDuplicateEvidence(historical);
   const scored = scoreDocuments(grouped, weights)
     .filter((item) => item.score > 0)
