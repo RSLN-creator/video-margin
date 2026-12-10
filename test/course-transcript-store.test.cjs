@@ -114,8 +114,8 @@ test('single-flight initial read is shared by concurrent readers', async () => {
     read: async () => { reads += 1; await gate; return null; },
     write: async () => {},
   });
-  const first = store.all();
-  const second = store.all();
+  const first = store.all({ courseId: 'bilibili:BV1xx411c7mD' });
+  const second = store.all({ courseId: 'bilibili:BV1xx411c7mD' });
   await Promise.resolve();
   release();
   assert.deepEqual(await first, []);
