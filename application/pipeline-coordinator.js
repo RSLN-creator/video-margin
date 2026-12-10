@@ -1210,7 +1210,7 @@ class PipelineCoordinator {
 
   async recordPostSanitizationVisualDiagnostics(jobId, markdown) {
     const paths = visualDiagnostics.extractImageEmbedPaths(markdown)
-      .map((path) => visualDiagnostics.redactDiagnosticText(path, 300));
+      .map((path) => visualDiagnostics.redactImagePath(path));
     await this.patchVisualDiagnosticStages(jobId, {
       postSanitizationDraftUniqueImagePathCount: paths.length,
       postSanitizationDraftImagePaths: paths.slice(0, 12),
@@ -1220,7 +1220,7 @@ class PipelineCoordinator {
 
   async recordCommittedNoteVisualDiagnostics(jobId, markdown) {
     const paths = visualDiagnostics.extractImageEmbedPaths(markdown)
-      .map((path) => visualDiagnostics.redactDiagnosticText(path, 300));
+      .map((path) => visualDiagnostics.redactImagePath(path));
     await this.patchVisualDiagnosticStages(jobId, {
       committedNoteUniqueImagePathCount: paths.length,
       committedNoteImagePaths: paths.slice(0, 12),
