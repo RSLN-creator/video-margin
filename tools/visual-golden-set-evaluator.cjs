@@ -96,12 +96,28 @@ function validateResults(input, manifest) {
     if (run.elapsedMs !== undefined) assert(Number.isFinite(run.elapsedMs) && run.elapsedMs >= 0,
       label + '.elapsedMs must be non-negative');
     if (run.usage !== undefined) {
+      assert(run.usage && typeof run.usage === 'object' && !Array.isArray(run.usage),
+        label + '.usage must be an object');
       for (const keyName of ['promptTokens', 'completionTokens', 'totalTokens', 'imageTokens']) {
         if (run.usage[keyName] !== undefined) assert(Number.isFinite(run.usage[keyName]) && run.usage[keyName] >= 0,
           label + '.usage.' + keyName + ' must be non-negative');
       }
     }
+    if (run.cost !== undefined) {
+      assert(run.cost && typeof run.cost === 'object' && !Array.isArray(run.cost),
+        label + '.cost must be an object');
+      assert(Number.isFinite(run.cost.amount) && run.cost.amount >= 0,
+        label + '.cost.amount must be non-negative');
+      assert(typeof run.cost.currency === 'string' && /^[A-Z]{3}$/.test(run.cost.currency),
+        label + '.cost.currency must be a three-letter ISO code');
+      assert(typeof run.cost.source === 'string' && run.cost.source.trim(),
+        label + '.cost.source must identify the price source');
+      if (run.cost.estimated !== undefined) assert(typeof run.cost.estimated === 'boolean',
+        label + '.cost.estimated must be boolean');
+    }
     if (run.humanReview !== undefined) {
+      assert(run.humanReview && typeof run.humanReview === 'object' && !Array.isArray(run.humanReview),
+        label + '.humanReview must be an object');
       for (const field of ['complete', 'criticalContentClipped', 'adjacentContentIncluded',
         'semanticOwnershipCorrect', 'readable']) {
         if (run.humanReview[field] !== undefined) assert(typeof run.humanReview[field] === 'boolean',
@@ -162,6 +178,7 @@ function summarizeStrategy(cases, runs, strategy, threshold) {
   let calls = 0;
   const areas = [], latencies = [];
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, imageTokens: 0 };
+  const costs = new Map();
   const human = {
     reviewedCases: 0, complete: 0, criticalContentClipped: 0,
     adjacentContentIncluded: 0, semanticOwnershipCorrect: 0, readable: 0,
@@ -183,6 +200,14 @@ function summarizeStrategy(cases, runs, strategy, threshold) {
     if (run.fallback === true || (typeof run.fallback === 'string' && run.fallback)) fallbackCount += 1;
     calls += run.calls || 0;
     for (const key of Object.keys(usage)) usage[key] += run.usage?.[key] || 0;
+    if (run.cost) {
+      const bucket = costs.get(run.cost.currency) || { amount: 0, actualRuns: 0, estimatedRuns: 0, sources: [] };
+      bucket.amount += run.cost.amount;
+      if (run.cost.estimated === true) bucket.estimatedRuns += 1;
+      else bucket.actualRuns += 1;
+      if (!bucket.sources.includes(run.cost.source)) bucket.sources.push(run.cost.source);
+      costs.set(run.cost.currency, bucket);
+    }
     if (Number.isFinite(run.elapsedMs)) latencies.push(run.elapsedMs);
     if (run.humanReview) {
       human.reviewedCases += 1;
@@ -196,7 +221,7 @@ function summarizeStrategy(cases, runs, strategy, threshold) {
   const totalRuns = runs.length;
   return {
     strategy,
-    status: totalRuns ? 'evaluated' : 'not-evaluated',
+    status: completedCount + failedCount > 0 ? 'evaluated' : 'not-evaluated',
     totalCases,
     completedCases: completedCount,
     failedCases: failedCount,
@@ -213,6 +238,10 @@ function summarizeStrategy(cases, runs, strategy, threshold) {
     fallbackRate: completedCount ? round(fallbackCount / completedCount) : null,
     calls,
     usage,
+    costByCurrency: [...costs.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => ({
+      currency, amount: round(value.amount, 6), actualRuns: value.actualRuns,
+      estimatedRuns: value.estimatedRuns, sources: value.sources,
+    })),
     latencyMs: { p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95) },
     humanReview: human,
   };
