@@ -149,6 +149,7 @@ test('generateAndCommit durably archives evidence before the model generation ca
   let archivedInput;
   let archiveQuery;
   let promptArgs;
+  const jobPatches = [];
   const historicalRow = {
     courseId: 'bilibili:BV1xx411c7mD',
     targetPath: '课程/模拟电子技术.md',
@@ -180,7 +181,7 @@ test('generateAndCommit durably archives evidence before the model generation ca
     evidence: { bundle: { ...bundle } },
   });
   coordinator.notes = { read: async () => '# 课程笔记\n' };
-  coordinator.jobStore = { patch: async () => {} };
+  coordinator.jobStore = { patch: async (_jobId, patch) => { jobPatches.push(patch); } };
   coordinator.stateErrors = [];
   coordinator.cancelRequested = new Set();
   coordinator.abort = new AbortController();
@@ -234,6 +235,10 @@ test('generateAndCommit durably archives evidence before the model generation ca
   assert.match(promptArgs.historicalEvidence, /P1 00:01–00:09/);
   assert.match(promptArgs.historicalEvidence, /电流源的输出电阻与负载有关/);
   assert.match(promptArgs.sequence, /direct evidence/);
+  const retrievalPatch = jobPatches.find((patch) => patch.transcriptRetrieval);
+  assert.ok(retrievalPatch, '检索摘要必须写进 JobStore 以便事后复盘');
+  assert.equal(retrievalPatch.transcriptRetrieval.selected, 1);
+  assert.equal(retrievalPatch.transcriptRetrieval.source, 'course-transcript-archive');
   assert.equal(archivedInput.subtitles.length, 1);
   assert.equal(archivedInput.transcripts.length, 1);
   assert.deepEqual(result, { ok: true, status: 'committed' });
