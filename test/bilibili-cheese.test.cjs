@@ -63,6 +63,12 @@ test('普通视频与付费课程的身份互不干扰', () => {
   assert.ok(!videoKey('https://www.bilibili.com/cheese/play/ss136679049').includes('BV'));
 });
 
+test('Cheese identity is host- and HTTPS-bound', () => {
+  assert.equal(videoKey('https://evil.example/cheese/play/ep1658776').startsWith('bilibili:'), false);
+  assert.equal(videoKey('http://www.bilibili.com/cheese/play/ep1658776').startsWith('bilibili:'), false);
+  assert.equal(videoKey('https://www.bilibili.com.evil.example/cheese/play/ep1658776').startsWith('bilibili:'), false);
+});
+
 test('非 B 站 URL 仍走通用分支，不受 cheese 分支影响', () => {
   const key = videoKey('https://example.com/watch?v=abc123');
   assert.equal(key, 'example.com/watch?v=abc123');
