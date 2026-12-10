@@ -114,7 +114,7 @@ function validateEntry(entry, label) {
   }
 }
 
-function validateDataset(dataset) {
+function validateDataset(dataset, { poolOnly = false } = {}) {
   if (!isRecord(dataset)) fail('root must be an object');
   if (dataset.schemaVersion !== DATASET_SCHEMA_VERSION) {
     fail('schemaVersion must be ' + DATASET_SCHEMA_VERSION);
@@ -126,6 +126,9 @@ function validateDataset(dataset) {
   if (!['complete', 'sampled'].includes(dataset.corpusCoverage)) {
     fail('corpusCoverage must be complete or sampled');
   }
+  if (!['exhaustive', 'pooled'].includes(dataset.judgementCoverage)) {
+    fail('judgementCoverage must be exhaustive or pooled');
+  }
   if (!Number.isInteger(dataset.k) || dataset.k < 1 || dataset.k > 20) {
     fail('k must be an integer from 1 to 20');
   }
@@ -135,24 +138,26 @@ function validateDataset(dataset) {
   }
 
   const annotation = dataset.annotation;
-  if (!isRecord(annotation)) fail('annotation metadata is required');
-  nonEmptyString(annotation.method, 'annotation.method');
-  nonEmptyString(annotation.rubricVersion, 'annotation.rubricVersion');
-  if (typeof annotation.adjudicated !== 'boolean') fail('annotation.adjudicated must be boolean');
-  if (annotation.method === 'human') {
-    if (!Number.isInteger(annotation.annotatorCount) || annotation.annotatorCount < 1) {
-      fail('human annotation requires annotatorCount >= 1');
+  if (!poolOnly) {
+    if (!isRecord(annotation)) fail('annotation metadata is required');
+    nonEmptyString(annotation.method, 'annotation.method');
+    nonEmptyString(annotation.rubricVersion, 'annotation.rubricVersion');
+    if (typeof annotation.adjudicated !== 'boolean') fail('annotation.adjudicated must be boolean');
+    if (annotation.method === 'human') {
+      if (!Number.isInteger(annotation.annotatorCount) || annotation.annotatorCount < 1) {
+        fail('human annotation requires annotatorCount >= 1');
+      }
+      if (!Array.isArray(annotation.annotatorIds)
+        || annotation.annotatorIds.length !== annotation.annotatorCount
+        || annotation.annotatorIds.some((id) => typeof id !== 'string' || !id.trim())
+        || new Set(annotation.annotatorIds).size !== annotation.annotatorIds.length) {
+        fail('human annotation requires a unique annotatorIds list matching annotatorCount');
+      }
     }
-    if (!Array.isArray(annotation.annotatorIds)
-      || annotation.annotatorIds.length !== annotation.annotatorCount
-      || annotation.annotatorIds.some((id) => typeof id !== 'string' || !id.trim())
-      || new Set(annotation.annotatorIds).size !== annotation.annotatorIds.length) {
-      fail('human annotation requires a unique annotatorIds list matching annotatorCount');
+    if (dataset.provenance === 'real-course'
+      && (annotation.method !== 'human' || annotation.annotatorCount < 2 || !annotation.adjudicated)) {
+      fail('real-course Gold Sets require >=2 human annotators and adjudicated judgements');
     }
-  }
-  if (dataset.provenance === 'real-course'
-    && (annotation.method !== 'human' || annotation.annotatorCount < 2 || !annotation.adjudicated)) {
-    fail('real-course Gold Sets require >=2 human annotators and adjudicated judgements');
   }
 
   if (!Array.isArray(dataset.cases) || dataset.cases.length === 0) {
@@ -174,9 +179,23 @@ function validateDataset(dataset) {
       nonEmptyString(testCase.media.videoId, label + '.media.videoId');
     }
     if (!validRange(testCase.range)) fail(label + '.range is invalid');
+    if (testCase.currentRanges !== undefined && testCase.currentRanges !== null
+      && !Array.isArray(testCase.currentRanges)) {
+      fail(label + '.currentRanges must be an array when provided');
+    }
     const ranges = rangesFor(testCase);
     if (!ranges.length || ranges.some((range) => !validRange(range))) {
       fail(label + '.currentRanges contains an invalid interval');
+    }
+    let previousRangeEnd = testCase.range.startMs;
+    for (const [rangeIndex, range] of ranges.entries()) {
+      if (range.startMs < testCase.range.startMs || range.endMs > testCase.range.endMs) {
+        fail(label + '.currentRanges[' + rangeIndex + '] must be contained in range');
+      }
+      if (range.startMs < previousRangeEnd) {
+        fail(label + '.currentRanges must be sorted and non-overlapping');
+      }
+      previousRangeEnd = range.endMs;
     }
     if (testCase.contextText !== undefined && typeof testCase.contextText !== 'string') {
       fail(label + '.contextText must be a string');
@@ -202,10 +221,15 @@ function validateDataset(dataset) {
       entryIds.add(entry.id);
     }
 
+    // Candidate-pool generation validates the retrieval input but intentionally
+    // skips relevance labels; no quality metric is emitted in that mode.
+    if (poolOnly) continue;
+
     const scoped = testCase.entries.filter((entry) => (
       entry.courseId === testCase.courseId && entry.targetPath === testCase.targetPath
     ));
-    const historicalIds = new Set(historicalEntriesFor(testCase, scoped).map((entry) => entry.id));
+    const historicalEntries = historicalEntriesFor(testCase, scoped);
+    const historicalIds = new Set(historicalEntries.map((entry) => entry.id));
     if (!Array.isArray(testCase.judgements)) fail(label + '.judgements must be an array');
     const judgedIds = new Set();
     for (const [judgementIndex, judgement] of testCase.judgements.entries()) {
@@ -238,20 +262,48 @@ function validateDataset(dataset) {
         if (ratingsById.size !== annotation.annotatorIds.length) {
           fail(label + ' ratings must include every declared annotator');
         }
-        if (new Set(ratingsById.values()).size > 1) {
+        const rawGrades = [...ratingsById.values()];
+        const unanimousGrade = rawGrades[0];
+        const needsAdjudication = new Set(rawGrades).size > 1
+          || judgement.relevance !== unanimousGrade;
+        if (needsAdjudication) {
+          if (!annotation.adjudicated) {
+            fail(label + ' requires annotation.adjudicated=true when ratings disagree or the final grade overrides unanimous ratings');
+          }
           nonEmptyString(judgement.adjudicationNote, label + '.adjudicationNote');
         }
       }
       judgedIds.add(judgement.entryId);
     }
-    if (judgedIds.size !== historicalIds.size
-      || [...historicalIds].some((id) => !judgedIds.has(id))) {
-      fail(label + ' must judge every in-scope historical candidate exactly once');
+    if (dataset.judgementCoverage === 'exhaustive'
+      && (judgedIds.size !== historicalIds.size
+        || [...historicalIds].some((id) => !judgedIds.has(id)))) {
+      fail(label + ' must judge every in-scope historical candidate exactly once for exhaustive coverage');
     }
+    if (dataset.judgementCoverage === 'pooled' && historicalIds.size > 0 && judgedIds.size === 0) {
+      fail(label + ' pooled coverage requires at least one judged historical candidate');
+    }
+
+    // A duplicate subtitle/ASR evidence group is one retrieval unit; judge all of
+    // its archive rows or none so the group can never become partly "unknown".
+    const duplicateGroups = new Map();
+    for (const entry of historicalEntries) {
+      const key = evidenceKey(entry);
+      const ids = duplicateGroups.get(key) ?? [];
+      ids.push(entry.id);
+      duplicateGroups.set(key, ids);
+    }
+    for (const ids of duplicateGroups.values()) {
+      const judgedCount = ids.filter((id) => judgedIds.has(id)).length;
+      if (judgedCount !== 0 && judgedCount !== ids.length) {
+        fail(label + ' must judge duplicate subtitle/ASR rows as one evidence group');
+      }
+    }
+
     const hasRelevant = testCase.judgements.some((judgement) => judgement.relevance > 0);
-    if (typeof testCase.noRelevantEvidence !== 'boolean'
-      || testCase.noRelevantEvidence === hasRelevant) {
-      fail(label + '.noRelevantEvidence does not match its relevance judgements');
+    if (typeof testCase.noRelevantJudgedInPool !== 'boolean'
+      || testCase.noRelevantJudgedInPool === hasRelevant) {
+      fail(label + '.noRelevantJudgedInPool does not match its relevance judgements');
     }
   }
   return dataset;
@@ -279,18 +331,20 @@ function dcg(grades, k) {
   ), 0);
 }
 
-function calculateRankingMetrics(rankedRelevance, allRelevance, k) {
+function calculateRankingMetrics(rankedRelevance, judgedRelevance, k) {
   const retrieved = rankedRelevance.slice(0, k);
-  const relevantCount = allRelevance.filter((grade) => grade > 0).length;
+  const relevantCount = judgedRelevance.filter((grade) => grade > 0).length;
   const hits = retrieved.filter((grade) => grade > 0).length;
   const firstRelevant = retrieved.findIndex((grade) => grade > 0);
-  const idealDcg = dcg([...allRelevance].sort((a, b) => b - a), k);
+  const idealDcg = dcg([...judgedRelevance].sort((a, b) => b - a), k);
   const actualDcg = dcg(retrieved, k);
   return {
     precisionAtK: hits / k,
-    recallAtK: relevantCount ? hits / relevantCount : null,
-    mrrAtK: relevantCount ? (firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0) : null,
-    ndcgAtK: idealDcg > 0 ? actualDcg / idealDcg : null,
+    recallAtKJudgedPool: relevantCount ? hits / relevantCount : null,
+    // MRR@K depends only on whether a relevant item appears in the judged top K.
+    // A query with no relevant result in that window has reciprocal rank zero.
+    mrrAtK: firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0,
+    ndcgAtKJudgedPool: idealDcg > 0 ? actualDcg / idealDcg : null,
     relevantCount,
     relevantRetrievedAtK: hits,
   };
@@ -307,6 +361,7 @@ function evaluateCase(testCase, dataset) {
   const ranges = rangesFor(testCase);
   const historical = historicalEntriesFor(testCase, scopedEntries);
   const historicalIds = new Set(historical.map((entry) => entry.id));
+  const judgedIds = new Set(testCase.judgements.map((judgement) => judgement.entryId));
   const futureIds = new Set(scopedEntries
     .filter((entry) => isFutureEntry(entry, testCase.media, ranges))
     .map((entry) => entry.id));
@@ -317,6 +372,8 @@ function evaluateCase(testCase, dataset) {
     .filter((entry) => entry.courseId !== testCase.courseId || entry.targetPath !== testCase.targetPath)
     .map((entry) => entry.id));
 
+  // Preserve the production candidate corpus for BM25 document-frequency and
+  // length statistics. Judgement pooling must never shrink the retrieval corpus.
   const retrieval = retrieveRelevantTranscriptEvidence({
     entries: scopedEntries,
     media: testCase.media,
@@ -328,12 +385,14 @@ function evaluateCase(testCase, dataset) {
     maxChars: dataset.maxChars ?? 1800,
   });
 
-  const historicalGroups = buildGroups(historical, testCase.judgements);
-  const allGroups = buildGroups(scopedEntries, testCase.judgements);
-  const historicalGroupById = new Map();
+  const allHistoricalGroups = buildGroups(historical);
+  const judgedHistorical = historical.filter((entry) => judgedIds.has(entry.id));
+  const judgedGroups = buildGroups(judgedHistorical, testCase.judgements);
+  const allGroups = buildGroups(scopedEntries);
+  const judgedGroupById = new Map();
   const allGroupById = new Map();
-  for (const group of historicalGroups.values()) {
-    for (const id of group.entryIds) historicalGroupById.set(id, group);
+  for (const group of judgedGroups.values()) {
+    for (const id of group.entryIds) judgedGroupById.set(id, group);
   }
   for (const group of allGroups.values()) {
     for (const id of group.entryIds) allGroupById.set(id, group);
@@ -341,6 +400,7 @@ function evaluateCase(testCase, dataset) {
 
   const selectedGroups = [];
   const selectedKeys = new Set();
+  const unjudgedSelectedIds = new Set();
   let selectedFutureGroupCount = 0;
   let selectedOverlapGroupCount = 0;
   let selectedOutOfScopeGroupCount = 0;
@@ -348,9 +408,18 @@ function evaluateCase(testCase, dataset) {
   for (const selected of retrieval.selectedEvidence ?? []) {
     const ids = selected.entryIds ?? [];
     const group = ids.map((id) => allGroupById.get(id)).find(Boolean);
+    const historicalGroupIds = ids.filter((id) => historicalIds.has(id));
+    const judgedHistoricalGroupIds = ids.filter((id) => judgedIds.has(id));
+    if (historicalGroupIds.length
+      && judgedHistoricalGroupIds.length !== historicalGroupIds.length) {
+      for (const id of historicalGroupIds) {
+        if (!judgedIds.has(id)) unjudgedSelectedIds.add(id);
+      }
+    }
+
     if (group && !selectedKeys.has(group.key)) {
       selectedKeys.add(group.key);
-      const judgedGroup = ids.map((id) => historicalGroupById.get(id)).find(Boolean);
+      const judgedGroup = ids.map((id) => judgedGroupById.get(id)).find(Boolean);
       selectedGroups.push({ ...group, relevance: judgedGroup?.relevance ?? 0 });
     } else if (!group) {
       selectedUnknownGroupCount += 1;
@@ -361,15 +430,39 @@ function evaluateCase(testCase, dataset) {
     if (ids.some((id) => outOfScopeIds.has(id))) selectedOutOfScopeGroupCount += 1;
   }
 
-  const allGrades = [...historicalGroups.values()].map((group) => group.relevance);
+  if (unjudgedSelectedIds.size) {
+    const ids = [...unjudgedSelectedIds].slice(0, 8).join(', ');
+    throw new Error(
+      'transcript retrieval evaluation case ' + testCase.id
+      + ' selected unjudged historical evidence in top-K: ' + ids
+      + '; add relevance judgements before reporting exact top-K metrics'
+    );
+  }
+
+  const allJudgedGrades = [...judgedGroups.values()].map((group) => group.relevance);
   const rankedGrades = selectedGroups.map((group) => group.relevance);
-  const metrics = calculateRankingMetrics(rankedGrades, allGrades, dataset.k);
+  const baseMetrics = calculateRankingMetrics(rankedGrades, allJudgedGrades, dataset.k);
+  const fullCorpusJudged = dataset.corpusCoverage === 'complete'
+    && dataset.judgementCoverage === 'exhaustive';
+  const metrics = {
+    precisionAtK: baseMetrics.precisionAtK,
+    recallAtK: fullCorpusJudged ? baseMetrics.recallAtKJudgedPool : null,
+    recallAtKJudgedPool: baseMetrics.recallAtKJudgedPool,
+    mrrAtK: baseMetrics.mrrAtK,
+    ndcgAtK: fullCorpusJudged ? baseMetrics.ndcgAtKJudgedPool : null,
+    ndcgAtKJudgedPool: baseMetrics.ndcgAtKJudgedPool,
+    relevantCount: baseMetrics.relevantCount,
+    relevantRetrievedAtK: baseMetrics.relevantRetrievedAtK,
+  };
   const selectedGroupCount = selectedGroups.length;
   const denominator = Math.max(1, selectedGroupCount);
+  const judgedHistoricalRows = judgedHistorical.length;
+  const judgedHistoricalGroupCount = judgedGroups.size;
 
   return {
     id: testCase.id,
-    noRelevantEvidence: testCase.noRelevantEvidence,
+    noRelevantJudgedInPool: testCase.noRelevantJudgedInPool,
+    evaluationScope: fullCorpusJudged ? 'full-corpus' : 'judged-pool',
     metrics: Object.fromEntries(Object.entries(metrics).map(([key, value]) => [
       key, typeof value === 'number' ? roundMetric(value) : value,
     ])),
@@ -378,7 +471,11 @@ function evaluateCase(testCase, dataset) {
       scopedRows: scopedEntries.length,
       excludedOutOfScopeRows: outOfScopeIds.size,
       historicalRows: historical.length,
-      historicalGroups: historicalGroups.size,
+      historicalGroups: allHistoricalGroups.size,
+      historicalJudgedRows: judgedHistoricalRows,
+      historicalUnjudgedRows: historical.length - judgedHistoricalRows,
+      historicalJudgedGroups: judgedHistoricalGroupCount,
+      historicalUnjudgedGroups: allHistoricalGroups.size - judgedHistoricalGroupCount,
       futureRows: futureIds.size,
       currentOverlapRows: overlapIds.size,
       selectedGroups: selectedGroupCount,
@@ -407,7 +504,9 @@ function mean(values) {
 function evaluateDataset(dataset, { datasetText = null, implementation = null } = {}) {
   validateDataset(dataset);
   const cases = dataset.cases.map((testCase) => evaluateCase(testCase, dataset));
-  const relevantCases = cases.filter((item) => item.metrics.recallAtK !== null);
+  const judgedCases = cases.filter((item) => item.metrics.recallAtKJudgedPool !== null);
+  const fullCorpusCases = cases.filter((item) => item.evaluationScope === 'full-corpus');
+  const fullCorpusRelevantCases = fullCorpusCases.filter((item) => item.metrics.recallAtK !== null);
   const metrics = cases.map((item) => item.metrics);
   const totalSelected = cases.reduce((sum, item) => sum + item.candidateAudit.selectedGroups, 0);
   const sumAudit = (field) => cases.reduce((sum, item) => sum + item.candidateAudit[field], 0);
@@ -415,6 +514,8 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
   const overlapGroups = sumAudit('selectedCurrentOverlapGroupCount');
   const foreignGroups = sumAudit('selectedOutOfScopeGroupCount');
   const unknownGroups = sumAudit('selectedUnknownGroupCount');
+  const fullCoverage = dataset.corpusCoverage === 'complete'
+    && dataset.judgementCoverage === 'exhaustive';
   return {
     evaluator: { name: 'video-margin-transcript-retrieval', version: EVALUATOR_VERSION },
     implementation: implementation ?? {
@@ -427,6 +528,8 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       id: dataset.datasetId,
       provenance: dataset.provenance,
       corpusCoverage: dataset.corpusCoverage,
+      judgementCoverage: dataset.judgementCoverage,
+      provenance: dataset.provenance,
       schemaVersion: dataset.schemaVersion,
       sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
       annotation: {
@@ -441,16 +544,27 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       maxChars: dataset.maxChars ?? 1800,
       relevanceScale: '0=irrelevant, 1=weak, 2=relevant, 3=highly relevant',
       duplicateGrouping: 'same sourceKey + media interval + normalized text; relevance=max grade',
-      aggregation: 'macro average across cases; no-relevant cases excluded from recall/MRR@K/nDCG',
+      rankingCorpus: dataset.corpusCoverage,
+      judgementCoverage: dataset.judgementCoverage,
+      aggregation: 'macro average; no-relevant judged pools excluded from Recall/nDCG, included as zero in MRR@K and Precision@K',
+      exactRecallAndNdcgAvailable: fullCoverage,
+      topKRequiresJudgements: true,
       noModelCalls: true,
+      metricScope: fullCoverage ? 'complete corpus' : 'judged pool',
     },
     summary: {
       caseCount: cases.length,
-      noRelevantEvidenceCaseCount: cases.length - relevantCases.length,
+      noRelevantJudgedPoolCaseCount: cases.length - judgedCases.length,
       meanPrecisionAtK: roundMetric(mean(metrics.map((item) => item.precisionAtK))),
-      meanRecallAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.recallAtK))),
-      meanMrrAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.mrrAtK))),
-      meanNdcgAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.ndcgAtK))),
+      meanRecallAtK: fullCoverage
+        ? roundMetric(mean(fullCorpusRelevantCases.map((item) => item.metrics.recallAtK)))
+        : null,
+      meanRecallAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.recallAtKJudgedPool))),
+      meanMrrAtK: roundMetric(mean(metrics.map((item) => item.mrrAtK))),
+      meanNdcgAtK: fullCoverage
+        ? roundMetric(mean(fullCorpusRelevantCases.map((item) => item.metrics.ndcgAtK)))
+        : null,
+      meanNdcgAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.ndcgAtKJudgedPool))),
       meanSelectedGroups: roundMetric(mean(cases.map((item) => item.candidateAudit.selectedGroups))),
       futureLeakageGroups: futureGroups,
       currentOverlapGroups: overlapGroups,
@@ -468,10 +582,264 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
   };
 }
 
+
+function buildCandidatePools(dataset, { datasetText = null, implementation = null } = {}) {
+  validateDataset(dataset, { poolOnly: true });
+  const cases = dataset.cases.map((testCase) => {
+    const scopedEntries = testCase.entries.filter((entry) => (
+      entry.courseId === testCase.courseId && entry.targetPath === testCase.targetPath
+    ));
+    const retrieval = retrieveRelevantTranscriptEvidence({
+      entries: scopedEntries,
+      media: testCase.media,
+      range: testCase.range,
+      currentRanges: testCase.currentRanges ?? null,
+      bundle: testCase.bundle,
+      contextText: testCase.contextText ?? '',
+      maxResults: dataset.k,
+      maxChars: dataset.maxChars ?? 1800,
+    });
+    const entriesById = new Map(scopedEntries.map((entry) => [entry.id, entry]));
+    const candidates = (retrieval.selectedEvidence ?? []).map((selected, index) => {
+      const rows = (selected.entryIds ?? []).map((id) => {
+        const entry = entriesById.get(id);
+        if (!entry) {
+          throw new Error('candidate pool references an archive row outside the scoped corpus: ' + id);
+        }
+        return {
+          id: entry.id,
+          sourceKey: entry.sourceKey,
+          provider: entry.provider,
+          videoId: entry.videoId ?? null,
+          pageId: entry.pageId ?? null,
+          evidenceType: entry.evidenceType,
+          source: entry.source,
+          startMs: entry.startMs,
+          endMs: entry.endMs,
+          text: entry.text,
+        };
+      });
+      return {
+        rank: index + 1,
+        score: selected.score,
+        entryIds: (selected.entryIds ?? []).slice(),
+        rows,
+      };
+    });
+    return {
+      id: testCase.id,
+      selected: retrieval.selected,
+      usedChars: retrieval.usedChars,
+      candidates,
+    };
+  });
+  return {
+    mode: 'transcript-retrieval-candidate-pool',
+    evaluator: { name: 'video-margin-transcript-retrieval', version: EVALUATOR_VERSION },
+    implementation: implementation ?? {
+      commitSha: null,
+      workingTreeDirty: null,
+      retrievalSourceSha256: null,
+      evaluatorSourceSha256: null,
+    },
+    dataset: {
+      id: dataset.datasetId,
+      sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
+      corpusCoverage: dataset.corpusCoverage,
+      judgementCoverage: dataset.judgementCoverage,
+      provenance: dataset.provenance,
+      schemaVersion: dataset.schemaVersion,
+    },
+    protocol: {
+      k: dataset.k,
+      maxChars: dataset.maxChars ?? 1800,
+      rankingCorpus: dataset.corpusCoverage,
+      noModelCalls: true,
+      noQualityMetrics: true,
+      purpose: 'candidate-pool generation only; annotate before evaluation',
+    },
+    summary: {
+      caseCount: cases.length,
+      candidateGroupCount: cases.reduce((sum, item) => sum + item.candidates.length, 0),
+      maxUsedChars: Math.max(0, ...cases.map((item) => item.usedChars)),
+    },
+    cases,
+  };
+}
+
+function mergeCandidatePools(reports) {
+  if (!Array.isArray(reports) || reports.length < 2) {
+    throw new Error('merge candidate pools requires at least two reports');
+  }
+  const first = reports[0];
+  if (!isRecord(first) || first.mode !== 'transcript-retrieval-candidate-pool') {
+    throw new Error('input is not a transcript retrieval candidate-pool report');
+  }
+  const datasetHash = first.dataset?.sha256;
+  if (typeof datasetHash !== 'string' || !/^[a-f0-9]{64}$/.test(datasetHash)) {
+    throw new Error('candidate-pool reports require a dataset SHA-256');
+  }
+  const k = first.protocol?.k;
+  const maxChars = first.protocol?.maxChars;
+  if (!Number.isInteger(k) || !Number.isInteger(maxChars)) {
+    throw new Error('candidate-pool report has invalid retrieval limits');
+  }
+
+  const implementationIds = new Set();
+  let sharedEvaluatorHash = null;
+  const caseIds = first.cases?.map((item) => item.id);
+  if (!Array.isArray(caseIds) || !caseIds.length || caseIds.some((id) => typeof id !== 'string' || !id)) {
+    throw new Error('candidate-pool report has no valid case list');
+  }
+  if (new Set(caseIds).size !== caseIds.length) {
+    throw new Error('candidate-pool report contains duplicate case IDs');
+  }
+
+  const mergedCases = new Map(caseIds.map((id) => [id, new Map()]));
+  const implementations = [];
+
+  for (const report of reports) {
+    if (!isRecord(report) || report.mode !== first.mode
+      || report.evaluator?.name !== first.evaluator?.name
+      || report.evaluator?.version !== first.evaluator?.version
+      || report.dataset?.sha256 !== datasetHash
+      || report.dataset?.id !== first.dataset?.id
+      || report.dataset?.corpusCoverage !== first.dataset?.corpusCoverage
+      || report.dataset?.judgementCoverage !== first.dataset?.judgementCoverage
+      || report.dataset?.provenance !== first.dataset?.provenance
+      || report.protocol?.k !== k
+      || report.protocol?.maxChars !== maxChars) {
+      throw new Error('candidate-pool reports must use the same dataset, evaluator and retrieval limits');
+    }
+    const sourceHash = report.implementation?.retrievalSourceSha256;
+    const evaluatorHash = report.implementation?.evaluatorSourceSha256;
+    if (typeof sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(sourceHash)
+      || typeof evaluatorHash !== 'string' || !/^[a-f0-9]{64}$/.test(evaluatorHash)) {
+      throw new Error('each pool report must include valid retrieval and evaluator source SHA-256 values');
+    }
+    if (sharedEvaluatorHash !== null && evaluatorHash !== sharedEvaluatorHash) {
+      throw new Error('candidate-pool reports must use the same evaluator source');
+    }
+    sharedEvaluatorHash = evaluatorHash;
+    if (implementationIds.has(sourceHash)) {
+      throw new Error('candidate-pool reports must come from distinct retrieval implementations');
+    }
+    implementationIds.add(sourceHash);
+    const implementationId = sourceHash.slice(0, 12);
+    implementations.push({
+      id: implementationId,
+      commitSha: report.implementation.commitSha ?? null,
+      retrievalSourceSha256: sourceHash,
+    });
+    if (!Array.isArray(report.cases) || report.cases.length !== caseIds.length
+      || report.cases.some((item, index) => item.id !== caseIds[index])) {
+      throw new Error('candidate-pool reports must contain the same case IDs in the same order');
+    }
+
+    for (const testCase of report.cases) {
+      if (!Array.isArray(testCase.candidates)) {
+        throw new Error('candidate-pool case candidates must be an array');
+      }
+      const caseGroups = mergedCases.get(testCase.id);
+      const seenInReport = new Set();
+      const seenRanks = new Set();
+      let previousRank = 0;
+      for (const candidate of testCase.candidates) {
+        if (!isRecord(candidate) || !Number.isInteger(candidate.rank) || candidate.rank < 1 || candidate.rank > k
+          || !Number.isFinite(candidate.score)
+          || !Array.isArray(candidate.entryIds) || !candidate.entryIds.length
+          || !Array.isArray(candidate.rows) || candidate.rows.length !== candidate.entryIds.length) {
+          throw new Error('candidate-pool contains a malformed ranked evidence group');
+        }
+        const ids = candidate.entryIds.slice();
+        if (ids.some((id) => typeof id !== 'string' || !id)
+          || new Set(ids).size !== ids.length
+          || candidate.rows.some((row, index) => !isRecord(row) || row.id !== ids[index]
+            || typeof row.sourceKey !== 'string' || !row.sourceKey.trim()
+            || typeof row.provider !== 'string' || !row.provider.trim()
+            || !['subtitle', 'transcript'].includes(row.evidenceType)
+            || typeof row.source !== 'string' || !row.source.trim()
+            || !Number.isSafeInteger(row.startMs) || !Number.isSafeInteger(row.endMs)
+            || row.startMs < 0 || row.endMs <= row.startMs
+            || typeof row.text !== 'string' || !row.text.trim())) {
+          throw new Error('candidate-pool evidence IDs and rows do not match');
+        }
+        const key = ids.slice().sort().join('\u0000');
+        if (candidate.rank <= previousRank || seenRanks.has(candidate.rank)) {
+          throw new Error('candidate-pool ranks must be unique and ordered');
+        }
+        previousRank = candidate.rank;
+        seenRanks.add(candidate.rank);
+        if (seenInReport.has(key)) throw new Error('candidate-pool report repeats an evidence group');
+        seenInReport.add(key);
+        const current = caseGroups.get(key);
+        if (current) {
+          if (JSON.stringify(current.rows) !== JSON.stringify(candidate.rows)) {
+            throw new Error('the same archive evidence IDs have inconsistent row data across pool reports');
+          }
+          current.rankedBy.push({
+            implementationId,
+            rank: candidate.rank,
+            score: candidate.score,
+          });
+        } else {
+          caseGroups.set(key, {
+            entryIds: ids,
+            rows: candidate.rows,
+            rankedBy: [{
+              implementationId,
+              rank: candidate.rank,
+              score: candidate.score,
+            }],
+          });
+        }
+      }
+    }
+  }
+
+  const cases = caseIds.map((id) => {
+    const candidates = [...mergedCases.get(id).values()].sort((a, b) => {
+      const aRank = Math.min(...a.rankedBy.map((item) => item.rank));
+      const bRank = Math.min(...b.rankedBy.map((item) => item.rank));
+      return aRank - bRank || a.entryIds.join('\u0000').localeCompare(b.entryIds.join('\u0000'));
+    });
+    return { id, candidates };
+  });
+  return {
+    mode: 'transcript-retrieval-relevance-pool',
+    dataset: {
+      id: first.dataset.id,
+      sha256: datasetHash,
+      corpusCoverage: first.dataset.corpusCoverage,
+      judgementCoverage: first.dataset.judgementCoverage,
+      provenance: first.dataset.provenance,
+      schemaVersion: first.dataset.schemaVersion,
+    },
+    protocol: {
+      k,
+      maxChars,
+      noModelCalls: true,
+      noQualityMetrics: true,
+      mergePolicy: 'union of ranked evidence groups; duplicates retain each implementation rank',
+      evaluatorSourceSha256: sharedEvaluatorHash,
+    },
+    implementations,
+    summary: {
+      implementationCount: implementations.length,
+      caseCount: cases.length,
+      candidateGroupCount: cases.reduce((sum, item) => sum + item.candidates.length, 0),
+      uniqueArchiveEntryCount: new Set(cases.flatMap((item) => item.candidates.flatMap((candidate) => candidate.entryIds))).size,
+    },
+    cases,
+  };
+}
+
 module.exports = {
   DATASET_SCHEMA_VERSION,
   EVALUATOR_VERSION,
   calculateRankingMetrics,
+  buildCandidatePools,
   evaluateDataset,
+  mergeCandidatePools,
   validateDataset,
 };

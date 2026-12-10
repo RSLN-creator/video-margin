@@ -2,37 +2,51 @@
 
 This evaluator measures the historical subtitle/ASR retrieval path implemented by domain/transcript-retrieval.js. It is independent from the prompt/output A/B evaluator and the visual-region evaluator.
 
-It makes no network requests and never calls a model. Keep real course transcripts, annotations and source exports outside Git; only commit schemas, evaluator code and synthetic unit fixtures.
+It makes no network requests and never calls a model. Candidate-pool reports contain real transcript text and must remain local/private (owner-only file mode); never commit or upload them. Keep real course transcripts, annotations and source exports outside Git; only commit schemas, evaluator code and synthetic unit fixtures.
 
 ## Run
 
-    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-golden.json"
+First build each implementation's candidate pool against the same frozen, unlabelled full-corpus dataset:
+
+    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-pool-input.json" --pool-only --out "<private-path>/baseline-pool.json"
+    # Check out the candidate implementation and repeat with the exact same input file.
+    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-pool-input.json" --pool-only --out "<private-path>/candidate-pool.json"
+    npm run eval:transcript -- --merge-pools "<private-path>/baseline-pool.json" "<private-path>/candidate-pool.json" --out "<private-path>/relevance-pool.json"
+
+The relevance-pool output is the union of evidence groups selected by both rankers, with each rank/score and source implementation retained. Add human grades and per-annotator ratings to the original dataset's `judgements`, set `judgementCoverage=pooled`, and then run the formal evaluator:
+
     npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-golden.json" --out "<private-path>/report.json"
 
 The output file is created with owner-only permissions and is not overwritten unless --force is supplied.
 
 ## Dataset contract (schema version 1)
 
-The dataset contains a complete or sampled candidate pool per query. Each case includes the current media identity and time range, the current subtitle/ASR query bundle, all archive candidates (including deliberate out-of-scope contamination sentinels; every row must carry the persisted archive fields id, courseId, targetPath, sourceKey, provider, evidenceType, source, startMs, endMs and text), and one relevance judgement for every historical in-scope candidate.
+The dataset separates two independent dimensions. For candidate discovery, `--pool-only` accepts a valid corpus/query input before any relevance labels exist and emits no quality metrics. `--merge-pools` unions baseline and candidate ranker outputs only when both reports share the exact same dataset hash, K/character budget, evaluator source and query IDs while using distinct retrieval source hashes.
 
-Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevant. Duplicate rows with the same source key, media interval and normalized text are treated as one retrievable evidence item; their relevance is the maximum grade. Annotate all rows in such a duplicate group consistently where practical.
+- `corpusCoverage`: `complete` means `entries` contains the full course-and-target-note archive that production retrieval would search; `sampled` means the retrieval corpus itself is only a subset. Use `complete` for a production-comparable BM25 run because document frequency and average document length depend on the whole corpus.
+- `judgementCoverage`: `exhaustive` means every historical in-scope candidate is labelled; `pooled` means only a relevance pool is labelled while every archive row remains in `entries` and therefore still participates in retrieval ranking.
 
-A real-course Gold Set requires at least two independent human annotators. Store each annotator's grade per candidate under `ratings`, the final adjudicated grade under `relevance`, and an `adjudicationNote` whenever the annotators disagree. Every candidate must have one rating from every declared annotator; metadata alone is not accepted as evidence of dual annotation. Relevant final grades (1–3) must include a rationale tied to the current information need. Sampled corpora can support ranking experiments, but their Recall is pool recall only and must not be presented as complete-course recall. Use complete only when the candidate pool contains all historical archive rows for the target course and note.
+A pooled dataset is the practical default for a large course archive. Build the pool from the union of top-K results from the baseline and candidate rankers plus curated hard negatives. The evaluator still runs the current ranker over the full `entries` corpus, preserving production BM25 statistics. It refuses to report exact top-K metrics when any selected historical top-K evidence is unjudged; add labels for those rows and rerun. Duplicate subtitle/ASR rows must be judged together as one evidence group.
+
+Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevant. Duplicate rows with the same source key, media interval and normalized text are treated as one retrievable evidence item; their relevance is the maximum grade.
+
+A real-course Gold Set requires at least two independent human annotators for every judged candidate. Store each annotator's grade under `ratings`, the final adjudicated grade under `relevance`, and an `adjudicationNote` whenever annotators disagree or the final grade overrides their unanimous grade; the dataset-level `adjudicated` flag must be true in either case. Every judged candidate must have one rating from every declared annotator. Relevant final grades (1–3) must include an information-need rationale.
+
+The CLI output includes full-corpus Recall@K and nDCG@K only when both `corpusCoverage=complete` and `judgementCoverage=exhaustive`. Otherwise it exposes `recallAtKJudgedPool` and `ndcgAtKJudgedPool`, explicitly scoped to the judged pool. Precision@K and MRR@K remain exact because the evaluator requires the retrieved historical top-K items to be judged. `noRelevantJudgedInPool` describes only the judged pool, not necessarily the whole course, unless the coverage is exhaustive.
 
 The adjacent JSON file is a synthetic dataset example, not a JSON Schema or a real-course quality claim.
-
 ## Metrics and audit
 
 - Precision@K: relevant retrieved groups divided by configured K (fixed denominator).
-- Recall@K: relevant retrieved groups divided by all judged relevant historical groups.
+- Recall@K: relevant retrieved groups divided by all relevant historical groups; emitted as an exact full-corpus metric only for complete + exhaustive coverage. Otherwise use `Recall@KJudgedPool`.
 - MRR@K: reciprocal rank of the first relevant result.
-- nDCG@K: graded ranking quality using gain 2^relevance - 1.
+- nDCG@K: graded ranking quality using gain 2^relevance - 1; exact full-corpus nDCG requires complete + exhaustive coverage, otherwise `nDCG@KJudgedPool` is reported.
 - Future leakage: selected future groups; must remain zero.
 - Current overlap: evidence overlapping current incremental ranges; must remain zero.
 - Out of scope: foreign course or target-note rows; these are excluded before retrieval and must never be selected.
 - Character usage and selected archive IDs support prompt-budget and evidence-level audits.
 
-No-relevant cases use null for Recall/MRR@K/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
+Cases with no relevant judged items use null for Recall and nDCG; MRR@K is zero when no relevant item appears in the judged top K. Recall/nDCG pool averages exclude no-relevant-pool cases, while MRR@K and Precision@K include all cases. Reported averages are macro averages across cases, not pooled per-row scores. Full-corpus Recall/nDCG averages are available only when the full archive corpus is exhaustively judged; otherwise the report exposes judged-pool averages and leaves full-corpus fields null.
 
 ## Annotation protocol
 
