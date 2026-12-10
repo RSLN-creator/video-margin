@@ -101,22 +101,30 @@ function queryWeights(currentText, contextText) {
   return weights;
 }
 
+/**
+ * @role Score all supplied historical candidates with BM25.
+ * @stats Compute document frequency and average length over the full input before ranking.
+ * @invariant Keep k1/b and query weights; do not preselect Top-K before corpus statistics.
+ */
 function scoreDocuments(entries, weights) {
-  const docs = entries.map((entry) => {
+  const docs = [];
+  const documentFrequency = new Map();
+  let totalLength = 0;
+
+  for (const entry of entries) {
     const tokens = tokenize(entry.text);
     const frequencies = new Map();
     for (const token of tokens) frequencies.set(token, (frequencies.get(token) || 0) + 1);
-    return { entry, tokens, frequencies, length: tokens.length };
-  });
-  const documentFrequency = new Map();
-  for (const doc of docs) {
-    for (const term of doc.frequencies.keys()) {
+
+    const length = tokens.length;
+    totalLength += length;
+    for (const term of frequencies.keys()) {
       documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
     }
+    docs.push({ entry, tokens, frequencies, length });
   }
-  const averageLength = docs.length
-    ? docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length
-    : 0;
+
+  const averageLength = docs.length ? totalLength / docs.length : 0;
   const k1 = 1.2;
   const b = 0.75;
   return docs.map((doc) => {

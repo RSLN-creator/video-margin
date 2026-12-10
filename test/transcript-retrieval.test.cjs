@@ -6,6 +6,7 @@ const test = require('node:test');
 const {
   isHistoricalEntry,
   pageOrdinal,
+  tokenize,
   retrieveRelevantTranscriptEvidence,
 } = require('../domain/transcript-retrieval');
 const { buildUserMessage } = require('../ai/prompts/follow-note');
@@ -300,4 +301,58 @@ test('prompt keeps historical evidence separate and before direct evidence', () 
   assert.match(message, /不是本段新事实/);
   assert.match(message, /必须由下一节的直接证据支持/);
   assert.doesNotMatch(message, /当前目标笔记的完整已有内容/);
+});
+
+test('BM25 corpus statistics preserve reference scores and ranking after scan fusion', () => {
+  const entries = [
+    row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 1_000, endMs: 2_000, text: '共射极放大电路的中频电压增益由负载电阻和集电极电阻决定' }),
+    row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 3_000, endMs: 4_000, text: '共射放大电路的电压增益与发射极旁路电容有关' }),
+    row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 5_000, endMs: 6_000, text: '滤波电容的容抗随频率变化' }),
+    row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 7_000, endMs: 8_000, text: '共射极放大电路的输入电阻和输出电阻' }),
+  ];
+  const currentText = currentBundle.subtitles.map((item) => item.text).join('\n')
+    + '\n' + currentBundle.transcripts.map((item) => item.text).join('\n');
+  const contextText = '当前章节：放大电路；已讲概念：电压增益';
+  const weights = new Map();
+  for (const term of tokenize(currentText.slice(0, 5000))) weights.set(term, Math.min(3, (weights.get(term) || 0) + 2));
+  for (const term of tokenize(contextText.slice(0, 1800))) weights.set(term, Math.min(3, (weights.get(term) || 0) + 0.35));
+
+  // Independent reference: the former document build → DF scan → average-length scan → score sequence.
+  const docs = entries.map((entry) => {
+    const tokens = tokenize(entry.text);
+    const frequencies = new Map();
+    for (const token of tokens) frequencies.set(token, (frequencies.get(token) || 0) + 1);
+    return { entry, tokens, frequencies, length: tokens.length };
+  });
+  const documentFrequency = new Map();
+  for (const doc of docs) {
+    for (const term of doc.frequencies.keys()) {
+      documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+    }
+  }
+  const averageLength = docs.length ? docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length : 0;
+  const expected = docs.map((doc) => {
+    let score = 0;
+    for (const [term, queryWeight] of weights) {
+      const tf = doc.frequencies.get(term) || 0;
+      if (!tf) continue;
+      const df = documentFrequency.get(term) || 0;
+      const idf = Math.log(1 + ((docs.length - df + 0.5) / (df + 0.5)));
+      const denominator = tf + 1.2 * (1 - 0.75 + 0.75 * (averageLength ? doc.length / averageLength : 0));
+      score += queryWeight * idf * ((tf * 2.2) / denominator);
+    }
+    return { entryId: doc.entry.id, pageId: doc.entry.pageId, endMs: doc.entry.endMs, score };
+  }).filter((item) => item.score > 0).sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const aPage = pageOrdinal(a.pageId) ?? 0;
+    const bPage = pageOrdinal(b.pageId) ?? 0;
+    if (aPage !== bPage) return bPage - aPage;
+    return b.endMs - a.endMs;
+  }).map(({ entryId, score }) => ({ entryId, score }));
+
+  const actual = retrieveRelevantTranscriptEvidence({
+    entries, media: currentMedia, range: currentRange, bundle: currentBundle, contextText,
+    maxResults: 20, maxChars: 8000,
+  });
+  assert.deepEqual(actual.selectedEvidence.map((item) => ({ entryId: item.entryIds[0], score: item.score })), expected);
 });
