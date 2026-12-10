@@ -402,7 +402,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           `另有 ${unavailableImageCount} 张截图文件未能读取并发送；你没有看到这些画面，不能对其中的板书、符号、图表或题目内容作视觉判断。`,
         );
       }
-      const budgetDirective = `\n\n${budgetGuidance.join(' ')}`;
+      const budgetDirective = `本轮运行时预算与能力提示：${budgetGuidance.join(' ')}`;
       const finalEstimate = estimateInputTokens({
         text: `${system || ''}\n${message || ''}\n${budgetDirective}`,
         imageCount: content.filter((part) => part.type === 'image_url').length,
@@ -414,10 +414,19 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           ERROR_KIND.BAD_REQUEST,
         );
       }
+      content.push({ type: 'text', text: budgetDirective });
+      if (Array.isArray(modelMetadata?.supportedEffortLevels)
+        && settings.effort && settings.effort !== 'none'
+        && !modelMetadata.supportedEffortLevels.includes(settings.effort)) {
+        throw errorWithKind(
+          `当前模型不支持 reasoning_effort=${settings.effort}；官方支持档位为 ${modelMetadata.supportedEffortLevels.join(', ')}。请在设置中选择受支持的档位。`,
+          ERROR_KIND.BAD_REQUEST,
+        );
+      }
       const body = {
         model: modelId,
         messages: [
-          { role: 'system', content: `${system || ''}${budgetDirective}` },
+          { role: 'system', content: system || '' },
           { role: 'user', content },
         ],
         max_tokens: requestConfig.maxTokens,
