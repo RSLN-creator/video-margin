@@ -310,8 +310,8 @@ test('BM25 corpus statistics preserve reference scores and ranking after scan fu
     row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 5_000, endMs: 6_000, text: '滤波电容的容抗随频率变化' }),
     row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1', startMs: 7_000, endMs: 8_000, text: '共射极放大电路的输入电阻和输出电阻' }),
   ];
-  const currentText = currentBundle.subtitles.map((item) => item.text).join('\\n')
-    + '\\n' + currentBundle.transcripts.map((item) => item.text).join('\\n');
+  const currentText = currentBundle.subtitles.map((item) => item.text).join('\n')
+    + '\n' + currentBundle.transcripts.map((item) => item.text).join('\n');
   const contextText = '当前章节：放大电路；已讲概念：电压增益';
   const weights = new Map();
   for (const term of tokenize(currentText.slice(0, 5000))) weights.set(term, Math.min(3, (weights.get(term) || 0) + 2));
@@ -341,16 +341,14 @@ test('BM25 corpus statistics preserve reference scores and ranking after scan fu
       const denominator = tf + 1.2 * (1 - 0.75 + 0.75 * (averageLength ? doc.length / averageLength : 0));
       score += queryWeight * idf * ((tf * 2.2) / denominator);
     }
-    return { entryId: doc.entry.id, score };
+    return { entryId: doc.entry.id, pageId: doc.entry.pageId, endMs: doc.entry.endMs, score };
   }).filter((item) => item.score > 0).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    const aPage = pageOrdinal(entries.find((entry) => entry.id === a.entryId)?.pageId) ?? 0;
-    const bPage = pageOrdinal(entries.find((entry) => entry.id === b.entryId)?.pageId) ?? 0;
+    const aPage = pageOrdinal(a.pageId) ?? 0;
+    const bPage = pageOrdinal(b.pageId) ?? 0;
     if (aPage !== bPage) return bPage - aPage;
-    const aEnd = entries.find((entry) => entry.id === a.entryId)?.endMs || 0;
-    const bEnd = entries.find((entry) => entry.id === b.entryId)?.endMs || 0;
-    return bEnd - aEnd;
-  });
+    return b.endMs - a.endMs;
+  }).map(({ entryId, score }) => ({ entryId, score }));
 
   const actual = retrieveRelevantTranscriptEvidence({
     entries, media: currentMedia, range: currentRange, bundle: currentBundle, contextText,
