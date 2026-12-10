@@ -198,8 +198,19 @@ function validateMediaRanges(ranges, field = 'ranges') {
   return ranges;
 }
 
+function validateRangesWithin(ranges, parentRange, field = 'ranges') {
+  for (const [index, range] of ranges.entries()) {
+    if (range.startMs < parentRange.startMs || range.endMs > parentRange.endMs) {
+      fail(`${field}[${index}]`, '时间片必须完全位于所属媒体片段范围内');
+    }
+  }
+  return ranges;
+}
+
 function validateAudioSegments(segments, field = 'audioSegments') {
   if (!Array.isArray(segments)) fail(field, `${field} 必须是数组`);
+  const ranges = segments.map((segment) => segment?.range);
+  if (ranges.length > 0) validateMediaRanges(ranges, `${field}.ranges`);
   for (const [index, segment] of segments.entries()) {
     if (!segment || typeof segment !== 'object') fail(`${field}[${index}]`, '音频片段必须是对象');
     requireNonEmptyString(segment.audioPath, `${field}[${index}].audioPath`);
@@ -464,9 +475,13 @@ function validateEvidenceBundle(bundle) {
   if (bundle.audioPath !== undefined && bundle.audioPath !== null) {
     requireNonEmptyString(bundle.audioPath, 'audioPath');
   }
-  if (bundle.audioSegments !== undefined) validateAudioSegments(bundle.audioSegments, 'audioSegments');
+  if (bundle.audioSegments !== undefined) {
+    validateAudioSegments(bundle.audioSegments, 'audioSegments');
+    validateRangesWithin(bundle.audioSegments.map((segment) => segment.range), bundle.range, 'audioSegments.ranges');
+  }
   if (bundle.incrementalRanges !== undefined) {
     validateMediaRanges(bundle.incrementalRanges, 'incrementalRanges');
+    validateRangesWithin(bundle.incrementalRanges, bundle.range, 'incrementalRanges');
   }
   return bundle;
 }
@@ -518,7 +533,10 @@ function validateJob(job) {
   requireNonEmptyString(job.segmentId, 'segmentId');
   validateMediaFingerprint(job.media);
   requireRange(job.range);
-  if (job.coverageRanges !== undefined) validateMediaRanges(job.coverageRanges, 'job.coverageRanges');
+  if (job.coverageRanges !== undefined) {
+    validateMediaRanges(job.coverageRanges, 'job.coverageRanges');
+    validateRangesWithin(job.coverageRanges, job.range, 'job.coverageRanges');
+  }
   if (!Object.values(JOB_STATUS).includes(job.status)) fail('job.status', `job.status 非法：${job.status}`);
   if (!Number.isInteger(job.attempts) || job.attempts < 0) fail('job.attempts', 'job.attempts 必须是非负整数');
   requireMediaMs(job.createdAtMs, 'createdAtMs');
