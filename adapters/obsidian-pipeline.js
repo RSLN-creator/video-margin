@@ -380,13 +380,6 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         text: `${system || ''}\n${message || ''}`,
         imageCount: content.filter((part) => part.type === 'image_url').length,
       });
-      if (Number.isFinite(requestConfig.inputBudgetTokens)
-        && estimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
-        throw errorWithKind(
-          `本次输入估算约 ${estimate.estimatedTotalTokens} tokens，超过输入预算 ${requestConfig.inputBudgetTokens}。未自动丢弃课堂证据；请提高输入预算、减少非必要图像，或拆分任务后重试。`,
-          ERROR_KIND.BAD_REQUEST,
-        );
-      }
       const budgetGuidance = [];
       if (requestConfig.inputBudgetTokens !== null && Number.isFinite(requestConfig.inputBudgetTokens)) {
         budgetGuidance.push(
