@@ -405,6 +405,88 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   assert.deepEqual(replay.uncoveredRanges, []);
 });
 
+test('ASR transcribes uncovered audio files independently and resumes only failed ranges', async () => {
+  const h = makeHarness();
+  h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
+  const calls = [];
+  let secondAttempt = false;
+  h.coordinator.transcriber = {
+    async transcribe({ path, range }) {
+      calls.push({ path, range });
+      if (path === 'audio-25000-35000.wav' && !secondAttempt) {
+        throw new Error('temporary ASR error');
+      }
+      return {
+        text: `speech from ${path}`,
+        startMs: range.startMs - 500,
+        endMs: range.endMs + 500,
+      };
+    },
+  };
+  const bundle = {
+    audioPath: null,
+    audioSegments: [
+      { audioPath: 'audio-10000-15000.wav', range: { startMs: 10000, endMs: 15000 } },
+      { audioPath: 'audio-25000-35000.wav', range: { startMs: 25000, endMs: 35000 } },
+      { audioPath: 'audio-40000-50000.wav', range: { startMs: 40000, endMs: 50000 } },
+    ],
+    subtitles: [],
+    transcripts: [],
+  };
+  const job = { evidence: { audioRange: null } };
+
+  const first = await h.coordinator.transcribe(bundle, job);
+  assert.equal(first.ok, true, '部分成功应保留已完成转写，不丢弃整批');
+  assert.equal(first.transcripts.length, 2);
+  assert.match(first.reason, /temporary ASR error/);
+  assert.deepEqual(calls.map((call) => call.path), [
+    'audio-10000-15000.wav', 'audio-25000-35000.wav', 'audio-40000-50000.wav',
+  ]);
+  assert.deepEqual(first.transcripts.map((item) => [item.startMs, item.endMs]), [
+    [10000, 15000], [40000, 50000],
+  ], 'ASR 返回的时间必须夹紧到对应真实音频片段');
+
+  secondAttempt = true;
+  const resumed = await h.coordinator.transcribe({
+    ...bundle,
+    transcripts: first.transcripts,
+  }, job);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.transcripts.length, 3);
+  assert.equal(calls.filter((call) => call.path === 'audio-10000-15000.wav').length, 1,
+    '恢复时不得再次付费转写已完成的时间片');
+  assert.equal(calls.filter((call) => call.path === 'audio-40000-50000.wav').length, 1,
+    '恢复时不得再次付费转写已完成的时间片');
+  assert.equal(calls.filter((call) => call.path === 'audio-25000-35000.wav').length, 2,
+    '只有失败的时间片允许重试');
+});
+
+test('字幕完整覆盖的新增音频时间片不会重复调用 ASR', async () => {
+  const h = makeHarness();
+  h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
+  const calls = [];
+  h.coordinator.transcriber = {
+    async transcribe(request) {
+      calls.push(request.path);
+      return { text: 'speech', startMs: request.range.startMs, endMs: request.range.endMs };
+    },
+  };
+  const result = await h.coordinator.transcribe({
+    audioPath: null,
+    audioSegments: [
+      { audioPath: 'covered.wav', range: { startMs: 1000, endMs: 3000 } },
+      { audioPath: 'uncovered.wav', range: { startMs: 5000, endMs: 7000 } },
+    ],
+    subtitles: [{ id: 'sub', startMs: 1000, endMs: 3000, text: '已有精确字幕' }],
+    transcripts: [],
+  }, { evidence: { audioRange: null } });
+
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], 'uncovered.wav');
+  assert.equal(result.transcripts.length, 1);
+});
+
 test('并发提交同一时间段的微小漂移回放，只入队一次并复用在途任务', async () => {
   const h = makeHarness();
   const makeInput = (jobId, startMs, endMs) => ({
