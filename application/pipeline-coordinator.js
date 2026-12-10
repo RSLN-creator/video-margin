@@ -1285,6 +1285,7 @@ class PipelineCoordinator {
     // 结构化课程索引是紧凑的章节/概念目录；不要把整篇 Markdown 正文再次注入模型。
     const contextView = this.context.buildContextView(view, { sections });
     let historicalEvidence = '';
+    let retrievalSummary = null;
     if (this.transcriptStore && typeof this.transcriptStore.all === 'function') {
       const archiveCourseId = transcriptArchiveCourseId(job);
       if (archiveCourseId && targetPath) {
@@ -1303,8 +1304,8 @@ class PipelineCoordinator {
             maxChars: 1800,
           });
           historicalEvidence = retrieval.text;
-          this.lastTranscriptRetrieval = {
-            jobId,
+          retrievalSummary = {
+            source: 'course-transcript-archive',
             courseId: archiveCourseId,
             candidates: retrieval.candidates,
             selected: retrieval.selected,
@@ -1312,18 +1313,30 @@ class PipelineCoordinator {
             queryTerms: retrieval.queryTerms,
             atMs: Date.now(),
           };
+          this.lastTranscriptRetrieval = { jobId, ...retrievalSummary };
         } catch (error) {
           // 历史检索失败不能伪装成成功，也不应吞掉当前片段直接证据。
-          this.lastTranscriptRetrieval = {
-            jobId,
+          retrievalSummary = {
+            source: 'course-transcript-archive',
             courseId: archiveCourseId,
             unavailable: true,
             atMs: Date.now(),
           };
+          this.lastTranscriptRetrieval = { jobId, ...retrievalSummary };
           this.stateErrors.push(error);
           if (this.stateErrors.length > 20) this.stateErrors.shift();
           historicalEvidence = '历史字幕/ASR 档案本次无法读取；本次生成只依据下方当前片段直接证据和结构化课程索引，不得假设已检索到历史记录。';
         }
+      }
+    }
+    // 持久化仅含数量/预算的检索诊断，便于复盘模型实际拿到多少历史上下文；
+    // 不复制历史字幕正文，避免把原始档案在 JobStore 里再存一份。
+    if (retrievalSummary && typeof this.jobStore?.patch === 'function') {
+      try {
+        await this.jobStore.patch(jobId, { transcriptRetrieval: retrievalSummary });
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
       }
     }
     // 用户写作偏好：每次生成现读一次，改完设置重新跟随就生效。
