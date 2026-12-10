@@ -629,17 +629,6 @@ class VMSettingTab extends PluginSettingTab {
     section('advanced', '高级', false, 'settings-2');
     subSection('模型');
 
-    const cachedModels = this.plugin.settings.modelCatalogCache?.models || [];
-    const modelOptions = cachedModels.length
-      ? cachedModels.map((model) => ({
-        id: model.id,
-        label: `${model.name || model.id} · ${model.id}${model.inputModalities?.includes('image') ? ' · 视觉' : ''}`,
-      }))
-      : MODELS;
-    if (!modelOptions.some((item) => item.id === this.plugin.settings.model)) {
-      modelOptions.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
-    }
-
     let modelDropdown = null;
     const renderModelOptions = () => {
       if (!modelDropdown) return;
@@ -690,7 +679,6 @@ class VMSettingTab extends PluginSettingTab {
         `预留完整输出上限后的输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - metadata.maxOutputTokens) : null)}`,
         `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
         `Reasoning：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}`,
-        `Chat Completions 能力：${metadata.apiCapabilities?.chat_completions ? '官方已声明' : '元数据未单独提供'}`,
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
       ];
       for (const line of lines) capabilityHost.createDiv({ text: line });
@@ -799,7 +787,7 @@ class VMSettingTab extends PluginSettingTab {
         );
       } else {
         budgetHost.setText(
-          `尚未读取所选模型的官方上下文长度。当前输出任务档位上限 ${config.maxTokens.toLocaleString('en-US')} tokens；刷新官方模型信息后即可显示输入容量与模型输出上限。`,
+          `尚未读取所选模型的官方上下文长度。当前使用保守回退 max_tokens 上限 ${config.maxTokens.toLocaleString('en-US')}；刷新官方模型信息后即可按模型能力计算输入与输出预算。`,
         );
       }
     };
