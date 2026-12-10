@@ -247,8 +247,10 @@ class PlayerCapture {
     try {
       const url = new URL(webview.getURL());
       if (url.protocol !== 'https:' || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return false;
-      if (new RegExp('^/video/(?:BV[0-9a-z]{10}|av[0-9]+)(?:/|$)', 'i').test(url.pathname)) return true;
-      return new RegExp('^/cheese/play/(?:ep|ss)[0-9]+/?
+      const video = new RegExp('^/video/(?:BV[0-9a-z]{10}|av[0-9]+)(?:/|$)', 'i').test(url.pathname);
+      if (video) return true;
+      const cheese = new RegExp('^/cheese/play/(?:ep|ss)[0-9]+', 'i').exec(url.pathname);
+      return Boolean(cheese && (cheese[0] === url.pathname || cheese[0] + '/' === url.pathname));
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
