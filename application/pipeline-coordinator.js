@@ -326,7 +326,7 @@ class PipelineCoordinator {
       ? job.coverageRanges
       : [job.range];
     const results = [];
-    for (const [index, range] of ranges.entries()) {
+    for (const range of ranges) {
       // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
       const coverageJobId = ranges.length === 1
         ? job.jobId
