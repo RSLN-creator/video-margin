@@ -264,7 +264,10 @@ class VisualAssetCoordinator {
               totalTokens: Number.isFinite(usage.totalTokens) ? usage.totalTokens : null,
             };
 
-            if (result?.status === 'selected' && Array.isArray(result.regions) && result.regions.length > 0) {
+            if (options.signal?.aborted) {
+              semanticTrace.status = 'cancelled';
+              semanticTrace.reason = '用户取消了语义选框请求，沿用原几何结果';
+            } else if (result?.status === 'selected' && Array.isArray(result.regions) && result.regions.length > 0) {
               const semanticCandidates = result.regions.map((region, index) => {
                 const bbox = region.bbox;
                 const visualRegion = createVisualRegion({
