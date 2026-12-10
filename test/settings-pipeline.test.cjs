@@ -352,7 +352,10 @@ test('写作偏好设置提供明确的输出语言选择，并刷新实际语�
       '用户选择必须写回插件设置');
     const preview = view.container.findAll((el) => el.hasClass('vm-preference-preview'))[0];
     assert.ok(preview, '设置页必须展示实际生效的提示词预览');
-    assert.match(preview.textContent, /English/,
+    const previewText = [preview, ...preview.findAll(() => true)]
+      .map((element) => element.text || '')
+      .join(' ');
+    assert.match(previewText, /English/,
       '语言变更后预览必须显示 English 输出契约');
   } finally {
     view.uninstall();
