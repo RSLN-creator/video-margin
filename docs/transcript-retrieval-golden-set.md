@@ -2,18 +2,26 @@
 
 This evaluator measures the historical subtitle/ASR retrieval path implemented by domain/transcript-retrieval.js. It is independent from the prompt/output A/B evaluator and the visual-region evaluator.
 
-It makes no network requests and never calls a model. Keep real course transcripts, annotations and source exports outside Git; only commit schemas, evaluator code and synthetic unit fixtures.
+It makes no network requests and never calls a model. Candidate-pool reports contain real transcript text and must remain local/private (owner-only file mode); never commit or upload them. Keep real course transcripts, annotations and source exports outside Git; only commit schemas, evaluator code and synthetic unit fixtures.
 
 ## Run
 
-    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-golden.json"
+First build each implementation's candidate pool against the same frozen, unlabelled full-corpus dataset:
+
+    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-pool-input.json" --pool-only --out "<private-path>/baseline-pool.json"
+    # Check out the candidate implementation and repeat with the exact same input file.
+    npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-pool-input.json" --pool-only --out "<private-path>/candidate-pool.json"
+    npm run eval:transcript -- --merge-pools "<private-path>/baseline-pool.json" "<private-path>/candidate-pool.json" --out "<private-path>/relevance-pool.json"
+
+The relevance-pool output is the union of evidence groups selected by both rankers, with each rank/score and source implementation retained. Add human grades and per-annotator ratings to the original dataset's `judgements`, set `judgementCoverage=pooled`, and then run the formal evaluator:
+
     npm run eval:transcript -- --dataset "<private-path>/transcript-retrieval-golden.json" --out "<private-path>/report.json"
 
 The output file is created with owner-only permissions and is not overwritten unless --force is supplied.
 
 ## Dataset contract (schema version 1)
 
-The dataset separates two independent dimensions:
+The dataset separates two independent dimensions. For candidate discovery, `--pool-only` accepts a valid corpus/query input before any relevance labels exist and emits no quality metrics. `--merge-pools` unions baseline and candidate ranker outputs only when both reports share the exact same dataset hash, K/character budget, evaluator source and query IDs while using distinct retrieval source hashes.
 
 - `corpusCoverage`: `complete` means `entries` contains the full course-and-target-note archive that production retrieval would search; `sampled` means the retrieval corpus itself is only a subset. Use `complete` for a production-comparable BM25 run because document frequency and average document length depend on the whole corpus.
 - `judgementCoverage`: `exhaustive` means every historical in-scope candidate is labelled; `pooled` means only a relevance pool is labelled while every archive row remains in `entries` and therefore still participates in retrieval ranking.
