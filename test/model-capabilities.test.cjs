@@ -55,7 +55,8 @@ test('100 percent input/output budgets stay within the advertised total context 
   const budgets = calculateModelBudgets({ metadata: flash, taskOutputCap: 4000 });
   assert.equal(budgets.providerInputCapacity, 655360);
   assert.equal(budgets.maxInputTokens, 655360);
-  assert.equal(budgets.maxOutputTokens, 4000);
+  assert.equal(budgets.maxOutputTokens, 393216);
+  assert.equal(budgets.preferredOutputTokens, 4000);
   assert.ok(budgets.maxInputTokens + budgets.maxOutputTokens <= budgets.contextWindow);
 });
 
@@ -69,8 +70,10 @@ test('input and output sliders scale independently and affect actual request max
     task: 'follow',
     settings: { model: 'deepseek-flash', modelCatalogCache: { models: catalog }, inputBudgetPercent: 80, outputBudgetPercent: 80 },
   });
-  assert.equal(full.maxTokens, 4000);
-  assert.equal(reduced.maxTokens, 3200);
+  assert.equal(full.maxTokens, 393216);
+  assert.equal(full.preferredOutputTokens, 4000);
+  assert.equal(reduced.maxTokens, Math.floor(393216 * 0.8));
+  assert.equal(reduced.preferredOutputTokens, 3200);
   assert.equal(reduced.inputBudgetTokens, Math.floor(655360 * 0.8));
   assert.ok(reduced.inputBudgetTokens + reduced.maxTokens <= flash.contextWindow);
 });
