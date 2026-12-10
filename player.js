@@ -278,7 +278,6 @@ class PlayerPicker extends Modal {
 }
 
 module.exports = { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, biliURL, isVideoFile };
-, 'i').exec(url.pathname);
     if (cheese) return `https://www.bilibili.com/cheese/play/${cheese[1].toLowerCase()}${cheese[2]}`;
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
