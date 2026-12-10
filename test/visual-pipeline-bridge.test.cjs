@@ -650,6 +650,11 @@ test('visual diagnostics distinguish draft embeds from embeds surviving sanitiza
   assert.equal(record.visualDiagnostics.committedNoteDiagnosticStage, 'note-commit-returned-success');
 });
 
+test('debug summary preserves the original visual attempt timestamp', () => {
+  const summary = visualDiagnostics.summarizeVisualAttempt({ atMs: 123456, outcome: 'failed' }, null);
+  assert.equal(summary.atMs, 123456);
+});
+
 test('diagnostic redaction handles secret-like errors and prototype-shaped request kinds', () => {
   assert.equal(
     visualDiagnostics.redactDiagnosticText('request failed: Bearer abcdef1234567890 and api_key=secret-value'),
