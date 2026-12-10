@@ -405,6 +405,35 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   assert.deepEqual(replay.uncoveredRanges, []);
 });
 
+test('partial audio ingest fails closed when codec is unavailable', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-audio',
+  });
+  h.coordinator.audio = null;
+
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 19));
+  const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+  await assert.rejects(h.coordinator.ingest({
+    jobId: 'job:partial-without-codec',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-without-codec',
+    segmentId: 'seg:partial-without-codec',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    audio: { pcmBase64, sampleRate: 1000, startMs: 10000, endMs: 50000 },
+    nowMs: 6,
+  }), /未注入音频编解码模块/);
+  assert.equal(await h.jobStore.get('job:partial-without-codec'), null,
+    '音频未能按新增区间持久化时，不得创建一个看似成功的任务');
+  assert.equal((await h.coverage.all()).length, 1,
+    '采集失败不得写入覆盖账本');
+});
+
 test('ASR transcribes uncovered audio files independently and resumes only failed ranges', async () => {
   const h = makeHarness();
   h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
