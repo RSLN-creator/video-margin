@@ -218,5 +218,5 @@ test('reviewDueFrom 使用本地日历日且处理无效时间', () => {
   assert.equal(localDateString(start), '2026-12-31');
   assert.equal(reviewDueFrom(start, 1), '2027-01-01');
   assert.equal(reviewDueFrom(start, 3), '2027-01-03');
-  assert.match(localDateString(Number.NaN), /^\\d{4}-\\d{2}-\\d{2}$/);
+  assert.match(localDateString(Number.NaN), /^\d{4}-\d{2}-\d{2}$/);
 });
