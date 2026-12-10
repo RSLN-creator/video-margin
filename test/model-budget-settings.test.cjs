@@ -26,7 +26,9 @@ test('production request estimates input, refuses silent evidence loss and sends
   assert.match(pipelineAdapter, /超过输入预算/);
   assert.match(pipelineAdapter, /未自动丢弃课堂证据/);
   assert.match(pipelineAdapter, /max_tokens: requestConfig\.maxTokens/);
-  assert.match(pipelineAdapter, /本次模型预算/);
+  assert.match(pipelineAdapter, /自行决定实际输出长度/);
+  assert.match(pipelineAdapter, /imageInputSupported === false/);
+  assert.match(pipelineAdapter, /你没有看到这些画面/);
 });
 
 test('generation Job persists selected model, budget settings, estimate method and server usage', () => {
@@ -40,5 +42,7 @@ test('generation Job persists selected model, budget settings, estimate method a
     'estimatedInputTokens: generated.requestParams?.estimatedInputTokens',
     'inputEstimateMethod: generated.requestParams?.inputEstimateMethod',
     'actualUsage: generated.requestParams?.actualUsage',
+    'omittedImageCount: generated.requestParams?.omittedImageCount',
+    'imageInputSupported: generated.requestParams?.imageInputSupported',
   ]) assert.ok(coordinator.includes(field), `missing Job field: ${field}`);
 });
