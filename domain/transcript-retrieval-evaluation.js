@@ -139,9 +139,16 @@ function validateDataset(dataset) {
   nonEmptyString(annotation.method, 'annotation.method');
   nonEmptyString(annotation.rubricVersion, 'annotation.rubricVersion');
   if (typeof annotation.adjudicated !== 'boolean') fail('annotation.adjudicated must be boolean');
-  if (annotation.method === 'human'
-    && (!Number.isInteger(annotation.annotatorCount) || annotation.annotatorCount < 1)) {
-    fail('human annotation requires annotatorCount >= 1');
+  if (annotation.method === 'human') {
+    if (!Number.isInteger(annotation.annotatorCount) || annotation.annotatorCount < 1) {
+      fail('human annotation requires annotatorCount >= 1');
+    }
+    if (!Array.isArray(annotation.annotatorIds)
+      || annotation.annotatorIds.length !== annotation.annotatorCount
+      || annotation.annotatorIds.some((id) => typeof id !== 'string' || !id.trim())
+      || new Set(annotation.annotatorIds).size !== annotation.annotatorIds.length) {
+      fail('human annotation requires a unique annotatorIds list matching annotatorCount');
+    }
   }
   if (dataset.provenance === 'real-course'
     && (annotation.method !== 'human' || annotation.annotatorCount < 2 || !annotation.adjudicated)) {
@@ -210,6 +217,30 @@ function validateDataset(dataset) {
       if (judgedIds.has(judgement.entryId)) fail(label + ' has duplicate judgement: ' + judgement.entryId);
       if (!Number.isInteger(judgement.relevance) || judgement.relevance < 0 || judgement.relevance > 3) {
         fail(label + ' relevance grades must be integers from 0 to 3');
+      }
+      if (judgement.relevance > 0) nonEmptyString(judgement.rationale, label + '.rationale');
+      if (annotation.method === 'human') {
+        if (!Array.isArray(judgement.ratings) || judgement.ratings.length !== annotation.annotatorCount) {
+          fail(label + ' judgement must contain one independent rating per annotator');
+        }
+        const ratingsById = new Map();
+        for (const [ratingIndex, rating] of judgement.ratings.entries()) {
+          if (!isRecord(rating)) fail(label + '.ratings[' + ratingIndex + '] must be an object');
+          nonEmptyString(rating.annotatorId, label + '.ratings[' + ratingIndex + '].annotatorId');
+          if (!annotation.annotatorIds.includes(rating.annotatorId) || ratingsById.has(rating.annotatorId)) {
+            fail(label + ' ratings must match the declared annotators exactly once');
+          }
+          if (!Number.isInteger(rating.relevance) || rating.relevance < 0 || rating.relevance > 3) {
+            fail(label + '.ratings relevance grades must be integers from 0 to 3');
+          }
+          ratingsById.set(rating.annotatorId, rating.relevance);
+        }
+        if (ratingsById.size !== annotation.annotatorIds.length) {
+          fail(label + ' ratings must include every declared annotator');
+        }
+        if (new Set(ratingsById.values()).size > 1) {
+          nonEmptyString(judgement.adjudicationNote, label + '.adjudicationNote');
+        }
       }
       judgedIds.add(judgement.entryId);
     }
