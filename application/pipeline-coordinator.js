@@ -1044,7 +1044,11 @@ class PipelineCoordinator {
     if (!subtitles.length && !transcripts.length) {
       return { ok: true, appended: 0, total: this.transcriptStore.revision ?? 0 };
     }
-    const courseId = job?.courseId;
+    // 旧 JobStore 任务可能仍保留分P级 courseId；优先从稳定媒体身份归一化，
+    // 确保升级前排队、升级后才执行的任务也进入同一 BV 课程档案。
+    const courseId = job?.media?.provider === 'bilibili' && job?.media?.videoId
+      ? `bilibili:${job.media.videoId}`
+      : job?.courseId;
     const targetPath = job?.targetPath ?? job?.evidence?.targetPath ?? null;
     if (typeof courseId !== 'string' || !courseId.trim()
       || typeof targetPath !== 'string' || !targetPath.trim()
