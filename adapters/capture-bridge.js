@@ -230,7 +230,9 @@ async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts 
 
   return {
     jobId: jobIdFor(sourceKey, startMs, endMs),
-    courseId: sourceKey,
+    courseId: media.provider === 'bilibili' && media.videoId
+      ? `bilibili:${media.videoId}`
+      : sourceKey,
     sessionId: String(binding.sessionId || `session:${sourceKey}`),
     segmentId,
     media,
