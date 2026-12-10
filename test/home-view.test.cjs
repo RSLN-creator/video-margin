@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRecentMarkdownFiles, getRecentCourseFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
+const { getRecentMarkdownFiles, getRecentCourseFiles, getDueReviewFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { PlaybackCheckpointStore } = require('../infrastructure/playback-checkpoint-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const { withGlobalDom } = require('./helpers/obsidian-stub.cjs');
@@ -271,13 +271,15 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
 test('Home lists all six quick actions and clearly disables unavailable host commands', () => {
   const available = new Set(['file-explorer:new-file', 'video-margin:open-player']);
   const states = getQuickActionStates((id) => available.has(id));
-  assert.deepEqual(states.map((item) => item.title), ['新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器', '打开媒体']);
+  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
   assert.equal(states.length, 6);
   assert.equal(states[0].available, true);
-  assert.equal(states[1].available, false);
-  assert.match(states[1].unavailableReason, /Bases/);
-  assert.equal(states[4].available, false);
-  assert.match(states[4].unavailableReason, /网页浏览器/);
+  assert.equal(states[0].primary, true);
+  assert.match(states[0].hint, /本地视频/);
+  assert.equal(states[2].available, false);
+  assert.match(states[2].unavailableReason, /Bases/);
+  assert.equal(states[5].available, false);
+  assert.match(states[5].unavailableReason, /网页浏览器/);
 });
 
 test('recent courses only include bound course notes or files with media metadata', () => {
@@ -710,3 +712,174 @@ test('quick actions resolve version-specific command ids instead of hard-coding 
   assert.equal(basesOf(none).available, false);
   assert.match(basesOf(none).unavailableReason, /Bases|数据库/, '不可用原因要指出该启用哪个核心功能');
 });
+
+
+test('review_due parsing is calendar-valid, due-only, sorted, and honors the display limit', () => {
+  const now = new Date('2026-12-09T12:00:00').getTime();
+  const files = [
+    { path: 'future.md', stat: { mtime: 1 } },
+    { path: 'old.md', stat: { mtime: 2 } },
+    { path: 'invalid.md', stat: { mtime: 3 } },
+    { path: 'bad-date.md', stat: { mtime: 4 } },
+    { path: 'today.md', stat: { mtime: 5 } },
+  ];
+  const frontmatter = {
+    'future.md': { review_due: '2026-12-10' },
+    'old.md': { review_due: '2026-12-01', review_plan: '1,3,7,14' },
+    'invalid.md': { review_due: 'not-a-date' },
+    'bad-date.md': { review_due: '2026-02-30' },
+    'today.md': { review_due: '2026-12-09' },
+  };
+  const vault = { getMarkdownFiles: () => files };
+  const cache = { getFileCache: (file) => ({ frontmatter: frontmatter[file.path] }) };
+
+  const due = getDueReviewFiles(vault, cache, now, 1);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].file.path, 'old.md');
+  assert.equal(due[0].plan, '1,3,7,14');
+  assert.equal(getDueReviewFiles(vault, cache, now, Infinity).length, 2);
+});
+
+test('Home coalesces repeated markdown vault events and clears the scheduled refresh on close', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const view = Object.create(VideoMarginHomeView.prototype);
+    let recent = 0;
+    let courses = 0;
+    let due = 0;
+    Object.assign(view, {
+      contentEl: { isConnected: true },
+      unsubscribePipeline: null,
+      unsubscribePlaybackCheckpoint: null,
+      renderRecent: () => { recent += 1; },
+      renderRecentCourses: () => { courses += 1; },
+      renderReviewDue: () => { due += 1; },
+      contentEl: { isConnected: true, empty() {}, removeClass() {} },
+    });
+    view.scheduleRecentRefresh();
+    view.scheduleRecentRefresh();
+    view.scheduleRecentRefresh();
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.deepEqual([recent, courses, due], [1, 1, 1]);
+
+    view.scheduleRecentRefresh();
+    await view.onClose();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.deepEqual([recent, courses, due], [1, 1, 1], 'closed Home must not run a pending vault refresh');
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Home review controls operate on one selected course and update after card generation', async () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const first = { path: '课程/电磁场.md', extension: 'md', basename: '电磁场', stat: { mtime: 300 } };
+    const second = { path: '课程/高斯定理.md', extension: 'md', basename: '高斯定理', stat: { mtime: 200 } };
+    const files = [first, second];
+    const existingCards = new Set();
+    const calls = [];
+    const view = Object.create(VideoMarginHomeView.prototype);
+    Object.assign(view, {
+      recentCoursesEl: makeHomeTestElement(),
+      selectedCoursePath: null,
+      plugin: {
+        settings: { noteBindings: { first: first.path, second: second.path } },
+        reviewCardsPath: (file) => `${file.path} · 复习卡.md`,
+        makeReviewCards: (file) => {
+          calls.push(['generate', file.path]);
+          existingCards.add(`${file.path} · 复习卡.md`);
+        },
+        openReviewCards: (file) => calls.push(['open', file.path]),
+      },
+      app: {
+        vault: {
+          getMarkdownFiles: () => files,
+          getAbstractFileByPath: (path) => existingCards.has(path)
+            ? { path, extension: 'md', basename: '复习卡' }
+            : null,
+        },
+        metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
+        workspace: { getLeaf: () => ({ openFile() {} }) },
+      },
+    });
+
+    view.renderRecentCourses();
+    assert.equal(view.selectedCoursePath, first.path);
+    const rows = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-row'));
+    assert.equal(rows.length, 2);
+    assert.equal(findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-review')).length, 0);
+    const actions = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-review-actions'));
+    assert.equal(actions.length, 1);
+    let review = findHomeElements(actions[0], (el) => el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(review.textContent, '生成复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls, [['generate', first.path]]);
+
+    const generatedActions = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-review-actions'))[0];
+    review = findHomeElements(generatedActions, (el) => el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(review.textContent, '打开复习卡');
+
+    const selectors = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-course-select'));
+    selectors[1].listeners.click();
+    assert.equal(view.selectedCoursePath, second.path);
+    const nextActions = findHomeElements(view.recentCoursesEl, (el) => el.className.includes('vm-home-review-actions'))[0];
+    review = findHomeElements(nextActions, (el) => el.className.includes('vm-home-review-selected'))[0];
+    assert.equal(review.textContent, '生成复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls[1], ['generate', second.path]);
+
+    const selectedRows = findHomeElements(view.recentCoursesEl, (el) =>
+      el.className.includes('vm-home-course-row') && el.className.includes('is-selected'));
+    assert.equal(selectedRows.length, 1);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Home renders due courses at the top with a real open-file action', () => {
+  const loaded = loadSettingTab();
+  try {
+    const { VideoMarginHomeView } = require('../views/home-view');
+    const file = { path: '课程/电磁场.md', extension: 'md', basename: '电磁场', stat: { mtime: 3 } };
+    let opened = null;
+    const view = Object.create(VideoMarginHomeView.prototype);
+    Object.assign(view, {
+      reviewDueEl: makeHomeTestElement(),
+      app: {
+        vault: { getMarkdownFiles: () => [file] },
+        metadataCache: { getFileCache: () => ({ frontmatter: { review_due: '2026-12-09' } }) },
+        workspace: { getLeaf: () => ({ openFile: (target) => { opened = target; } }) },
+      },
+    });
+    const originalNow = Date.now;
+    Date.now = () => new Date('2026-12-09T12:00:00').getTime();
+    try {
+      view.renderReviewDue();
+    } finally {
+      Date.now = originalNow;
+    }
+    assert.equal(view.reviewDueEl.hidden, false);
+    const button = findHomeElements(view.reviewDueEl, (el) => el.className === 'vm-home-due-item')[0];
+    assert.ok(button);
+    button.listeners.click();
+    assert.equal(opened, file);
+  } finally {
+    loaded.uninstall();
+  }
+});
+
+test('Home CSS exposes primary action, due review, and non-duplicated course actions', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  for (const selector of [
+    '.vm-home-action.is-primary',
+    '.vm-home-due',
+    '.vm-home-review-actions',
+    '.vm-home-review-selected',
+    '.vm-home-course-select',
+  ]) assert.ok(source.includes(selector), `Missing Home style: ${selector}`);
+});
+
+
