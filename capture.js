@@ -69,6 +69,11 @@ function playerSnapshot(root, options) {
 
 function describeFrame(canvas, quality, scene) {
   const result = { dataUrl: canvas.toDataURL('image/jpeg', quality / 100) };
+  // 画面是不是整块纯黑/近乎纯黑。付费课程（SSP/DRM 保护）在 drawImage 里
+  // 只会画出一片黑——Chromium 对受保护帧输出黑图，这是平台行为，不是 canvas 出错。
+  // 真机证据：同一插件下普通视频帧 76–135 KB，付费课程帧固定 5.6–6.2 KB（1280×720）。
+  // 判据用像素方差而不是文件大小：尺寸/质量变化时大小会漂，方差是稳定信号。
+  result.blank = isBlankCanvas(canvas);
   if (scene) {
     const sample = canvas.ownerDocument.createElement('canvas');
     sample.width = 16;
@@ -80,6 +85,40 @@ function describeFrame(canvas, quality, scene) {
       (pixels[i * 4] * 77 + pixels[i * 4 + 1] * 150 + pixels[i * 4 + 2] * 29) >> 8);
   }
   return result;
+}
+
+/**
+ * 整帧是否近乎纯黑（没有可辨认的画面）。
+ *
+ * 抽样 24×24 就够：真画面哪怕全黑底也有字幕/UI 的亮度差；
+ * 受保护帧是彻底均匀的黑。同时看"均值"和"极差"：
+ *   - 均值极低 且 极差极小 → 没有内容；
+ *   - 只要有一处明显亮起（讲师头像、字幕、白板边缘），极差就会拉开。
+ */
+function isBlankCanvas(canvas) {
+  try {
+    const n = 24;
+    const probe = canvas.ownerDocument.createElement('canvas');
+    probe.width = n;
+    probe.height = n;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, n, n);
+    const data = ctx.getImageData(0, 0, n, n).data;
+    let sum = 0;
+    let min = 255;
+    let max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      sum += lum;
+      if (lum < min) min = lum;
+      if (lum > max) max = lum;
+    }
+    const mean = sum / (data.length / 4);
+    return mean < 12 && max - min < 10;
+  } catch (_) {
+    // 采样失败不改变主流程：按"有画面"处理，避免把正常帧误判成黑屏
+    return false;
+  }
 }
 
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
@@ -238,7 +277,13 @@ class PlayerCapture {
     const data = webview
       ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
-    if (!data || data.dataUrl || !options.frame || (!data.playing && !options.force) || !contents) return data;
+    // 有 dataUrl 且**画面不是纯黑** → 直接用（最快路径）。
+    //
+    // 纯黑要当成"没拿到画面"继续往下走：付费课程走 SSP/DRM，Chromium 在
+    // drawImage 里对受保护帧只输出黑，但 `capturePage` 截的是合成后的屏幕内容，
+    // 能拿到真实画面。真机证据同批次：付费课程帧固定 5.6–6.2 KB 纯黑，
+    // 普通视频 76–135 KB 正常——用文件大小判不稳，这里用像素方差。
+    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
     const { x, y, width, height } = data.rect;
     const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
       : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
@@ -256,7 +301,12 @@ class PlayerCapture {
     canvas.width = decoded.naturalWidth;
     canvas.height = decoded.naturalHeight;
     canvas.getContext('2d').drawImage(decoded, 0, 0);
-    return Object.assign(data, describeFrame(canvas, options.quality, options.scene));
+    const described = describeFrame(canvas, options.quality, options.scene);
+    // 截屏也黑：说明这不是"canvas 取不到受保护帧"能解释的（例如视频区域被遮挡、
+    // 或页面还在加载）。此时宁可如实标记为无画面，也不要把黑图当证据发出去——
+    // 模型会照实写"本段画面全黑"，用户看到的是一篇充满"画面全黑"的笔记。
+    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    return Object.assign(data, described);
   }
 
   audio(view, from, end, reset = false) {
@@ -268,4 +318,4 @@ class PlayerCapture {
   }
 }
 
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, audioCapability, AUDIO_BUFFER_SECONDS };
+module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
