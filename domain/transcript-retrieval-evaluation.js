@@ -96,8 +96,11 @@ function isCurrentOverlap(entry, media, currentRanges) {
 
 function validateEntry(entry, label) {
   if (!isRecord(entry)) fail(label + ' must be an object');
-  for (const field of ['id', 'courseId', 'targetPath', 'sourceKey', 'provider', 'text']) {
+  for (const field of ['id', 'courseId', 'targetPath', 'sourceKey', 'provider', 'evidenceType', 'source', 'text']) {
     nonEmptyString(entry[field], label + '.' + field);
+  }
+  if (!['subtitle', 'transcript'].includes(entry.evidenceType)) {
+    fail(label + '.evidenceType must be subtitle or transcript');
   }
   if (!Number.isSafeInteger(entry.startMs) || entry.startMs < 0
     || !Number.isSafeInteger(entry.endMs) || entry.endMs <= entry.startMs) {
