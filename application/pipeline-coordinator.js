@@ -968,8 +968,7 @@ class PipelineCoordinator {
 
     const pending = segments.filter((segment) => segment?.audioPath
       && segment.range
-      && !already.some((item) => item.source === 'asr'
-        && item.startMs <= segment.range.startMs
+      && !already.some((item) => item.startMs <= segment.range.startMs
         && item.endMs >= segment.range.endMs));
     if (!pending.length) return { ok: true, transcripts: already, cached: true };
 
