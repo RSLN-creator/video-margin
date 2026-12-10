@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { PATTERNS, buildOutputPatternReference } = require('../ai/prompts/output-pattern-catalog');
-const { buildUserMessage, PROMPT_VERSION } = require('../ai/prompts/follow-note');
+const { buildUserMessage, PROMPT_VERSION, SYSTEM } = require('../ai/prompts/follow-note');
 
 test('output pattern catalogue exposes distinct useful presentation families', () => {
   const ids = PATTERNS.map((item) => item.id);
@@ -34,4 +34,6 @@ test('every generation request receives the compact output-format reference', ()
   assert.match(message, /原图/);
   assert.match(message, /不得把参考目录变成固定模板/);
   assert.match(message, /本段直接证据/);
+  assert.match(SYSTEM, /证据中包含可验证的来源时间/);
+  assert.match(SYSTEM, /JSON 的 markdown 字段可以在确有帮助时使用标准 Markdown 代码块/);
 });
