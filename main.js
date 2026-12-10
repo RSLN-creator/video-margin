@@ -2168,13 +2168,13 @@ class VideoMarginPlugin extends Plugin {
 ${payload}`;
       const requestConfig = resolveModelRequestConfig({ task: 'tidy', settings: this.settings });
       const estimate = estimateInputTokens({
-        text: `${this.settings.prompt || ''}\\n${tidyMessage}`,
+        text: `${this.settings.prompt || ''}\n${tidyMessage}`,
       });
       const budgetDirective = requestConfig.inputBudgetTokens !== null
-        ? `\\n\\n本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，输入估算约 ${estimate.estimatedTotalTokens}（启发式，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${requestConfig.maxTokens}。请按笔记实际内容决定输出长度，不要为了用满预算而扩写，也不要静默省略原有知识或时间信息。`
-        : `\\n\\n当前未取得模型官方上下文元数据；本次使用保守回退 max_tokens=${requestConfig.maxTokens}。`;
+        ? `\n\n本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，输入估算约 ${estimate.estimatedTotalTokens}（启发式，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${requestConfig.maxTokens}。请按笔记实际内容决定输出长度，不要为了用满预算而扩写，也不要静默省略原有知识或时间信息。`
+        : `\n\n当前未取得模型官方上下文元数据；本次使用保守回退 max_tokens=${requestConfig.maxTokens}。`;
       const finalEstimate = estimateInputTokens({
-        text: `${this.settings.prompt || ''}\\n${tidyMessage}\\n${budgetDirective}`,
+        text: `${this.settings.prompt || ''}\n${tidyMessage}\n${budgetDirective}`,
       });
       if (requestConfig.inputBudgetTokens !== null
         && finalEstimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
