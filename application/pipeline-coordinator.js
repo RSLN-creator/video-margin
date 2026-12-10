@@ -945,6 +945,10 @@ class PipelineCoordinator {
     if (digest(raw) !== expected) return null;
 
     try {
+      // 覆盖必须在 COMMITTING 期间完整持久化，之后才允许转 COMMITTED。
+      // 否则另一个 ingest 可能同时看不到覆盖记录、也看不到 in-flight 任务，
+      // 在极短窗口内重新排队同一段课程内容。
+      await this.recordCoverage(job);
       await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
         expectedNoteDigest: null,
         noteBaseDigest: null,
@@ -953,19 +957,19 @@ class PipelineCoordinator {
         updatedAtMs: Date.now(),
       });
       this.emit();
-      // 认账成功 = 正文确实写进去了，覆盖索引必须同步补记。
-      //
-      // 这里曾经漏记：认账路径直接 return，只有 commitDraft 末尾会 recordCoverage。
-      // 结果是"写入成功但账本确认前中断"的那一段，正文在笔记里、覆盖索引里却没有它，
-      // 下次重播会因为查不到覆盖而再写一遍——正是覆盖去重要防的那个重复堆积。
-      // 补记是幂等的（appendCoverage 按 jobId 去重），重复进入不会产生第二条。
-      await this.recordCoverage(job).catch((error) => {
-        this.stateErrors.push(error);
-        if (this.stateErrors.length > 20) this.stateErrors.shift();
-      });
-      return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true };
+      return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true, coverageRecorded: true };
     } catch (error) {
-      throw this.storageError(jobId, error);
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      // 笔记摘要已匹配，说明正文确实写入；覆盖失败时保留 COMMITTING，
+      // 让下一次恢复只重试账本，不重新请求模型或改写 Markdown。
+      return {
+        ok: false,
+        status: JOB_STATUS.COMMITTING,
+        acknowledged: false,
+        recoverable: true,
+        reason: `笔记已写入，但覆盖账本尚未确认：${error.message}`,
+      };
     }
   }
 
@@ -1499,23 +1503,31 @@ class PipelineCoordinator {
     }
     // notes.commit 已成功返回；与视觉桥草稿、sanitizer 后草稿分开记录。
     await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
+
+    // Markdown 已成功写入，但任务仍保持 COMMITTING，直到覆盖账本完整持久化。
+    // 这样其它并发 ingest 始终能通过 in-flight 索引复用这个任务，不会从
+    // “笔记已写”到“coverage 写盘”的间隙重复处理同一段课程内容。
+    try {
+      await this.recordCoverage(job);
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      this.emit();
+      return {
+        ok: false,
+        status: JOB_STATUS.COMMITTING,
+        recoverable: true,
+        noteCommitted: true,
+        reason: `笔记已写入，但覆盖账本尚未确认：${error.message}`,
+      };
+    }
+
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
       expectedNoteDigest: null,
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
     });
     this.emit();
-
-    // 提交成功之后才记覆盖。
-    // 顺序不能反：写入失败会走 settleFailure 返回，不会到这里；
-    // 若提前记录，那一段会被当成"已覆盖"，用户就永久拿不回来了。
-    await this.recordCoverage(job).catch((error) => {
-      // 笔记已提交，但覆盖账本失败必须可见；coverageRecordedAtMs 保持缺失，
-      // resume()/process() 会安全重试账本操作，不会重新生成或改写笔记。
-      this.stateErrors.push(error);
-      if (this.stateErrors.length > 20) this.stateErrors.shift();
-      this.emit();
-    });
 
     // 提交成功后才更新课程上下文（索引用的是已提交内容）
     if (courseContext && normalized.contextDelta) {
