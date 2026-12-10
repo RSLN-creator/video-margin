@@ -200,6 +200,66 @@ test('媒体指纹校验 provider 与净源身份', () => {
   assert.throws(() => C.validateMediaFingerprint({ ...fp, durationMs: 100.5 }), /整数毫秒/);
 });
 
+test('EvidenceBundle validates exact incremental ranges and disjoint audio segments', () => {
+  const base = {
+    segmentId: 'seg:incremental:0-90000',
+    range: { startMs: 0, endMs: 90000 },
+    subtitles: [],
+    frames: [],
+    transcripts: [],
+    sourceFingerprint: 'bilibili:BV1xx#p3',
+  };
+  const bundle = C.createEvidenceBundle({
+    ...base,
+    incrementalRanges: [
+      { startMs: 0, endMs: 15000 },
+      { startMs: 30000, endMs: 45000 },
+    ],
+    audioSegments: [
+      { audioPath: 'audio-0-15000.wav', range: { startMs: 0, endMs: 15000 } },
+      { audioPath: 'audio-30000-45000.wav', range: { startMs: 30000, endMs: 45000 } },
+    ],
+  });
+  assert.doesNotThrow(() => C.validateEvidenceBundle(bundle));
+  assert.deepEqual(bundle.incrementalRanges, [
+    { startMs: 0, endMs: 15000 },
+    { startMs: 30000, endMs: 45000 },
+  ]);
+  assert.throws(() => C.createEvidenceBundle({
+    ...base,
+    incrementalRanges: [
+      { startMs: 0, endMs: 20000 },
+      { startMs: 15000, endMs: 30000 },
+    ],
+  }), /不得重叠/);
+  assert.throws(() => C.createEvidenceBundle({
+    ...base,
+    audioSegments: [{ audioPath: '', range: { startMs: 0, endMs: 1000 } }],
+  }), /audioPath 必须是非空字符串/);
+  assert.throws(() => C.createEvidenceBundle({
+    ...base,
+    audioSegments: [{ audioPath: 'bad.wav', range: { startMs: 1000, endMs: 1000 } }],
+  }), /必须具有正时长/);
+});
+
+test('Job 持久化的 coverageRanges 必须为排序、不重叠的整数毫秒区间', () => {
+  const job = bareJob({
+    targetPath: '课程/x.md',
+    coverageRanges: [
+      { startMs: 0, endMs: 1000 },
+      { startMs: 2000, endMs: 3000 },
+    ],
+  });
+  assert.doesNotThrow(() => C.validateJob(job));
+  assert.throws(() => C.validateJob({
+    ...job,
+    coverageRanges: [
+      { startMs: 0, endMs: 2500 },
+      { startMs: 2000, endMs: 3000 },
+    ],
+  }), /不得重叠/);
+});
+
 test('schemaVersion 不匹配即拒绝，不做兼容猜测', () => {
   const course = C.createCourse({
     courseId: 'c1',
