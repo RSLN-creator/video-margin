@@ -51,9 +51,8 @@ function findModelMetadata(catalog, modelId) {
 
 /**
  * Input capacity is conservatively derived while reserving the provider's full
- * single-response output ceiling. The output percentage also scales the task
- * profile ceiling, so it changes the actual Chat Completions max_tokens value
- * instead of only changing a decorative setting.
+ * single-response output ceiling. Percentages scale the official input/output
+ * allowances; the task profile remains a soft target, never a second hard cap.
  */
 function calculateModelBudgets({
   metadata,
@@ -78,6 +77,7 @@ function calculateModelBudgets({
       providerInputCapacity: null,
       maxInputTokens: null,
       maxOutputTokens: outputTokens,
+      preferredOutputTokens: outputTokens,
       taskOutputCap: taskCap,
       source: 'task-profile-fallback',
     };
@@ -89,8 +89,9 @@ function calculateModelBudgets({
   const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
   const percentageOutput = Math.floor(providerOutputLimit * outputPct / 100);
   const taskCap = positiveInteger(taskOutputCap);
-  const scaledTaskCap = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : percentageOutput;
-  const maxOutputTokens = Math.min(percentageOutput, scaledTaskCap);
+  const maxOutputTokens = Math.min(percentageOutput, Math.max(0, contextWindow - configuredInput));
+  const scaledTaskTarget = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : maxOutputTokens;
+  const preferredOutputTokens = Math.min(maxOutputTokens, scaledTaskTarget);
   const maxInputTokens = Math.min(configuredInput, Math.max(0, contextWindow - maxOutputTokens));
 
   return {
@@ -102,6 +103,7 @@ function calculateModelBudgets({
     providerInputCapacity,
     maxInputTokens,
     maxOutputTokens,
+    preferredOutputTokens,
     taskOutputCap: taskCap,
     source: 'deepseek-model-catalog',
   };
