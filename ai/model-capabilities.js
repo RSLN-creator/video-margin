@@ -83,13 +83,15 @@ function calculateModelBudgets({
     };
   }
 
-  // Reserve max_output_tokens before calculating input capacity: both 100%
-  // sliders can then be used together without exceeding context_window.
-  const providerInputCapacity = Math.max(0, contextWindow - providerOutputLimit);
-  const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
+  // The output percentage reserves only the output budget actually selected.
+  // Remaining context becomes the input capacity; both sliders at 100% consume
+  // the whole model window without exceeding it, while lowering output frees room
+  // for additional input instead of leaving that capacity artificially unused.
   const percentageOutput = Math.floor(providerOutputLimit * outputPct / 100);
+  const maxOutputTokens = Math.min(percentageOutput, contextWindow);
+  const providerInputCapacity = Math.max(0, contextWindow - maxOutputTokens);
+  const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
   const taskCap = positiveInteger(taskOutputCap);
-  const maxOutputTokens = Math.min(percentageOutput, Math.max(0, contextWindow - configuredInput));
   const scaledTaskTarget = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : maxOutputTokens;
   const preferredOutputTokens = Math.min(maxOutputTokens, scaledTaskTarget);
   const maxInputTokens = Math.min(configuredInput, Math.max(0, contextWindow - maxOutputTokens));
