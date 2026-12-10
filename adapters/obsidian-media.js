@@ -40,6 +40,19 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'durationFallbacks',
 ]);
 
+/**
+ * Bilibili Cheese purchase state. "playable" is not a purchase signal:
+ * anonymous real-course responses returned playable=true even for preview-only episodes.
+ */
+function cheesePurchaseState(seasonData, episode) {
+  const payed = seasonData?.user_status?.payed;
+  if (payed === 1) return 'purchased';
+  const text = `${episode?.label || ''} ${episode?.preview_toast || ''}`;
+  if (/试看|购买/.test(text)) return 'preview-only';
+  if (payed === 0) return 'preview-only';
+  return 'unknown';
+}
+
 class MediaAdapter {
   constructor(plugin) {
     this.plugin = plugin;
@@ -321,6 +334,8 @@ class MediaAdapter {
   identity(meta) {
     const key = L.videoKey(meta.video);
     if (meta.video?.startsWith('vault:')) return meta.video;
+    // Cheese season/episode IDs already identify the correct course page; never append #p1.
+    if (key.startsWith('bilibili:cheese:')) return key;
     return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
   }
 
@@ -540,6 +555,9 @@ class MediaAdapter {
   }
 
   async biliParams(view, meta = this.meta(view)) {
+    const cheeseKey = L.videoKey(meta?.video || '');
+    if (cheeseKey.startsWith('bilibili:cheese:')) return this.cheeseParams(view, meta, cheeseKey);
+
     const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta.video || '')?.[1];
     if (!bvid) return null;
     const part = Number(new URL(meta.video).searchParams.get('p')) || 1;
@@ -550,6 +568,65 @@ class MediaAdapter {
     const page = info.data.pages?.find((item) => Number(item.page) === part);
     const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
     return cid ? { bvid, part, cid, wc, webview } : null;
+  }
+
+  /**
+   * Resolve Cheese episode metadata through the pugv season endpoint.
+   * For a season URL, last_ep_id is authoritative; if absent, the first episode is
+   * marked guessed and subtitle ingestion is refused rather than misattributed.
+   */
+  async cheeseParams(view, meta, key) {
+    const wc = this.plugin?.capture?.webContentsFor?.(view);
+    const webview = view?.containerEl?.querySelector?.('webview');
+    const epId = /:ep([0-9]+)$/.exec(key)?.[1] || null;
+    let episode = null;
+    let seasonData = null;
+    let seasonId = /:ss([0-9]+)$/.exec(key)?.[1] || null;
+
+    if (epId) {
+      const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
+      if (byEp?.code === 0 && byEp.data) {
+        seasonData = byEp.data;
+        seasonId = String(byEp.data.season_id || seasonId || '');
+        episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
+      }
+      // A single-episode URL must never silently fall back to a different episode.
+      if (!episode) return null;
+    }
+
+    if (!episode && seasonId) {
+      const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
+      if (bySeason?.code === 0 && bySeason.data) {
+        seasonData = bySeason.data;
+        const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
+        const episodes = seasonData.episodes || [];
+        episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
+        if (episode && Number(episode.id) !== lastEp) episode = { ...episode, __guessed: true };
+      }
+    }
+    if (!episode) return null;
+
+    const aid = Number(episode.aid) || 0;
+    const cid = Number(episode.cid) || 0;
+    if (!cid) return null;
+    return {
+      bvid: episode.bvid || '',
+      aid,
+      cid,
+      part: Number(episode.page) || 1,
+      cheese: {
+        seasonId: seasonId ? Number(seasonId) : null,
+        epId: Number(episode.id) || (epId ? Number(epId) : null),
+        title: episode.title || '',
+        index: Number(episode.index) || null,
+        duration: Number(episode.duration) || 0,
+        purchase: cheesePurchaseState(seasonData, episode),
+        previewToast: episode.preview_toast || '',
+        guessed: episode.__guessed === true,
+      },
+      wc,
+      webview,
+    };
   }
 
   /**
@@ -570,6 +647,12 @@ class MediaAdapter {
       this.recordDiagnostic('durationFallbacks', { message: error?.message || String(error) });
     }
     try {
+      const key = L.videoKey(meta?.video || '');
+      if (key.startsWith('bilibili:cheese:')) {
+        const params = await this.cheeseParams(view, meta, key);
+        const seconds = Number(params?.cheese?.duration);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+      }
       const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
       const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
       if (!bvid) return 0;
@@ -595,12 +678,17 @@ class MediaAdapter {
     entry.promise = (async () => {
       const info = await this.biliParams(view, meta);
       if (!info) return status('error');
-      const { bvid, cid, wc, webview } = info;
-      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+      const { aid, bvid, cid, wc, webview } = info;
+      if (info.cheese?.guessed) return status('unknown-episode');
+      const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
+      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
-      if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      if (!track?.subtitle_url) {
+        if (info.cheese?.purchase === 'preview-only') return status('locked');
+        return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
       // 防串集：URL 明确带了 cid 就必须与所选分 P 一致，不一致直接拒绝。
       // B 站 AI 字幕（aisubtitle.hdslb.com）的路径与参数都不带 cid，
@@ -621,7 +709,7 @@ class MediaAdapter {
       // 但可以按时长 + 标题共现两个维度拦住。宁可判为无字幕，
       // 也不能把别人的话写进用户的课程笔记。
       // 取不到标题/时长时属于"无法核对"，放行而不是误杀。
-      const durationSeconds = await this.videoDurationSeconds(view, meta);
+      const durationSeconds = Number(info.cheese?.duration) || await this.videoDurationSeconds(view, meta);
       const verifyCues = (list) => subtitleVerify.subtitleBelongsToVideo(list, {
         title: meta?.title || '',
         durationSeconds,
@@ -634,7 +722,7 @@ class MediaAdapter {
         // 直接放弃会把"偶发串台"变成"永久无字幕"，用户会觉得插件坏了。
         // 但也不能无限重试——最多 4 次，之后老实报 error 让上层降级为无字幕。
         for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
-          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
           const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
             || (again?.data?.subtitle?.subtitles || [])[0];
           if (!trackAgain?.subtitle_url) continue;
@@ -732,4 +820,4 @@ class MediaAdapter {
   }
 }
 
-module.exports = { MediaAdapter };
+module.exports = { MediaAdapter, cheesePurchaseState };
