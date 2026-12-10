@@ -1,16 +1,9 @@
 'use strict';
 
 /**
- * 课程完成判定：把「观看时间轴 + 任务账本」变成可写入 frontmatter 的结论。
- *
- * 这个模块是什么：`domain/completion-policy` 是纯规则，本模块负责把
- * FollowSession 的时间轴快照与 JobStore 的任务按目标笔记筛出来，喂给规则。
- * 它不读 Obsidian、不写文件；写 frontmatter 留在宿主层，便于单测。
- *
- * 不可违反的约束：
- *   - 只统计**目标笔记相同**的任务；别的课程的 pending 不能阻止本课完成。
- *   - blocked 不算完成（需要人处理），failed 明确失败，cancelled 不算失败。
- *   - 手动确认只能绕过“必须自然播完”，不能绕过覆盖率、pending/failed。
+ * @role Adapt one note's timeline and jobs for the pure completion policy.
+ * @invariant Count only matching target paths; do not mutate jobs or notes.
+ * @status BLOCKED remains pending; CANCELLED is terminal but is not committed.
  */
 
 const { JOB_STATUS, WATCH_STATUS, NOTE_STATUS } = require('../contracts');
@@ -32,19 +25,30 @@ function jobsForTarget(jobs, targetPath) {
   return (Array.isArray(jobs) ? jobs : []).filter((job) => targetOf(job) === path);
 }
 
+function summarizeJobsForTarget(jobs, targetPath) {
+  const path = String(targetPath || '').trim();
+  const summary = { total: 0, pending: 0, failed: 0, committed: 0, cancelled: 0, blocked: 0 };
+  if (!path || !Array.isArray(jobs)) return summary;
+
+  for (const job of jobs) {
+    if (targetOf(job) !== path) continue;
+    summary.total += 1;
+    if (!TERMINAL.has(job.status)) summary.pending += 1;
+    if (job.status === JOB_STATUS.FAILED) summary.failed += 1;
+    if (job.status === JOB_STATUS.COMMITTED) summary.committed += 1;
+    if (job.status === JOB_STATUS.CANCELLED) summary.cancelled += 1;
+    if (job.status === JOB_STATUS.BLOCKED) summary.blocked += 1;
+  }
+  return summary;
+}
+
 /**
- * @param {object} input
- * @param {{durationMs?:number, watched?:Array, naturallyEnded?:boolean}|null} [input.timeline]
- * @param {boolean} [input.manual] 手动确认：只放宽 naturallyEnded
- * @returns {object} evaluateCompletion 的结果 + jobs 统计 + manual 标记
+ * @role Evaluate one target note from its timeline and scoped jobs.
+ * @output Completion result and exact job counts; manual bypasses natural end only.
  */
 function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual = false } = {}) {
-  const scoped = jobsForTarget(jobs, targetPath);
-  const pending = scoped.filter((job) => !TERMINAL.has(job.status)).length;
-  const failed = scoped.filter((job) => job.status === JOB_STATUS.FAILED).length;
-  const committed = scoped.filter((job) => job.status === JOB_STATUS.COMMITTED).length;
-  const cancelled = scoped.filter((job) => job.status === JOB_STATUS.CANCELLED).length;
-  const blocked = scoped.filter((job) => job.status === JOB_STATUS.BLOCKED).length;
+  const jobSummary = summarizeJobsForTarget(jobs, targetPath);
+  const { pending, failed, committed, cancelled, blocked, total } = jobSummary;
   const snapshot = timeline && typeof timeline === 'object' ? timeline : {};
 
   const result = evaluateCompletion({
@@ -53,18 +57,17 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     naturallyEnded: snapshot.naturallyEnded === true,
     pendingJobs: pending,
     failedJobs: failed,
-    totalJobs: scoped.length,
+    totalJobs: total,
   });
   result.startedAtMs = Number.isFinite(snapshot.startedWallClockMs) ? snapshot.startedWallClockMs : null;
 
-  // cancelled 是终态但不是“写完”：全是取消时不能算笔记完成；
-  // 有取消段时课程也不应标完成，否则用户会以为整节都落笔了。
+  // Cancellation is terminal, but any cancelled segment keeps note status pending.
   if (result.noteStatus === NOTE_STATUS.COMPLETE && (committed === 0 || cancelled > 0)) {
     result.noteStatus = NOTE_STATUS.PENDING;
     result.courseCompleted = false;
   }
 
-  // 手动确认：覆盖率达到主内容门槛、笔记已全部提交时，允许不等自然播完。
+  // Manual confirmation bypasses natural end only; coverage and job gates remain.
   const watchOk = result.watchStatus === WATCH_STATUS.COMPLETE
     || result.watchStatus === WATCH_STATUS.MAIN_CONTENT;
   if (manual && !result.courseCompleted && watchOk && result.noteStatus === NOTE_STATUS.COMPLETE) {
@@ -76,7 +79,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
     ...result,
     targetPath,
     manual: result.manual === true,
-    jobs: { total: scoped.length, pending, failed, committed, cancelled, blocked },
+    jobs: jobSummary,
   };
 }
 
