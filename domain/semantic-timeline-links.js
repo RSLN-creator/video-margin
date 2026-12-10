@@ -27,7 +27,8 @@ function playbackTarget(entry, anchor = null) {
     const sourceKey = String(entry.sourceKey ?? '');
     if (!sourceKey.startsWith('vault:')) return null;
     const path = sourceKey.slice('vault:'.length).trim();
-    if (!path || path.startsWith('/') || path.split('/').some((part) => part === '..')) return null;
+    if (!path || path.startsWith('/') || path.includes('\\')
+      || path.split('/').some((part) => !part || part === '.' || part === '..')) return null;
     return { kind: 'file', path, position: startMs / 1000, startMs };
   }
 
