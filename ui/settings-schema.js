@@ -131,6 +131,10 @@ const DEFAULTS = {
   // 正式库需要显式授权（pipeline2AllowRealVault）；同一个视频出现多篇候选时仍弹选择器。
   autoCreateNotes: true,
   linkDailyNotes: false,
+  // 跟随期间把新写入的一段滚进视野。默认开启，但实现上只滚**不抢焦点**：
+  // 编辑器不是活动叶子时完全不动，用户往上翻读旧内容时也不动。
+  // 真正的约束在 main.revealLatestSegment，这里只是一个可见的开关。
+  followScroll: true,
   noteBindings: {},
   noteFolder: 'Video Notes',
   /** 笔记文件名模板。空 = 用视频标题（默认行为）。占位符见 logic.NOTE_NAME_PLACEHOLDERS。 */

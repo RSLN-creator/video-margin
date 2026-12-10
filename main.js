@@ -1007,7 +1007,7 @@ class VideoMarginPlugin extends Plugin {
      * 挂在它身上的 loadeddata 永远不会再触发；一次性 setTimeout 也可能正好
      * 落在 readyState=0 的时刻，之后再也没有第二次机会。
      * 结果就是工具栏长期停留在 CSS backdrop-blur（毛玻璃），
-     * 而用户明确区分过"真实折射"与"普通模糊"（#22）。
+     * 而产品要求二者不可混称：折射（边缘位移）与普通模糊（#22）。
      * 因此改为由 tick() 驱动：只要工具栏可见却没有 canvas，就再试一次。
      */
     let hold;
@@ -1298,7 +1298,7 @@ class VideoMarginPlugin extends Plugin {
     const guest = s.view.containerEl.querySelector('webview');
     // 本地库内视频没有 webview：走 <video> 取像素的折射路径。
     // 不接这条分支时，本地播放的玻璃层只剩 CSS blur——那是毛玻璃不是折射，
-    // 而用户明确要求区分二者（#22）。
+    // 而二者必须区分（#22）：毛玻璃没有边缘位移，标成折射即是谎称效果。
     if (!guest) {
       const video = s.view.containerEl.querySelector('video');
       if (!video) return;
@@ -2018,14 +2018,17 @@ class VideoMarginPlugin extends Plugin {
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;
-    // 两项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
+    // 三项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
     // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
-    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled) return;
+    const wantsFollowScrolled = this.settings.followScroll === true;
+    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled) return;
     void this.pipeline2.jobStore.get(jobId).then((record) => {
       const targetPath = record?.targetPath ?? null;
       if (!targetPath) return;
       const file = this.app.vault.getAbstractFileByPath(targetPath);
       if (!file) return;
+
+      if (wantsFollowScrolled) this.revealLatestSegment(file, signal);
 
       if (this.settings.linkDailyNotes) {
         void this.linkToDailyNote(file, signal).catch((error) => {
@@ -2043,6 +2046,40 @@ class VideoMarginPlugin extends Plugin {
       // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
       if (!this.unloading) new Notice(`落笔后收尾失败：${error.message}`);
     });
+  }
+
+  /**
+   * 把刚写入的一段滚进视野，**但不抢焦点**。
+   *
+   * 为什么是硬约束而不是偏好：跟随期间用户很可能正在视频里操作（拖进度、
+   * 选集），或正在另一个分栏里读别的东西。任何 setActiveLeaf / focus()
+   * 都会把光标从用户手上夺走——打字打到一半跳走，比"没自动滚"糟得多。
+   *
+   * 因此只用源码模式编辑器自己的滚动接口，不碰 activeLeaf：
+   *   - 编辑器所在叶子不是活动叶子时，**完全不动它**（用户没在看，滚了也是白滚）；
+   *   - 活动叶子是编辑器且光标在文档末尾附近（用户没往上翻历史）才滚到底；
+   *   - 用户往上翻了（光标/滚动位置远离末尾）就**不滚**——他正在读旧内容。
+   *
+   * 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
+   */
+  revealLatestSegment(file, signal) {
+    if (signal?.aborted || this.unloading) return;
+    const leaf = this.app.workspace.getLeavesOfType('markdown')
+      .find((item) => item.view?.file?.path === file.path);
+    if (!leaf) return;
+    // 用户没在这个叶子工作：不激活它，也就无从"滚给他看"。
+    if (this.app.workspace.activeLeaf !== leaf) return;
+    const editor = leaf.view?.editor;
+    if (!editor) return;
+    try {
+      const lastLine = Math.max(0, editor.lineCount() - 1);
+      const cursorLine = Number(editor.getCursor?.()?.line);
+      // 光标离末尾超过 20 行，说明用户在读上文，不要把他拽回底部。
+      if (Number.isFinite(cursorLine) && lastLine - cursorLine > 20) return;
+      editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, true);
+    } catch (_) {
+      // 滚动失败不影响写入结果，也不值得打扰用户
+    }
   }
 
   /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */
