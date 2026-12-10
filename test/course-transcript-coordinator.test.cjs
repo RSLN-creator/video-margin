@@ -230,7 +230,7 @@ test('generateAndCommit durably archives evidence before the model generation ca
     targetPath: '课程/模拟电子技术.md',
   });
   assert.equal(archivedInput.courseId, 'bilibili:BV1xx411c7mD');
-  assert.equal(promptArgs.courseNoteContext, '', '完整目标 Markdown 不再注入每次模型请求');
+  assert.equal(Object.hasOwn(promptArgs, 'courseNoteContext'), false, '完整目标 Markdown 不再传入每次模型请求');
   assert.match(promptArgs.contextView, /历史章节摘要/);
   assert.match(promptArgs.historicalEvidence, /P1 00:01–00:09/);
   assert.match(promptArgs.historicalEvidence, /电流源的输出电阻与负载有关/);
