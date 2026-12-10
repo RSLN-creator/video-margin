@@ -611,6 +611,8 @@ class PipelineCoordinator {
         id: cue.id || `sub-${String(i + 1).padStart(3, '0')}`,
         startMs: cue.startMs,
         endMs: cue.endMs,
+        ...(Number.isSafeInteger(cue.sourceStartMs) ? { sourceStartMs: cue.sourceStartMs } : {}),
+        ...(Number.isSafeInteger(cue.sourceEndMs) ? { sourceEndMs: cue.sourceEndMs } : {}),
         text: cue.text,
       })).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs),
       frames: frames.map((f) => ({
