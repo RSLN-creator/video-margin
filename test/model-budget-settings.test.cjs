@@ -28,7 +28,7 @@ test('production request estimates input, refuses silent evidence loss and sends
   assert.match(pipelineAdapter, /estimateInputTokens\(/);
   assert.match(pipelineAdapter, /超过输入预算/);
   assert.match(pipelineAdapter, /未自动删除证据/);
-  assert.match(pipelineAdapter, /max_tokens: requestConfig\.maxTokens/);
+  assert.match(pipelineAdapter, /max_tokens: effectiveMaxTokens/);
   assert.match(pipelineAdapter, /自行决定实际输出长度/);
   assert.match(pipelineAdapter, /imageInputSupported === false/);
   assert.match(pipelineAdapter, /你没有看到这些画面/);

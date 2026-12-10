@@ -45,6 +45,125 @@ test('开了开关就装配（适配器在装配层创建，不再从 settings �
   assert.ok(bridge.budget, '必须带配图尝试上限');
 });
 
+test('语义选框只有显式开启且本地裁图启用时才接入生产协调器', () => {
+  const off = createVisualBridge(deps({ visualAssets: true }));
+  assert.equal(off.semanticSelectionEnabled, false);
+  assert.equal(off.visualCoordinator.semanticSelector, null);
+
+  const on = createVisualBridge(deps({ visualAssets: true, visualSemanticSelection: true }));
+  assert.equal(on.semanticSelectionEnabled, true);
+  assert.equal(typeof on.visualCoordinator.semanticSelector, 'function');
+
+  assert.equal(createVisualBridge(deps({ visualSemanticSelection: true })), null,
+    '只开语义标记但未开本地裁图时，不应独立启动模型请求');
+});
+
+test('声明不支持图片的模型在网络请求前拒绝语义选框', async () => {
+  let postCalls = 0;
+  const model = {
+    name: 'fake-text-only',
+    key: () => 'sk-test',
+    plugin: {
+      settings: {
+        model: 'deepseek-flash',
+        effort: 'high',
+        modelCatalogCache: {
+          models: [{ id: 'deepseek-flash', inputModalities: ['text'] }],
+        },
+      },
+    },
+    async post() {
+      postCalls += 1;
+      return {
+        choices: [{ message: { content: '{"regions":[]}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+      };
+    },
+  };
+  const bridge = createVisualBridge({
+    ...deps({ visualAssets: true, visualSemanticSelection: true }),
+    getModel: () => model,
+  });
+  const image = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgWJ9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const result = await bridge.visualCoordinator.semanticSelector({
+    frameBuffer: image,
+    frameMime: 'image/png',
+    target: '电路图区域',
+    subtitles: [],
+    geometryCandidates: [],
+    signal: null,
+    maxCalls: 2,
+    maxRegions: 1,
+  });
+  assert.equal(postCalls, 0, '已知不支持图片时不得发出无图文本请求');
+  assert.equal(result.status, 'fallback');
+  assert.match(result.reason, /未实际接收到原始图片/);
+});
+
+test('语义选框通过既有模型适配器发送原始图片，并限制输出预算与 reasoning', async () => {
+  const requests = [];
+  const replies = [
+    JSON.stringify({
+      regions: [{
+        bbox: [0.2, 0.2, 0.25, 0.15],
+        confidence: 0.96,
+        role: 'equation',
+        requiredContent: ['完整公式'],
+        reason: '区域覆盖公式完整结构',
+      }],
+    }),
+    JSON.stringify({ complete: true, missing: [], confidence: 0.95, reason: '原帧复核完整' }),
+  ];
+  const model = {
+    name: 'fake-vision',
+    key: () => 'sk-test',
+    plugin: { settings: { model: 'deepseek-flash', effort: 'high' } },
+    async post(path, body, timeoutMs, signal) {
+      requests.push({ path, body, timeoutMs, signal });
+      return {
+        model: 'deepseek-flash',
+        choices: [{ message: { content: replies.shift() }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+      };
+    },
+  };
+  const bridge = createVisualBridge({
+    ...deps({ visualAssets: true, visualSemanticSelection: true }),
+    getModel: () => model,
+  });
+  const image = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgWJ9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const result = await bridge.visualCoordinator.semanticSelector({
+    frameBuffer: image,
+    frameMime: 'image/png',
+    target: '验证公式的完整裁剪',
+    subtitles: [{ startMs: 1000, endMs: 2000, text: '由此得到公式' }],
+    geometryCandidates: [],
+    signal: null,
+    maxCalls: 2,
+    maxRegions: 1,
+  });
+
+  assert.equal(result.status, 'selected');
+  assert.equal(result.calls, 2, '选择后必须回到原始帧做完整性复核');
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.path, '/chat/completions');
+    assert.equal(request.body.max_tokens, 768, '视觉定位请求不得沿用整段正文输出预算');
+    assert.deepEqual(request.body.thinking, { type: 'disabled' }, '视觉选框请求默认关闭 reasoning');
+    const content = request.body.messages[1].content;
+    assert.ok(content.some((part) => part.type === 'image_url'
+      && part.image_url.url.startsWith('data:image/png;base64,')),
+    '必须向视觉模型发送原始帧，而不是只发送文字和几何候选');
+  }
+  assert.deepEqual(result.usage, { promptTokens: 240, completionTokens: 60, totalTokens: 300 });
+});
+
 test('settings 里的函数引用不再参与装配（避免"看起来接了但读回来是空壳"）', () => {
   const withFake = deps({ visualAssets: true });
   withFake.settings.visualLayoutExtractor = async () => ({ ok: true, layout: {} });

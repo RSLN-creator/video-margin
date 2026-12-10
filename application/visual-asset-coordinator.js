@@ -29,6 +29,7 @@
 
 const {
   VISUAL_SOURCE, VISUAL_KIND, createVisualAsset, regionToPixels,
+  createVisualRegion, createCropCandidate, cropCandidateId,
 } = require('../contracts');
 const { sniffImageMime } = require('../infrastructure/asset-store');
 
@@ -84,6 +85,7 @@ class VisualAssetCoordinator {
     this.planner = deps.planner;
     this.completeness = deps.completeness;
     this.cropper = deps.cropper;
+    this.semanticSelector = typeof deps.semanticSelector === 'function' ? deps.semanticSelector : null;
     this.onState = typeof deps.onState === 'function' ? deps.onState : () => {};
     this.onError = typeof deps.onError === 'function' ? deps.onError : null;
     /** visualId → 已落盘资产。重复调用直接复用，不重复裁剪也不重复 append。 */
@@ -143,6 +145,16 @@ class VisualAssetCoordinator {
     const planned = [];
     const skipped = [];
     const reasons = [];
+    const semanticSummary = {
+      enabled: options.semanticEnabled === true && Boolean(this.semanticSelector),
+      framesAttempted: 0,
+      framesSelected: 0,
+      totalCalls: 0,
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    };
+    // 任务级硬上限：不允许每帧各自消耗完整的模型调用预算。
+    let semanticCallsRemaining = Math.min(6, Math.max(0,
+      Number.isSafeInteger(options.maxSemanticCalls) ? options.maxSemanticCalls : 6));
 
     for (const frame of frames) {
       const evidenceId = frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}`;
@@ -152,9 +164,9 @@ class VisualAssetCoordinator {
         continue;
       }
 
-      let candidates;
+      let geometryCandidates;
       try {
-        candidates = this.planner.planCandidates({
+        geometryCandidates = this.planner.planCandidates({
           frameEvidenceId: evidenceId,
           atMs: frame.atMs,
           frameWidth: layout.frameWidth ?? null,
@@ -163,8 +175,6 @@ class VisualAssetCoordinator {
           options: options.plannerOptions || {},
         });
       } catch (error) {
-        // 规划失败是这一帧的问题，不该把整段任务的视觉能力判死。
-        // 记下来让 UI 能看到"这一帧规划失败"，其余帧照常。
         const failure = {
           frameEvidenceId: evidenceId,
           code: FAILURE_CODE.CROP_INVALID,
@@ -179,16 +189,158 @@ class VisualAssetCoordinator {
         frameWidth: layout.frameWidth ?? null,
         frameHeight: layout.frameHeight ?? null,
       };
-      const decision = this.completeness.decide(candidates, {
+      let candidates = geometryCandidates;
+      let decision = this.completeness.decide(candidates, {
         evidence: frameEvidence,
         thresholds: options.thresholds,
       });
+      let selectionMethod = 'geometry';
+      const semanticTrace = {
+        status: semanticSummary.enabled ? 'not-attempted' : 'disabled',
+        calls: 0,
+        reason: '',
+        usage: null,
+      };
+
+      const target = String(options.semanticTarget || '').trim().slice(0, 1200);
+      if (semanticSummary.enabled && target && semanticCallsRemaining >= 2 && !options.signal?.aborted) {
+        semanticSummary.framesAttempted += 1;
+        semanticTrace.status = 'attempted';
+        try {
+          const frameBuffer = await this.readFrameBuffer({
+            framePath: frame.path,
+            frameBuffer: frame.bytes,
+          });
+          const frameMime = frameBuffer ? sniffImageMime(frameBuffer) : null;
+          if (!frameBuffer || !frameMime) {
+            semanticTrace.status = 'fallback';
+            semanticTrace.reason = '原始帧字节不可读或图片格式无法识别';
+          } else {
+            const maxCalls = Math.min(3, semanticCallsRemaining);
+            const subtitleRows = (Array.isArray(options.semanticSubtitles) ? options.semanticSubtitles : [])
+              .filter((item) => item && typeof item.text === 'string')
+              .filter((item) => {
+                const start = Number.isFinite(item.startMs) ? item.startMs : null;
+                const end = Number.isFinite(item.endMs) ? item.endMs : start;
+                return start === null || end === null
+                  || (end >= frame.atMs - 30000 && start <= frame.atMs + 30000);
+              })
+              .slice(0, 12)
+              .map((item) => ({
+                startMs: Number.isFinite(item.startMs) ? item.startMs : undefined,
+                endMs: Number.isFinite(item.endMs) ? item.endMs : undefined,
+                text: String(item.text).slice(0, 300),
+              }));
+            const result = await this.semanticSelector({
+              frameBuffer,
+              frameMime,
+              target,
+              subtitles: subtitleRows,
+              geometryCandidates: geometryCandidates.slice(0, 12).map((candidate) => ({
+                id: candidate.id,
+                bbox: [candidate.region.x, candidate.region.y, candidate.region.w, candidate.region.h],
+                confidence: candidate.score,
+                role: candidate.kind,
+                source: 'geometry',
+              })),
+              maxCalls,
+              maxRegions: Math.min(2, maxCalls - 1),
+              signal: options.signal || null,
+              frameEvidenceId: evidenceId,
+              atMs: frame.atMs,
+            });
+            const calls = Number.isSafeInteger(result?.calls) && result.calls > 0
+              ? Math.min(maxCalls, result.calls) : 0;
+            semanticTrace.calls = calls;
+            semanticCallsRemaining = Math.max(0, semanticCallsRemaining - calls);
+            semanticSummary.totalCalls += calls;
+            const usage = result?.usage || {};
+            for (const key of ['promptTokens', 'completionTokens', 'totalTokens']) {
+              if (Number.isFinite(usage[key]) && usage[key] > 0) semanticSummary.usage[key] += usage[key];
+            }
+            semanticTrace.usage = {
+              promptTokens: Number.isFinite(usage.promptTokens) ? usage.promptTokens : null,
+              completionTokens: Number.isFinite(usage.completionTokens) ? usage.completionTokens : null,
+              totalTokens: Number.isFinite(usage.totalTokens) ? usage.totalTokens : null,
+            };
+
+            if (options.signal?.aborted) {
+              semanticTrace.status = 'cancelled';
+              semanticTrace.reason = '用户取消了语义选框请求，沿用原几何结果';
+            } else if (result?.status === 'selected' && Array.isArray(result.regions) && result.regions.length > 0) {
+              const semanticCandidates = result.regions.map((region, index) => {
+                const bbox = region.bbox;
+                const visualRegion = createVisualRegion({
+                  frameEvidenceId: evidenceId,
+                  atMs: frame.atMs,
+                  x: bbox[0], y: bbox[1], w: bbox[2], h: bbox[3],
+                  frameWidth: layout.frameWidth ?? null,
+                  frameHeight: layout.frameHeight ?? null,
+                });
+                const role = String(region.role || '').toLowerCase();
+                const kind = /question|problem|题/.test(role) ? VISUAL_KIND.QUESTION
+                  : /circuit|电路/.test(role) ? VISUAL_KIND.CIRCUIT
+                    : /equation|formula|公式/.test(role) ? VISUAL_KIND.EQUATION
+                      : /chart|graph|曲线|图表/.test(role) ? VISUAL_KIND.CHART
+                        : /table|表格/.test(role) ? VISUAL_KIND.TABLE
+                          : /diagram|示意|流程|结构/.test(role) ? VISUAL_KIND.DIAGRAM
+                            : /text|文字|板书/.test(role) ? VISUAL_KIND.TEXT
+                              : VISUAL_KIND.OTHER;
+                const confidence = Number(region.confidence);
+                const details = [
+                  `semantic-selector: role=${String(region.role || 'other').slice(0, 60)}`,
+                  `semantic-confidence=${confidence}`,
+                  String(region.reason || '').slice(0, 240),
+                  ...(Array.isArray(region.requiredContent)
+                    ? region.requiredContent.slice(0, 6).map((item) => `required=${String(item).slice(0, 100)}`)
+                    : []),
+                ].filter(Boolean);
+                return createCropCandidate({
+                  id: cropCandidateId(evidenceId, visualRegion),
+                  kind,
+                  region: visualRegion,
+                  score: confidence,
+                  reasons: details,
+                });
+              });
+              const semanticDecision = this.completeness.decide(semanticCandidates, {
+                evidence: frameEvidence,
+                thresholds: options.thresholds,
+              });
+              // Semantic result is accepted only as a complete set and only after
+              // the same geometry-derived safety checks used by the baseline.
+              if (semanticDecision.accepted.length === semanticCandidates.length
+                && semanticDecision.rejected.length === 0) {
+                candidates = semanticCandidates;
+                decision = semanticDecision;
+                selectionMethod = 'semantic';
+                semanticTrace.status = 'selected';
+                semanticSummary.framesSelected += 1;
+              } else {
+                semanticTrace.status = 'rejected-by-completeness';
+                semanticTrace.reason = '语义区域未通过现有几何完整性检查，保留原几何结果';
+              }
+            } else {
+              semanticTrace.status = 'fallback';
+              semanticTrace.reason = String(result?.reason || '语义模型未返回可用区域').slice(0, 240);
+            }
+          }
+        } catch (error) {
+          semanticTrace.status = options.signal?.aborted ? 'cancelled' : 'error';
+          semanticTrace.reason = String(error?.message || error).slice(0, 240);
+        }
+      } else if (semanticSummary.enabled) {
+        semanticTrace.status = options.signal?.aborted
+          ? 'cancelled'
+          : (target ? 'budget-exhausted' : 'skipped-no-target');
+        semanticTrace.reason = options.signal?.aborted
+          ? '任务已取消，未发起语义选择请求'
+          : (target ? '本任务语义模型调用预算已用完' : '当前视觉请求没有提供可用主题');
+      }
 
       let selected = decision.accepted.map((entry) => entry.candidate);
       let fallback = decision.fallback;
       const frameReasons = [];
-
-      // 置信度不足时**必须**回退整帧，不得为了提高自动化率硬用低分候选。
       if (!selected.length) {
         const full = this.planner.fullFrameCandidate({
           frameEvidenceId: evidenceId,
@@ -224,13 +376,14 @@ class VisualAssetCoordinator {
         })),
         needsReview: decision.needsReview.map((entry) => entry.candidate.id),
         fallback,
-        // 每帧自己带上取舍原因：调用方按帧处理时不必回头去翻顶层汇总数组。
+        selectionMethod,
+        semanticTrace,
         reasons: frameReasons,
       });
     }
 
-    this.emit({ phase: 'plan', frames: planned.length, skipped: skipped.length });
-    return { ok: true, frames: planned, skipped, reasons };
+    this.emit({ phase: 'plan', frames: planned.length, skipped: skipped.length, semantic: semanticSummary });
+    return { ok: true, frames: planned, skipped, reasons, semanticSummary };
   }
 
   /** 取帧字节：优先用调用方给的 buffer，否则按路径从 AssetStore 读回。 */
@@ -323,7 +476,11 @@ class VisualAssetCoordinator {
         region,
         atMs,
         provenance: {
-          algorithm: this.planner.PLANNER_VERSION || 'visual-region-planner',
+          algorithm: candidate?.reasons?.some((reason) => String(reason).startsWith('semantic-selector:'))
+            ? 'visual-semantic-selector/1'
+            : (this.planner.PLANNER_VERSION || 'visual-region-planner'),
+          geometryPlanner: this.planner.PLANNER_VERSION || 'visual-region-planner',
+          selectionReasons: Array.isArray(candidate?.reasons) ? candidate.reasons.slice(0, 12) : [],
           coordinator: COORDINATOR_VERSION,
           crop: rect,
           frameMime: sniffed,

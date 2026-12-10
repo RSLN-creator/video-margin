@@ -85,16 +85,22 @@ function makeCandidate(region = { x: 0.1, y: 0.2, w: 0.4, h: 0.2 }, atMs = 1000)
   });
 }
 
-function makeCoordinator({ storeOpts = {}, cropperOpts = {}, onState = null, onError = null } = {}) {
+function makeCoordinator({
+  storeOpts = {}, cropperOpts = {}, onState = null, onError = null,
+  semanticSelector = null,
+  planner = { planCandidates, fullFrameCandidate, PLANNER_VERSION },
+  completeness: completenessOverride = completeness,
+} = {}) {
   const { store, files, dirs } = memoryStore(storeOpts);
   const cropper = fakeCropper(cropperOpts);
   const stateCalls = [];
   const errors = [];
   const coordinator = new VisualAssetCoordinator({
     assetStore: store,
-    planner: { planCandidates, fullFrameCandidate, PLANNER_VERSION },
-    completeness,
+    planner,
+    completeness: completenessOverride,
     cropper,
+    semanticSelector,
     onState: (state) => { stateCalls.push(state); if (onState) onState(state); },
     onError: (error) => { errors.push(error); if (onError) onError(error); },
   });
@@ -616,6 +622,177 @@ test('plan：完整性判定全拒时回退整帧，并通过 planner 构造（�
   );
   assert.equal(full.score, 0);
   assert.ok(frame.reasons.length > 0, '回退必须写明原因');
+});
+
+test('plan：语义候选通过完整性闸门后被采纳，并记录调用与 token 用量', async () => {
+  const calls = [];
+  const planner = {
+    planCandidates: () => [makeCandidate()],
+    fullFrameCandidate,
+    PLANNER_VERSION: 'geometry-test/1',
+  };
+  const acceptAll = {
+    decide(candidates) {
+      return {
+        accepted: candidates.map((candidate) => ({ candidate, score: candidate.score, violations: [], reasons: [], skipped: [] })),
+        rejected: [],
+        needsReview: [],
+        fallback: null,
+        reasons: [],
+      };
+    },
+  };
+  const { coordinator } = makeCoordinator({
+    planner,
+    completeness: acceptAll,
+    semanticSelector: async (input) => {
+      calls.push(input);
+      return {
+        status: 'selected',
+        calls: 2,
+        regions: [{
+          bbox: [0.2, 0.2, 0.25, 0.15],
+          confidence: 0.96,
+          role: 'equation',
+          requiredContent: ['公式左侧与右侧'],
+          reason: '完整公式区域',
+        }],
+        usage: { promptTokens: 700, completionTokens: 80, totalTokens: 780 },
+      };
+    },
+  });
+  const id = 'evidence-frame-1000';
+  const result = await coordinator.plan({}, {
+    frames: [{ evidenceId: id, atMs: 1000, path: 'frame.png', bytes: PNG_1X1 }],
+  }, {
+    semanticEnabled: true,
+    semanticTarget: '电流源等效电路中的公式',
+    semanticSubtitles: [{ startMs: 900, endMs: 1100, text: '由基尔霍夫定律可得公式' }],
+    layouts: { [id]: { frameWidth: 1920, frameHeight: 1080 } },
+    evidence: { [id]: { frameWidth: 1920, frameHeight: 1080 } },
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].frameMime, 'image/png');
+  assert.equal(calls[0].target, '电流源等效电路中的公式');
+  assert.equal(calls[0].subtitles.length, 1);
+  assert.equal(result.frames[0].selectionMethod, 'semantic');
+  assert.equal(result.frames[0].candidates[0].kind, VISUAL_KIND.EQUATION);
+  assert.match(result.frames[0].candidates[0].reasons[0], /^semantic-selector:/);
+  assert.equal(result.frames[0].semanticTrace.status, 'selected');
+  assert.equal(result.semanticSummary.totalCalls, 2);
+  assert.deepEqual(result.semanticSummary.usage, {
+    promptTokens: 700, completionTokens: 80, totalTokens: 780,
+  });
+});
+
+test('plan：语义区域未通过完整性检查时完整保留几何基线', async () => {
+  const geometry = makeCandidate();
+  const planner = {
+    planCandidates: () => [geometry],
+    fullFrameCandidate,
+    PLANNER_VERSION: 'geometry-test/1',
+  };
+  const checked = {
+    decide(candidates) {
+      if (candidates[0]?.reasons?.some((reason) => String(reason).startsWith('semantic-selector:'))) {
+        return {
+          accepted: [],
+          rejected: [{ candidate: candidates[0], score: 0, violations: [{ id: 'truncated-text' }], reasons: [] }],
+          needsReview: [],
+          fallback: 'full-frame',
+          reasons: ['语义候选没有通过完整性检查'],
+        };
+      }
+      return {
+        accepted: candidates.map((candidate) => ({ candidate, score: candidate.score, violations: [], reasons: [], skipped: [] })),
+        rejected: [],
+        needsReview: [],
+        fallback: null,
+        reasons: [],
+      };
+    },
+  };
+  const { coordinator } = makeCoordinator({
+    planner,
+    completeness: checked,
+    semanticSelector: async () => ({
+      status: 'selected',
+      calls: 2,
+      regions: [{
+        bbox: [0.2, 0.2, 0.25, 0.15], confidence: 0.96,
+        role: 'question', requiredContent: ['题干'], reason: '模型结果',
+      }],
+    }),
+  });
+  const id = 'evidence-frame-1000';
+  const result = await coordinator.plan({}, {
+    frames: [{ evidenceId: id, atMs: 1000, bytes: PNG_1X1 }],
+  }, {
+    semanticEnabled: true,
+    semanticTarget: '题目',
+    layouts: { [id]: { frameWidth: 1920, frameHeight: 1080 } },
+    evidence: { [id]: { frameWidth: 1920, frameHeight: 1080 } },
+  });
+
+  assert.equal(result.frames[0].selectionMethod, 'geometry');
+  assert.equal(result.frames[0].candidates[0].id, geometry.id);
+  assert.equal(result.frames[0].semanticTrace.status, 'rejected-by-completeness');
+});
+
+test('plan：未启用语义模式时不触发模型，即使已注入 selector', async () => {
+  let calls = 0;
+  const { coordinator } = makeCoordinator({
+    semanticSelector: async () => { calls += 1; return { status: 'selected', calls: 2, regions: [] }; },
+  });
+  const id = 'evidence-frame-1000';
+  const result = await coordinator.plan({}, {
+    frames: [{ evidenceId: id, atMs: 1000, path: 'frame.png', bytes: PNG_1X1 }],
+  }, {
+    semanticTarget: '公式',
+    layouts: { [id]: { frameWidth: 1920, frameHeight: 1080, textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '公式' }] } },
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.frames[0].selectionMethod, 'geometry');
+  assert.equal(result.frames[0].semanticTrace.status, 'disabled');
+});
+
+test('plan：语义模型调用预算是整项任务共享上限', async () => {
+  let calls = 0;
+  const planner = {
+    planCandidates: ({ frameEvidenceId, atMs }) => [makeCandidate({ x: 0.1, y: 0.2, w: 0.4, h: 0.2 }, atMs)],
+    fullFrameCandidate,
+    PLANNER_VERSION: 'geometry-test/1',
+  };
+  const acceptAll = {
+    decide(candidates) {
+      return {
+        accepted: candidates.map((candidate) => ({ candidate, score: candidate.score, violations: [], reasons: [], skipped: [] })),
+        rejected: [], needsReview: [], fallback: null, reasons: [],
+      };
+    },
+  };
+  const { coordinator } = makeCoordinator({
+    planner,
+    completeness: acceptAll,
+    semanticSelector: async () => {
+      calls += 1;
+      return { status: 'fallback', calls: 3, reason: 'test fallback' };
+    },
+  });
+  const frames = [1000, 2000, 3000].map((atMs) => ({
+    evidenceId: `evidence-frame-${atMs}`, atMs, bytes: PNG_1X1,
+  }));
+  const layouts = Object.fromEntries(frames.map((frame) => [frame.evidenceId, { frameWidth: 1920, frameHeight: 1080 }]));
+  const result = await coordinator.plan({}, { frames }, {
+    semanticEnabled: true,
+    semanticTarget: '课程公式',
+    maxSemanticCalls: 3,
+    layouts,
+  });
+  assert.equal(calls, 1, '预算不足以完成第二帧所需的至少两次选择/验证调用');
+  assert.equal(result.semanticSummary.totalCalls, 3);
+  assert.equal(result.frames[1].semanticTrace.status, 'budget-exhausted');
 });
 
 test('plan：缺版面线索的帧被记进 skipped，不伪造"这一帧没有内容"', async () => {

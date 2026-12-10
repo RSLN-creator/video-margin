@@ -161,6 +161,8 @@ const DEFAULTS = {
   // 注意这里只放**参数**：版面提取器与裁剪器是运行时能力，
   // 由 adapters/obsidian-pipeline 创建后注入——函数不能放进设置（无法序列化）。
   visualAssets: false,
+  // 语义选框只在本地裁图开启时运行；默认关闭，避免未经 Golden Set 验证就增加模型调用。
+  visualSemanticSelection: false,
   visualMaxAttempts: 3,
   /** 版面分析栅格宽度。640 的依据见 adapters/frame-layout.js 的 DEFAULT_GRID_WIDTH 注释。 */
   visualGridWidth: 640,

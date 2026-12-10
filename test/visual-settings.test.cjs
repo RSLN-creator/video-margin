@@ -33,7 +33,7 @@ function toggleControl(record) {
 
 test('四个视觉设置字段都在设置页有真实开关', () => {
   const { records } = render();
-  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+  for (const field of ['visualAssets', 'visualSemanticSelection', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
     const record = toggleFor(records, field);
     assert.ok(record, `缺少 ${field} 的设置项：用户无法在界面开启它`);
     const control = toggleControl(record);
@@ -51,6 +51,22 @@ test('视觉区块有独立标题，用户能找到它', () => {
   const headings = container.findAll((el) => el.tagName === 'H3' || el.tagName === 'H4').map((el) => el.text);
   assert.ok(headings.some((h) => /视觉/.test(h)),
     `缺少视觉区块标题，实得：${JSON.stringify(headings)}`);
+});
+
+test('语义选框是明确标价、默认关闭且可单独启停的实验设置', async () => {
+  const view = render();
+  const record = toggleFor(view.records, 'visualSemanticSelection');
+  assert.ok(record, '语义选框必须有真实设置控件');
+  assert.match(record.desc, /模型|调用/);
+  assert.match(record.desc, /费用|计费/);
+  assert.match(record.desc, /回退/);
+  assert.match(record.desc, /Golden Set/);
+  assert.notEqual(view.plugin.settings.visualSemanticSelection, true, '默认不应自动增加视觉模型请求');
+  await toggleControl(record).onChange(true);
+  assert.equal(view.plugin.settings.visualSemanticSelection, true);
+  assert.ok(view.saved.length > 0, '语义选框开关必须写回设置');
+  assert.ok(view.notices.some((notice) => /重载插件后生效/.test(String(notice))));
+  view.uninstall();
 });
 
 test('本地裁图的说明承诺「配图失败不影响正文」', () => {
@@ -133,7 +149,7 @@ test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', ()
   // 直接读真实 DEFAULTS 模块，而不是在测试里复述一份可能漂移的值，
   // 也不是按源码切片去找它——切片在文件拆分后会静默失效（Issue #19）。
   const { DEFAULTS } = require('../ui/settings-schema');
-  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+  for (const field of ['visualAssets', 'visualSemanticSelection', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
     assert.equal(DEFAULTS[field], false, `${field} 默认必须是 false`);
   }
 });
