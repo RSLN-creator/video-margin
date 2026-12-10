@@ -64,7 +64,8 @@ test('page identity parses explicit P ordinals only', () => {
 test('history filtering admits earlier parts and earlier times, but excludes current/future evidence', () => {
   assert.equal(isHistoricalEntry(row({ pageId: 'p1', sourceKey: 'bilibili:BV1xx411c7mD#p1' }), currentMedia, currentRange), true);
   assert.equal(isHistoricalEntry(row({ pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', endMs: 14_999 }), currentMedia, currentRange), true);
-  assert.equal(isHistoricalEntry(row({ pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', endMs: 15_000 }), currentMedia, currentRange), false);
+  assert.equal(isHistoricalEntry(row({ pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', endMs: 15_000 }), currentMedia, currentRange), true, '字幕恰好在新增区间起点结束时属于历史');
+  assert.equal(isHistoricalEntry(row({ pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', startMs: 15_000, endMs: 16_000 }), currentMedia, currentRange), false, '与当前区间重叠的字幕不是历史');
   assert.equal(isHistoricalEntry(row({ pageId: 'p3', sourceKey: 'bilibili:BV1xx411c7mD#p3' }), currentMedia, currentRange), false);
   assert.equal(isHistoricalEntry(row({ pageId: 'p1', videoId: 'BVOTHER12345' }), currentMedia, currentRange), false);
   const pageUnknownMedia = { ...currentMedia, pageId: null, sourceKey: 'bilibili:BV1xx411c7mD' };
