@@ -680,7 +680,8 @@ class MediaAdapter {
       if (!info) return status('error');
       const { aid, bvid, cid, wc, webview } = info;
       if (info.cheese?.guessed) return status('unknown-episode');
-      const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
+      const query = aid ? `aid=${aid}` : (bvid ? `bvid=${bvid}` : '');
+      if (!query) return status('error');
       const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
