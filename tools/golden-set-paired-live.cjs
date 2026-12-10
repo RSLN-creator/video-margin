@@ -500,42 +500,62 @@ async function main() {
 
   const baseline = loadPromptModule(args.baselineModule);
   const candidate = loadPromptModule(args.candidateModule);
-  if (baseline.resolved === candidate.resolved) {
-    throw new Error('baseline 与 candidate 指向相同提示词模块，不能执行成对对照');
-  }
+  if (baseline.resolved === candidate.resolved) throw new Error('baseline 与 candidate 指向相同提示词模块，不能执行成对对照');
   if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION) {
     throw new Error('baseline 与 candidate 的 PROMPT_VERSION 相同；请先递增候选版本，避免无效对照');
   }
   const samples = selectSamples(loadSamples(args.samples), args);
+  const catalog = await fetchOfficialModelMetadata({ key, model: args.model });
+  const budget = calculateModelBudgets({
+    metadata: catalog.metadata,
+    inputPercent: args.inputBudgetPercent,
+    outputPercent: args.outputBudgetPercent,
+    taskOutputCap: null,
+  });
+  if (!budget.available || !Number.isSafeInteger(budget.maxInputTokens) || !Number.isSafeInteger(budget.maxOutputTokens)) {
+    throw new Error('官方模型能力不足以计算本次盲评的输入/输出预算；拒绝静默退回旧固定 max_tokens');
+  }
 
   const pairs = [];
   for (const sample of samples) {
     for (let runIndex = 1; runIndex <= args.runs; runIndex += 1) {
       process.stdout.write(`· ${sample.key} #${runIndex}: baseline/candidate … `);
-      const pair = await runPair({ key, model: args.model, sample, runIndex, baseline, candidate });
+      const pair = await runPair({
+        key, model: args.model, sample, runIndex, baseline, candidate, budget, timeoutMs: args.timeoutMs,
+      });
       pairs.push(pair);
-      const baselineStatus = pair.baseline.status;
-      const candidateStatus = pair.candidate.status;
-      process.stdout.write(`${baselineStatus} / ${candidateStatus} (order: ${pair.executionOrder.join(' → ')})\n`);
+      process.stdout.write(`${pair.baseline.status} / ${pair.candidate.status} (order: ${pair.executionOrder.join(' → ')})\n`);
     }
   }
 
   const blinded = createBlindReviewPackets(pairs, { reviewerIds: args.reviewers });
   const generatedAt = new Date().toISOString();
   const outDir = createPrivateRunDirectory(args.outDir || os.tmpdir());
-
   const rawReport = {
     schemaVersion: 1,
     generatedAt,
     model: args.model,
+    modelMetadata: {
+      source: catalog.source,
+      fetchedAt: catalog.fetchedAt,
+      contextWindow: catalog.metadata.contextWindow,
+      providerOutputLimit: catalog.metadata.maxOutputTokens,
+      inputModalities: catalog.metadata.inputModalities,
+      outputModalities: catalog.metadata.outputModalities,
+    },
     request: {
-      maxTokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
+      inputBudgetPercent: budget.inputPercent,
+      outputBudgetPercent: budget.outputPercent,
+      inputBudgetTokens: budget.maxInputTokens,
+      maxTokens: budget.maxOutputTokens,
       temperature: 0.3,
       thinking: 'disabled',
+      timeoutMs: args.timeoutMs,
+      inputEstimateMethod: 'DeepSeek character-ratio heuristic; not provider tokenizer',
     },
-    promptVersions: {
-      baseline: baseline.promptLib.PROMPT_VERSION,
-      candidate: candidate.promptLib.PROMPT_VERSION,
+    promptModules: {
+      baseline: { version: baseline.promptLib.PROMPT_VERSION, file: baseline.resolved, sha256: baseline.sha256 },
+      candidate: { version: candidate.promptLib.PROMPT_VERSION, file: candidate.resolved, sha256: candidate.sha256 },
     },
     sampleProvenance: samples.reduce((acc, sample) => {
       const keyName = sample.provenance ?? 'unspecified';
@@ -548,10 +568,13 @@ async function main() {
     pairs,
     disclosure: [
       '这是一项模型输出对照实验，不是人工评分结论。',
-      '真实模型调用使用同一模型名、max_tokens、temperature 和 thinking 配置；baseline/candidate 调用顺序在每个样本重复内随机化。',
-      '默认只抽取前 2 条构造样本做小规模试跑；--limit 0 才会运行完整构造集。只有显式提供并标记的真实样本才会计入 real-course / real-media。',
-      '当前 runner 不向模型发送 frame 像素；含 frames 的样本只能用于字幕/文本路径评测，不得作为视觉能力证据。',
-      '自动机器判据不能替代人工事实、逻辑、教学价值与证据归属评分。',
+      'baseline/candidate 使用同一模型、官方元数据、输入/输出预算比例、max_tokens、temperature、thinking 与超时；每组调用顺序随机化。',
+      'Token 输入预检是字符比例启发式，不是官方 tokenizer；模型响应 usage 才是实际 token 计量。',
+      '成本使用仓库定价表估算；未识别模型计价表时会明确标为未知，不伪造成本数值。',
+      '默认只抽取前 2 条构造样本；显式提供 --samples 时默认跑完整文件。constructed 与 real-course/real-media/real-note 分开汇总。',
+      '当前 runner 不向模型发送 frame 像素；frames 只作为时间标记，不能用于评估视觉理解能力。',
+      'candidate 可以接受 courseNoteContext；只有样本实际提供完整目标笔记时，实验才覆盖该能力。',
+      '自动机器筛查不能替代人工事实、逻辑、教学价值与证据归属评分。',
       '请求及原始输出可能含个人/版权材料；只在具备发送和评审授权时执行，并限制输出目录访问。',
     ],
   };
@@ -580,11 +603,11 @@ async function main() {
   const failures = pairs.filter((pair) => pair.baseline.status !== 'ok' || pair.candidate.status !== 'ok').length;
   console.log(`\n配对完成：${pairs.length} 组，失败配对 ${failures} 组。`);
   console.log(`模型：${args.model}；baseline：${baseline.promptLib.PROMPT_VERSION}；candidate：${candidate.promptLib.PROMPT_VERSION}`);
+  console.log(`输入预算：${budget.inputPercent}% (${budget.maxInputTokens})；输出预算：${budget.outputPercent}% (${budget.maxOutputTokens})`);
   console.log(`输出目录：${outDir}`);
   console.log('请把各 reviewer JSON 分别交给不同评审者；blind-key 与 raw JSON 不得分享给评审者。');
   if (failures) process.exitCode = 1;
 }
-
 if (require.main === module) {
   main().catch((error) => {
     console.error('成对评测失败：', error.message);
@@ -594,11 +617,13 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  fetchOfficialModelMetadata,
   loadSamples,
   validateSamples,
   loadPromptModule,
   selectSamples,
   createPrivateRunDirectory,
+  callModel,
   runPair,
   summarize,
 };
