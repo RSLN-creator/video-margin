@@ -15,6 +15,7 @@
 const L = require('../logic');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { modelCost, speechCost } = require('../pricing');
+const { normalizeModelCatalogResponse } = require('../ai/model-capabilities');
 
 const API_BASE = 'https://api.deepseek.com';
 
@@ -31,6 +32,31 @@ class ModelAdapter {
 
   requireKey() {
     if (!this.key()) throw new Error('未配置 API Key：设置 → Video Margin → 密钥');
+  }
+
+  async fetchModelCatalog({ timeoutMs = 15000, signal } = {}) {
+    this.requireKey();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${API_BASE}/models`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${this.key()}` },
+        signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal,
+      });
+      const raw = await res.text();
+      if (!res.ok) throw new Error(`GET /models HTTP ${res.status} ${raw.slice(0, 160)}`);
+      let payload;
+      try { payload = JSON.parse(raw); }
+      catch { throw new Error('DeepSeek /models 返回的不是有效 JSON'); }
+      return {
+        source: `${API_BASE}/models`,
+        fetchedAt: new Date().toISOString(),
+        models: normalizeModelCatalogResponse(payload),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async post(path, body, timeoutMs = 90000, signal) {
@@ -96,7 +122,7 @@ class ModelAdapter {
     const d = await this.post(
       '/chat/completions',
       {
-        model: 'deepseek-flash',
+        model: this.plugin.settings?.model || 'deepseek-flash',
         messages: [{ role: 'user', content: 'ping' }],
         max_tokens: config.maxTokens,
         thinking: config.thinking,
@@ -117,7 +143,7 @@ class ModelAdapter {
       await this.post(
         '/chat/completions',
         {
-          model: 'deepseek-flash',
+          model: this.plugin.settings?.model || 'deepseek-flash',
           messages: [{ role: 'user', content: 'ping' }],
           // 探针与 ping 共用同一档位：两者的区别只在超时，不在预算。
           max_tokens: config.maxTokens,
