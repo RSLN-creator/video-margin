@@ -52,6 +52,53 @@ test('同一 jobId 重复 append 是幂等的，不重复写盘', async () => {
   assert.equal(all.length, 1);
 });
 
+test('appendMany 原子写入：一条批次持久化失败时不留下部分覆盖记录', async () => {
+  let disk = null;
+  let failNextWrite = true;
+  const store = createCoverageStore({
+    read: async () => disk,
+    write: async (text) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('simulated disk failure');
+      }
+      disk = text;
+    },
+  });
+  const entries = [
+    {
+      media: MEDIA, targetPath: NOTE,
+      range: { startMs: 0, endMs: 10000 },
+      jobId: 'parent:coverage:0-10000', parentJobId: 'parent',
+    },
+    {
+      media: MEDIA, targetPath: NOTE,
+      range: { startMs: 20000, endMs: 30000 },
+      jobId: 'parent:coverage:20000-30000', parentJobId: 'parent',
+    },
+  ];
+  await assert.rejects(store.appendMany(entries), /simulated disk failure/);
+  assert.equal(disk, null, '失败批次不得在磁盘上留下第一条记录');
+  assert.equal((await store.all()).length, 0, '内存缓存也不得提前提交部分状态');
+
+  const retried = await store.appendMany(entries);
+  assert.equal(retried.appended, true);
+  assert.equal((await store.all()).length, 2);
+  assert.equal(JSON.parse(disk).records[1].parentJobId, 'parent');
+});
+
+test('appendMany 同一批次重复写入幂等，不多写磁盘', async () => {
+  const { store, writes } = memStore();
+  const entries = [
+    { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 10000 }, jobId: 'j:0-10' },
+    { media: MEDIA, targetPath: NOTE, range: { startMs: 20000, endMs: 30000 }, jobId: 'j:20-30' },
+  ];
+  await store.appendMany(entries);
+  await store.appendMany(entries);
+  assert.equal(writes.length, 1);
+  assert.equal((await store.all()).length, 2);
+});
+
 test('高版本拒绝载入，不降级', async () => {
   const { store } = memStore(JSON.stringify({ schemaVersion: 99, records: [] }));
   await assert.rejects(
