@@ -45,6 +45,7 @@ test('Golden runner accepts a prompt module and forwards explicit language to it
   const built = buildEvidenceMessages({
     key: 'sample-en',
     title: 'English lesson',
+    courseNoteContext: 'Previously written note: electric field definitions.',
     outputLanguage: 'en',
     subtitles: [{ id: 'sub-1', startMs: 0, endMs: 1000, text: 'A field is defined here.' }],
     range: { startMs: 0, endMs: 1000 },
@@ -55,6 +56,7 @@ test('Golden runner accepts a prompt module and forwards explicit language to it
   assert.equal(built.system, 'system:test-1');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].outputLanguage, 'en');
+  assert.equal(calls[0].courseNoteContext, 'Previously written note: electric field definitions.');
   assert.equal(calls[0].customPrompt, 'Keep the explanation concise.');
   assert.match(built.message, /"outputLanguage":"en"/);
 });
@@ -66,6 +68,8 @@ test('blind packets include the same source evidence but hide the actual version
     runIndex: 1,
     sample: {
       title: 'Electromagnetism',
+      mediaType: 'lecture',
+      courseNoteContext: 'Existing course note with earlier definitions.',
       categories: ['electromagnetics'],
       provenance: 'real-course',
       sourceLanguage: 'en',
@@ -91,6 +95,9 @@ test('blind packets include the same source evidence but hide the actual version
   assert.equal(packets[0].pairs[0].sourceEvidence.subtitles[0].text,
     'The electric field is conservative.');
   assert.equal(packets[0].pairs[0].task.outputLanguage, 'en');
+  assert.equal(packets[0].pairs[0].task.mediaType, 'lecture');
+  assert.equal(packets[0].pairs[0].sourceEvidence.courseNoteContext, 'Existing course note with earlier definitions.');
+  assert.equal(packets[0].pairs[0].A.availability, 'available');
 
   const serialized = JSON.stringify(packets);
   assert.equal(serialized.includes('3.5.1'), false);
@@ -419,6 +426,7 @@ test('paired runner sends the same evidence and task instruction to both prompt 
     runIndex: 1,
     baseline,
     candidate,
+    budget: { maxInputTokens: 20000, maxOutputTokens: 4000, inputPercent: 100, outputPercent: 100, providerOutputLimit: 4000, contextWindow: 24000, source: 'test' },
     chooseOrder: () => ['candidate', 'baseline'],
     invokeModel: async (request) => {
       invokeCalls.push(request);
@@ -476,6 +484,7 @@ test('paired runner preserves a request failure as a failed side instead of drop
     runIndex: 1,
     baseline,
     candidate,
+    budget: { maxInputTokens: 20000, maxOutputTokens: 4000, inputPercent: 100, outputPercent: 100, providerOutputLimit: 4000, contextWindow: 24000, source: 'test' },
     chooseOrder: () => ['baseline', 'candidate'],
     invokeModel: async () => {
       calls += 1;
@@ -536,4 +545,46 @@ test('each evaluation run gets an isolated directory without changing the suppli
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
+});
+
+
+test('paired runner blocks oversized prompt inputs without trimming evidence or calling the model', async () => {
+  const baseline = { promptLib: makePromptLib('3.5.1', []), resolved: '/baseline.js', sha256: 'a'.repeat(64) };
+  const candidate = { promptLib: makePromptLib('3.8.0', []), resolved: '/candidate.js', sha256: 'b'.repeat(64) };
+  let calls = 0;
+  const pair = await runPair({
+    key: 'key',
+    model: 'model',
+    sample: {
+      key: 'large-note',
+      provenance: 'real-course',
+      courseNoteContext: '历史笔记'.repeat(1000),
+      subtitles: [{ id: 'cue-1', startMs: 0, endMs: 100, text: 'Current evidence' }],
+      range: { startMs: 0, endMs: 100 },
+    },
+    runIndex: 1,
+    baseline,
+    candidate,
+    budget: { maxInputTokens: 1, maxOutputTokens: 4000, inputPercent: 100, outputPercent: 100, providerOutputLimit: 4000, contextWindow: 4001, source: 'test' },
+    invokeModel: async () => { calls += 1; return { status: 'ok', markdown: 'unexpected' }; },
+    chooseOrder: () => ['baseline', 'candidate'],
+  });
+  assert.equal(calls, 0);
+  assert.equal(pair.baseline.status, 'input-budget-exceeded');
+  assert.equal(pair.candidate.status, 'input-budget-exceeded');
+  assert.equal(pair.sample.courseNoteContext, '历史笔记'.repeat(1000));
+});
+
+
+test('paired CLI defaults to full official budget percentages and validates explicit slider values', () => {
+  const defaults = parseArgs([]);
+  assert.equal(defaults.inputBudgetPercent, 100);
+  assert.equal(defaults.outputBudgetPercent, 100);
+  assert.equal(defaults.timeoutMs, 90000);
+  const reduced = parseArgs(['--input-budget-percent', '80', '--output-budget-percent', '90', '--timeout-ms', '45000']);
+  assert.equal(reduced.inputBudgetPercent, 80);
+  assert.equal(reduced.outputBudgetPercent, 90);
+  assert.equal(reduced.timeoutMs, 45000);
+  assert.throws(() => parseArgs(['--input-budget-percent', '5']), /10–100/);
+  assert.throws(() => parseArgs(['--output-budget-percent', '101']), /10–100/);
 });
