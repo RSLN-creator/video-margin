@@ -357,7 +357,7 @@ test('unblinding rejects duplicate or colliding blind-key mappings', () => {
 });
 
 
-test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate', () => {
+test('paired CLI defaults to frozen baseline and the actual current production prompt', () => {
   const args = parseArgs([]);
   assert.equal(args.baselineModule, 'ai/prompts/follow-note-baseline-3.5.1.js');
   assert.equal(args.candidateModule, 'ai/prompts/follow-note.js');
@@ -369,7 +369,8 @@ test('paired CLI defaults to frozen 3.5.1 baseline and current 3.6.0 candidate',
   const baseline = loadPromptModule(args.baselineModule);
   const candidate = loadPromptModule(args.candidateModule);
   assert.equal(baseline.promptLib.PROMPT_VERSION, '3.5.1');
-  assert.equal(candidate.promptLib.PROMPT_VERSION, '3.6.0');
+  assert.equal(candidate.promptLib.PROMPT_VERSION, require('../ai/prompts/follow-note').PROMPT_VERSION);
+  assert.notEqual(candidate.promptLib.PROMPT_VERSION, baseline.promptLib.PROMPT_VERSION);
   assert.notEqual(baseline.resolved, candidate.resolved);
 });
 
