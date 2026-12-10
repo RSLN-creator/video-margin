@@ -28,7 +28,7 @@ test('every generation request receives the compact output-format reference', ()
     title: '测试课程',
     sequence: '[00:01] 证据',
   });
-  assert.match(PROMPT_VERSION, /^3\.5\.0$/);
+  assert.match(PROMPT_VERSION, /^3\\.8\\.0$/);
   assert.match(message, /输出呈现方式参考/);
   assert.match(message, /完整例题/);
   assert.match(message, /原图/);
