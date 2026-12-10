@@ -56,8 +56,10 @@ function biliURL(input) {
 
     if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return '';
     // 只放行真实播放页；课程详情页不能被当作视频播放器打开。
-    const cheese = new RegExp('^/cheese/play/(ss|ep)([0-9]+)/?
-    if (cheese) return `https://www.bilibili.com/cheese/play/${cheese[1].toLowerCase()}${cheese[2]}`;
+    const cheese = new RegExp('^/cheese/play/(ss|ep)([0-9]+)', 'i').exec(url.pathname);
+    if (cheese && (cheese[0] === url.pathname || cheese[0] + '/' === url.pathname)) {
+      return 'https://www.bilibili.com/cheese/play/' + cheese[1].toLowerCase() + cheese[2];
+    }
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
     const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
