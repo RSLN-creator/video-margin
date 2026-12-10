@@ -629,36 +629,27 @@ class VMSettingTab extends PluginSettingTab {
     section('advanced', '高级', false, 'settings-2');
     subSection('模型');
 
-    let modelDropdown = null;
-    const renderModelOptions = () => {
-      if (!modelDropdown) return;
-      const cached = this.plugin.settings.modelCatalogCache?.models || [];
-      const options = cached.length
-        ? cached.map((model) => ({
-          id: model.id,
-          label: `${model.name || model.id} · ${model.id}${model.inputModalities?.includes('image') ? ' · 视觉' : ''}`,
-        }))
-        : MODELS;
-      if (!options.some((item) => item.id === this.plugin.settings.model)) {
-        options.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
-      }
-      modelDropdown.selectEl.empty();
-      for (const item of options) modelDropdown.addOption(item.id, item.label);
-      modelDropdown.setValue(this.plugin.settings.model);
-    };
+    const cachedModels = this.plugin.settings.modelCatalogCache?.models || [];
+    const modelOptions = cachedModels.length
+      ? cachedModels.map((model) => ({
+        id: model.id,
+        label: `${model.name || model.id} · ${model.id}${model.inputModalities?.includes('image') ? ' · 视觉' : ''}`,
+      }))
+      : MODELS;
+    if (!modelOptions.some((item) => item.id === this.plugin.settings.model)) {
+      modelOptions.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
+    }
 
     new Setting(sectionContainer)
       .setName('模型')
-      .setDesc('优先显示官方 /models 返回的模型；无缓存时保留已知模型选项。视觉能力以模型元数据为准。')
+      .setDesc('从上次成功获取的官方模型目录中选择；首次刷新后重新打开设置页以更新下拉列表。视觉能力以模型元数据为准。')
       .addDropdown((d) => {
-        modelDropdown = d;
-        renderModelOptions();
+        for (const item of modelOptions) d.addOption(item.id, item.label);
         d.setValue(this.plugin.settings.model).onChange(async (v) => {
           this.plugin.settings.model = v;
           await this.plugin.saveData(this.plugin.settings);
           renderModelCapability();
           renderTokenBudget();
-          renderEffortOptions();
         });
       });
 
@@ -678,7 +669,7 @@ class VMSettingTab extends PluginSettingTab {
         `单次回复输出上限 max_tokens：${formatTokens(metadata.maxOutputTokens)}`,
         `本次输出预算预留后可分配输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - resolveModelRequestConfig({ task: 'follow', settings: this.plugin.settings }).maxTokens) : null)}`,
         `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
-        `Reasoning：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}`,
+        `Reasoning 支持档位：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}；当前选择 ${this.plugin.settings.effort || 'none'}：${this.plugin.settings.effort === 'none' ? '关闭思考' : Array.isArray(metadata.supportedEffortLevels) ? (metadata.supportedEffortLevels.includes(this.plugin.settings.effort) ? '官方支持' : '官方未声明支持') : '暂无法确认'}`,
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
       ];
       for (const line of lines) capabilityHost.createDiv({ text: line });
@@ -695,11 +686,9 @@ class VMSettingTab extends PluginSettingTab {
         const result = await this.plugin.model.fetchModelCatalog();
         this.plugin.settings.modelCatalogCache = result;
         await this.plugin.saveData(this.plugin.settings);
-        renderModelOptions();
         renderModelCapability();
         renderTokenBudget();
-        renderEffortOptions();
-        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；重新打开设置页即可刷新模型下拉列表。`);
+        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；请重新打开设置页以更新模型和 reasoning 选项。`);
       } catch (error) {
         if (!silent) new Notice(`官方模型能力刷新失败：${error.message}。保留上次成功缓存。`, 8000);
       } finally {
@@ -727,37 +716,15 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    let effortDropdown = null;
-    const renderEffortOptions = () => {
-      if (!effortDropdown) return;
-      const metadata = findModelMetadata(
-        this.plugin.settings.modelCatalogCache?.models,
-        this.plugin.settings.model,
-      );
-      const choices = Array.isArray(metadata?.supportedEffortLevels)
-        ? [
-          { id: 'none', label: 'none — 关闭思考' },
-          ...metadata.supportedEffortLevels.map((id) => ({ id, label: id })),
-        ]
-        : metadata
-          ? EFFORTS.map((item) => ({ ...item, label: `${item.label}（官方未提供该字段）` }))
-          : EFFORTS;
-      if (!choices.some((item) => item.id === this.plugin.settings.effort)) {
-        choices.push({ id: this.plugin.settings.effort, label: `${this.plugin.settings.effort} — 当前设置（官方未声明支持）` });
-      }
-      effortDropdown.selectEl.empty();
-      for (const item of choices) effortDropdown.addOption(item.id, item.label);
-      effortDropdown.setValue(this.plugin.settings.effort);
-    };
     new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
-      .setDesc('官方返回支持档位时按该模型能力显示；未提供该字段时保留通用选项，并明确标记未获官方确认。none 表示关闭思考。')
+      .setDesc('可选档位以当前模型官方元数据为准，详情显示在上方；若已保存的档位未获官方支持，生成前会明确拒绝该配置。none 表示关闭思考。')
       .addDropdown((d) => {
-        effortDropdown = d;
-        renderEffortOptions();
+        for (const item of EFFORTS) d.addOption(item.id, item.label);
         d.setValue(this.plugin.settings.effort).onChange(async (v) => {
           this.plugin.settings.effort = v;
           await this.plugin.saveData(this.plugin.settings);
+          renderModelCapability();
         });
       });
 
