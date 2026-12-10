@@ -52,7 +52,7 @@ function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null,
   const embeddedPaths = extractImageEmbedPaths(markdown).slice(0, 12);
 
   return {
-    atMs: Number.isFinite(nowMs) ? nowMs : null,
+    atMs: Number.isFinite(visual?.atMs) ? visual.atMs : (Number.isFinite(nowMs) ? nowMs : null),
     outcome: redactDiagnosticText(visual?.outcome || 'unknown', 60),
     reason: redactDiagnosticText(visual?.reason, 300),
     requestCount: Number.isInteger(visual?.requests) ? visual.requests : sourceRequests.length,
