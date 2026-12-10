@@ -59,6 +59,34 @@ test('base64 往返不丢样本，且容忍非 4 倍数长度的脏数据', () =
   assert.equal(audioEvidence.decodePcmBase64('').length, 0);
 });
 
+test('PCM 按多个新增时间区间切片，不拼接、不复制已覆盖样本', () => {
+  const pcm = new Float32Array(800);
+  for (let i = 0; i < pcm.length; i += 1) pcm[i] = i / 800;
+  const base64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+  const slices = audioEvidence.slicePcmBase64(base64, 8000, 1000, [
+    { startMs: 1025, endMs: 1050 },
+    { startMs: 1075, endMs: 1100 },
+    { startMs: 1200, endMs: 1300 },
+  ]);
+  assert.equal(slices.length, 2, '超出实际音频样本的区间不得编造内容');
+  assert.equal(slices[0].startMs, 1025);
+  assert.equal(slices[0].endMs, 1050);
+  assert.equal(slices[0].sampleCount, 200);
+  assert.equal(slices[1].startMs, 1075);
+  assert.equal(slices[1].endMs, 1100);
+  assert.equal(slices[1].sampleCount, 200);
+  const first = audioEvidence.decodePcmBase64(slices[0].pcmBase64);
+  const second = audioEvidence.decodePcmBase64(slices[1].pcmBase64);
+  assert.deepEqual(Array.from(first), Array.from(pcm.slice(200, 400)));
+  assert.deepEqual(Array.from(second), Array.from(pcm.slice(600, 800)));
+});
+
+test('PCM 切片拒绝非法音频起点与空区间', () => {
+  assert.deepEqual(audioEvidence.slicePcmBase64('', 16000, 0, [{ startMs: 0, endMs: 10 }]), []);
+  assert.deepEqual(audioEvidence.slicePcmBase64('AAAA', 16000, -1, [{ startMs: 0, endMs: 10 }]), []);
+  assert.deepEqual(audioEvidence.slicePcmBase64('AAAA', 16000, 0, [{ startMs: 10, endMs: 10 }]), []);
+});
+
 test('静音判定：全零不算可转写音频', () => {
   assert.equal(audioEvidence.hasAudibleSignal(new Float32Array(1000)), false);
   const loud = new Float32Array(1000);
