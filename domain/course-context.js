@@ -1054,7 +1054,7 @@ function rebuildFromMarkdown(markdown, options = {}) {
     const title = match[2].trim();
     if (!title || title === '随堂笔记' || /课程基本信息|课程信息/.test(title)) continue;
     context.currentSectionTitle = title;
-    context.currentSectionPath = sectionPathAt(text, currentLineStart);
+    context.currentSectionPath = sectionPathAt(text, currentLineStart + line.length);
     context.currentSectionId = rebuiltSectionId(context.currentSectionPath) || null;
   }
 
