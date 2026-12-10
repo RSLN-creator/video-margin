@@ -210,7 +210,7 @@ function retrieveRelevantTranscriptEvidence({
   let usedChars = 0;
   for (const item of scored) {
     if (lines.length >= cap || usedChars >= charCap) break;
-    const sourceNames = item.sources
+    const sourceNames = item.entry.sources
       .map((source) => source === 'subtitle' ? '字幕' : 'ASR:' + source)
       .join('+');
     const prefix = '- [' + mediaLabel(item.entry) + '] [' + sourceNames + '] ';
