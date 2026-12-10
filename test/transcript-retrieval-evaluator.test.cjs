@@ -134,6 +134,10 @@ test('committed synthetic dataset example conforms to the evaluator contract', (
 test('dataset validation requires exhaustive historical candidate judgements', () => {
   const dataset = fixture();
   assert.equal(validateDataset(dataset), dataset);
+  const report = evaluateDataset(dataset);
+  assert.deepEqual(report.dataset.annotation, {
+    method: 'human', annotatorCount: 2, adjudicated: true, rubricVersion: 'v1',
+  });
   dataset.cases[0].judgements.pop();
   assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate/);
 });
@@ -189,6 +193,9 @@ test('evaluation excludes future/current and foreign course/note rows before ret
   assert.equal(item.retrieval.selectedEntryIds.includes('irrelevant'), false);
   assert.equal(report.dataset.sha256.length, 64);
   assert.equal(report.protocol.noModelCalls, true);
+  assert.equal(Object.hasOwn(item, 'courseId'), false);
+  assert.equal(Object.hasOwn(item, 'targetPath'), false);
+  assert.equal(Object.hasOwn(report.dataset.annotation, 'annotatorIds'), false);
 });
 
 test('partial replay judges historical evidence in gaps but excludes overlapping ranges', () => {
