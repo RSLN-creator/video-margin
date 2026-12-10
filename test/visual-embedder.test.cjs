@@ -123,6 +123,36 @@ test('资产存在时插入 embed 与图注，图注紧跟图片', async () => {
   assert.ok(result.markdown.indexOf('![[') > result.markdown.indexOf('由于运放'));
 });
 
+test('整帧回退图注明确说明它不是精准裁图', async () => {
+  const result = await insertImages(
+    {
+      markdown: '这里需要查看课堂板书。',
+      matched: [{
+        asset: asset({ provenance: { algorithm: 'box', version: '1', fallback: 'full-frame' } }),
+        request: { alt: '电流镜板书' },
+      }],
+    },
+    { exists: async () => true },
+  );
+  assert.match(result.markdown, /整帧回退/);
+  assert.match(result.markdown, /未能确认可靠的精准裁切区域/);
+  assert.equal(result.inserted[0].fallback, 'full-frame');
+});
+
+test('没有普通图注时仍显示整帧回退说明', async () => {
+  const result = await insertImages(
+    {
+      markdown: '查看老师板书。',
+      matched: [{
+        asset: asset({ alt: '', provenance: { algorithm: 'box', version: '1', fallback: 'full-frame' } }),
+        request: {},
+      }],
+    },
+    { exists: async () => true },
+  );
+  assert.match(result.markdown, /整帧回退/);
+});
+
 test('同一 assetId 不重复插入（幂等）', async () => {
   const existing = '已有内容\n\n![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]';
   const result = await insertImages(

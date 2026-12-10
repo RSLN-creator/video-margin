@@ -322,19 +322,7 @@ function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], t
     const assetId = f.assetId ?? `sha256-${f.sha256.slice(0, 16)}`;
     requireNonEmptyString(evidenceId, `frames[${i}].evidenceId`);
     requireNonEmptyString(assetId, `frames[${i}].assetId`);
-    const rawSourceTimes = f.sourceTimes === undefined ? [f.atMs] : f.sourceTimes;
-    if (!Array.isArray(rawSourceTimes) || !rawSourceTimes.length) {
-      fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须是非空毫秒数组');
-    }
-    const sourceTimes = [...new Set(rawSourceTimes)].sort((a, b) => a - b);
-    for (const [j, atMs] of sourceTimes.entries()) requireMediaMs(atMs, `frames[${i}].sourceTimes[${j}]`);
-    if (sourceTimes.length !== rawSourceTimes.length) {
-      fail(`frames[${i}].sourceTimes`, 'sourceTimes 不得包含重复时间');
-    }
-    if (!sourceTimes.includes(f.atMs)) {
-      fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须包含代表帧 atMs');
-    }
-    return { evidenceId, assetId, atMs: f.atMs, sourceTimes, path: f.path, sha256: f.sha256 };
+    return { evidenceId, assetId, atMs: f.atMs, path: f.path, sha256: f.sha256 };
   }).sort((a, b) => a.atMs - b.atMs);
   const speech = normalizeTranscripts(transcripts);
   return Object.freeze({
@@ -394,20 +382,6 @@ function validateEvidenceBundle(bundle) {
     requireNonEmptyString(frame.path, `frames[${i}].path`);
     requireNonEmptyString(frame.sha256, `frames[${i}].sha256`);
     if (frame.assetId !== undefined) requireNonEmptyString(frame.assetId, `frames[${i}].assetId`);
-    if (frame.sourceTimes !== undefined) {
-      if (!Array.isArray(frame.sourceTimes) || !frame.sourceTimes.length) {
-        fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须是非空毫秒数组');
-      }
-      let previous = -1;
-      let includesRepresentative = false;
-      for (const [j, atMs] of frame.sourceTimes.entries()) {
-        requireMediaMs(atMs, `frames[${i}].sourceTimes[${j}]`);
-        if (atMs <= previous) fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须严格递增且不重复');
-        previous = atMs;
-        if (atMs === frame.atMs) includesRepresentative = true;
-      }
-      if (!includesRepresentative) fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须包含代表帧 atMs');
-    }
   }
   // transcripts 是 2.0 后加的字段：旧账本没有它，读入时按"无转写"处理，
   // 不因为缺少字段就判证据损坏——那会把已采集的课堂内容判成不可用。

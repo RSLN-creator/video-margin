@@ -247,7 +247,7 @@ class VisualAssetCoordinator {
    * 失败一定返回 `{ok:false}`，成功一定带完整资产。中间态不存在：
    * 要么 `saveVisual` 返回了路径与哈希，要么返回失败。
    */
-  async materializeOne({ courseKey, visualId, frameBuffer, frameMime, candidate, region, frameEvidenceId, atMs, signal }) {
+  async materializeOne({ courseKey, visualId, frameBuffer, frameMime, candidate, region, frameEvidenceId, atMs, fallback = null, fallbackReasons = [], signal }) {
     if (signal?.aborted) return { ok: false, code: FAILURE_CODE.CANCELLED, reason: '已取消，未裁剪', visualId };
 
     const cached = this.materialized.get(`${courseKey}:${visualId}`);
@@ -330,6 +330,12 @@ class VisualAssetCoordinator {
           sourceFrame: frameEvidenceId,
           candidateId: visualId,
           score: candidate?.score ?? 0,
+          ...(fallback === 'full-frame' ? {
+            fallback: 'full-frame',
+            fallbackReasons: Array.isArray(fallbackReasons)
+              ? fallbackReasons.filter((reason) => typeof reason === 'string' && reason.trim())
+              : [],
+          } : {}),
         },
         license: null,
         alt: '',
@@ -351,7 +357,7 @@ class VisualAssetCoordinator {
    * 但整体 `ok` 只在**全部**成功时为 true，失败明细进 `failures`。
    * 这样调用方既能拿到可用的图，也不会把部分失败当成全部成功。
    */
-  async materialize({ courseKey, framePath = null, frameBuffer = null, frameMime = 'image/png', frameEvidenceId, atMs, candidates, signal = null } = {}) {
+  async materialize({ courseKey, framePath = null, frameBuffer = null, frameMime = 'image/png', frameEvidenceId, atMs, candidates, fallback = null, fallbackReasons = [], signal = null } = {}) {
     if (!courseKey || typeof courseKey !== 'string') {
       return { ok: false, code: FAILURE_CODE.INVALID_INPUT, reason: 'materialize 缺少 courseKey', assets: [], failures: [] };
     }
@@ -404,6 +410,8 @@ class VisualAssetCoordinator {
         region: candidate.region,
         frameEvidenceId,
         atMs,
+        fallback,
+        fallbackReasons,
         signal,
       });
 

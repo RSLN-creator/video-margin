@@ -276,6 +276,7 @@ class VisualPipelineBridge {
       sourceEvidenceRefs: item.sourceEvidenceRefs,
       relatedTopic: item.relatedTopic,
       alt: item.alt,
+      fallback: item.fallback ?? null,
     }));
     return this.record({ ...embedded.draft, visualAssets }, {
       outcome,
@@ -502,6 +503,8 @@ class VisualPipelineBridge {
           frameEvidenceId: frame.frameEvidenceId,
           atMs: frame.atMs,
           candidates: frame.candidates,
+          fallback: frame.fallback ?? null,
+          fallbackReasons: Array.isArray(frame.reasons) ? frame.reasons : [],
           signal,
         });
         // materialize 的返回形状可能是单数或数组，两种都接受但不猜语义

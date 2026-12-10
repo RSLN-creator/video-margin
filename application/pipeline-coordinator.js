@@ -406,14 +406,7 @@ class PipelineCoordinator {
         atMs: frame.t,
         dataUrl: frame.dataUrl,
       });
-      frames.push({
-        ...saved,
-        // A deduplicated image has one persisted asset but may have appeared at
-        // several moments. Keep those anchors in the durable evidence bundle.
-        sourceTimes: Array.isArray(frame.sourceTimes) && frame.sourceTimes.length
-          ? frame.sourceTimes.slice()
-          : [frame.t],
-      });
+      frames.push(saved);
     }
 
     // 音频落盘：与截图同样"先写成功再入账"。
@@ -463,7 +456,6 @@ class PipelineCoordinator {
         evidenceId: f.evidenceId,
         assetId: f.assetId,
         atMs: f.atMs,
-        sourceTimes: Array.isArray(f.sourceTimes) && f.sourceTimes.length ? f.sourceTimes.slice() : [f.atMs],
         path: f.path,
         sha256: f.sha256,
       })).sort((a, b) => a.atMs - b.atMs),
