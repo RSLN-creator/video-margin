@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
+const { playbackTarget, formatMediaTime } = require('../domain/semantic-timeline-links');
 
 function job(overrides = {}) {
   return {
@@ -126,3 +127,47 @@ test('returns no rows when identity or direct evidence bundle is missing', () =>
   assert.deepEqual(buildSemanticTimelineEntries({ job: job({ evidence: null }), draft: draft({ concepts: [] }) }).entries, []);
 });
 
+
+test('builds exact Bilibili part-time and local-file playback targets, refusing ambiguous identity', () => {
+  const b = playbackTarget({
+    provider: 'bilibili',
+    videoId: 'BV1xx411c7mD',
+    pageId: 'p3',
+    sourceKey: 'bilibili:BV1xx411c7mD#p3',
+    startMs: 0,
+  }, { startMs: 125_900 });
+  assert.equal(b.kind, 'bilibili');
+  const url = new URL(b.url);
+  assert.equal(url.hostname, 'www.bilibili.com');
+  assert.equal(url.pathname, '/video/BV1xx411c7mD/');
+  assert.equal(url.searchParams.get('p'), '3');
+  assert.equal(url.searchParams.get('t'), '125');
+
+  assert.equal(playbackTarget({
+    provider: 'bilibili',
+    videoId: 'BV1xx411c7mD',
+    pageId: null,
+    sourceKey: 'bilibili:BV1xx411c7mD',
+    startMs: 1000,
+  }, { startMs: 1000 }), null, '缺少P身份时不得承诺精确跳转');
+
+  const local = playbackTarget({
+    provider: 'vault',
+    sourceKey: 'vault:课程/第一章.mp4',
+    startMs: 1000,
+  }, { startMs: 65_500 });
+  assert.deepEqual(local, {
+    kind: 'file',
+    path: '课程/第一章.mp4',
+    position: 65.5,
+    startMs: 65_500,
+  });
+
+  assert.equal(playbackTarget({
+    provider: 'vault',
+    sourceKey: 'vault:../../秘密.mp4',
+    startMs: 1000,
+  }, { startMs: 1000 }), null);
+  assert.equal(formatMediaTime(3_661_000), '01:01:01');
+  assert.equal(formatMediaTime(65_900), '01:05');
+});
