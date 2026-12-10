@@ -564,6 +564,9 @@ function validateJob(job) {
   if (job.nextAttemptAtMs !== undefined && job.nextAttemptAtMs !== null) {
     requireMediaMs(job.nextAttemptAtMs, 'nextAttemptAtMs');
   }
+  if (job.coverageRecordedAtMs !== undefined && job.coverageRecordedAtMs !== null) {
+    requireMediaMs(job.coverageRecordedAtMs, 'coverageRecordedAtMs');
+  }
   if (job.blockReason !== undefined && job.blockReason !== null) {
     const allowed = Object.values(BLOCK_REASON);
     if (!allowed.includes(job.blockReason)) fail('job.blockReason', `job.blockReason 必须是 ${allowed.join(' / ')}`);
