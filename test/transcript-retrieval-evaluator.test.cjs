@@ -165,6 +165,19 @@ test('pooled judgements preserve the complete BM25 corpus and require every sele
   assert.throws(() => evaluateDataset(unjudgedTopK), /selected unjudged historical evidence in top-K/);
 });
 
+test('pooled judgements cannot split duplicate subtitle and ASR evidence rows', () => {
+  const dataset = fixture();
+  dataset.judgementCoverage = 'pooled';
+  const original = dataset.cases[0].entries.find((item) => item.id === 'relevant-a');
+  dataset.cases[0].entries.push({
+    ...original,
+    id: 'relevant-a-asr-copy',
+    evidenceType: 'transcript',
+    source: 'whisper',
+  });
+  assert.throws(() => validateDataset(dataset), /judge duplicate subtitle\/ASR rows as one evidence group/);
+});
+
 test('real-course Gold Sets require per-item dual ratings and adjudicated disagreements', () => {
   const dataset = fixture();
   dataset.provenance = 'real-course';
@@ -198,6 +211,18 @@ test('real-course Gold Sets require per-item dual ratings and adjudicated disagr
   const invalidMetadata = structuredClone(dataset);
   invalidMetadata.annotation.annotatorIds = ['reviewer-a', 'reviewer-a'];
   assert.throws(() => validateDataset(invalidMetadata), /unique annotatorIds list/);
+});
+
+test('sampled retrieval corpora never claim full-course Recall or nDCG', () => {
+  const dataset = fixture();
+  dataset.corpusCoverage = 'sampled';
+  const report = evaluateDataset(dataset);
+  const item = report.cases[0];
+  assert.equal(item.evaluationScope, 'judged-pool');
+  assert.equal(item.metrics.recallAtK, null);
+  assert.equal(item.metrics.ndcgAtK, null);
+  assert.equal(item.metrics.recallAtKJudgedPool, 1);
+  assert.equal(item.metrics.ndcgAtKJudgedPool, 1);
 });
 
 test('evaluation excludes future/current and foreign course/note rows before retrieval', () => {
