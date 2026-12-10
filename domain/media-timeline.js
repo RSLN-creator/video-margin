@@ -66,6 +66,7 @@ class MediaTimeline {
     this.lastSample = null;
     this.fingerprint = null;
     this.naturallyEnded = false;
+    this.startedWallClockMs = null;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
     this.onFingerprintChange = null;
@@ -81,6 +82,7 @@ class MediaTimeline {
     this.watched = [];
     this.lastSample = null;
     this.naturallyEnded = false;
+    this.startedWallClockMs = null;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
     if (typeof this.onFingerprintChange === 'function') this.onFingerprintChange(sourceKey);
@@ -119,7 +121,14 @@ class MediaTimeline {
 
     let watched = false;
     const deltaMs = prev ? Math.max(0, tMs - prev.tMs) : 0;
-    if (prev && sample.playing && !prev.seeking && deltaMs > 0) {
+    if (sample.playing && this.startedWallClockMs == null && Number.isFinite(sample.wallClockMs)) {
+      this.startedWallClockMs = sample.wallClockMs;
+    }
+    // HTMLMediaElement 播放到结尾时 ended=true 且 playing=false。
+    // 最后一次正常播放采样到 ended 帧之间仍是实际播放区间，不能漏算；
+    // 但 seekPending 时的 ended 帧不能把拖动跨越区间伪装成观看。
+    const endedAfterContinuousPlayback = sample.ended && !this.seekPending;
+    if (prev && (sample.playing || endedAfterContinuousPlayback) && !prev.seeking && deltaMs > 0) {
       this.watched = mergeRange(this.watched, prev.tMs, tMs);
       watched = true;
     }
@@ -147,6 +156,7 @@ class MediaTimeline {
       watched: this.watched.map((r) => ({ startMs: r.startMs, endMs: r.endMs })),
       naturallyEnded: this.naturallyEnded,
       fingerprint: this.fingerprint,
+      startedWallClockMs: this.startedWallClockMs,
     };
   }
 
@@ -161,6 +171,7 @@ class MediaTimeline {
       : [];
     this.naturallyEnded = Boolean(state.naturallyEnded);
     this.fingerprint = typeof state.fingerprint === 'string' ? state.fingerprint : null;
+    this.startedWallClockMs = Number.isFinite(state.startedWallClockMs) ? state.startedWallClockMs : null;
     this.lastSample = null;
   }
 }

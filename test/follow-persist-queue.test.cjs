@@ -50,8 +50,8 @@ function makeSession({ persist, generate, maxPending, intervalSeconds = 5 } = {}
     follow,
     reports,
     /** 喂一帧。每拍推进 1 秒真实时间，避免被"跳播"判定打断。 */
-    async feed(t, color = 10) {
-      current = frame(t, color);
+    async feed(t, color = 10, overrides = {}) {
+      current = { ...frame(t, color), ...overrides };
       if (follow.previous) follow.previous.wall -= 1000;
       await follow.sample();
     },
@@ -176,4 +176,134 @@ test('无 persist 时保持旧形态（纯逻辑测试与旧装配仍可用）',
   await settleAll();
   assert.deepEqual(generated, [0], '无 persist 时应走 generate，且不带音频参数');
   h.follow.dispose();
+});
+
+/**
+ * P1 回归：完成通知必须等最后一段**落盘**，不能只等它入队。
+ *
+ * 缺陷形态（旧实现）：recordTimeline() 用 queueMicrotask 安排 onEnded，
+ * 而最后一段的 settle('ended') 只是把它放进内存队列，drain() 里的
+ * onBeforeSettle / persist(job) 还是异步的。宿主的完成判定因此可能
+ * 在 JobStore 里看不到最后一段——已提交的段足够多时会提前判定完成，
+ * 或是 pending === 0 直接退出、之后这一段落盘也不再触发完成。
+ *
+ * 这里用一个"受控放行"的 persist：在放行之前，onEnded 不许被调用，
+ * 账本里也不许出现这一段。放行之后两者都必须出现，且顺序正确。
+ */
+test('完成通知等到最后一段落盘之后（受控 deferred persist）', async () => {
+  // 账本：模拟 JobStore 可被观察的已提交集合。
+  const ledger = [];
+  let gate = null;
+  const blocked = new Promise((resolve) => { gate = resolve; });
+  let persistStarted = false;
+  let persistAttempts = 0;
+  let endedCalls = 0;
+  let ledgerAtEnded = null;
+
+  const h = makeSession({
+    persist: async (job) => {
+      persistAttempts += 1;
+      persistStarted = true;
+      await blocked; // 第一段一直卡到测试放行；放行后其余照常
+      ledger.push([job.from, job.to]);
+      return '字幕';
+    },
+  });
+  h.follow.onEnded = (snapshot, outcome) => {
+    endedCalls += 1;
+    ledgerAtEnded = { entries: ledger.length, outcome };
+  };
+
+  // 按 1 秒步进推进（跳步会被跳播检测切断，测的就不是结束路径了）。
+  // 走到一段落盘被卡住：此时队列里压着这段，drain 在途。
+  for (let t = 0; t <= 10; t += 1) await h.feed(t, t % 2 ? 110 : 10);
+  assert.equal(persistStarted, true, '前置条件：已经进入 persist（被 gate 卡住）');
+
+  // 结尾帧走真实 sample() → recordTimeline → settle('ended') 路径。
+  await h.feed(11, 130, { ended: true });
+  assert.equal(h.follow.timeline.naturallyEnded, true, '前置条件：时间轴判定为自然结束');
+
+  // 给足微任务与宏任务机会：persist 仍被 gate 卡住。
+  for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(endedCalls, 0, '落盘未完成时绝不能通知完成——否则完成检查看不到最后一段');
+  assert.equal(ledger.length, 0, '前置条件：账本此刻确实还是空的');
+
+  gate();
+  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+
+  assert.ok(ledger.length >= 1, `最后一段必须落盘，实际 ${ledger.length}`);
+  assert.equal(endedCalls, 1, '落盘完成后必须只通知一次');
+  assert.equal(
+    ledgerAtEnded.entries,
+    ledger.length,
+    '通知完成时账本里必须已包含全部已落盘段（不能更早）',
+  );
+  assert.equal(ledgerAtEnded.outcome?.stalled, false, '正常落盘时屏障不应报 stalled');
+  assert.ok(persistAttempts >= 1);
+  h.follow.dispose();
+});
+
+/**
+ * 落盘失败时屏障必须如实交出 stalled，而不是挂住或谎称完成。
+ */
+test('落盘失败时完成屏障返回 stalled 并带上队列深度', async () => {
+  let endedOutcome = null;
+  const h = makeSession({
+    persist: async () => { throw new Error('磁盘写入失败'); },
+  });
+  h.follow.onEnded = (_snapshot, outcome) => { endedOutcome = outcome; };
+
+  // 每一步都走真实 sample()：落盘在第一步就失败，队列压在失败上。
+  for (let t = 0; t <= 11; t += 1) {
+    await h.feed(t, t % 2 ? 110 : 10, t === 11 ? { ended: true } : null);
+  }
+
+  for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+
+  assert.ok(endedOutcome, '落盘失败也必须给出结论，不能永远不回调');
+  assert.equal(endedOutcome.stalled, true, '落盘失败必须报 stalled');
+  assert.ok(endedOutcome.pending > 0, `stalled 时必须带上还压着几段，实际 ${endedOutcome.pending}`);
+  assert.match(String(endedOutcome.error?.message), /磁盘写入失败/);
+  h.follow.dispose();
+});
+
+/**
+ * 屏障本身：队列非空时 whenIdle() 不 resolve；清空后才 resolve。
+ */
+test('whenIdle 在队列清空前不 resolve，清空后 resolve 为未卡住', async () => {
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const persisted = [];
+  const h = makeSession({
+    persist: async (job) => { await blocked; persisted.push(job.from); return '字幕'; },
+  });
+
+  for (let t = 0; t <= 14; t += 1) await h.feed(t, t % 2 ? 110 : 10);
+  let settled = false;
+  const waiting = h.follow.whenIdle().then((outcome) => { settled = true; return outcome; });
+  for (let i = 0; i < 6; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, '落盘还在途时 whenIdle 不能提前 resolve');
+
+  release();
+  const outcome = await waiting;
+  assert.equal(settled, true);
+  assert.equal(outcome.stalled, false);
+  assert.equal(outcome.pending, 0);
+  assert.equal(h.follow.jobs.length, 0);
+  assert.ok(persisted.length >= 1);
+  h.follow.dispose();
+});
+
+
+test('dispose 会取消尚未完成的持久化等待者', async () => {
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const h = makeSession({ persist: async () => { await blocked; return '字幕'; } });
+  for (let t = 0; t <= 6; t += 1) await h.feed(t, t % 2 ? 110 : 10);
+  const waiting = h.follow.whenIdle();
+  h.follow.dispose();
+  const outcome = await waiting;
+  assert.equal(outcome.cancelled, true);
+  assert.equal(outcome.stalled, true);
+  release();
 });
