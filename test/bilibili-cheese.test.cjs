@@ -235,6 +235,21 @@ test('未购买的集标出 preview-only 与试看提示', async () => {
  * 原注释写"由 biliPlayedCid 校正"是错的：cheese 页面没有 `__INITIAL_STATE__`
  * / `videoData` / `data-cid`，`biliPlayedCid` 返回 null。
  */
+test('整季页每次采样前刷新当前集身份，切集后不沿用旧 episode id', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  const meta = { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: 'course' };
+  adapter.meta = () => meta;
+  adapter.cheeseParams = async (_view, _meta, key) => {
+    adapter.cheeseEpisodeBySeason = new Map([[key, 1658774]]);
+    return { cheese: { epId: 1658774, seasonId: 136679049, duration: 2300, guessed: false } };
+  };
+  const view = { containerEl: { querySelector: () => ({}) } };
+  const refreshed = await adapter.refreshPlayedPart(view);
+  assert.equal(refreshed.episodeId, 1658774);
+  assert.equal(adapter.identity(meta), 'bilibili:cheese:ep1658774');
+});
+
 test('整季页仅在播放器时长唯一匹配时确认当前集', async () => {
   const { MediaAdapter } = require('../adapters/obsidian-media');
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
