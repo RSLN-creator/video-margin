@@ -640,16 +640,36 @@ class VMSettingTab extends PluginSettingTab {
       modelOptions.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
     }
 
+    let modelDropdown = null;
+    const renderModelOptions = () => {
+      if (!modelDropdown) return;
+      const cached = this.plugin.settings.modelCatalogCache?.models || [];
+      const options = cached.length
+        ? cached.map((model) => ({
+          id: model.id,
+          label: `${model.name || model.id} · ${model.id}${model.inputModalities?.includes('image') ? ' · 视觉' : ''}`,
+        }))
+        : MODELS;
+      if (!options.some((item) => item.id === this.plugin.settings.model)) {
+        options.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
+      }
+      modelDropdown.selectEl.empty();
+      for (const item of options) modelDropdown.addOption(item.id, item.label);
+      modelDropdown.setValue(this.plugin.settings.model);
+    };
+
     new Setting(sectionContainer)
       .setName('模型')
       .setDesc('优先显示官方 /models 返回的模型；无缓存时保留已知模型选项。视觉能力以模型元数据为准。')
       .addDropdown((d) => {
-        for (const m of modelOptions) d.addOption(m.id, m.label);
+        modelDropdown = d;
+        renderModelOptions();
         d.setValue(this.plugin.settings.model).onChange(async (v) => {
           this.plugin.settings.model = v;
           await this.plugin.saveData(this.plugin.settings);
           renderModelCapability();
           renderTokenBudget();
+          renderEffortOptions();
         });
       });
 
@@ -670,6 +690,7 @@ class VMSettingTab extends PluginSettingTab {
         `预留完整输出上限后的输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - metadata.maxOutputTokens) : null)}`,
         `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
         `Reasoning：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}`,
+        `Chat Completions 能力：${metadata.apiCapabilities?.chat_completions ? '官方已声明' : '元数据未单独提供'}`,
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
       ];
       for (const line of lines) capabilityHost.createDiv({ text: line });
@@ -686,8 +707,10 @@ class VMSettingTab extends PluginSettingTab {
         const result = await this.plugin.model.fetchModelCatalog();
         this.plugin.settings.modelCatalogCache = result;
         await this.plugin.saveData(this.plugin.settings);
+        renderModelOptions();
         renderModelCapability();
         renderTokenBudget();
+        renderEffortOptions();
         if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；重新打开设置页即可刷新模型下拉列表。`);
       } catch (error) {
         if (!silent) new Notice(`官方模型能力刷新失败：${error.message}。保留上次成功缓存。`, 8000);
@@ -718,11 +741,32 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
+    let effortDropdown = null;
+    const renderEffortOptions = () => {
+      if (!effortDropdown) return;
+      const metadata = findModelMetadata(
+        this.plugin.settings.modelCatalogCache?.models,
+        this.plugin.settings.model,
+      );
+      const choices = metadata
+        ? [
+          { id: 'none', label: 'none — 关闭思考' },
+          ...(metadata.supportedEffortLevels || []).map((id) => ({ id, label: id })),
+        ]
+        : EFFORTS;
+      if (!choices.some((item) => item.id === this.plugin.settings.effort)) {
+        choices.push({ id: this.plugin.settings.effort, label: `${this.plugin.settings.effort} — 当前设置（官方未声明支持）` });
+      }
+      effortDropdown.selectEl.empty();
+      for (const item of choices) effortDropdown.addOption(item.id, item.label);
+      effortDropdown.setValue(this.plugin.settings.effort);
+    };
     new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
-      .setDesc('官方取值：none（关闭）/ low / high / max。关闭最快，max 最准也最贵。')
+      .setDesc('有官方模型元数据时按该模型声明的档位提供选项；none 表示关闭思考。')
       .addDropdown((d) => {
-        for (const x of EFFORTS) d.addOption(x.id, x.label);
+        effortDropdown = d;
+        renderEffortOptions();
         d.setValue(this.plugin.settings.effort).onChange(async (v) => {
           this.plugin.settings.effort = v;
           await this.plugin.saveData(this.plugin.settings);
@@ -750,7 +794,7 @@ class VMSettingTab extends PluginSettingTab {
       if (Number.isFinite(config.modelContextWindow) && Number.isFinite(config.inputBudgetTokens)) {
         budgetHost.setText(
           `当前模型上下文 ${config.modelContextWindow.toLocaleString('en-US')} tokens；输入预算上限约 ${config.inputBudgetTokens.toLocaleString('en-US')} tokens（${config.inputBudgetPercent}%）；`
-          + `本任务输出 max_tokens 硬上限 ${config.maxTokens.toLocaleString('en-US')}（${config.outputBudgetPercent}%）；常规输出目标约 ${config.preferredOutputTokens.toLocaleString('en-US')} tokens，模型可按内容决定是否需要更多。`
+          + `本次输出 max_tokens 硬上限 ${config.maxTokens.toLocaleString('en-US')}（${config.outputBudgetPercent}%）；模型根据内容自行决定实际输出长度，不要求用满预算。`
           + '输入估算是保守启发式，不是官方 tokenizer；服务器返回的 usage 才是实际计量。',
         );
       } else {
