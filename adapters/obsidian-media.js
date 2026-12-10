@@ -20,6 +20,40 @@ const subtitleVerify = require('../domain/subtitle-verify');
 const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
 
 /**
+ * 笔记选择器用的弹窗基类。
+ *
+ * 这里曾经直接写 `class NotePicker extends FuzzySuggestModal` —— 没有 import，
+ * 靠宿主把类挂到全局。它平时不报错，因为只有"走到选择笔记"那条路才会实例化；
+ * 用户删掉已绑定笔记后重新跟随，就会撞上 `FuzzySuggestModal is not defined`，
+ * 表现为「启动失败」且无法新开。
+ *
+ * 取不到时退回 `require('obsidian').Modal`：至少选择器还能打开、还能新建笔记，
+ * 不会因为少一个基类就整条启动流程死掉。
+ */
+function suggestModalBase() {
+  let failure = null;
+  try {
+    const obsidian = require('obsidian');
+    if (typeof obsidian.FuzzySuggestModal === 'function') return obsidian.FuzzySuggestModal;
+    if (typeof obsidian.Modal === 'function') return obsidian.Modal;
+    failure = new Error('obsidian 模块里既没有 FuzzySuggestModal 也没有 Modal');
+  } catch (error) {
+    // 非 Obsidian 环境（纯 Node 测试）会走到这里：这是预期情形，不是错误。
+    failure = error;
+  }
+  // 真实运行下走到这里说明宿主导出变了。不能静默——选择器会退化成桩、
+  // 看起来"能打开但点不了"，比直接报错更难查。留一条诊断给上层记录。
+  suggestModalBase.lastError = failure;
+  return class FallbackModal {
+    constructor(app) { this.app = app; }
+    setPlaceholder() { return this; }
+    open() { return this; }
+    close() { return this; }
+    onClose() {}
+  };
+}
+
+/**
  * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。
  *
  * 实测跳集窗口约 1.5 秒（视频先换、页面状态后跟）。采样间隔 500ms，
@@ -515,11 +549,23 @@ class MediaAdapter {
     const app = this.plugin.app;
     return new Promise((resolve) => {
       let settled = false;
-      class NotePicker extends FuzzySuggestModal {
+      const Base = suggestModalBase();
+      class NotePicker extends Base {
         getItems() { return [null, ...files]; }
         getItemText(file) { return file?.path || '新建随堂笔记'; }
         onChooseItem(file) { settled = true; resolve(file); }
-        onClose() { super.onClose(); setTimeout(() => { if (!settled) resolve(undefined); }, 0); }
+        onClose() {
+          // FuzzySuggestModal 与 Modal 的 onClose 签名一致；用可选调用，
+          // 避免兜底到 Modal 时因父类没有该方法而抛错。
+          try {
+            super.onClose?.();
+          } catch (error) {
+            // 父类收尾失败不能把"用户已关闭选择器"这件事吞掉，
+            // 否则 promise 永远不 resolve，跟随流程会卡在启动中。
+            this.__closeError = error;
+          }
+          setTimeout(() => { if (!settled) resolve(undefined); }, 0);
+        }
       }
       const picker = new NotePicker(app);
       picker.setPlaceholder('选择随堂笔记或新建');
