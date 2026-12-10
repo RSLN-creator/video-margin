@@ -40,6 +40,34 @@ const {
 
 /** 笔记内容摘要：用于确认"生成前的正文"与"提交时的正文"是同一份。 */
 const digest = (text) => createHash('sha256').update(String(text ?? '').replace(/\r\n/g, '\n')).digest('hex');
+/** 半开区间判断：只保留与某个真实新增时间片相交的证据。 */
+function intersectsRanges(startMs, endMs, ranges) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return false;
+  return ranges.some((range) => startMs < range.endMs && endMs > range.startMs);
+}
+
+/** 同图多次出现时，仅保留落在本次新增时间片中的原始出现时间。 */
+function samplesInRanges(samples, ranges) {
+  return (Array.isArray(samples) ? samples : []).flatMap((sample) => {
+    if (!sample || !Number.isSafeInteger(sample.t) || sample.t < 0) return [];
+    const sourceTimes = Array.isArray(sample.sourceTimes) && sample.sourceTimes.length
+      ? sample.sourceTimes
+      : [sample.t];
+    const retained = [...new Set(sourceTimes.filter((time) => Number.isSafeInteger(time)
+      && time >= 0 && ranges.some((range) => time >= range.startMs && time < range.endMs)))]
+      .sort((a, b) => a - b);
+    if (!retained.length) return [];
+    return [{ ...sample, t: retained[0], sourceTimes: retained }];
+  });
+}
+
+/** 字幕/ASR 只保留与新增区间相交的整条证据；跨边界 cue 保留原文与原始时间。 */
+function timedEvidenceInRanges(items, ranges) {
+  return (Array.isArray(items) ? items : []).filter((item) =>
+    intersectsRanges(Number(item?.startMs), Number(item?.endMs), ranges));
+}
+
+
 
 const DEFAULT_RETRY_BACKOFF_MS = 800;
 const MAX_RETRY_BACKOFF_MS = 30_000;
@@ -294,13 +322,25 @@ class PipelineCoordinator {
     if (!this.coverage || typeof this.coverage.append !== 'function') return null;
     const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath || !job.media || !job.range) return null;
-    return this.coverage.append({
-      media: job.media,
-      targetPath,
-      range: job.range,
-      jobId: job.jobId,
-      committedAtMs: Date.now(),
-    });
+    const ranges = Array.isArray(job.coverageRanges) && job.coverageRanges.length
+      ? job.coverageRanges
+      : [job.range];
+    const results = [];
+    for (const [index, range] of ranges.entries()) {
+      // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
+      const coverageJobId = ranges.length === 1
+        ? job.jobId
+        : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`;
+      results.push(await this.coverage.append({
+        media: job.media,
+        targetPath,
+        range,
+        jobId: coverageJobId,
+        parentJobId: ranges.length > 1 ? job.jobId : null,
+        committedAtMs: Date.now(),
+      }));
+    }
+    return results.length === 1 ? results[0] : { appended: results.some((item) => item.appended), ranges: results };
   }
 
   /**
@@ -371,14 +411,14 @@ class PipelineCoordinator {
       };
     }
 
-    // 课程覆盖去重：与"同一次任务的重放"是两件事。
-    // jobId 由精确毫秒推导，重播同一段几乎总有几十到上千毫秒偏差，必然得到新 jobId；
-    // 所以必须按"是否覆盖同一段课程"来判断，而不是按字面时间相等。
-    // 只在目标笔记已绑定时判断——没绑定就没有"已写入哪里"可言。
+    // 课程覆盖去重：partial 不再只是诊断状态，而是据此切出真正的新内容区间。
+    // job.range/jobId 仍保留采集到的原始片段身份；coverageRanges 独立记录本任务实际新增的内容。
+    let coverageDecision = null;
     if (targetPath && this.coverage && typeof this.coverage.find === 'function') {
-      const decision = await this.coverage.find({
+      coverageDecision = await this.coverage.find({
         segment: { media, targetPath, range, sessionId },
       });
+      const decision = coverageDecision;
       if (decision && decision.status === 'covered') {
         // 已覆盖：不落盘、不入队，如实告诉调用方这是重复观看。
         // 这不是错误，也不该写入任何东西。
@@ -416,7 +456,19 @@ class PipelineCoordinator {
       }
     }
 
-    const picked = this.evidence.selectFrames(samples);
+    const incrementalRanges = coverageDecision?.status === 'partial'
+      ? coverageDecision.uncoveredRanges
+      : [{ startMs: range.startMs, endMs: range.endMs }];
+    if (!Array.isArray(incrementalRanges) || incrementalRanges.length === 0) {
+      throw new Error('覆盖判定返回 partial，但未提供有效的未覆盖时间区间；拒绝把已覆盖内容再次入账');
+    }
+    const partialOverlap = coverageDecision?.status === 'partial';
+    const incrementalSamples = partialOverlap ? samplesInRanges(samples, incrementalRanges) : samples;
+    const incrementalSubtitles = partialOverlap ? timedEvidenceInRanges(subtitles, incrementalRanges) : (Array.isArray(subtitles) ? subtitles : []);
+    const incrementalTranscripts = partialOverlap
+      ? timedEvidenceInRanges(input.transcripts, incrementalRanges)
+      : (Array.isArray(input.transcripts) ? input.transcripts : []);
+    const picked = this.evidence.selectFrames(incrementalSamples);
     const frames = [];
     // 附件目录名：**全链路唯一来源**是 domain/asset-key。
     //
@@ -443,32 +495,54 @@ class PipelineCoordinator {
       });
     }
 
-    // 音频落盘：与截图同样"先写成功再入账"。
-    // 落盘失败按证据缺失处理——静默丢弃音频会让这一段的语音证据永久消失，
-    // 而用户只会看到一篇"只有截图"的笔记，看不出少了什么。
+    // 音频落盘：部分重叠时按每个新增时间片分别切 PCM，绝不把不连续语音拼成一条假时间轴。
     let audioPath = null;
     let audioRange = null;
-    // 音频编解码由装配层注入（domain/audio-evidence）。缺了就不落音频，
-    // 但要留痕——静默跳过会让"用户开了语音补充却没转写"变成无解之谜。
+    const audioSegments = [];
     if (input.audio && typeof input.audio.pcmBase64 === 'string' && input.audio.pcmBase64) {
       if (!this.audio || typeof this.audio.wavFromPcmBase64 !== 'function') {
         const error = new Error('未注入音频编解码模块，本段音频无法落盘');
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
       } else {
-        const wav = this.audio.wavFromPcmBase64(input.audio.pcmBase64, input.audio.sampleRate);
-        if (wav.length) {
+        const audioStartMs = Math.max(0, Math.round(Number(input.audio.startMs) || 0));
+        const audioEndMs = Math.max(audioStartMs, Math.round(Number(input.audio.endMs) || audioStartMs));
+        const parts = partialOverlap
+          ? (() => {
+            if (typeof this.audio.slicePcmBase64 !== 'function') {
+              throw new Error('当前音频适配器不支持按新增时间片切片；拒绝重复处理已覆盖语音');
+            }
+            return this.audio.slicePcmBase64(
+              input.audio.pcmBase64,
+              input.audio.sampleRate,
+              audioStartMs,
+              incrementalRanges,
+            );
+          })()
+          : [{
+            pcmBase64: input.audio.pcmBase64,
+            sampleRate: input.audio.sampleRate,
+            startMs: audioStartMs,
+            endMs: audioEndMs,
+          }];
+
+        for (const part of parts) {
+          const wav = this.audio.wavFromPcmBase64(part.pcmBase64, part.sampleRate);
+          if (!wav.length) continue;
           const savedAudio = await this.assetStore.saveAudio({
             courseKey,
-            startMs: Math.round(Number(input.audio.startMs) || 0),
-            endMs: Math.round(Number(input.audio.endMs) || 0),
+            startMs: part.startMs,
+            endMs: part.endMs,
             buffer: Buffer.from(wav),
           });
-          audioPath = savedAudio.path;
-          audioRange = {
-            startMs: Math.round(Number(input.audio.startMs) || 0),
-            endMs: Math.round(Number(input.audio.endMs) || 0),
-          };
+          audioSegments.push({
+            audioPath: savedAudio.path,
+            range: { startMs: part.startMs, endMs: part.endMs },
+          });
+        }
+        if (audioSegments.length === 1) {
+          audioPath = audioSegments[0].audioPath;
+          audioRange = audioSegments[0].range;
         }
       }
     }
@@ -476,11 +550,11 @@ class PipelineCoordinator {
     // 完整证据包入账：字幕正文与起止时间、帧路径与哈希、源指纹都要在，
     // 否则重启后没有依据重建 bundle，只能报"缺少证据包"。
     // 仍然不存 Base64 —— 图片与音频只保留路径引用。
-    const normalized = normalizeTranscripts(input.transcripts);
+    const normalized = normalizeTranscripts(incrementalTranscripts);
     const bundle = {
       segmentId,
       range: { startMs: range.startMs, endMs: range.endMs },
-      subtitles: subtitles.map((cue, i) => ({
+      subtitles: incrementalSubtitles.map((cue, i) => ({
         id: cue.id || `sub-${String(i + 1).padStart(3, '0')}`,
         startMs: cue.startMs,
         endMs: cue.endMs,
@@ -494,8 +568,10 @@ class PipelineCoordinator {
         path: f.path,
         sha256: f.sha256,
       })).sort((a, b) => a.atMs - b.atMs),
-      transcripts: normalized,
+      transcripts: normalizeTranscripts(incrementalTranscripts),
       audioPath,
+      audioSegments,
+      incrementalRanges,
       sourceFingerprint: media.sourceKey,
     };
     validateEvidenceBundle(bundle);
@@ -520,7 +596,10 @@ class PipelineCoordinator {
         // 音频区间必须单独入账：转写要用它标注覆盖范围，
         // 而 bundle.range 是片段区间，两者不是一回事。
         audioRange,
+        audioSegments,
+        coverageRanges: incrementalRanges,
       },
+      coverageRanges: incrementalRanges,
       status: JOB_STATUS.CAPTURED,
       attempts: 0,
       createdAtMs: nowMs,
