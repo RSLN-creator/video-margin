@@ -170,6 +170,7 @@ class PipelineCoordinator {
     // Serialize ingest decisions through enqueue so simultaneous seek/replay events
     // cannot both miss an in-flight job before either one reaches the job store.
     this.ingestTail = Promise.resolve();
+    this.ingestTailError = null;
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
     this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
@@ -305,8 +306,11 @@ class PipelineCoordinator {
   ingest(input) {
     const task = this.ingestTail.then(() => this.ingestUnlocked(input));
     // Keep the serial chain alive after a failed ingest; callers still receive
-    // their own rejection from task.
-    this.ingestTail = task.catch(() => {});
+    // their own rejection while the coordinator retains the failure for diagnostics.
+    this.ingestTail = task.then(
+      () => { this.ingestTailError = null; },
+      (error) => { this.ingestTailError = error; },
+    );
     return task;
   }
 
