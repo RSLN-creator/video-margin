@@ -50,7 +50,7 @@ Results 使用 `schemaVersion: 1` 与 `runs[]`，一行代表一个 case × stra
 - `grid-refine`
 - `geometry-semantic-hybrid`
 
-每行记录 `status`、`predictedRegions`、`calls`、`usage`、`elapsedMs`、`fallback`。人工盲评字段放入 `humanReview`。评分器使用 IoU 阈值 0.5 的一对一匹配，报告 precision/recall/mean IoU/role accuracy、预测区域面积比、fallback rate、calls、tokens、p50/p95 latency，以及人工复核计数。缺少的策略和样本会明确显示为 `not-evaluated` / `missingCases`，不填造结果。
+每行记录 `status`、`predictedRegions`、`calls`、`usage`、`elapsedMs`、`fallback`。人工盲评字段放入 `humanReview`。评分器使用 IoU 阈值 0.5 的一对一匹配，报告 precision/recall/mean IoU/role accuracy、预测区域面积比、fallback rate、calls、tokens、按币种拆分的实际/估算成本、p50/p95 latency，以及人工复核计数。缺少的策略和样本会明确显示为 `not-evaluated` / `missingCases`，不填造结果。
 
 注意：网格/边界细化策略目前尚无生产实现。评分器支持登记它为 `not-implemented`，但这不代表已实现或跑过。IoU 不能替代人工判断公式上下标、电路连线、图中标注和题图语义完整性。
 
