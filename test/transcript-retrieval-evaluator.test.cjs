@@ -236,6 +236,7 @@ test('partial replay judges historical evidence in gaps but excludes overlapping
     datasetId: 'partial-replay-gaps',
     provenance: 'constructed',
     corpusCoverage: 'complete',
+    judgementCoverage: 'exhaustive',
     k: 1,
     annotation: { method: 'expert', rubricVersion: 'v1', adjudicated: true },
     cases: [{
@@ -259,7 +260,7 @@ test('partial replay judges historical evidence in gaps but excludes overlapping
   assert.equal(item.metrics.recallAtK, 1);
 });
 
-test('no-relevant cases report undefined recall, MRR and nDCG rather than false zero', () => {
+test('no-relevant pools report undefined recall/nDCG but a zero reciprocal rank', () => {
   const report = calculateRankingMetrics([0, 0], [0, 0, 0], 2);
   assert.equal(report.precisionAtK, 0);
   assert.equal(report.recallAtKJudgedPool, null);
