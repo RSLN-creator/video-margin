@@ -116,7 +116,7 @@ test('retrieval ranks topic-relevant history and does not leak future parts or c
 
   assert.equal(result.candidates, 3, '只统计时间上早于当前片段的候选');
   assert.equal(result.selected, 2, '主题无关历史与未来证据不能被选中');
-  assert.match(result.text, /全片历史相关证据/);
+  assert.match(result.text, /^- \[P1 00:07–00:09\]/);
   assert.match(result.text, /P1 00:07–00:09/);
   assert.match(result.text, /P2 00:08–00:09/);
   assert.doesNotMatch(result.text, /滤波电容/);
