@@ -493,7 +493,7 @@ test('ASR transcribes uncovered audio files independently and resumes only faile
     '只有失败的时间片允许重试');
 });
 
-test('新增证据包含字幕时沿用字幕优先规则，不叠加整段 ASR', async () => {
+test('ASR 只跳过与字幕重叠的音频片段，不丢弃其他无字幕增量', async () => {
   const h = makeHarness();
   h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
   const calls = [];
@@ -513,11 +513,13 @@ test('新增证据包含字幕时沿用字幕优先规则，不叠加整段 ASR'
     transcripts: [],
   }, { evidence: { audioRange: null } });
 
-  assert.equal(result.ok, false);
-  assert.equal(result.skipped, true);
-  assert.equal(calls.length, 0,
-    '保留原有字幕优先策略，避免有字幕的本段再叠加整段机器转写');
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['uncovered.wav'],
+    '有字幕的音频片段按字幕优先跳过，无字幕的增量仍需转写');
+  assert.equal(result.transcripts.length, 1);
+  assert.match(result.reason, /1 个新增音频片段已有字幕/);
 });
+
 
 test('并发提交同一时间段的微小漂移回放，只入队一次并复用在途任务', async () => {
   const h = makeHarness();
