@@ -20,7 +20,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { rebuildFromMarkdown, emptyContext } = require('../domain/course-context');
+const { rebuildFromMarkdown, emptyContext, buildContextView } = require('../domain/course-context');
 const { toStudyUnits } = require('../note/study-units');
 const cards = require('../note/cards');
 
@@ -77,6 +77,45 @@ test('没有显式符号说明、适用条件或推导的裸公式不被猜测�
 test('章节标题仍然被记录（模型的上下文视图依赖它）', () => {
   const context = rebuildFromMarkdown(NOTE);
   assert.equal(context.currentSectionTitle, '高斯定理', '最后一个章节标题应被记录');
+});
+
+test('生成上下文包含已写概念定义、公式条件和符号，而不只有名称', () => {
+  const context = emptyContext();
+  context.currentSectionTitle = '电流镜';
+  context.concepts.push({
+    conceptId: 'concept-1',
+    name: '镜像电流源',
+    definitionSummary: '通过匹配三极管把参考支路电流复制到输出支路。',
+    conditions: '两管参数匹配且工作在相同放大区。',
+  });
+  context.formulas.push({
+    formulaId: 'formula-1',
+    expression: 'I_O = β/(β+2) I_REF',
+    conditions: '两管匹配，基极电流相等。',
+    symbols: 'β 为三极管共射电流放大系数。',
+  });
+
+  const view = buildContextView(context);
+  assert.match(view, /镜像电流源：通过匹配三极管把参考支路电流复制到输出支路/);
+  assert.match(view, /两管参数匹配且工作在相同放大区/);
+  assert.match(view, /I_O = β\/\(β\+2\) I_REF/);
+  assert.match(view, /β 为三极管共射电流放大系数/);
+});
+
+test('上下文列出所有已有例题步骤，不把已完成条目误称为未完成', () => {
+  const context = emptyContext();
+  context.examples.push({
+    exampleId: 'example-1',
+    questionSummary: '已知 I_REF，求两管电流关系。',
+    currentStep: '已列出参考节点 KCL：I_REF = I_C1 + 2I_B。',
+    status: 'completed',
+  });
+
+  const view = buildContextView(context);
+  assert.match(view, /已记录例题/);
+  assert.match(view, /已知 I_REF，求两管电流关系/);
+  assert.match(view, /已有步骤：已列出参考节点 KCL/);
+  assert.doesNotMatch(view, /未完成例题/);
 });
 
 test('「随堂笔记」本身不算章节（它是固定的容器标题）', () => {
