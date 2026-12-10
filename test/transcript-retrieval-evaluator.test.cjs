@@ -31,7 +31,7 @@ function entry({
 }) {
   return {
     id, courseId, targetPath, provider, videoId, pageId, sourceKey,
-    startMs, endMs, text,
+    evidenceType: 'subtitle', source: 'subtitle', startMs, endMs, text,
   };
 }
 
@@ -107,6 +107,15 @@ test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () =
   assert.equal(reversed.recallAtK, 0.5);
   assert.equal(reversed.mrrAtK, 0.5);
   assert.ok(reversed.ndcgAtK < 1);
+});
+
+test('dataset validation enforces the persistent archive evidence source contract', () => {
+  const missingSource = fixture();
+  delete missingSource.cases[0].entries[0].source;
+  assert.throws(() => validateDataset(missingSource), /source must be a non-empty string/);
+  const invalidType = fixture();
+  invalidType.cases[0].entries[0].evidenceType = 'unknown';
+  assert.throws(() => validateDataset(invalidType), /evidenceType must be subtitle or transcript/);
 });
 
 test('dataset validation requires exhaustive historical candidate judgements', () => {
