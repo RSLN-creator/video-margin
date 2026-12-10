@@ -372,7 +372,7 @@ function mean(values) {
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 }
 
-function evaluateDataset(dataset, { datasetText = null } = {}) {
+function evaluateDataset(dataset, { datasetText = null, implementation = null } = {}) {
   validateDataset(dataset);
   const cases = dataset.cases.map((testCase) => evaluateCase(testCase, dataset));
   const relevantCases = cases.filter((item) => item.metrics.recallAtK !== null);
@@ -385,6 +385,12 @@ function evaluateDataset(dataset, { datasetText = null } = {}) {
   const unknownGroups = sumAudit('selectedUnknownGroupCount');
   return {
     evaluator: { name: 'video-margin-transcript-retrieval', version: EVALUATOR_VERSION },
+    implementation: implementation ?? {
+      commitSha: null,
+      workingTreeDirty: null,
+      retrievalSourceSha256: null,
+      evaluatorSourceSha256: null,
+    },
     dataset: {
       id: dataset.datasetId,
       provenance: dataset.provenance,
