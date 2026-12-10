@@ -169,7 +169,10 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   }
   if (!args.poolOnly) assertDistinctInputAndOutput(args.dataset, args.out);
   const output = writeReport(args.out, report, { force: args.force });
-  stdout.write('Transcript retrieval report written: ' + output + '\n');
+  const prefix = args.poolOnly
+    ? 'Transcript candidate pool written: '
+    : 'Transcript retrieval report written: ';
+  stdout.write(prefix + output + '\n');
   return report;
 }
 
