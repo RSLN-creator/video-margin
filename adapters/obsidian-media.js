@@ -341,7 +341,7 @@ class MediaAdapter {
     if (key.startsWith('bilibili:cheese:')) {
       if (key.startsWith('bilibili:cheese:ss')) {
         const episode = this.cheeseEpisodeBySeason?.get(key);
-        if (episode) return `bilibili:cheese:ep${episode}`;
+        return episode ? `bilibili:cheese:ep${episode}` : '';
       }
       return key;
     }
@@ -637,6 +637,7 @@ class MediaAdapter {
     if (!cid || !aid) return null;
     // 记住"这一集属于哪一季"，供 identity() 把集身份合成 `ep…@ss…`。
     // 只缓存，不改变本次返回值；identity() 是同步的，只能读缓存。
+    if (seasonId && episode.__guessed) this.cheeseEpisodeBySeason?.delete(`bilibili:cheese:ss${seasonId}`);
     if (episode.id && seasonId && !episode.__guessed) {
       this.cheeseEpisodeBySeason ||= new Map();
       this.cheeseEpisodeBySeason.set(`bilibili:cheese:ss${seasonId}`, Number(episode.id));
