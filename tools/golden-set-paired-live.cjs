@@ -338,9 +338,7 @@ async function runPair({
     sample.customPrompt ?? '',
     sample.taskInstruction ? `本次用户明确任务指令：
 ${sample.taskInstruction}` : '',
-  ].filter(Boolean).join('
-
-');
+  ].filter(Boolean).join('\n\n');
   const baselineBuilt = buildAll([sample], { promptLib: baseline.promptLib, customPrompt })[0];
   const candidateBuilt = buildAll([sample], { promptLib: candidate.promptLib, customPrompt })[0];
   const evidenceHash = sha256(JSON.stringify(sample));
