@@ -11,7 +11,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { createPipeline2, vaultAllowed } = require('../adapters/obsidian-pipeline');
+const { createPipeline2, vaultAllowed, obsidianCourseTranscriptStore, courseTranscriptArchivePath } = require('../adapters/obsidian-pipeline');
 const { ERROR_KIND } = require('../contracts');
 
 /** 最小 App stub：只提供装配层真正会碰到的接口。 */
@@ -122,6 +122,35 @@ test('装配出的 coordinator 具备完整依赖，且能读空账本', async (
   const jobs = await result.jobStore.all();
   assert.deepEqual(jobs, []);
   result.dispose();
+});
+
+test('课程档案适配器按 courseId 写入独立文件，且路径不受课程标识符影响', async () => {
+  const app = makeApp();
+  const store = obsidianCourseTranscriptStore(app, '.obsidian/plugins/video-margin/pipeline2');
+  const batch = (courseId, sourceKey) => ({
+    courseId,
+    targetPath: '课程/总笔记.md',
+    media: { provider: 'vault', sourceKey, videoId: null, pageId: null },
+    jobId: `job:${courseId}`,
+    sessionId: 'session',
+    segmentId: `segment:${courseId}`,
+    capturedAtMs: 1_700_000_000_000,
+    subtitles: [{ startMs: 0, endMs: 1_000, text: '独立课程证据' }],
+    transcripts: [],
+  });
+
+  await store.appendMany(batch('bilibili:BV1xx411c7mD', 'bilibili:BV1xx411c7mD#p1'));
+  await store.appendMany(batch('../../other-course', 'vault:other.mp4'));
+
+  const firstPath = courseTranscriptArchivePath('.obsidian/plugins/video-margin/pipeline2', 'bilibili:BV1xx411c7mD');
+  const secondPath = courseTranscriptArchivePath('.obsidian/plugins/video-margin/pipeline2', '../../other-course');
+  assert.notEqual(firstPath, secondPath);
+  assert.match(firstPath, /course-transcripts\\/[a-f0-9]{64}\\.json$/);
+  assert.match(secondPath, /course-transcripts\\/[a-f0-9]{64}\\.json$/);
+  assert.equal(JSON.parse(app.files.get(firstPath)).entries.length, 1);
+  assert.equal(JSON.parse(app.files.get(secondPath)).entries.length, 1);
+  assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD' })).length, 1);
+  assert.equal((await store.all({ courseId: '../../other-course' })).length, 1);
 });
 
 test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 pipeline 组', async () => {
