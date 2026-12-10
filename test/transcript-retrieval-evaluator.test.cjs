@@ -7,13 +7,17 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  buildCandidatePools,
   calculateRankingMetrics,
   evaluateDataset,
+  mergeCandidatePools,
   validateDataset,
 } = require('../domain/transcript-retrieval-evaluation');
 const {
   assertDistinctInputAndOutput,
+  buildCandidatePoolFile,
   evaluateFile,
+  main,
   parseArgs,
   writeReport,
 } = require('../tools/transcript-retrieval-evaluator.cjs');
@@ -348,16 +352,125 @@ test('macro Recall/nDCG exclude queries with no judged relevant evidence', () =>
   assert.equal(report.summary.noRelevantJudgedPoolCaseCount, 1);
 });
 
+test('pool-only mode exports ranked evidence without relevance labels or quality metrics', () => {
+  const dataset = fixture();
+  delete dataset.annotation;
+  delete dataset.cases[0].judgements;
+  delete dataset.cases[0].noRelevantJudgedInPool;
+  const report = buildCandidatePools(dataset, {
+    datasetText: JSON.stringify(dataset),
+    implementation: {
+      commitSha: 'a'.repeat(40),
+      workingTreeDirty: false,
+      retrievalSourceSha256: 'a'.repeat(64),
+      evaluatorSourceSha256: 'c'.repeat(64),
+    },
+  });
+  assert.equal(report.mode, 'transcript-retrieval-candidate-pool');
+  assert.equal(report.protocol.noQualityMetrics, true);
+  assert.equal(report.protocol.noModelCalls, true);
+  assert.equal(Object.hasOwn(report, 'summary.metrics'), false);
+  assert.deepEqual(report.cases[0].candidates.map((item) => item.rank), [1, 2]);
+  assert.ok(report.cases[0].candidates.every((item) => item.rows.every((row) => row.text)));
+  assert.ok(report.cases[0].candidates.flatMap((item) => item.entryIds).every((id) => (
+    ['relevant-a', 'relevant-b'].includes(id)
+  )));
+});
+
+test('candidate pool merge unions baseline and candidate top-K and preserves per-ranker positions', () => {
+  const dataset = fixture();
+  const datasetText = JSON.stringify(dataset);
+  const reportA = buildCandidatePools(dataset, {
+    datasetText,
+    implementation: {
+      commitSha: 'a'.repeat(40),
+      workingTreeDirty: false,
+      retrievalSourceSha256: 'a'.repeat(64),
+      evaluatorSourceSha256: 'c'.repeat(64),
+    },
+  });
+  const reportB = structuredClone(reportA);
+  reportB.implementation = {
+    commitSha: 'b'.repeat(40),
+    workingTreeDirty: false,
+    retrievalSourceSha256: 'b'.repeat(64),
+    evaluatorSourceSha256: 'c'.repeat(64),
+  };
+  const irrelevant = dataset.cases[0].entries.find((item) => item.id === 'irrelevant');
+  const relevantB = dataset.cases[0].entries.find((item) => item.id === 'relevant-b');
+  reportB.cases[0].candidates = [
+    {
+      rank: 1,
+      score: 0.95,
+      entryIds: ['relevant-b'],
+      rows: [{
+        id: relevantB.id,
+        sourceKey: relevantB.sourceKey,
+        provider: relevantB.provider,
+        videoId: relevantB.videoId,
+        pageId: relevantB.pageId,
+        evidenceType: relevantB.evidenceType,
+        source: relevantB.source,
+        startMs: relevantB.startMs,
+        endMs: relevantB.endMs,
+        text: relevantB.text,
+      }],
+    },
+    {
+      rank: 2,
+      score: 0.7,
+      entryIds: ['irrelevant'],
+      rows: [{
+        id: irrelevant.id,
+        sourceKey: irrelevant.sourceKey,
+        provider: irrelevant.provider,
+        videoId: irrelevant.videoId,
+        pageId: irrelevant.pageId,
+        evidenceType: irrelevant.evidenceType,
+        source: irrelevant.source,
+        startMs: irrelevant.startMs,
+        endMs: irrelevant.endMs,
+        text: irrelevant.text,
+      }],
+    },
+  ];
+  const merged = mergeCandidatePools([reportA, reportB]);
+  assert.equal(merged.mode, 'transcript-retrieval-relevance-pool');
+  assert.equal(merged.summary.implementationCount, 2);
+  assert.equal(merged.summary.candidateGroupCount, 3);
+  const shared = merged.cases[0].candidates.find((item) => item.entryIds.includes('relevant-b'));
+  assert.equal(shared.rankedBy.length, 2);
+  assert.deepEqual(shared.rankedBy.map((item) => item.rank), [2, 1]);
+  assert.ok(merged.cases[0].candidates.some((item) => item.entryIds.includes('irrelevant')));
+  assert.equal(merged.protocol.noQualityMetrics, true);
+
+  const mismatchedDataset = structuredClone(reportB);
+  mismatchedDataset.dataset.sha256 = 'd'.repeat(64);
+  assert.throws(() => mergeCandidatePools([reportA, mismatchedDataset]), /same dataset/);
+  const sameAlgorithm = structuredClone(reportB);
+  sameAlgorithm.implementation.retrievalSourceSha256 = 'a'.repeat(64);
+  assert.throws(() => mergeCandidatePools([reportA, sameAlgorithm]), /distinct retrieval implementations/);
+});
+
 test('CLI validates paths, emits reproducible reports and protects private output files', () => {
   assert.deepEqual(parseArgs(['--dataset', './private.json']), {
-    dataset: './private.json', out: null, force: false,
+    dataset: './private.json', out: null, force: false, poolOnly: false, mergePools: [],
   });
   assert.deepEqual(parseArgs(['--dataset', './private.json', '--out', './report.json', '--force']), {
-    dataset: './private.json', out: './report.json', force: true,
+    dataset: './private.json', out: './report.json', force: true, poolOnly: false, mergePools: [],
+  });
+  assert.deepEqual(parseArgs(['--dataset', './private.json', '--pool-only', '--out', './pool.json']), {
+    dataset: './private.json', out: './pool.json', force: false, poolOnly: true, mergePools: [],
+  });
+  assert.deepEqual(parseArgs(['--merge-pools', './base.json', './candidate.json', '--out', './merged.json']), {
+    dataset: null, out: './merged.json', force: false, poolOnly: false,
+    mergePools: ['./base.json', './candidate.json'],
   });
   assert.throws(() => parseArgs([]), /Usage:/);
   assert.throws(() => parseArgs(['--dataset', './private.json', '--force']), /requires --out/);
   assert.throws(() => parseArgs(['--dataset', './private.json', '--unknown']), /Unknown/);
+  assert.throws(() => parseArgs(['--dataset', './private.json', '--pool-only']), /requires --out/);
+  assert.throws(() => parseArgs(['--merge-pools', './one.json', '--out', './merged.json']), /at least two/);
 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-transcript-eval-'));
   try {
@@ -375,6 +488,36 @@ test('CLI validates paths, emits reproducible reports and protects private outpu
     assert.throws(() => require('../tools/transcript-retrieval-evaluator.cjs').main(
       ['--dataset', datasetPath, '--out', datasetPath, '--force'], { stdout: { write() {} } }
     ), /must not overwrite/);
+
+    const poolDataset = fixture();
+    delete poolDataset.annotation;
+    delete poolDataset.cases[0].judgements;
+    delete poolDataset.cases[0].noRelevantJudgedInPool;
+    const poolDatasetPath = path.join(directory, 'pool-dataset.json');
+    const poolOutputPath = path.join(directory, 'pool-output.json');
+    fs.writeFileSync(poolDatasetPath, JSON.stringify(poolDataset), 'utf8');
+    const poolStdout = { value: '', write(value) { this.value += value; } };
+    const poolReport = main([
+      '--dataset', poolDatasetPath, '--pool-only', '--out', poolOutputPath,
+    ], { stdout: poolStdout });
+    assert.equal(poolReport.mode, 'transcript-retrieval-candidate-pool');
+    assert.match(poolStdout.value, /candidate pool written/);
+    assert.equal(JSON.parse(fs.readFileSync(poolOutputPath, 'utf8')).mode, poolReport.mode);
+
+    const basePoolPath = path.join(directory, 'base-pool.json');
+    const candidatePoolPath = path.join(directory, 'candidate-pool.json');
+    writeReport(basePoolPath, poolReport);
+    const candidatePool = structuredClone(poolReport);
+    candidatePool.implementation.retrievalSourceSha256 = 'b'.repeat(64);
+    writeReport(candidatePoolPath, candidatePool);
+    const mergedPoolPath = path.join(directory, 'merged-pool.json');
+    const mergeStdout = { value: '', write(value) { this.value += value; } };
+    const mergedReport = main([
+      '--merge-pools', basePoolPath, candidatePoolPath, '--out', mergedPoolPath,
+    ], { stdout: mergeStdout });
+    assert.equal(mergedReport.mode, 'transcript-retrieval-relevance-pool');
+    assert.match(mergeStdout.value, /relevance pool written/);
+    assert.equal(JSON.parse(fs.readFileSync(mergedPoolPath, 'utf8')).mode, mergedReport.mode);
     assert.doesNotThrow(() => assertDistinctInputAndOutput(
       datasetPath, path.join(directory, 'new-output-folder', 'report.json')
     ));
