@@ -248,7 +248,49 @@ class PlayerCapture {
       const url = new URL(webview.getURL());
       if (url.protocol !== 'https:' || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return false;
       if (new RegExp('^/video/(?:BV[0-9a-z]{10}|av[0-9]+)(?:/|$)', 'i').test(url.pathname)) return true;
-      return new RegExp('^/cheese/play/(?:ep|ss)[0-9]+(?:/|$)', 'i').test(url.pathname);
+      return new RegExp('^/cheese/play/(?:ep|ss)[0-9]+/?.test(url.pathname);
+    } catch (_) { return false; }
+  }
+  async snapshot(view, options, contents) {
+    const webview = this.webview(view);
+    if (webview && !this.trustedGuest(webview)) return null;
+    const data = webview
+      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
+      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
+    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
+    const { x, y, width, height } = data.rect;
+    const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
+      : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
+    const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
+    const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
+    if (captureWidth < 2 || captureHeight < 2) return data;
+    const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
+    if (image.isEmpty()) return data;
+    const size = image.getSize();
+    const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
+    const decoded = new Image();
+    decoded.src = scaled.toDataURL();
+    await decoded.decode();
+    const canvas = view.containerEl.ownerDocument.createElement('canvas');
+    canvas.width = decoded.naturalWidth;
+    canvas.height = decoded.naturalHeight;
+    canvas.getContext('2d').drawImage(decoded, 0, 0);
+    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
+    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    return Object.assign(data, described);
+  }
+
+  audio(view, from, end, reset = false) {
+    const webview = this.webview(view);
+    if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
+    return webview
+      ? webview.executeJavaScript(`(${readAudio})(document,${Number(from)},${Number(end)},${Boolean(reset)})`)
+      : Promise.resolve(readAudio(view.containerEl, from, end, reset));
+  }
+}
+
+module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
+, 'i').test(url.pathname);
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
