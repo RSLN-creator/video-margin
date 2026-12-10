@@ -101,28 +101,40 @@ function coverageKey({ media, targetPath }) {
  * 这是与 overlapRatio 并列的第二个判据——比例告诉你"像不像同一段"，
  * 这个告诉你"到底有多少内容是新的"。
  */
-function uncoveredMs(range, records = []) {
+function uncoveredRanges(range, records = []) {
   const start = Number(range?.startMs);
   const end = Number(range?.endMs);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
 
   const spans = records
     .map((r) => [Number(r?.startMs), Number(r?.endMs)])
     .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s)
     .map(([s, e]) => [Math.max(s, start), Math.min(e, end)])
     .filter(([s, e]) => e > s)
-    .sort((a, b) => a[0] - b[0]);
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-  let covered = 0;
-  let cursor = start;
-  for (const [s, e] of spans) {
-    const from = Math.max(s, cursor);
-    if (e > from) {
-      covered += e - from;
-      cursor = e;
-    }
+  // 合并并集，避免重复/嵌套/首尾相接的历史记录制造虚假缺口。
+  const merged = [];
+  for (const [from, to] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
   }
-  return Math.max(0, (end - start) - covered);
+
+  const gaps = [];
+  let cursor = start;
+  for (const [from, to] of merged) {
+    if (from > cursor) gaps.push({ startMs: cursor, endMs: from });
+    cursor = Math.max(cursor, to);
+  }
+  if (cursor < end) gaps.push({ startMs: cursor, endMs: end });
+  return gaps.filter((gap) => gap.endMs > gap.startMs);
+}
+
+/** 返回新片段中未被任何已提交记录覆盖的毫秒数。 */
+function uncoveredMs(range, records = []) {
+  return uncoveredRanges(range, records)
+    .reduce((sum, gap) => sum + gap.endMs - gap.startMs, 0);
 }
 
 /**
@@ -138,19 +150,20 @@ function uncoveredMs(range, records = []) {
 function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, maxUncoveredMs = MAX_UNCOVERED_MS }) {
   const range = segment?.range;
   if (!range || !Number.isFinite(range.startMs) || !Number.isFinite(range.endMs)) {
-    return { status: 'new', best: null, ratio: 0, reason: '片段缺少有效时间范围', uncoveredMs: 0 };
+    return { status: 'new', best: null, ratio: 0, reason: '片段缺少有效时间范围', uncoveredMs: 0, uncoveredRanges: [] };
   }
   let key;
   try {
     key = coverageKey(segment);
   } catch (e) {
     // 缺身份就不判重：宁可重复一次，也不能把不同课程错判成同一段
-    return { status: 'new', best: null, ratio: 0, reason: e.message, uncoveredMs: 0 };
+    return { status: 'new', best: null, ratio: 0, reason: e.message, uncoveredMs: 0, uncoveredRanges: [] };
   }
 
   // 同一键下的全部记录，参与"未覆盖量"的并集计算
   const sameKey = records.filter((rec) => rec && rec.key === key);
-  const gap = uncoveredMs(range, sameKey);
+  const uncovered = uncoveredRanges(range, sameKey);
+  const gap = uncovered.reduce((sum, span) => sum + span.endMs - span.startMs, 0);
 
   let best = null;
   let bestRatio = 0;
@@ -167,7 +180,7 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
   }
 
   if (!best) {
-    return { status: 'new', best: null, ratio: 0, reason: '没有同课程同笔记的已提交记录', uncoveredMs: gap };
+    return { status: 'new', best: null, ratio: 0, reason: '没有同课程同笔记的已提交记录', uncoveredMs: gap, uncoveredRanges: uncovered };
   }
   // 两个条件同时满足才算"这一遍不用写"：
   //   1. 比例上像同一段（ratio >= threshold）
@@ -180,15 +193,16 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
       ratio: bestRatio,
       reason: `与已提交片段重叠 ${(bestRatio * 100).toFixed(1)}%，未覆盖 ${gap}ms`,
       uncoveredMs: gap,
+      uncoveredRanges: uncovered,
     };
   }
   if (bestRatio > 0 || gap > 0) {
     const why = bestRatio >= threshold
       ? `重叠 ${(bestRatio * 100).toFixed(1)}% 但仍有 ${gap}ms 未覆盖内容`
       : `部分重叠 ${(bestRatio * 100).toFixed(1)}%`;
-    return { status: 'partial', best, ratio: bestRatio, reason: `${why}，保留新增内容`, uncoveredMs: gap };
+    return { status: 'partial', best, ratio: bestRatio, reason: `${why}，保留新增内容`, uncoveredMs: gap, uncoveredRanges: uncovered };
   }
-  return { status: 'new', best: null, ratio: 0, reason: '无重叠', uncoveredMs: 0 };
+  return { status: 'new', best: null, ratio: 0, reason: '无重叠', uncoveredMs: 0, uncoveredRanges: uncovered };
 }
 
 /**
@@ -301,6 +315,7 @@ module.exports = {
   MAX_UNCOVERED_MS,
   overlapRatio,
   uncoveredMs,
+  uncoveredRanges,
   isAdjacent,
   coverageKey,
   findCovering,
