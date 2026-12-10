@@ -162,6 +162,7 @@ function createVisualBridge({
               signal: requestSignal || signal,
               maxTokensCap: 768,
               disableThinking: true,
+              requireImageInput: true,
             });
             const params = generated?.requestParams || {};
             if (params.imageInputSupported === false || params.omittedImageCount > 0
@@ -385,6 +386,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
     },
     generate: async ({
       system, message, images = [], signal, maxTokensCap = null, disableThinking = false,
+      requireImageInput = false,
     }) => {
       const model = getModel();
       if (!model) throw errorWithKind('模型未就绪', ERROR_KIND.BAD_REQUEST);
@@ -418,6 +420,16 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
           else unavailableImageCount += 1;
         }
+      }
+
+      // Semantic region selection must never proceed on a text-only approximation:
+      // otherwise a text response could be mistaken for visual coordinates.
+      if (requireImageInput && (images.length === 0 || omittedImageCount > 0
+        || unavailableImageCount > 0 || !content.some((part) => part.type === 'image_url'))) {
+        throw errorWithKind(
+          '当前模型未实际接收到原始图片；已取消语义选框并回退几何方案',
+          ERROR_KIND.BAD_REQUEST,
+        );
       }
 
       // 输出预算来自 ai/model-request-config 的 follow 档位，不再写在这里。
