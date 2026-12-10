@@ -66,6 +66,7 @@ class MediaTimeline {
     this.lastSample = null;
     this.fingerprint = null;
     this.naturallyEnded = false;
+    this.startedWallClockMs = null;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
     this.onFingerprintChange = null;
@@ -81,6 +82,7 @@ class MediaTimeline {
     this.watched = [];
     this.lastSample = null;
     this.naturallyEnded = false;
+    this.startedWallClockMs = null;
     this.seekPending = false;
     this.continuousAfterSeekMs = 0;
     if (typeof this.onFingerprintChange === 'function') this.onFingerprintChange(sourceKey);
