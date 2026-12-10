@@ -209,7 +209,7 @@ test('相同图像字节只进入一次帧选择，但所有课堂时间锚点�
   const laterImage = 'data:image/png;base64,AQ==';
   const selected = selectFrames([
     { t: 0, dataUrl: repeatedImage, feature: [0, 0] },
-    { t: 15000, dataUrl: repeatedImage, feature: [0, 0] },
+    { t: 15000, dataUrl: 'data:application/octet-stream;base64,AA==', feature: [0, 0] },
     { t: 30000, dataUrl: laterImage, feature: [8, 8] },
   ]);
 
@@ -225,7 +225,7 @@ test('相同图像字节只进入一次帧选择，但所有课堂时间锚点�
       evidenceId: 'evidence-frame-0',
     }],
   });
-  assert.match(sequence, /00:15\\.0/, '第二次出现的课堂时间必须保留在证据时间线上');
+  assert.match(sequence, /00:15\.0/, '第二次出现的课堂时间必须保留在证据时间线上');
   assert.match(sequence, /图片仅提供一次/, '提示词应说明图片去重而不是时间证据丢失');
 });
 

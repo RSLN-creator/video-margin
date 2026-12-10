@@ -38,10 +38,10 @@ function scoreFrame(prev, frame) {
  */
 function frameContentHash(dataUrl) {
   const value = String(dataUrl || '');
-  const match = /^data:[^,]*;base64,([\\s\\S]*)$/i.exec(value);
+  const match = /^data:[^,]*;base64,([\s\S]*)$/i.exec(value);
   let bytes;
   if (match) {
-    const payload = match[1].replace(/\\s/g, '');
+    const payload = match[1].replace(/\s/g, '');
     const valid = payload.length > 0
       && /^[a-z0-9+/]*={0,2}$/i.test(payload)
       && payload.length % 4 !== 1;
