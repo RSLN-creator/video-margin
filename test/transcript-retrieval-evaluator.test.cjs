@@ -439,6 +439,8 @@ test('candidate pool merge unions baseline and candidate top-K and preserves per
   const merged = mergeCandidatePools([reportA, reportB]);
   assert.equal(merged.mode, 'transcript-retrieval-relevance-pool');
   assert.equal(merged.summary.implementationCount, 2);
+  assert.equal(merged.dataset.provenance, dataset.provenance);
+  assert.equal(merged.dataset.judgementCoverage, dataset.judgementCoverage);
   assert.equal(merged.summary.candidateGroupCount, 3);
   const shared = merged.cases[0].candidates.find((item) => item.entryIds.includes('relevant-b'));
   assert.equal(shared.rankedBy.length, 2);
