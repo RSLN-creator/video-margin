@@ -81,6 +81,20 @@ test('input and output sliders scale independently; lowering output frees input 
   assert.ok(reduced.inputBudgetTokens + reduced.maxTokens <= flash.contextWindow);
 });
 
+test('connectivity probes preserve the tiny task ceiling with live model metadata', () => {
+  const ping = resolveModelRequestConfig({
+    task: 'ping',
+    settings: {
+      model: 'deepseek-flash',
+      modelCatalogCache: { models: catalog },
+      inputBudgetPercent: 100,
+      outputBudgetPercent: 100,
+    },
+  });
+  assert.equal(ping.maxTokens, 8);
+  assert.equal(ping.outputBudgetTokens, 8);
+});
+
 test('missing official metadata falls back only to the existing task profile', () => {
   const budgets = calculateModelBudgets({ metadata: null, inputPercent: 80, outputPercent: 80, taskOutputCap: 4000 });
   assert.equal(budgets.available, false);
