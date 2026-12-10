@@ -67,6 +67,18 @@ test('history filtering admits earlier parts and earlier times, but excludes cur
   assert.equal(isHistoricalEntry(row({ pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2', endMs: 15_000 }), currentMedia, currentRange), false);
   assert.equal(isHistoricalEntry(row({ pageId: 'p3', sourceKey: 'bilibili:BV1xx411c7mD#p3' }), currentMedia, currentRange), false);
   assert.equal(isHistoricalEntry(row({ pageId: 'p1', videoId: 'BVOTHER12345' }), currentMedia, currentRange), false);
+  const pageUnknownMedia = { ...currentMedia, pageId: null, sourceKey: 'bilibili:BV1xx411c7mD' };
+  assert.equal(isHistoricalEntry(row({
+    pageId: null,
+    sourceKey: 'bilibili:BV1xx411c7mD',
+    endMs: 14_000,
+  }), pageUnknownMedia, currentRange), true);
+  assert.equal(isHistoricalEntry(row({
+    pageId: null,
+    sourceKey: 'bilibili:BV1xx411c7mD',
+    startMs: 14_000,
+    endMs: 16_000,
+  }), pageUnknownMedia, currentRange), false, '缺少分P身份时也不得把跨当前窗口字幕当历史');
 });
 
 test('retrieval ranks topic-relevant history and does not leak future parts or current-segment facts', () => {
