@@ -847,6 +847,17 @@ function videoKey(url) {
     return `bilibili:av${av[1]}${p ? `#p${p[1]}` : ''}`;
   }
 
+  // Bilibili paid courses (Cheese/PUGV) must retain the bilibili: identity prefix.
+  // Anchor both host and exact playback path; arbitrary hosts must not enter the subtitle pipeline.
+  try {
+    const parsed = new URL(base);
+    if (['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(parsed.hostname)
+      && !parsed.username && !parsed.password && !parsed.port) {
+      const cheese = /^\/cheese\/play\/(ss|ep)(\d+)\/?$/i.exec(parsed.pathname);
+      if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
+    }
+  } catch (_) { /* keep the existing generic URL fallback */ }
+
   try {
     const u = new URL(base);
     const host = u.hostname.replace(/^www\./, '').toLowerCase();

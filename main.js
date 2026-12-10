@@ -1492,6 +1492,26 @@ class VideoMarginPlugin extends Plugin {
       return { key: this.media.identity(meta), meta };
     };
     try {
+      // A season URL does not identify the currently playing Cheese episode.
+      // Resolve it before creating a note; last_ep_id alone is only a resume hint.
+      const initialMeta = this.media.meta(view);
+      const initialVideoKey = L.videoKey(initialMeta?.video || '');
+      if (initialVideoKey.startsWith('bilibili:cheese:')) {
+        const resolved = await this.media.cheeseParams(view, initialMeta, initialVideoKey);
+        if (token !== s.runToken) return;
+        if (!resolved || resolved.cheese?.guessed) {
+          return this.rejectStart(s, {
+            message: '无法确认当前播放的付费课程集数。请打开明确的 /cheese/play/ep… 单集链接后再开始跟随，避免把其他集的内容写入同一篇笔记。',
+          });
+        }
+        if (resolved.cheese.purchase !== 'purchased') {
+          return this.rejectStart(s, {
+            message: resolved.cheese.purchase === 'preview-only'
+              ? 'B 站确认这集仅可试看，不能按完整课程生成笔记；购买后再开始跟随。'
+              : 'B 站暂未确认这集已购买。为避免把试看内容误记为完整课程，请确认购买状态后重试。',
+          });
+        }
+      }
       const base = L.preflightReason({
         hasKey: Boolean(this.model.key()), model: this.settings.model,
         withImages: this.settings.withImages, hasFile: true, hasView: view.containerEl.isConnected,
@@ -2096,11 +2116,20 @@ class VideoMarginPlugin extends Plugin {
 
 
   /** 整段字幕落盘 */
+  noSubtitleReason(status) {
+    if (status === 'locked') return '这集还没购买，只能看到试看内容；购买后才能获取完整字幕与笔记';
+    if (status === 'login') return 'B 站字幕接口需要登录态，请确认当前 Web Viewer 已登录';
+    if (status === 'unknown-episode') return '当前课程页无法确认正在播放的集数；请打开明确的单集链接后再跟随，避免字幕串集';
+    if (status === 'error') return '字幕获取或内容核验失败；未写入未经核实的字幕，请检查登录状态后重试';
+    return '没读到可用字幕：B 站可能没有字幕，或当前播放器未提供字幕轨';
+  }
+
   async dumpSubtitles(view) {
     try {
-      const cues = L.dedupeCues(await this.media.cues(view));
+      const rawCues = await this.media.cues(view);
+      const cues = L.dedupeCues(rawCues);
       if (!cues.length) {
-        new Notice('没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨', 6000);
+        new Notice(this.noSubtitleReason(rawCues?.status), 7000);
         return;
       }
       const file = await this.media.noteFileFor(view);

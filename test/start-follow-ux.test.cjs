@@ -35,7 +35,7 @@ test('需要选择笔记时，工具栏文案必须明说，不能停在"检查�
 test('用户关掉选择器后状态回到可重试的 idle，不留在中间态', () => {
   const startIdx = mainSrc.indexOf('async start(s)');
   assert.ok(startIdx > 0);
-  const body = mainSrc.slice(startIdx, startIdx + 2600);
+  const body = mainSrc.slice(startIdx, startIdx + 5000);
   assert.ok(/s\.phase = 'idle'/.test(body), '取消选择后必须回到 idle');
   assert.ok(/s\.label = '已取消'/.test(body), '要让用户知道是自己取消了，不是失败了');
 });

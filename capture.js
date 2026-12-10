@@ -67,8 +67,35 @@ function playerSnapshot(root, options) {
   return result;
 }
 
+function isBlankCanvas(canvas) {
+  try {
+    const size = 24;
+    const probe = canvas.ownerDocument.createElement('canvas');
+    probe.width = size;
+    probe.height = size;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    let sum = 0;
+    let min = 255;
+    let max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const luminance = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      sum += luminance;
+      min = Math.min(min, luminance);
+      max = Math.max(max, luminance);
+    }
+    const mean = sum / (data.length / 4);
+    return mean < 12 && max - min < 10;
+  } catch (_) {
+    // Sampling failure must not discard a potentially valid classroom frame.
+    return false;
+  }
+}
+
 function describeFrame(canvas, quality, scene) {
   const result = { dataUrl: canvas.toDataURL('image/jpeg', quality / 100) };
+  result.blank = isBlankCanvas(canvas);
   if (scene) {
     const sample = canvas.ownerDocument.createElement('canvas');
     sample.width = 16;
@@ -217,8 +244,9 @@ class PlayerCapture {
   trustedGuest(webview) {
     try {
       const url = new URL(webview.getURL());
-      return url.protocol === 'https:' && /(^|\.)bilibili\.com$/.test(url.hostname)
-        && /^\/video\/(?:BV[0-9a-z]{10}|av\d+)(?:\/|$)/i.test(url.pathname);
+      if (url.protocol !== 'https:' || !/(^|\.)bilibili\.com$/.test(url.hostname)) return false;
+      if (/^\/video\/(?:BV[0-9a-z]{10}|av\d+)(?:\/|$)/i.test(url.pathname)) return true;
+      return /^\/cheese\/play\/(?:ep|ss)\d+\/?$/i.test(url.pathname);
     } catch (_) { return false; }
   }
 
@@ -226,17 +254,20 @@ class PlayerCapture {
     const webview = this.webview(view);
     if (webview && !this.trustedGuest(webview)) return null;
     const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),startAudio:(${startAudio})})`)
+      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(function(){const isBlankCanvas=(${isBlankCanvas});return (${describeFrame});})(),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
-    if (!data || data.dataUrl || !options.frame || (!data.playing && !options.force) || !contents) return data;
+    if (!data) return data;
+    const captureFailed = () => Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    if (data.blank && (!options.frame || (!data.playing && !options.force) || !contents)) return captureFailed();
+    if (!data.blank && (data.dataUrl || !options.frame || (!data.playing && !options.force) || !contents)) return data;
     const { x, y, width, height } = data.rect;
     const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
       : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
     const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
     const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
+    if (captureWidth < 2 || captureHeight < 2) return data.blank ? captureFailed() : data;
     const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
+    if (image.isEmpty()) return data.blank ? captureFailed() : data;
     const size = image.getSize();
     const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
     const decoded = new Image();
@@ -246,7 +277,9 @@ class PlayerCapture {
     canvas.width = decoded.naturalWidth;
     canvas.height = decoded.naturalHeight;
     canvas.getContext('2d').drawImage(decoded, 0, 0);
-    return Object.assign(data, describeFrame(canvas, options.quality, options.scene));
+    const described = describeFrame(canvas, options.quality, options.scene);
+    if (described.blank) return captureFailed();
+    return Object.assign(data, described);
   }
 
   audio(view, from, end, reset = false) {
@@ -258,4 +291,4 @@ class PlayerCapture {
   }
 }
 
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, audioCapability, AUDIO_BUFFER_SECONDS };
+module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
