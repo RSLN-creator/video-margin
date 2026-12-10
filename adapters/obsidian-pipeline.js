@@ -403,6 +403,17 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         );
       }
       const budgetDirective = `\\n\\n${budgetGuidance.join(' ')}`;
+      const finalEstimate = estimateInputTokens({
+        text: `${system || ''}\\n${message || ''}\\n${budgetDirective}`,
+        imageCount: content.filter((part) => part.type === 'image_url').length,
+      });
+      if (Number.isFinite(requestConfig.inputBudgetTokens)
+        && finalEstimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
+        throw errorWithKind(
+          `加入请求说明后的输入估算约 ${finalEstimate.estimatedTotalTokens} tokens，超过输入预算 ${requestConfig.inputBudgetTokens}。未自动删除证据；请调整预算或输入内容后重试。`,
+          ERROR_KIND.BAD_REQUEST,
+        );
+      }
       const body = {
         model: modelId,
         messages: [
@@ -448,12 +459,21 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           inputBudgetTokens: requestConfig.inputBudgetTokens,
           inputBudgetPercent: requestConfig.inputBudgetPercent,
           outputBudgetPercent: requestConfig.outputBudgetPercent,
-          estimatedInputTokens: estimate.estimatedTotalTokens,
-          inputEstimateMethod: estimate.method,
+          modelCatalogFetchedAt: settings.modelCatalogCache?.fetchedAt || null,
+          modelContextWindow: requestConfig.modelContextWindow,
+          modelBudgetSource: requestConfig.modelBudgetSource,
+          providerOutputLimit: modelMetadata?.maxOutputTokens ?? null,
+          providerInputModalities: modelMetadata?.inputModalities ?? null,
+          estimatedInputTokens: finalEstimate.estimatedTotalTokens,
+          inputEstimateMethod: finalEstimate.method,
           actualUsage: data?.usage ? {
             promptTokens: Number(data.usage.prompt_tokens) || null,
             completionTokens: Number(data.usage.completion_tokens) || null,
             totalTokens: Number(data.usage.total_tokens) || null,
+            promptCacheHitTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_hit_tokens
+              ?? data.usage.prompt_tokens_details?.cached_tokens) || 0,
+            promptCacheMissTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_miss_tokens) || 0,
+            reasoningTokens: Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0,
           } : null,
           thinking: body.thinking
             ? (body.thinking.type === 'enabled' ? `enabled:${body.reasoning_effort ?? ''}` : 'disabled')
