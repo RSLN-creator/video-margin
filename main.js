@@ -2096,11 +2096,19 @@ class VideoMarginPlugin extends Plugin {
 
 
   /** 整段字幕落盘 */
+  noSubtitleReason(status) {
+    if (status === 'locked') return '这集还没购买，只能看到试看部分；购买后才能取到完整字幕与笔记';
+    if (status === 'unknown-episode') return '这是整季链接，但没能确定正在播哪一集；改成单集链接（/cheese/play/ep…）再跟随，避免把别的集写进这篇笔记';
+    if (status === 'login') return '没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨';
+    return '没读到字幕：这段视频没有可用字幕；MX 视频请先启用字幕轨';
+  }
+
   async dumpSubtitles(view) {
     try {
-      const cues = L.dedupeCues(await this.media.cues(view));
+      const rawCues = await this.media.cues(view);
+      const cues = L.dedupeCues(rawCues);
       if (!cues.length) {
-        new Notice('没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨', 6000);
+        new Notice(this.noSubtitleReason(rawCues?.status), 6000);
         return;
       }
       const file = await this.media.noteFileFor(view);
