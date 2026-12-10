@@ -102,9 +102,9 @@ function queryWeights(currentText, contextText) {
 }
 
 /**
- * @role Score the complete grouped candidate set with BM25.
- * @corpus Compute document frequency and average length before ranking.
- * @invariant Keep k1/b, query weights and corpus scope unchanged; never prefilter Top-K.
+ * @role Score all supplied historical candidates with BM25.
+ * @stats Compute document frequency and average length over the full input before ranking.
+ * @invariant Keep k1/b and query weights; do not preselect Top-K before corpus statistics.
  */
 function scoreDocuments(entries, weights) {
   const docs = [];
