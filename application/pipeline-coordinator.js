@@ -507,14 +507,15 @@ class PipelineCoordinator {
       : (Array.isArray(input.transcripts) ? input.transcripts : []);
     // 部分重叠时只对没有字幕/已有转写覆盖的新增时间片保留原始 PCM。
     // 不把不连续区间拼接，也不对已有文字证据重复付 ASR 费用。
+    const existingTextRanges = [
+      ...incrementalSubtitles,
+      ...incrementalTranscripts,
+    ].map((item) => ({
+      startMs: item.startMs,
+      endMs: item.endMs,
+    }));
     const audioEvidenceRanges = partialOverlap
-      ? incrementalRanges.flatMap((range) => uncoveredRanges(range, [
-        ...incrementalSubtitles,
-        ...incrementalTranscripts,
-      ].map((item) => ({
-        startMs: item.startMs,
-        endMs: item.endMs,
-      })))
+      ? incrementalRanges.flatMap((range) => uncoveredRanges(range, existingTextRanges))
       : incrementalRanges;
     const picked = this.evidence.selectFrames(incrementalSamples);
     const frames = [];
