@@ -327,10 +327,12 @@ class VisualAssetCoordinator {
           semanticTrace.reason = String(error?.message || error).slice(0, 240);
         }
       } else if (semanticSummary.enabled) {
-        semanticTrace.status = options.signal?.aborted ? 'cancelled' : 'budget-exhausted';
+        semanticTrace.status = options.signal?.aborted
+          ? 'cancelled'
+          : (target ? 'budget-exhausted' : 'skipped-no-target');
         semanticTrace.reason = options.signal?.aborted
           ? '任务已取消，未发起语义选择请求'
-          : (target ? '本任务语义模型调用预算已用完' : '没有可用的视觉主题');
+          : (target ? '本任务语义模型调用预算已用完' : '当前视觉请求没有提供可用主题');
       }
 
       let selected = decision.accepted.map((entry) => entry.candidate);
