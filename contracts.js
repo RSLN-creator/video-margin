@@ -581,6 +581,20 @@ function validateJob(job) {
   if (job.coverageRecordedAtMs !== undefined && job.coverageRecordedAtMs !== null) {
     requireMediaMs(job.coverageRecordedAtMs, 'coverageRecordedAtMs');
   }
+  if (job.semanticTimelineRecordedAtMs !== undefined && job.semanticTimelineRecordedAtMs !== null) {
+    requireMediaMs(job.semanticTimelineRecordedAtMs, 'semanticTimelineRecordedAtMs');
+  }
+  if (job.semanticTimelineRejectedCount !== undefined && job.semanticTimelineRejectedCount !== null
+    && (!Number.isSafeInteger(job.semanticTimelineRejectedCount) || job.semanticTimelineRejectedCount < 0)) {
+    fail('semanticTimelineRejectedCount', 'semanticTimelineRejectedCount 必须是非负安全整数');
+  }
+  if (job.contextSectionPath !== undefined) {
+    if (!Array.isArray(job.contextSectionPath)
+      || job.contextSectionPath.length > 8
+      || job.contextSectionPath.some((part) => typeof part !== 'string' || !part.trim())) {
+      fail('contextSectionPath', 'contextSectionPath 必须是最多 8 项的非空字符串数组');
+    }
+  }
   if (job.blockReason !== undefined && job.blockReason !== null) {
     const allowed = Object.values(BLOCK_REASON);
     if (!allowed.includes(job.blockReason)) fail('job.blockReason', `job.blockReason 必须是 ${allowed.join(' / ')}`);
