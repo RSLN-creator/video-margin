@@ -199,18 +199,6 @@ function spliceEntry(lines, start, end, entry) {
   return out;
 }
 
-/**
- * 按时间轴 upsert 一个条目。
- *
- * 关键：只动"自己这一块"的几行，绝不重建首末块之间的整段文本。
- * 之前的写法（把首块到末块之间全部重新拼接）会把夹在条目中间的手写段落、
- * 标题、手写表格一起吞掉 —— 这是最危险的那类 bug，因为它悄无声息。
- *
- * @param {string} body 现有全文
- * @param {number} atSec 时间点（秒）
- * @param {string} markdown 条目正文
- * @param {{head:string}} opts head 为完整头部行
- */
 function legacyNoteMarkers(raw, heading) {
   const lines = raw.split(/(?<=\n)/);
   const fenced = fenceMask(lines);
@@ -233,6 +221,18 @@ function legacyNoteMarkers(raw, heading) {
   return { text, segments, heads };
 }
 
+/**
+ * 按时间轴 upsert 一个条目。
+ *
+ * 关键：只动"自己这一块"的几行，绝不重建首末块之间的整段文本。
+ * 之前的写法（把首块到末块之间全部重新拼接）会把夹在条目中间的手写段落、
+ * 标题、手写表格一起吞掉 —— 这是最危险的那类 bug，因为它悄无声息。
+ *
+ * @param {string} body 现有全文
+ * @param {number} atSec 时间点（**秒**，不是毫秒）
+ * @param {string} markdown 条目正文
+ * @param {{head:string}} opts head 为完整头部行
+ */
 function upsertEntry(body, atSec, markdown, opts = {}) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const head = opts.head != null ? opts.head : `- **${formatTime(atSec)}**`;
@@ -449,7 +449,14 @@ function keepLast(arr, max) {
   return arr.slice(arr.length - m);
 }
 
-/** 清洗模型输出 */
+/**
+ * 组装交给模型的证据正文：标题/区间 + 前文 + 本段证据 + 写作要求。
+ *
+ * @param {object} parts
+ * @param {number} parts.from 区间起点（**秒**）
+ * @param {number} parts.at 区间终点（**秒**）
+ * @param {number} [imageCount] 本段画面张数；0 或省略时不写画面行
+ */
 function buildNoteEvidenceText({ title, from, at, context, subtitle, transcript }, imageCount) {
   const current = [subtitle && `字幕：\n${subtitle}`, transcript && `语音转写：\n${transcript}`].filter(Boolean);
   if (imageCount) current.push(`画面：${imageCount} 张，按时间排序。`);
@@ -461,6 +468,12 @@ function buildNoteEvidenceText({ title, from, at, context, subtitle, transcript 
   ].filter(Boolean).join('\n\n');
 }
 
+/**
+ * 清洗模型输出：去代码围栏、重复标题、时间前缀与内部标记。
+ *
+ * 只剥掉"模型自己加的包装"，不改正文内容——正文的数学与 Markdown
+ * 由 normalizeNoteMath 单独处理，两者不能混在一个函数里。
+ */
 function sanitizeModelText(text) {
   let t = String(text || '').trim();
   t = t.replace(/^```[a-zA-Z]*\s*\n/, '').replace(/\n```\s*$/, '');
