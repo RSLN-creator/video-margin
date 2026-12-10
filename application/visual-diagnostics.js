@@ -30,8 +30,9 @@ function redactDiagnosticText(value, max = 300) {
 function redactImagePath(value) {
   const path = String(value ?? '').trim();
   if (!path) return '';
-  if (/^https?:\\/\\//i.test(path)) return '[REDACTED_EXTERNAL_PATH]';
-  if (/^(?:[A-Za-z]:[\\/]|\\\\|\\/)/.test(path) || /(?:^|[\\/])\\.\\.(?:[\\/]|$)/.test(path)) {
+  if (path.startsWith('http://') || path.startsWith('https://')) return '[REDACTED_EXTERNAL_PATH]';
+  const normalized = path.replaceAll('\\\\', '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:\\//.test(normalized) || normalized.split('/').includes('..')) {
     return '[REDACTED_UNSAFE_PATH]';
   }
   return redactDiagnosticText(path, 300);
