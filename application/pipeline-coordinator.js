@@ -568,7 +568,7 @@ class PipelineCoordinator {
         path: f.path,
         sha256: f.sha256,
       })).sort((a, b) => a.atMs - b.atMs),
-      transcripts: normalizeTranscripts(incrementalTranscripts),
+      transcripts: normalized,
       audioPath,
       audioSegments,
       incrementalRanges,
