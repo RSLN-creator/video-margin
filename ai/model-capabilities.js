@@ -1,0 +1,145 @@
+'use strict';
+
+const DEFAULT_PERCENT = 100;
+const MIN_PERCENT = 10;
+const MAX_PERCENT = 100;
+
+function normalizePercent(value, fallback = DEFAULT_PERCENT) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, Math.round(numeric)));
+}
+
+function positiveInteger(value) {
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null;
+}
+
+function stringArray(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim()) : [];
+}
+
+function normalizeModelMetadata(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) return null;
+  const effort = raw.effort && typeof raw.effort === 'object' ? raw.effort : {};
+  return {
+    id: raw.id.trim(),
+    name: typeof raw.name === 'string' ? raw.name : raw.id.trim(),
+    ownedBy: typeof raw.owned_by === 'string' ? raw.owned_by : null,
+    contextWindow: positiveInteger(raw.context_window),
+    maxOutputTokens: positiveInteger(raw.max_output_tokens),
+    inputModalities: stringArray(raw.input_modalities),
+    outputModalities: stringArray(raw.output_modalities),
+    supportedEffortLevels: stringArray(effort.supported_levels),
+    defaultEffortLevel: typeof effort.default_level === 'string' ? effort.default_level : null,
+  };
+}
+
+function normalizeModelCatalogResponse(payload) {
+  if (!payload || payload.object !== 'list' || !Array.isArray(payload.data)) {
+    throw new Error('DeepSeek /models 返回结构无效：缺少 object=list 或 data 数组');
+  }
+  const models = payload.data.map(normalizeModelMetadata).filter(Boolean);
+  if (models.length === 0) throw new Error('DeepSeek /models 未返回可用模型');
+  return models;
+}
+
+function findModelMetadata(catalog, modelId) {
+  const models = Array.isArray(catalog) ? catalog : [];
+  return models.find((item) => item?.id === modelId) || null;
+}
+
+/**
+ * Input capacity is conservatively derived while reserving the provider's full
+ * single-response output ceiling. The output percentage also scales the task
+ * profile ceiling, so it changes the actual Chat Completions max_tokens value
+ * instead of only changing a decorative setting.
+ */
+function calculateModelBudgets({
+  metadata,
+  inputPercent = DEFAULT_PERCENT,
+  outputPercent = DEFAULT_PERCENT,
+  taskOutputCap = null,
+} = {}) {
+  const inputPct = normalizePercent(inputPercent);
+  const outputPct = normalizePercent(outputPercent);
+  const contextWindow = positiveInteger(metadata?.contextWindow ?? metadata?.context_window);
+  const providerOutputLimit = positiveInteger(metadata?.maxOutputTokens ?? metadata?.max_output_tokens);
+
+  if (!contextWindow || !providerOutputLimit) {
+    const taskCap = positiveInteger(taskOutputCap);
+    const outputTokens = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : null;
+    return {
+      available: false,
+      inputPercent: inputPct,
+      outputPercent: outputPct,
+      contextWindow: null,
+      providerOutputLimit: null,
+      providerInputCapacity: null,
+      maxInputTokens: null,
+      maxOutputTokens: outputTokens,
+      taskOutputCap: taskCap,
+      source: 'task-profile-fallback',
+    };
+  }
+
+  // Reserve max_output_tokens before calculating input capacity: both 100%
+  // sliders can then be used together without exceeding context_window.
+  const providerInputCapacity = Math.max(0, contextWindow - providerOutputLimit);
+  const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
+  const percentageOutput = Math.floor(providerOutputLimit * outputPct / 100);
+  const taskCap = positiveInteger(taskOutputCap);
+  const scaledTaskCap = taskCap ? Math.max(1, Math.floor(taskCap * outputPct / 100)) : percentageOutput;
+  const maxOutputTokens = Math.min(percentageOutput, scaledTaskCap);
+  const maxInputTokens = Math.min(configuredInput, Math.max(0, contextWindow - maxOutputTokens));
+
+  return {
+    available: true,
+    inputPercent: inputPct,
+    outputPercent: outputPct,
+    contextWindow,
+    providerOutputLimit,
+    providerInputCapacity,
+    maxInputTokens,
+    maxOutputTokens,
+    taskOutputCap: taskCap,
+    source: 'deepseek-model-catalog',
+  };
+}
+
+/**
+ * Rough, intentionally conservative preflight estimate. It is not a tokenizer
+ * and must never be presented as an exact token count. The server usage field
+ * remains authoritative after the request. Image estimate uses DeepSeek's
+ * documented upper bound of 1,024 tokens per image.
+ */
+function estimateInputTokens({ text = '', imageCount = 0 } = {}) {
+  const value = String(text || '');
+  let cjk = 0;
+  let other = 0;
+  for (const character of value) {
+    if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(character)) cjk += 1;
+    else other += 1;
+  }
+  const textEstimate = Math.ceil((cjk * 1.5) + (other / 3));
+  const images = Math.max(0, Math.floor(Number(imageCount) || 0));
+  return {
+    estimatedTextTokens: textEstimate,
+    estimatedImageTokens: images * 1024,
+    estimatedTotalTokens: textEstimate + images * 1024,
+    imageCount: images,
+    method: 'heuristic-not-provider-tokenizer',
+  };
+}
+
+module.exports = {
+  DEFAULT_PERCENT,
+  MIN_PERCENT,
+  MAX_PERCENT,
+  normalizePercent,
+  normalizeModelMetadata,
+  normalizeModelCatalogResponse,
+  findModelMetadata,
+  calculateModelBudgets,
+  estimateInputTokens,
+};
