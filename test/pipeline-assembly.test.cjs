@@ -58,6 +58,51 @@ test('语义选框只有显式开启且本地裁图启用时才接入生产协�
     '只开语义标记但未开本地裁图时，不应独立启动模型请求');
 });
 
+test('声明不支持图片的模型在网络请求前拒绝语义选框', async () => {
+  let postCalls = 0;
+  const model = {
+    name: 'fake-text-only',
+    key: () => 'sk-test',
+    plugin: {
+      settings: {
+        model: 'deepseek-flash',
+        effort: 'high',
+        modelCatalogCache: {
+          models: [{ id: 'deepseek-flash', input_modalities: ['text'] }],
+        },
+      },
+    },
+    async post() {
+      postCalls += 1;
+      return {
+        choices: [{ message: { content: '{"regions":[]}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+      };
+    },
+  };
+  const bridge = createVisualBridge({
+    ...deps({ visualAssets: true, visualSemanticSelection: true }),
+    getModel: () => model,
+  });
+  const image = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgWJ9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const result = await bridge.visualCoordinator.semanticSelector({
+    frameBuffer: image,
+    frameMime: 'image/png',
+    target: '电路图区域',
+    subtitles: [],
+    geometryCandidates: [],
+    signal: null,
+    maxCalls: 2,
+    maxRegions: 1,
+  });
+  assert.equal(postCalls, 0, '已知不支持图片时不得发出无图文本请求');
+  assert.equal(result.status, 'fallback');
+  assert.match(result.reason, /未实际接收到原始图片/);
+});
+
 test('语义选框通过既有模型适配器发送原始图片，并限制输出预算与 reasoning', async () => {
   const requests = [];
   const replies = [
