@@ -11,7 +11,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { createPipeline2, vaultAllowed, obsidianCourseTranscriptStore, courseTranscriptArchivePath } = require('../adapters/obsidian-pipeline');
+const { createPipeline2, vaultAllowed, obsidianCourseTranscriptStore, courseTranscriptArchivePath, obsidianCourseSemanticTimelineStore, courseSemanticTimelinePath } = require('../adapters/obsidian-pipeline');
 const { ERROR_KIND } = require('../contracts');
 
 /** 最小 App stub：只提供装配层真正会碰到的接口。 */
@@ -85,6 +85,8 @@ test('隔离库直接放行，且数据落在插件目录而不是库根', () =>
   assert.equal(result.enabled, true);
   assert.equal(result.scope, 'isolated');
   assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
+  assert.match(result.paths.semanticTimeline, /^\.obsidian\/plugins\/video-margin\/pipeline2\/course-semantic-timeline$/);
+  assert.ok(result.semanticTimelineStore, '语义时间轴存储必须由生产装配层暴露给 UI');
   // 不能把任务账本写到库根或课程目录
   assert.ok(!result.paths.jobStore.startsWith('课程/'));
   result.dispose();
@@ -118,9 +120,14 @@ test('装配出的 coordinator 具备完整依赖，且能读空账本', async (
   assert.equal(typeof result.coordinator.ingest, 'function');
   assert.equal(typeof result.coordinator.process, 'function');
   assert.equal(typeof result.coordinator.resume, 'function');
+  assert.equal(typeof result.coordinator.recordSemanticTimeline, 'function');
+  assert.equal(typeof result.coordinator.backfillSemanticTimeline, 'function');
+  assert.ok(result.semanticTimelineStore, '语义时间轴存储必须实际装配');
+  assert.equal(result.coordinator.semanticTimelineStore, result.semanticTimelineStore);
   // 空账本：不存在的文件按"没有任务"处理，而不是抛错
   const jobs = await result.jobStore.all();
   assert.deepEqual(jobs, []);
+  assert.deepEqual(await result.semanticTimelineStore.all({ courseId: 'vault:test.mp4' }), []);
   result.dispose();
 });
 
@@ -151,6 +158,51 @@ test('课程档案适配器按 courseId 写入独立文件，且路径不受课�
   assert.equal(JSON.parse(app.files.get(secondPath)).entries.length, 1);
   assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD' })).length, 1);
   assert.equal((await store.all({ courseId: '../../other-course' })).length, 1);
+});
+
+test('语义时间轴按 courseId 独立分片，且 UI 只能通过课程与目标笔记查询', async () => {
+  const app = makeApp();
+  const stateDir = '.obsidian/plugins/video-margin/pipeline2';
+  const store = obsidianCourseSemanticTimelineStore(app, stateDir);
+  const makeEntry = (courseId, sourceKey, id) => ({
+    id,
+    courseId,
+    targetPath: '课程/总笔记.md',
+    provider: 'bilibili',
+    sourceKey,
+    videoId: 'BV1xx411c7mD',
+    pageId: 'p1',
+    kind: 'concept',
+    label: '电压增益',
+    sectionPath: ['放大电路'],
+    startMs: 1000,
+    endMs: 2000,
+    anchors: [{ evidenceRef: 'sub-001-1000', evidenceType: 'subtitle', startMs: 1000, endMs: 2000 }],
+    evidenceRefs: ['sub-001-1000'],
+    jobId: 'job-' + id,
+    sessionId: 'session',
+    segmentId: 'segment-' + id,
+    recordedAtMs: 1_700_000_000_000,
+  });
+
+  await store.appendMany({
+    courseId: 'bilibili:BV1xx411c7mD',
+    entries: [makeEntry('bilibili:BV1xx411c7mD', 'bilibili:BV1xx411c7mD#p1', 'entry-a')],
+  });
+  await store.appendMany({
+    courseId: '../../another-course',
+    entries: [makeEntry('../../another-course', 'vault:other.mp4', 'entry-b')],
+  });
+
+  const firstPath = courseSemanticTimelinePath(stateDir, 'bilibili:BV1xx411c7mD');
+  const secondPath = courseSemanticTimelinePath(stateDir, '../../another-course');
+  assert.notEqual(firstPath, secondPath);
+  assert.match(firstPath, /course-semantic-timeline\/[a-f0-9]{64}\.json$/);
+  assert.match(secondPath, /course-semantic-timeline\/[a-f0-9]{64}\.json$/);
+  assert.equal(JSON.parse(app.files.get(firstPath)).entries.length, 1);
+  assert.equal(JSON.parse(app.files.get(secondPath)).entries.length, 1);
+  assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD', targetPath: '课程/总笔记.md' })).length, 1);
+  assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD', targetPath: '课程/其他.md' })).length, 0);
 });
 
 test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 pipeline 组', async () => {

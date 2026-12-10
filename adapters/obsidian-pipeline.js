@@ -29,6 +29,7 @@ const { JobStore } = require('../infrastructure/job-store');
 const { AssetStore } = require('../infrastructure/asset-store');
 const { createCoverageStore } = require('../infrastructure/coverage-store');
 const { createCourseTranscriptStore } = require('../infrastructure/course-transcript-store');
+const { createCourseSemanticTimelineStore } = require('../infrastructure/course-semantic-timeline-store');
 const assembler = require('../note/markdown-assembler');
 const contextLib = require('../domain/course-context');
 const audioEvidence = require('../domain/audio-evidence');
@@ -60,6 +61,7 @@ const { createHash } = require('node:crypto');
 const JOB_STORE_FILE = 'job-store.json';
 const COVERAGE_FILE = 'coverage.json';
 const COURSE_TRANSCRIPT_DIR = 'course-transcripts';
+const COURSE_SEMANTIC_TIMELINE_DIR = 'course-semantic-timeline';
 const ASSET_DIR = 'Video Notes/_assets';
 
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
@@ -333,6 +335,26 @@ function obsidianCourseTranscriptStore(app, dir) {
     },
     write: async (courseId, text) => {
       const file = courseTranscriptArchivePath(dir, courseId);
+      await ensureDir(adapter, path.posix.dirname(file));
+      await adapter.write(file, text);
+    },
+  });
+}
+
+function courseSemanticTimelinePath(dir, courseId) {
+  return path.posix.join(dir, COURSE_SEMANTIC_TIMELINE_DIR, `${sha256(courseId)}.json`);
+}
+
+/** 独立于 JobStore 与字幕档案的课程语义时间轴存储。 */
+function obsidianCourseSemanticTimelineStore(app, dir) {
+  const adapter = app.vault.adapter;
+  return createCourseSemanticTimelineStore({
+    read: async (courseId) => {
+      const file = courseSemanticTimelinePath(dir, courseId);
+      return (await adapter.exists(file)) ? adapter.read(file) : null;
+    },
+    write: async (courseId, text) => {
+      const file = courseSemanticTimelinePath(dir, courseId);
       await ensureDir(adapter, path.posix.dirname(file));
       await adapter.write(file, text);
     },
@@ -819,6 +841,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
   // 课程覆盖索引：判"这段课程是否已经写过"，与任务幂等是两件事
   const coverage = obsidianCoverageStore(app, stateDir);
   const transcriptStore = obsidianCourseTranscriptStore(app, stateDir);
+  const semanticTimelineStore = obsidianCourseSemanticTimelineStore(app, stateDir);
 
   // 联网搜图（Q3）：未启用时返回 null，桥走"只裁视频图"分支。
   // 必须在视觉桥之前创建：桥要把它作为外部补充来源注入。
@@ -829,6 +852,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     assetStore,
     coverage,
     transcriptStore,
+    semanticTimelineStore,
     // 语音转写：字幕缺失时的正式证据来源，不再是"暂不支持"。
     transcriber: speechAdapter(getModel, obsidianReadBytes(app)),
     // 音频落盘用同一份编解码实现，避免与新契约漂移
@@ -912,7 +936,15 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     jobStore,
     assetStore,
     notes,
-    paths: { stateDir, jobStore: path.posix.join(stateDir, JOB_STORE_FILE), coverage: path.posix.join(stateDir, COVERAGE_FILE), transcripts: path.posix.join(stateDir, COURSE_TRANSCRIPT_DIR), assets: ASSET_DIR },
+    semanticTimelineStore,
+    paths: {
+      stateDir,
+      jobStore: path.posix.join(stateDir, JOB_STORE_FILE),
+      coverage: path.posix.join(stateDir, COVERAGE_FILE),
+      transcripts: path.posix.join(stateDir, COURSE_TRANSCRIPT_DIR),
+      semanticTimeline: path.posix.join(stateDir, COURSE_SEMANTIC_TIMELINE_DIR),
+      assets: ASSET_DIR,
+    },
     /** 插件加载时整理中断状态；不隐式发请求。 */
     resume: () => coordinator.resume(),
     /** 由调用方决定何时排空，避免插件启动即烧 API。 */
@@ -931,6 +963,8 @@ module.exports = {
   obsidianAssetStore,
   obsidianCourseTranscriptStore,
   courseTranscriptArchivePath,
+  obsidianCourseSemanticTimelineStore,
+  courseSemanticTimelinePath,
   speechAdapter,
   obsidianReadBytes,
   JOB_STORE_FILE,

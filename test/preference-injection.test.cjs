@@ -26,7 +26,7 @@ const { JOB_STATUS } = require('../contracts');
 /** 最小 App stub：只提供装配层与提交流程真正会碰到的接口。 */
 function makeApp({ vaultName = 'isolated-vault', files = new Map() } = {}) {
   const adapter = {
-    exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(`${p}/`)),
+    exists: async (p) => files.has(p) || [...files.keys()].some((k) => typeof k === 'string' && k.startsWith(`${p}/`)),
     read: async (p) => files.get(p) ?? '',
     write: async (p, text) => { files.set(p, text); },
     writeBinary: async (p) => { files.set(p, Buffer.alloc(0)); },
