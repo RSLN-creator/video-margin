@@ -58,7 +58,7 @@ function samplesInRanges(samples, ranges) {
       .sort((a, b) => a - b);
     if (!retained.length) return [];
     return [{ ...sample, t: retained[0], sourceTimes: retained }];
-  });
+  }).sort((a, b) => a.t - b.t);
 }
 
 /** 字幕/ASR 只保留与新增区间相交的整条证据；跨边界 cue 保留原文与原始时间。 */
@@ -356,14 +356,25 @@ class PipelineCoordinator {
       committedAtMs: Date.now(),
     }));
     // 多区间必须使用 coverageStore 的单次原子写入，避免崩溃留下半份覆盖索引。
+    let result;
     if (typeof this.coverage.appendMany === 'function') {
-      return this.coverage.appendMany(entries);
+      result = await this.coverage.appendMany(entries);
+    } else {
+      if (entries.length > 1) {
+        throw new Error('覆盖索引不支持 appendMany，拒绝非原子记录多个新增时间片');
+      }
+      // 单区间兼容旧的轻量测试/适配器；生产 store 提供 appendMany。
+      result = await this.coverage.append(entries[0]);
     }
-    if (entries.length > 1) {
-      throw new Error('覆盖索引不支持 appendMany，拒绝非原子记录多个新增时间片');
+
+    // 覆盖数据完全持久化之后再记录确认时间。若 Job patch 失败，下一次 resume
+    // 会通过稳定 range jobId 重放 appendMany；覆盖 store 的操作幂等，不会生成副本。
+    if (typeof this.jobStore.patch === 'function') {
+      await this.jobStore.patch(job.jobId, {
+        coverageRecordedAtMs: Date.now(),
+      });
     }
-    // 单区间兼容旧的轻量测试/适配器；生产 store 提供 appendMany。
-    return this.coverage.append(entries[0]);
+    return result;
   }
 
   /**
