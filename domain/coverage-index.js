@@ -290,7 +290,7 @@ function findInFlightCovering({
  * 只在**提交成功之后**调用。失败、BLOCKED、未提交一律不写——
  * 否则那一段会被误判为已覆盖，用户永久丢掉内容。
  */
-function appendCoverage(records = [], { media, targetPath, range, jobId, committedAtMs = 0 }) {
+function appendCoverage(records = [], { media, targetPath, range, jobId, parentJobId = null, committedAtMs = 0 }) {
   const key = coverageKey({ media, targetPath });
   const startMs = Number(range?.startMs);
   const endMs = Number(range?.endMs);
@@ -299,7 +299,7 @@ function appendCoverage(records = [], { media, targetPath, range, jobId, committ
   }
   // 同一 jobId 只记一次：提交恢复路径可能重复调用
   if (records.some((r) => r.jobId === jobId)) return records.slice();
-  return records.concat([{ key, startMs, endMs, jobId, committedAtMs }]).sort((a, b) => a.startMs - b.startMs);
+  return records.concat([{ key, startMs, endMs, jobId, ...(parentJobId ? { parentJobId } : {}), committedAtMs }]).sort((a, b) => a.startMs - b.startMs);
 }
 
 /** 覆盖记录里该键的全部区间，供 UI/诊断展示。 */
