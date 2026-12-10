@@ -48,6 +48,7 @@ const {
 } = require('./ui/settings-schema');
 const { VMSettingTab } = require('./ui/settings-tab');
 const { NotePreview } = require('./ui/note-preview');
+const { SemanticTimelineModal } = require('./ui/semantic-timeline-modal');
 const { resolveModelRequestConfig } = require('./ai/model-request-config');
 const { estimateInputTokens } = require('./ai/model-capabilities');
 
@@ -489,6 +490,62 @@ class VideoMarginPlugin extends Plugin {
     this.usageChanged?.();
   }
 
+  async openSemanticTimeline(view) {
+    if (!this.pipeline2?.semanticTimelineStore
+      || typeof this.pipeline2.coordinator?.backfillSemanticTimeline !== 'function') {
+      new Notice('课程语义时间轴尚未就绪；请先检查 Video Margin 2.0 链路状态。');
+      return;
+    }
+    try {
+      const meta = this.media.meta(view);
+      if (!meta || meta.partUnstable) {
+        new Notice('当前媒体分P身份尚未稳定，暂不能安全定位时间轴。');
+        return;
+      }
+      const sourceKey = this.media.identity(meta);
+      if (!sourceKey) {
+        new Notice('无法确认当前视频来源，暂不能打开课程时间轴。');
+        return;
+      }
+      const noteKey = this.media.noteKey(meta);
+      const boundPath = this.settings.noteBindings?.[noteKey];
+      const file = boundPath ? this.app.vault.getFileByPath(boundPath) : null;
+      if (!file || file.extension !== 'md') {
+        new Notice('请先为当前课程选择并绑定随堂笔记，再打开语义时间轴。');
+        return;
+      }
+
+      const media = captureBridge.mediaFromBinding({ key: sourceKey }, {
+        durationMs: Number.isFinite(Number(meta.duration))
+          ? Math.max(0, Math.round(Number(meta.duration) * 1000))
+          : 0,
+      });
+      const courseId = media.provider === 'bilibili' && media.videoId
+        ? `bilibili:${media.videoId}`
+        : sourceKey;
+
+      const backfill = await this.pipeline2.coordinator.backfillSemanticTimeline({
+        courseId,
+        targetPath: file.path,
+      });
+      if (backfill.errors?.length) {
+        new Notice(`有 ${backfill.errors.length} 个已提交片段的时间轴回填失败；已保存记录仍可查看。`, 9000);
+        console.warn('[video-margin] 语义时间轴回填异常', backfill.errors);
+      }
+      const entries = await this.pipeline2.semanticTimelineStore.all({
+        courseId,
+        targetPath: file.path,
+      });
+      new SemanticTimelineModal(this.app, {
+        entries,
+        courseTitle: meta.title || file.basename,
+      }).open();
+    } catch (error) {
+      console.error('[video-margin] 打开语义时间轴失败', error);
+      new Notice(`打开课程语义时间轴失败：${this.short(error)}`, 8000);
+    }
+  }
+
   async openLocalTimestamp(params) {
     const position = Number(params.t);
     if (params.vault !== this.app.vault.getName() || typeof params.path !== 'string'
@@ -665,6 +722,7 @@ class VideoMarginPlugin extends Plugin {
       },
     });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
+    this.addCommand({ id: 'open-semantic-timeline', name: '打开本课程的语义时间轴', checkCallback: when((_, view) => this.openSemanticTimeline(view)) });
     // 2.0：手动排空待处理任务。不自动跑，避免打开库就消耗额度。
     this.addCommand({
       id: 'pipeline2-drain',
