@@ -942,7 +942,6 @@ module.exports = {
   RE_HEAD_BOLD,
   RE_HEAD_MX,
 };
-, 'i').exec(cheesePath(base));
   if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
   try {
     const u = new URL(base);
@@ -1032,7 +1031,6 @@ module.exports = {
   RE_HEAD_BOLD,
   RE_HEAD_MX,
 };
-, 'i').exec(cheesePath(base));
   if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
   try {
     const u = new URL(base);
@@ -1122,7 +1120,6 @@ module.exports = {
   RE_HEAD_BOLD,
   RE_HEAD_MX,
 };
-, 'i').exec(cheesePath(base));
   if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
   try {
     const u = new URL(base);
