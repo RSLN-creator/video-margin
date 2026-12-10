@@ -647,6 +647,7 @@ function buildCandidatePools(dataset, { datasetText = null, implementation = nul
       sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
       corpusCoverage: dataset.corpusCoverage,
       judgementCoverage: dataset.judgementCoverage,
+      provenance: dataset.provenance,
       schemaVersion: dataset.schemaVersion,
     },
     protocol: {
