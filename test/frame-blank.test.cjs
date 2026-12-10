@@ -67,3 +67,16 @@ test('取像素失败时按"有画面"处理，不误杀', () => {
   };
   assert.equal(isBlankCanvas(broken), false, '采样失败时宁可放行，也不要把正常帧判成黑屏');
 });
+
+
+test('serialized describeFrame accepts its detector as an explicit argument', () => {
+  const { describeFrame } = require('../capture');
+  const canvas = {
+    toDataURL: () => 'data:image/jpeg;base64,AAAA',
+  };
+  const result = describeFrame(canvas, 80, false, () => true);
+  assert.equal(result.blank, true);
+  assert.equal(result.dataUrl, 'data:image/jpeg;base64,AAAA');
+  assert.match(describeFrame.toString(), /blankDetector/,
+    'the injected function must not depend on a module-scope closure unavailable in WebView');
+});
