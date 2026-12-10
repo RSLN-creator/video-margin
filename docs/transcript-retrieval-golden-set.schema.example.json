@@ -51,7 +51,9 @@
           "pageId": "p1",
           "startMs": 10000,
           "endMs": 12000,
-          "text": "共射放大电路电压增益由负载决定"
+          "text": "共射放大电路电压增益由负载决定",
+          "evidenceType": "subtitle",
+          "source": "subtitle"
         }
       ],
       "judgements": [
