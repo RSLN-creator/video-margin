@@ -59,13 +59,21 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     cache = next;
   }
 
+  // 所有覆盖索引写操作串行化，避免并发批次读到同一旧快照后互相覆盖。
+  let mutationTail = Promise.resolve();
+  function serializeMutation(operation) {
+    const task = mutationTail.then(operation);
+    mutationTail = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
   /**
    * 原子记录一个任务的全部覆盖时间片。
    *
    * 先在内存副本上应用并校验整个批次，再只执行一次 persist；
    * 多区间任务不会出现"前两段已写、第三段失败"的半份覆盖账本。
    */
-  async function appendMany(entries = []) {
+  async function appendManyUnlocked(entries = []) {
     if (!Array.isArray(entries) || entries.length === 0) {
       throw new Error('appendMany 需要至少一个覆盖区间');
     }
@@ -85,6 +93,10 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     }
     await persist({ schemaVersion: COVERAGE_SCHEMA_VERSION, records: next });
     return { appended: true, total: next.length, entries: entries.length };
+  }
+
+  function appendMany(entries = []) {
+    return serializeMutation(() => appendManyUnlocked(entries));
   }
 
   return {
@@ -118,7 +130,7 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
 
     /** 测试与"清除某课程记录"用。 */
     async clear() {
-      await persist(EMPTY());
+      return serializeMutation(() => persist(EMPTY()));
     },
 
     /** 仅测试用：丢弃内存缓存，强制下次读盘。 */
