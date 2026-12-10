@@ -56,7 +56,7 @@ const {
  *   参考不是模板。允许模型在有真实证据且确有帮助时使用语义时间轴或 Mermaid；
  *   仍禁止编造时间和来源链接。3.7.0 已在旧分支被使用，因此本次递增到 3.8.0。
  */
-const PROMPT_VERSION = '3.8.0';
+const PROMPT_VERSION = '3.8.1';
 
 const SYSTEM = `你是一名专业的多媒体学习与内容整理助手。你要依据视频内容、已有上下文与本段真实证据，生成适合当前媒体类型的笔记：信息准确、结构自然、能脱离视频阅读，同时保留可回溯的来源证据。
 
@@ -344,12 +344,21 @@ function buildPreferenceSection(customPrompt) {
  * 摆在证据与最终指令之间最不容易被长证据冲淡，也不打断证据的时间顺序。
  */
 function buildUserMessage({
-  sequence, contextView = '', courseNoteContext = '', title = '', rangeText = '', speechGap = '', customPrompt = '',
+  sequence, contextView = '', courseNoteContext = '', title = '', rangeText = '',
+  incrementalRanges = null, speechGap = '', customPrompt = '',
   outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
 }) {
   const parts = [];
   if (title) parts.push(`视频/课程标题：${title}`);
   if (rangeText) parts.push(`本段媒体时间区间：${rangeText}`);
+  if (Array.isArray(incrementalRanges) && incrementalRanges.length) {
+    const valid = incrementalRanges.filter((range) => Number.isSafeInteger(range?.startMs)
+      && Number.isSafeInteger(range?.endMs) && range.endMs > range.startMs);
+    if (valid.length) {
+      const ranges = valid.map((range) => `[${range.startMs}, ${range.endMs})ms`).join('、');
+      parts.push(`## 本次新增内容的精确边界\n本次可作为新内容处理的媒体时间片只有：${ranges}。已覆盖的时间不应再次写成新讲解。跨越边界的字幕或语音片段为了保留原始上下文会保持完整文本和原始起止时间；由于上游没有词级时间戳，不得伪造拆词后的时间，也不得把边界外文本当成本次新讲授的事实。若需要引用边界外内容，只能作为理解上下文，不能作为本次新增结论的证据。`);
+    }
+  }
   const fullNote = String(courseNoteContext || '').trim();
   if (fullNote) {
     parts.push(`## 当前目标笔记的完整已有内容（用于整体理解，不是本段新证据）\n${fullNote}\n\n这份笔记包含此前已写知识、章节和可能的手工补充。请用它理解概念依赖、跨章节关系、已有解释和重复内容；不要机械重写。它不是本段课堂事实来源，也不保证历史内容绝对正确：若本段直接证据足以发现前文错误，应明确纠正；不得把历史文字当成当前片段新观察到的内容。`);
@@ -357,7 +366,7 @@ function buildUserMessage({
   if (contextView) parts.push(`## 已有相关上下文（用于连续性、指代与去重，不是本段事实来源）\n${contextView}`);
   parts.push(`## 本段直接证据（按媒体时间排序，画面图片紧随对应标记）\n${sequence}`);
   if (speechGap) {
-    parts.push(`## 本段语音证据缺失\n${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
+    parts.push(`## 本段语音证据状态\n${speechGap}\n本段并非所有原始音频都成功转写。请严格区分：本段直接证据中已经提供的字幕和成功 ASR 文本仍然有效，必须正常使用；因“已有字幕”而跳过 ASR 的时间范围由对应字幕覆盖，不属于语音缺失；只有明确报告转写失败、空文本或音频读取失败的区间才是语音证据缺口。不得把局部 ASR 失败扩大成“整段只有截图”，也不得假设缺口中的老师口述内容。\n对于缺少文字证据的部分，凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
   parts.push(buildOutputPatternReference());
   const preference = buildPreferenceSection(customPrompt);

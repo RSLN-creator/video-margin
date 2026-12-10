@@ -206,7 +206,7 @@ test('转写失败不能让整段失败：音频还在，应降级并如实告�
   assert.ok(saved.evidence.bundle.audioPath, '音频不能因为转写失败被丢掉');
 
   // 提示词必须说明"这段缺语音"——否则模型会拿截图编结论
-  assert.match(h.requests[0].message, /本段语音证据缺失/);
+  assert.match(h.requests[0].message, /本段语音证据状态/);
   assert.match(h.requests[0].message, /ASR 503/);
 });
 
@@ -216,7 +216,7 @@ test('未接入转写能力时明确跳过，不报成失败', async () => {
   const result = await h.coordinator.process(ing.job.jobId, {});
   assert.equal(result.ok, true, '没有转写能力不是错误');
   // 跳过时不该往提示词里塞"语音缺失"——那会误导模型去标待核对
-  assert.ok(!h.requests[0].message.includes('本段语音证据缺失'), '跳过 ≠ 失败，不该报缺失');
+  assert.ok(!h.requests[0].message.includes('本段语音证据状态'), '跳过 ≠ 失败，不该报缺失');
 });
 
 test('转写超时/无文本时按失败处理并告知，不写空证据', async () => {
@@ -226,7 +226,7 @@ test('转写超时/无文本时按失败处理并告知，不写空证据', asyn
   assert.equal(result.ok, true);
   const saved = await h.jobStore.get(ing.job.jobId);
   assert.equal(saved.evidence.bundle.transcripts.length, 0, '空文本不得变成一条空转写');
-  assert.match(h.requests[0].message, /返回空文本|语音证据缺失/);
+  assert.match(h.requests[0].message, /返回空文本|本段语音证据状态/);
 });
 
 test('手写正文在音频证据链下仍然逐字保留', async () => {

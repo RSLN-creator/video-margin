@@ -30,6 +30,7 @@ const assembler = require('../note/markdown-assembler');
 const embedSanitizer = require('../note/embed-sanitizer');
 const contextLib = require('../domain/course-context');
 const evidenceLib = require('../ai/evidence-builder');
+const audioEvidence = require('../domain/audio-evidence');
 const parserLib = require('../ai/response-parser');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
@@ -45,6 +46,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
   const notes = new Map([[NOTE, initialNote]]);
   let jobText = null;
   let coverageText = null;
+  let coverageWrites = 0;
 
   const jobStore = new JobStore({
     read: async () => jobText,
@@ -53,7 +55,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
   });
   const coverage = createCoverageStore({
     read: async () => coverageText,
-    write: async (text) => { coverageText = text; },
+    write: async (text) => { coverageText = text; coverageWrites += 1; },
   });
   const assetStore = new AssetStore({
     exists: async () => false, mkdir: async () => {},
@@ -71,6 +73,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     jobStore, assetStore, coverage,
     model: { name: 'stub', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
     assembler, context: contextLib, notes: noteIo, evidence: evidenceLib,
+    audio: audioEvidence,
     parser: parserLib, retry: retryLib, prompt: promptLib,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
@@ -78,7 +81,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     embedSanitizer,
   });
 
-  return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); } };
+  return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); }, get coverageWrites() { return coverageWrites; } };
 }
 
 function baseJob(overrides = {}) {
@@ -137,6 +140,77 @@ test('认账成功（正文已写、账本未确认）必须补记覆盖，否�
   assert.equal(records[0].jobId, jobId);
   assert.equal(records[0].startMs, 600000, '覆盖记录存原始毫秒');
   assert.equal(records[0].endMs, 630000);
+});
+
+test('COMMITTING 期间覆盖账本写入尚未完成时，并发 ingest 仍复用原任务', async () => {
+  const written = `${noteHead()}\\n### 已写章节\\n\\n上一轮正文已经成功写入。\\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+  const appendMany = h.coverage.appendMany.bind(h.coverage);
+  let signalStarted;
+  let release;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.coverage.appendMany = async (entries) => {
+    signalStarted();
+    await gate;
+    return appendMany(entries);
+  };
+
+  const processing = h.coordinator.process(jobId);
+  await started;
+  const replay = await h.coordinator.ingest({
+    jobId: 'job:commit-window-replay',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:commit-window-replay',
+    segmentId: 'seg:commit-window-replay',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 600000, endMs: 630000 },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    nowMs: 2,
+  });
+
+  assert.equal(replay.inFlight, true);
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.job.jobId, jobId);
+  assert.equal(replay.job.status, JOB_STATUS.COMMITTING,
+    '覆盖未持久化完成之前，原任务必须仍处于 in-flight 状态');
+  release();
+  const completed = await processing;
+  assert.equal(completed.status, JOB_STATUS.COMMITTED);
+  assert.equal((await h.coverage.all()).length, 1);
+});
+
+test('覆盖账本失败时保留 COMMITTING；恢复只补账本，不重新写笔记', async () => {
+  const written = `${noteHead()}\\n### 已写章节\\n\\n上一轮正文已经成功写入。\\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+  const original = h.coverage.appendMany.bind(h.coverage);
+  let failOnce = true;
+  h.coverage.appendMany = async (entries) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('temporary coverage write failure');
+    }
+    return original(entries);
+  };
+
+  const first = await h.coordinator.process(jobId);
+  assert.equal(first.status, JOB_STATUS.COMMITTING);
+  assert.equal(first.acknowledged, false);
+  assert.match(first.reason, /temporary coverage write failure/);
+  assert.equal((await h.coverage.all()).length, 0);
+  assert.equal(h.note, written);
+
+  const recovered = await h.coordinator.process(jobId);
+  assert.equal(recovered.status, JOB_STATUS.COMMITTED);
+  assert.equal(recovered.acknowledged, true);
+  assert.equal(recovered.coverageRecorded, true);
+  assert.equal((await h.coverage.all()).length, 1);
+  assert.equal(h.note, written, '恢复不能重新生成或重写 Markdown');
 });
 
 test('认账重复进入不会产生第二条覆盖记录（append 幂等）', async () => {
@@ -306,6 +380,327 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
   });
   await h2.coordinator.process(ing2.job.jobId, {});
   assert.ok(/视频\/课程标题：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的媒体标题');
+});
+
+
+test('resume repairs a committed job whose coverage ledger confirmation is missing', async () => {
+  const h = makeHarness();
+  const ranges = [
+    { startMs: 600000, endMs: 610000 },
+    { startMs: 620000, endMs: 630000 },
+  ];
+  const job = baseJob({
+    jobId: 'job:committed-ledger-recovery',
+    status: JOB_STATUS.COMMITTED,
+    coverageRanges: ranges,
+    updatedAtMs: 10,
+  });
+  await h.jobStore.enqueue(job);
+
+  const first = await h.coordinator.resume();
+  assert.equal(first.ok, true);
+  assert.equal(first.committed, 1);
+  const saved = await h.jobStore.get(job.jobId);
+  assert.ok(Number.isSafeInteger(saved.coverageRecordedAtMs),
+    '只有全部覆盖区间写入后才持久化确认标记');
+  assert.deepEqual((await h.coverage.all()).map((entry) => ({
+    startMs: entry.startMs, endMs: entry.endMs, parentJobId: entry.parentJobId,
+  })), ranges.map((range) => ({ ...range, parentJobId: job.jobId })));
+
+  const second = await h.coordinator.resume();
+  assert.equal(second.ok, true);
+  assert.equal((await h.coverage.all()).length, 2,
+    '后续启动不能重复创建覆盖记录');
+});
+
+test('process 对已提交但缺少覆盖确认标记的任务只补账本，不重写笔记', async () => {
+  const h = makeHarness();
+  const before = h.note;
+  const job = baseJob({
+    jobId: 'job:committed-process-recovery',
+    status: JOB_STATUS.COMMITTED,
+    coverageRanges: [
+      { startMs: 600000, endMs: 615000 },
+      { startMs: 615000, endMs: 630000 },
+    ],
+    updatedAtMs: 11,
+  });
+  await h.jobStore.enqueue(job);
+  const result = await h.coordinator.process(job.jobId);
+  assert.equal(result.status, JOB_STATUS.COMMITTED);
+  assert.equal(result.coverageRecorded, true);
+  assert.equal(h.note, before, '补账本不能再次进入 Markdown 提交路径');
+  assert.equal((await h.coverage.all()).length, 2);
+});
+
+test('partial ingest filters frames, timed text and PCM to exact uncovered intervals', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-a',
+  });
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 35000, endMs: 40000 }, jobId: 'covered-b',
+  });
+
+  let frameInput = null;
+  h.coordinator.evidence = {
+    ...evidenceLib,
+    selectFrames(samples) {
+      frameInput = samples;
+      return samples.map((sample) => ({
+        ...sample,
+        sourceTimes: sample.sourceTimes || [sample.t],
+        role: 'change',
+      }));
+    },
+  };
+
+  const times = [12000, 15000, 18000, 25000, 27000, 35000, 36000, 40000, 50000];
+  const samples = times.map((t) => ({
+    t,
+    dataUrl: `data:image/png;base64,${Buffer.from(`frame-${t}`).toString('base64')}`,
+  }));
+  // 同一张图在一个已覆盖时间和一个新增时间都出现：保留图片，但只保留新增锚点。
+  samples.find((sample) => sample.t === 36000).sourceTimes = [36000, 45000];
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 23));
+  const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+
+  const result = await h.coordinator.ingest({
+    jobId: 'job:partial-delta',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-delta',
+    segmentId: 'seg:partial-delta',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples,
+    subtitles: [
+      { id: 'sub-boundary-start', startMs: 14000, endMs: 16000, text: '跨越起始覆盖边界的字幕' },
+      { id: 'sub-already-covered', startMs: 16000, endMs: 20000, text: '已覆盖字幕' },
+      { id: 'sub-middle-delta', startMs: 27000, endMs: 29000, text: '中间新增字幕' },
+      { id: 'sub-boundary-end', startMs: 39000, endMs: 42000, text: '跨越结束覆盖边界的字幕' },
+    ],
+    transcripts: [
+      { id: 'manual-boundary', startMs: 14000, endMs: 16000, text: '边界转写', source: 'manual' },
+      { id: 'manual-covered', startMs: 16000, endMs: 20000, text: '旧转写', source: 'manual' },
+      { id: 'manual-new', startMs: 42000, endMs: 48000, text: '新增转写', source: 'manual' },
+    ],
+    audio: { pcmBase64, sampleRate: 1000, startMs: 10000, endMs: 50000, seconds: 40 },
+    nowMs: 5,
+  });
+
+  const expectedRanges = [
+    { startMs: 10000, endMs: 15000 },
+    { startMs: 25000, endMs: 35000 },
+    { startMs: 40000, endMs: 50000 },
+  ];
+  assert.deepEqual(result.job.coverageRanges, expectedRanges);
+  assert.deepEqual(result.bundle.incrementalRanges, expectedRanges);
+  assert.deepEqual(frameInput.map((sample) => sample.t), [12000, 25000, 27000, 40000, 45000],
+    '半开区间边界与部分 sourceTimes 必须在 selectFrames 前准确过滤');
+  assert.deepEqual(frameInput.find((sample) => sample.t === 45000).sourceTimes, [45000],
+    '同图跨已覆盖/新增边界时只保留新增时间锚点');
+  assert.deepEqual(result.bundle.subtitles.map((cue) => cue.id), [
+    'sub-boundary-start', 'sub-middle-delta', 'sub-boundary-end',
+  ], '跨边界字幕保留完整原文，完全落在旧区间的字幕被剔除');
+  assert.deepEqual(result.bundle.subtitles[0], {
+    id: 'sub-boundary-start', startMs: 14000, endMs: 16000, text: '跨越起始覆盖边界的字幕',
+  }, '不制造词级裁切时间戳');
+  assert.deepEqual(result.bundle.transcripts.map((item) => item.id), [
+    'manual-boundary', 'manual-new',
+  ]);
+  assert.equal(result.bundle.audioPath, null, '不连续音频不能伪装成单条连续音频');
+  const expectedAudioRanges = [
+    { startMs: 10000, endMs: 14000 },
+    { startMs: 25000, endMs: 27000 },
+    { startMs: 29000, endMs: 35000 },
+    { startMs: 48000, endMs: 50000 },
+  ];
+  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), expectedAudioRanges,
+    'PCM 只保存新增区间中没有字幕或既有转写覆盖的连续样本');
+
+  const before = await h.coverage.all();
+  assert.equal(before.length, 2, '采集阶段不能提前认账');
+  const writesBeforeCommit = h.coverageWrites;
+  await h.coordinator.recordCoverage(result.job);
+  const after = await h.coverage.all();
+  assert.equal(after.length, 5, '只登记三个真正新增的时间片');
+  assert.equal(h.coverageWrites, writesBeforeCommit + 1,
+    '三个不连续覆盖区间必须在一次 appendMany 持久化中原子提交');
+  await h.coordinator.recordCoverage(result.job);
+  assert.equal((await h.coverage.all()).length, 5,
+    '提交认账恢复重复进入时，每个增量时间片必须独立幂等');
+  assert.deepEqual(after
+    .filter((record) => record.parentJobId === 'job:partial-delta')
+    .map((record) => ({ startMs: record.startMs, endMs: record.endMs }))
+    .sort((a, b) => a.startMs - b.startMs),
+  expectedRanges,
+  '账本按 startMs 排序，必须按 parentJobId 识别本次新增记录，而不是假定新记录都追加在末尾');
+  const replay = await h.coverage.find({
+    segment: { media, targetPath: NOTE, range: { startMs: 10000, endMs: 50000 } },
+  });
+  assert.equal(replay.status, 'covered',
+    '新增时间片提交后，原始回放区间应由覆盖记录并集完整覆盖');
+  assert.deepEqual(replay.uncoveredRanges, []);
+});
+
+test('partial audio subtracts only text-covered intervals and keeps adjacent speech gaps', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-a',
+  });
+  h.coordinator.evidence = {
+    ...evidenceLib,
+    selectFrames: () => [],
+  };
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 17));
+  const result = await h.coordinator.ingest({
+    jobId: 'job:partial-audio-gaps',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-audio-gaps',
+    segmentId: 'seg:partial-audio-gaps',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples: [],
+    subtitles: [
+      { id: 'sub-short', startMs: 12000, endMs: 13000, text: '一秒字幕' },
+      { id: 'sub-boundary', startMs: 24000, endMs: 26000, text: '跨边界字幕' },
+    ],
+    transcripts: [
+      { id: 'manual-short', startMs: 28000, endMs: 30000, text: '已有两秒转写', source: 'manual' },
+    ],
+    audio: {
+      pcmBase64: Buffer.from(new Uint8Array(pcm.buffer)).toString('base64'),
+      sampleRate: 1000, startMs: 10000, endMs: 50000,
+    },
+    nowMs: 6,
+  });
+
+  assert.deepEqual(result.bundle.incrementalRanges, [
+    { startMs: 10000, endMs: 15000 },
+    { startMs: 25000, endMs: 50000 },
+  ]);
+  assert.deepEqual(result.bundle.subtitles.map((cue) => cue.id), ['sub-short', 'sub-boundary']);
+  assert.deepEqual(result.bundle.transcripts.map((item) => item.id), ['manual-short']);
+  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), [
+    { startMs: 10000, endMs: 12000 },
+    { startMs: 13000, endMs: 15000 },
+    { startMs: 26000, endMs: 28000 },
+    { startMs: 30000, endMs: 50000 },
+  ], '只扣除准确覆盖的文字区间，保留新增区间中的其它音频样本');
+});
+
+test('partial audio ingest fails closed when codec is unavailable', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-audio',
+  });
+  h.coordinator.audio = null;
+
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 19));
+  const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+  await assert.rejects(h.coordinator.ingest({
+    jobId: 'job:partial-without-codec',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-without-codec',
+    segmentId: 'seg:partial-without-codec',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    audio: { pcmBase64, sampleRate: 1000, startMs: 10000, endMs: 50000 },
+    nowMs: 6,
+  }), /未注入音频编解码模块/);
+  assert.equal(await h.jobStore.get('job:partial-without-codec'), null,
+    '音频未能按新增区间持久化时，不得创建一个看似成功的任务');
+  assert.equal((await h.coverage.all()).length, 1,
+    '采集失败不得写入覆盖账本');
+});
+
+test('ASR transcribes uncovered audio files independently and resumes only failed ranges', async () => {
+  const h = makeHarness();
+  h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
+  const calls = [];
+  let secondAttempt = false;
+  h.coordinator.transcriber = {
+    async transcribe({ path, range }) {
+      calls.push({ path, range });
+      if (path === 'audio-25000-35000.wav' && !secondAttempt) {
+        throw new Error('temporary ASR error');
+      }
+      return {
+        text: `speech from ${path}`,
+        startMs: range.startMs - 500,
+        endMs: range.endMs + 500,
+      };
+    },
+  };
+  const bundle = {
+    audioPath: null,
+    audioSegments: [
+      { audioPath: 'audio-10000-15000.wav', range: { startMs: 10000, endMs: 15000 } },
+      { audioPath: 'audio-25000-35000.wav', range: { startMs: 25000, endMs: 35000 } },
+      { audioPath: 'audio-40000-50000.wav', range: { startMs: 40000, endMs: 50000 } },
+    ],
+    subtitles: [],
+    transcripts: [],
+  };
+  const job = { evidence: { audioRange: null } };
+
+  const first = await h.coordinator.transcribe(bundle, job);
+  assert.equal(first.ok, true, '部分成功应保留已完成转写，不丢弃整批');
+  assert.equal(first.transcripts.length, 2);
+  assert.match(first.reason, /temporary ASR error/);
+  assert.deepEqual(calls.map((call) => call.path), [
+    'audio-10000-15000.wav', 'audio-25000-35000.wav', 'audio-40000-50000.wav',
+  ]);
+  assert.deepEqual(first.transcripts.map((item) => [item.startMs, item.endMs]), [
+    [10000, 15000], [40000, 50000],
+  ], 'ASR 返回的时间必须夹紧到对应真实音频片段');
+
+  secondAttempt = true;
+  const resumed = await h.coordinator.transcribe({
+    ...bundle,
+    transcripts: first.transcripts,
+  }, job);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.transcripts.length, 3);
+  assert.equal(calls.filter((call) => call.path === 'audio-10000-15000.wav').length, 1,
+    '恢复时不得再次付费转写已完成的时间片');
+  assert.equal(calls.filter((call) => call.path === 'audio-40000-50000.wav').length, 1,
+    '恢复时不得再次付费转写已完成的时间片');
+  assert.equal(calls.filter((call) => call.path === 'audio-25000-35000.wav').length, 2,
+    '只有失败的时间片允许重试');
+});
+
+test('ASR 只跳过与字幕重叠的音频片段，不丢弃其他无字幕增量', async () => {
+  const h = makeHarness();
+  h.coordinator.assetStore.readBytes = async (path) => Buffer.from(path);
+  const calls = [];
+  h.coordinator.transcriber = {
+    async transcribe(request) {
+      calls.push(request.path);
+      return { text: 'speech', startMs: request.range.startMs, endMs: request.range.endMs };
+    },
+  };
+  const result = await h.coordinator.transcribe({
+    audioPath: null,
+    audioSegments: [
+      { audioPath: 'covered.wav', range: { startMs: 1000, endMs: 3000 } },
+      { audioPath: 'uncovered.wav', range: { startMs: 5000, endMs: 7000 } },
+    ],
+    subtitles: [{ id: 'sub', startMs: 1000, endMs: 3000, text: '已有精确字幕' }],
+    transcripts: [],
+  }, { evidence: { audioRange: null } });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['uncovered.wav'],
+    '有字幕的音频片段按字幕优先跳过，无字幕的增量仍需转写');
+  assert.equal(result.transcripts.length, 1);
+  assert.match(result.reason, /1 个新增音频片段已有字幕/);
 });
 
 

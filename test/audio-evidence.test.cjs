@@ -59,6 +59,34 @@ test('base64 往返不丢样本，且容忍非 4 倍数长度的脏数据', () =
   assert.equal(audioEvidence.decodePcmBase64('').length, 0);
 });
 
+test('PCM 按多个新增时间区间切片，不拼接、不复制已覆盖样本', () => {
+  const pcm = new Float32Array(800);
+  for (let i = 0; i < pcm.length; i += 1) pcm[i] = i / 800;
+  const base64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+  const slices = audioEvidence.slicePcmBase64(base64, 8000, 1000, [
+    { startMs: 1025, endMs: 1050 },
+    { startMs: 1075, endMs: 1100 },
+    { startMs: 1200, endMs: 1300 },
+  ]);
+  assert.equal(slices.length, 2, '超出实际音频样本的区间不得编造内容');
+  assert.equal(slices[0].startMs, 1025);
+  assert.equal(slices[0].endMs, 1050);
+  assert.equal(slices[0].sampleCount, 200);
+  assert.equal(slices[1].startMs, 1075);
+  assert.equal(slices[1].endMs, 1100);
+  assert.equal(slices[1].sampleCount, 200);
+  const first = audioEvidence.decodePcmBase64(slices[0].pcmBase64);
+  const second = audioEvidence.decodePcmBase64(slices[1].pcmBase64);
+  assert.deepEqual(Array.from(first), Array.from(pcm.slice(200, 400)));
+  assert.deepEqual(Array.from(second), Array.from(pcm.slice(600, 800)));
+});
+
+test('PCM 切片拒绝非法音频起点与空区间', () => {
+  assert.deepEqual(audioEvidence.slicePcmBase64('', 16000, 0, [{ startMs: 0, endMs: 10 }]), []);
+  assert.deepEqual(audioEvidence.slicePcmBase64('AAAA', 16000, -1, [{ startMs: 0, endMs: 10 }]), []);
+  assert.deepEqual(audioEvidence.slicePcmBase64('AAAA', 16000, 0, [{ startMs: 10, endMs: 10 }]), []);
+});
+
 test('静音判定：全零不算可转写音频', () => {
   assert.equal(audioEvidence.hasAudibleSignal(new Float32Array(1000)), false);
   const loud = new Float32Array(1000);
@@ -251,9 +279,21 @@ test('证据包持久化去重帧的全部时间锚点', () => {
   }), /必须包含代表帧/);
 });
 
+test('部分重叠的生成提示明确区分新增时间片与跨边界上下文', () => {
+  const message = buildUserMessage({
+    sequence: '字幕 [25000, 55000)ms：跨边界字幕全文',
+    incrementalRanges: [{ startMs: 30000, endMs: 55000 }, { startMs: 70000, endMs: 80000 }],
+  });
+  assert.match(message, /本次新增内容的精确边界/);
+  assert.match(message, /只有：\[30000, 55000\)ms、\[70000, 80000\)ms/);
+  assert.match(message, /跨越边界的字幕或语音片段为了保留原始上下文会保持完整文本和原始起止时间/);
+  assert.match(message, /不得伪造拆词后的时间/);
+  assert.match(message, /边界外文本当成本次新讲授的事实/);
+});
+
 test('语音缺失原因必须进提示词，否则模型会拿截图编结论', () => {
   const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
-  assert.match(withGap, /本段语音证据缺失/);
+  assert.match(withGap, /本段语音证据状态/);
   assert.match(withGap, /网络错误/);
   // 缺语音时的正确交代方式（F-01 改口径）：正文对认不全的符号留 \cdots 缺口，
   // 需要人回看的疑点进 uncertainClaims。旧断言要求正文写"待核对"，
@@ -264,7 +304,23 @@ test('语音缺失原因必须进提示词，否则模型会拿截图编结论',
   assert.ok(!/写成"（此处板书不清/.test(withGap), '不得再要求正文插占位语');
 
   const noGap = buildUserMessage({ sequence: '证据' });
-  assert.ok(!noGap.includes('本段语音证据缺失'));
+  assert.ok(!noGap.includes('本段语音证据状态'));
+});
+
+test('partial ASR failure does not tell the model to discard successful transcript evidence', () => {
+  const message = buildUserMessage({
+    sequence: [
+      '字幕 [10000, 12000)ms：已有字幕',
+      'ASR [13000, 15000)ms：成功转写的语音',
+    ].join('\\n'),
+    speechGap: 'ASR 失败（15000–17000ms）：temporary network error；1 个新增音频片段已有字幕，按字幕优先规则跳过 ASR',
+  });
+  assert.match(message, /本段直接证据中已经提供的字幕和成功 ASR 文本仍然有效/);
+  assert.match(message, /已有字幕.*不属于语音缺失/);
+  assert.match(message, /只有明确报告转写失败、空文本或音频读取失败的区间才是语音证据缺口/);
+  assert.match(message, /不得把局部 ASR 失败扩大成“整段只有截图”/);
+  assert.match(message, /成功转写的语音/);
+  assert.match(message, /temporary network error/);
 });
 
 test('音频以 Promise 形式交来时必须被解析（真机曾整段丢失语音）', async () => {

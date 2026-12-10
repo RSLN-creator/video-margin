@@ -27,7 +27,7 @@
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
 const visualDiagnostics = require('./visual-diagnostics');
-const { findInFlightCovering, isInFlightJobStatus } = require('../domain/coverage-index');
+const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
 const {
   JOB_STATUS,
@@ -40,6 +40,52 @@ const {
 
 /** 笔记内容摘要：用于确认"生成前的正文"与"提交时的正文"是同一份。 */
 const digest = (text) => createHash('sha256').update(String(text ?? '').replace(/\r\n/g, '\n')).digest('hex');
+/** 半开区间判断：只保留与某个真实新增时间片相交的证据。 */
+function intersectsRanges(startMs, endMs, ranges) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return false;
+  return ranges.some((range) => startMs < range.endMs && endMs > range.startMs);
+}
+
+/** 同图多次出现时，仅保留落在本次新增时间片中的原始出现时间。 */
+function samplesInRanges(samples, ranges) {
+  return (Array.isArray(samples) ? samples : []).flatMap((sample) => {
+    if (!sample || !Number.isSafeInteger(sample.t) || sample.t < 0) return [];
+    const sourceTimes = Array.isArray(sample.sourceTimes) && sample.sourceTimes.length
+      ? sample.sourceTimes
+      : [sample.t];
+    const retained = [...new Set(sourceTimes.filter((time) => Number.isSafeInteger(time)
+      && time >= 0 && ranges.some((range) => time >= range.startMs && time < range.endMs)))]
+      .sort((a, b) => a - b);
+    if (!retained.length) return [];
+    return [{ ...sample, t: retained[0], sourceTimes: retained }];
+  }).sort((a, b) => a.t - b.t);
+}
+
+/** 字幕/ASR 只保留与新增区间相交的整条证据；跨边界 cue 保留原文与原始时间。 */
+function timedEvidenceInRanges(items, ranges) {
+  return (Array.isArray(items) ? items : []).filter((item) =>
+    intersectsRanges(Number(item?.startMs), Number(item?.endMs), ranges));
+}
+
+/** 持久化树不允许共享对象引用；为每个字段建立独立的纯数据快照。 */
+function copyMediaRanges(ranges) {
+  return (Array.isArray(ranges) ? ranges : []).map((range) => ({
+    startMs: range.startMs,
+    endMs: range.endMs,
+  }));
+}
+
+function copyAudioSegments(segments) {
+  return (Array.isArray(segments) ? segments : []).map((segment) => ({
+    audioPath: segment.audioPath,
+    range: {
+      startMs: segment.range.startMs,
+      endMs: segment.range.endMs,
+    },
+  }));
+}
+
+
 
 const DEFAULT_RETRY_BACKOFF_MS = 800;
 const MAX_RETRY_BACKOFF_MS = 30_000;
@@ -285,22 +331,53 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
 
   /**
-   * 把一次已提交的片段写进课程覆盖索引。
+   * 把已经成功写入 Markdown 的任务区间写进课程覆盖索引。
    *
-   * 只有 commitDraft 走到 COMMITTED 之后才调用。失败 / BLOCKED / 未提交的片段
-   * 一律不记，否则用户会永久丢掉那一段内容。
+   * 调用时任务仍处于 COMMITTING：必须先原子持久化全部新增区间，再转为 COMMITTED。
+   * 这样并发 ingest 始终能从 in-flight 任务或 committed coverage 至少看到一个，
+   * 不会在两者之间出现可重复排队的竞态窗口。写入失败时保留 COMMITTING，恢复只补账本。
+   * 未成功写入 Markdown 的任务（失败 / BLOCKED / 未提交）一律不记覆盖，
+   * 否则用户会永久丢掉那一段内容。
    */
   async recordCoverage(job) {
-    if (!this.coverage || typeof this.coverage.append !== 'function') return null;
+    if (!this.coverage
+      || (typeof this.coverage.appendMany !== 'function' && typeof this.coverage.append !== 'function')) return null;
     const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath || !job.media || !job.range) return null;
-    return this.coverage.append({
+    const ranges = Array.isArray(job.coverageRanges) && job.coverageRanges.length
+      ? job.coverageRanges
+      : [job.range];
+    const entries = ranges.map((range) => ({
       media: job.media,
       targetPath,
-      range: job.range,
-      jobId: job.jobId,
+      range,
+      // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
+      jobId: ranges.length === 1
+        ? job.jobId
+        : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`,
+      parentJobId: ranges.length > 1 ? job.jobId : null,
       committedAtMs: Date.now(),
-    });
+    }));
+    // 多区间必须使用 coverageStore 的单次原子写入，避免崩溃留下半份覆盖索引。
+    let result;
+    if (typeof this.coverage.appendMany === 'function') {
+      result = await this.coverage.appendMany(entries);
+    } else {
+      if (entries.length > 1) {
+        throw new Error('覆盖索引不支持 appendMany，拒绝非原子记录多个新增时间片');
+      }
+      // 单区间兼容旧的轻量测试/适配器；生产 store 提供 appendMany。
+      result = await this.coverage.append(entries[0]);
+    }
+
+    // 覆盖数据完全持久化之后再记录确认时间。若 Job patch 失败，下一次 resume
+    // 会通过稳定 range jobId 重放 appendMany；覆盖 store 的操作幂等，不会生成副本。
+    if (typeof this.jobStore.patch === 'function') {
+      await this.jobStore.patch(job.jobId, {
+        coverageRecordedAtMs: Date.now(),
+      });
+    }
+    return result;
   }
 
   /**
@@ -371,14 +448,14 @@ class PipelineCoordinator {
       };
     }
 
-    // 课程覆盖去重：与"同一次任务的重放"是两件事。
-    // jobId 由精确毫秒推导，重播同一段几乎总有几十到上千毫秒偏差，必然得到新 jobId；
-    // 所以必须按"是否覆盖同一段课程"来判断，而不是按字面时间相等。
-    // 只在目标笔记已绑定时判断——没绑定就没有"已写入哪里"可言。
+    // 课程覆盖去重：partial 不再只是诊断状态，而是据此切出真正的新内容区间。
+    // job.range/jobId 仍保留采集到的原始片段身份；coverageRanges 独立记录本任务实际新增的内容。
+    let coverageDecision = null;
     if (targetPath && this.coverage && typeof this.coverage.find === 'function') {
-      const decision = await this.coverage.find({
+      coverageDecision = await this.coverage.find({
         segment: { media, targetPath, range, sessionId },
       });
+      const decision = coverageDecision;
       if (decision && decision.status === 'covered') {
         // 已覆盖：不落盘、不入队，如实告诉调用方这是重复观看。
         // 这不是错误，也不该写入任何东西。
@@ -416,7 +493,31 @@ class PipelineCoordinator {
       }
     }
 
-    const picked = this.evidence.selectFrames(samples);
+    const incrementalRanges = coverageDecision?.status === 'partial'
+      ? coverageDecision.uncoveredRanges
+      : [{ startMs: range.startMs, endMs: range.endMs }];
+    if (!Array.isArray(incrementalRanges) || incrementalRanges.length === 0) {
+      throw new Error('覆盖判定返回 partial，但未提供有效的未覆盖时间区间；拒绝把已覆盖内容再次入账');
+    }
+    const partialOverlap = coverageDecision?.status === 'partial';
+    const incrementalSamples = partialOverlap ? samplesInRanges(samples, incrementalRanges) : samples;
+    const incrementalSubtitles = partialOverlap ? timedEvidenceInRanges(subtitles, incrementalRanges) : (Array.isArray(subtitles) ? subtitles : []);
+    const incrementalTranscripts = partialOverlap
+      ? timedEvidenceInRanges(input.transcripts, incrementalRanges)
+      : (Array.isArray(input.transcripts) ? input.transcripts : []);
+    // 部分重叠时只对没有字幕/已有转写覆盖的新增时间片保留原始 PCM。
+    // 不把不连续区间拼接，也不对已有文字证据重复付 ASR 费用。
+    const existingTextRanges = [
+      ...incrementalSubtitles,
+      ...incrementalTranscripts,
+    ].map((item) => ({
+      startMs: item.startMs,
+      endMs: item.endMs,
+    }));
+    const audioEvidenceRanges = partialOverlap
+      ? incrementalRanges.flatMap((range) => uncoveredRanges(range, existingTextRanges))
+      : incrementalRanges;
+    const picked = this.evidence.selectFrames(incrementalSamples);
     const frames = [];
     // 附件目录名：**全链路唯一来源**是 domain/asset-key。
     //
@@ -443,32 +544,58 @@ class PipelineCoordinator {
       });
     }
 
-    // 音频落盘：与截图同样"先写成功再入账"。
-    // 落盘失败按证据缺失处理——静默丢弃音频会让这一段的语音证据永久消失，
-    // 而用户只会看到一篇"只有截图"的笔记，看不出少了什么。
+    // 音频落盘：部分重叠时按每个新增时间片分别切 PCM，绝不把不连续语音拼成一条假时间轴。
     let audioPath = null;
     let audioRange = null;
-    // 音频编解码由装配层注入（domain/audio-evidence）。缺了就不落音频，
-    // 但要留痕——静默跳过会让"用户开了语音补充却没转写"变成无解之谜。
+    const audioSegments = [];
     if (input.audio && typeof input.audio.pcmBase64 === 'string' && input.audio.pcmBase64) {
       if (!this.audio || typeof this.audio.wavFromPcmBase64 !== 'function') {
         const error = new Error('未注入音频编解码模块，本段音频无法落盘');
+        if (partialOverlap) {
+          // partial capture 必须拒绝静默丢弃不可重采的语音；调用方可以明确提示并重新采集。
+          throw error;
+        }
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
       } else {
-        const wav = this.audio.wavFromPcmBase64(input.audio.pcmBase64, input.audio.sampleRate);
-        if (wav.length) {
+        const audioStartMs = Math.max(0, Math.round(Number(input.audio.startMs) || 0));
+        const audioEndMs = Math.max(audioStartMs, Math.round(Number(input.audio.endMs) || audioStartMs));
+        const parts = partialOverlap
+          ? (() => {
+            if (typeof this.audio.slicePcmBase64 !== 'function') {
+              throw new Error('当前音频适配器不支持按新增时间片切片；拒绝重复处理已覆盖语音');
+            }
+            return this.audio.slicePcmBase64(
+              input.audio.pcmBase64,
+              input.audio.sampleRate,
+              audioStartMs,
+              audioEvidenceRanges,
+            );
+          })()
+          : [{
+            pcmBase64: input.audio.pcmBase64,
+            sampleRate: input.audio.sampleRate,
+            startMs: audioStartMs,
+            endMs: audioEndMs,
+          }];
+
+        for (const part of parts) {
+          const wav = this.audio.wavFromPcmBase64(part.pcmBase64, part.sampleRate);
+          if (!wav.length) continue;
           const savedAudio = await this.assetStore.saveAudio({
             courseKey,
-            startMs: Math.round(Number(input.audio.startMs) || 0),
-            endMs: Math.round(Number(input.audio.endMs) || 0),
+            startMs: part.startMs,
+            endMs: part.endMs,
             buffer: Buffer.from(wav),
           });
-          audioPath = savedAudio.path;
-          audioRange = {
-            startMs: Math.round(Number(input.audio.startMs) || 0),
-            endMs: Math.round(Number(input.audio.endMs) || 0),
-          };
+          audioSegments.push({
+            audioPath: savedAudio.path,
+            range: { startMs: part.startMs, endMs: part.endMs },
+          });
+        }
+        if (audioSegments.length === 1) {
+          audioPath = audioSegments[0].audioPath;
+          audioRange = audioSegments[0].range;
         }
       }
     }
@@ -476,11 +603,11 @@ class PipelineCoordinator {
     // 完整证据包入账：字幕正文与起止时间、帧路径与哈希、源指纹都要在，
     // 否则重启后没有依据重建 bundle，只能报"缺少证据包"。
     // 仍然不存 Base64 —— 图片与音频只保留路径引用。
-    const normalized = normalizeTranscripts(input.transcripts);
+    const normalized = normalizeTranscripts(incrementalTranscripts);
     const bundle = {
       segmentId,
       range: { startMs: range.startMs, endMs: range.endMs },
-      subtitles: subtitles.map((cue, i) => ({
+      subtitles: incrementalSubtitles.map((cue, i) => ({
         id: cue.id || `sub-${String(i + 1).padStart(3, '0')}`,
         startMs: cue.startMs,
         endMs: cue.endMs,
@@ -496,6 +623,8 @@ class PipelineCoordinator {
       })).sort((a, b) => a.atMs - b.atMs),
       transcripts: normalized,
       audioPath,
+      audioSegments: copyAudioSegments(audioSegments),
+      incrementalRanges: copyMediaRanges(incrementalRanges),
       sourceFingerprint: media.sourceKey,
     };
     validateEvidenceBundle(bundle);
@@ -519,8 +648,11 @@ class PipelineCoordinator {
         framePaths: bundle.frames.map((f) => f.path),
         // 音频区间必须单独入账：转写要用它标注覆盖范围，
         // 而 bundle.range 是片段区间，两者不是一回事。
-        audioRange,
+        audioRange: audioRange ? { startMs: audioRange.startMs, endMs: audioRange.endMs } : null,
+        audioSegments: copyAudioSegments(audioSegments),
+        coverageRanges: copyMediaRanges(incrementalRanges),
       },
+      coverageRanges: copyMediaRanges(incrementalRanges),
       status: JOB_STATUS.CAPTURED,
       attempts: 0,
       createdAtMs: nowMs,
@@ -674,7 +806,20 @@ class PipelineCoordinator {
     };
 
     for (const job of jobs) {
-      if (job.status === JOB_STATUS.COMMITTED) { counts.committed += 1; continue; }
+      if (job.status === JOB_STATUS.COMMITTED) {
+        counts.committed += 1;
+        if (!job.coverageRecordedAtMs) {
+          try {
+            await this.recordCoverage(job);
+          } catch (error) {
+            counts.errors.push({
+              jobId: job.jobId,
+              message: `笔记已提交，但覆盖账本恢复失败：${error.message}`,
+            });
+          }
+        }
+        continue;
+      }
       if (job.status === JOB_STATUS.CANCELLED) { counts.cancelled += 1; continue; }
       if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
       if (job.status === JOB_STATUS.BLOCKED) { counts.blocked += 1; continue; }
@@ -743,7 +888,22 @@ class PipelineCoordinator {
   async process(jobId, { bundle = null, title = '', courseContext = null, signal = null } = {}) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
-    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.COMMITTED) {
+      if (job.coverageRecordedAtMs) return { ok: true, status: job.status, coverageRecorded: true };
+      try {
+        const coverage = await this.recordCoverage(job);
+        return { ok: true, status: job.status, coverageRecorded: Boolean(coverage) };
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+        return {
+          ok: true,
+          status: job.status,
+          coverageRecorded: false,
+          warning: `笔记已提交，但覆盖账本尚未确认：${error.message}`,
+        };
+      }
+    }
     if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
     if (job.status === JOB_STATUS.FAILED) {
       return { ok: false, status: job.status, reason: job.lastError?.reason || '任务已失败，需人工重试' };
@@ -829,6 +989,10 @@ class PipelineCoordinator {
     if (digest(raw) !== expected) return null;
 
     try {
+      // 覆盖必须在 COMMITTING 期间完整持久化，之后才允许转 COMMITTED。
+      // 否则另一个 ingest 可能同时看不到覆盖记录、也看不到 in-flight 任务，
+      // 在极短窗口内重新排队同一段课程内容。
+      await this.recordCoverage(job);
       await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
         expectedNoteDigest: null,
         noteBaseDigest: null,
@@ -837,19 +1001,19 @@ class PipelineCoordinator {
         updatedAtMs: Date.now(),
       });
       this.emit();
-      // 认账成功 = 正文确实写进去了，覆盖索引必须同步补记。
-      //
-      // 这里曾经漏记：认账路径直接 return，只有 commitDraft 末尾会 recordCoverage。
-      // 结果是"写入成功但账本确认前中断"的那一段，正文在笔记里、覆盖索引里却没有它，
-      // 下次重播会因为查不到覆盖而再写一遍——正是覆盖去重要防的那个重复堆积。
-      // 补记是幂等的（appendCoverage 按 jobId 去重），重复进入不会产生第二条。
-      await this.recordCoverage(job).catch((error) => {
-        this.stateErrors.push(error);
-        if (this.stateErrors.length > 20) this.stateErrors.shift();
-      });
-      return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true };
+      return { ok: true, status: JOB_STATUS.COMMITTED, acknowledged: true, coverageRecorded: true };
     } catch (error) {
-      throw this.storageError(jobId, error);
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      // 笔记摘要已匹配，说明正文确实写入；覆盖失败时保留 COMMITTING，
+      // 让下一次恢复只重试账本，不重新请求模型或改写 Markdown。
+      return {
+        ok: false,
+        status: JOB_STATUS.COMMITTING,
+        acknowledged: false,
+        recoverable: true,
+        reason: `笔记已写入，但覆盖账本尚未确认：${error.message}`,
+      };
     }
   }
 
@@ -863,53 +1027,114 @@ class PipelineCoordinator {
    *
    * 返回三种结果，调用方必须区分：
    *   { ok: true,  transcript }   成功，带上覆盖区间
-   *   { ok: false, reason, skipped: true }  不该转（有字幕 / 无音频 / 关闭）
+   *   { ok: false, reason, skipped: true }  不该转（对应音频片段已有字幕 / 无音频 / 关闭）
    *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
    */
   async transcribe(bundle, job, { signal = null } = {}) {
+    const already = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
     const configured = this.transcriber && typeof this.transcriber.transcribe === 'function';
-    if (!configured) return { ok: false, skipped: true, reason: '未接入语音转写' };
-    if (!bundle?.audioPath) return { ok: false, skipped: true, reason: '本段没有音频证据' };
-    // 已有字幕就不要转写：字幕是人工校对过的精确文本，
-    // 用它再加一份机器转写只会让模型在两份不一致的文本之间挑选。
-    if ((bundle.subtitles?.length ?? 0) > 0) {
-      return { ok: false, skipped: true, reason: '本段已有字幕，不需要语音转写' };
+    if (!configured) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '未接入语音转写' };
     }
-    const already = bundle.transcripts ?? [];
-    if (already.length) return { ok: true, transcript: already[0], cached: true };
 
-    const range = job?.evidence?.audioRange ?? null;
-    if (!range) return { ok: false, reason: '音频缺少覆盖区间，无法标注转写时间范围' };
+    // 新格式支持多个不连续音频片段；旧任务继续从 audioPath/audioRange 迁移读取。
+    const segments = Array.isArray(bundle?.audioSegments) && bundle.audioSegments.length
+      ? bundle.audioSegments
+      : (bundle?.audioPath
+        ? [{ audioPath: bundle.audioPath, range: job?.evidence?.audioRange ?? null }]
+        : []);
+    if (!segments.length) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '本段没有音频证据' };
+    }
 
-    // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
-    const buffer = await this.assetStore.readBytes?.(bundle.audioPath);
-    if (!buffer) return { ok: false, reason: `音频文件读不到：${bundle.audioPath}` };
+    const candidates = segments.filter((segment) => segment?.audioPath
+      && segment.range
+      && !already.some((item) => item.startMs <= segment.range.startMs
+        && item.endMs >= segment.range.endMs));
+    if (!candidates.length) return { ok: true, transcripts: already, cached: true };
 
-    try {
-      const result = await this.transcriber.transcribe({
-        buffer, path: bundle.audioPath, range, signal,
-      });
-      const text = String(result?.text ?? '').trim();
-      if (!text) return { ok: false, reason: '语音转写返回空文本' };
-      // 只采用区间级时间戳：这里用音频实际覆盖区间，不按"转写文本长度"去猜。
-      const startMs = Math.max(0, Math.round(Number(result?.startMs ?? range.startMs)));
-      const endMs = Math.max(startMs, Math.round(Number(result?.endMs ?? range.endMs)));
-      return {
-        ok: true,
-        transcript: {
+    // 保持字幕优先：某段音频只要已有字幕与其时间相交，就不再为该段追加 ASR，
+    // 避免同一时间同时出现两份不同来源的文本；但不让一段字幕跳过其他无字幕的增量音频。
+    const pending = candidates.filter((segment) => !(bundle.subtitles || []).some((cue) =>
+      Number(cue.startMs) < segment.range.endMs
+      && Number(cue.endMs) > segment.range.startMs));
+    const skippedForSubtitles = candidates.length - pending.length;
+    if (!pending.length) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '新增音频时间片已有字幕覆盖，不需要语音转写' };
+    }
+
+    const transcripts = already.slice();
+    const failures = [];
+    for (const segment of pending) {
+      if (signal?.aborted) throw new Error('用户取消');
+      const { audioPath, range } = segment;
+      if (!range) {
+        failures.push('音频缺少覆盖区间，无法标注转写时间范围');
+        continue;
+      }
+      // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
+      const buffer = await this.assetStore.readBytes?.(audioPath);
+      if (!buffer) {
+        failures.push(`音频文件读不到：${audioPath}`);
+        continue;
+      }
+      try {
+        const result = await this.transcriber.transcribe({
+          buffer, path: audioPath, range, signal,
+        });
+        const text = String(result?.text ?? '').trim();
+        if (!text) {
+          failures.push(`语音转写返回空文本：${range.startMs}–${range.endMs}ms`);
+          continue;
+        }
+        // ASR 只提供区间级文本；把供应商区间限制在真实音频片段内，不推造词级时间戳。
+        const reportedStart = Number(result?.startMs ?? range.startMs);
+        const reportedEnd = Number(result?.endMs ?? range.endMs);
+        const startMs = Math.max(range.startMs, Math.min(range.endMs, Math.round(reportedStart)));
+        const endMs = Math.max(startMs, Math.min(range.endMs, Math.round(reportedEnd)));
+        if (endMs <= startMs) {
+          failures.push(`语音转写时间范围无效：${range.startMs}–${range.endMs}ms`);
+          continue;
+        }
+        transcripts.push({
           id: `asr-${startMs}-${endMs}`,
           startMs,
           endMs,
           text,
           source: 'asr',
-        },
-      };
-    } catch (error) {
-      // 用户取消必须原样抛给上层，否则会被当成"转写失败但可继续"，
-      // 用户点了取消却还在烧额度。
-      if (signal?.aborted) throw error;
-      return { ok: false, reason: `语音转写失败：${error?.message ?? error}` };
+        });
+      } catch (error) {
+        // 用户取消必须原样抛给上层，否则可能继续烧额度。
+        if (signal?.aborted) throw error;
+        failures.push(`语音转写失败（${range.startMs}–${range.endMs}ms）：${error?.message ?? error}`);
+      }
     }
+
+    if (transcripts.length > already.length) {
+      return {
+        ok: true,
+        transcripts: normalizeTranscripts(transcripts),
+        reason: [
+          ...failures,
+          ...(skippedForSubtitles ? [`${skippedForSubtitles} 个新增音频片段已有字幕，按字幕优先规则跳过 ASR`] : []),
+        ].join('；'),
+      };
+    }
+    if (failures.length) return { ok: false, reason: failures.join('；') };
+    if (skippedForSubtitles === candidates.length) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '新增音频时间片已有字幕覆盖，不需要语音转写' };
+    }
+    return already.length
+      ? { ok: true, transcripts: already, cached: true }
+      : { ok: false, skipped: true, reason: '没有可转写的新增音频样本' };
   }
 
   /**
@@ -934,13 +1159,17 @@ class PipelineCoordinator {
     // 永远进不了这一段笔记，等于白花钱。
     let effectiveBundle = bundle;
     let transcriptNote = '';
-    if (!(bundle.transcripts?.length)) {
+    const hasAudioEvidence = Boolean(bundle.audioPath)
+      || (Array.isArray(bundle.audioSegments) && bundle.audioSegments.length > 0);
+    if (!(bundle.transcripts?.length) || hasAudioEvidence) {
       const speech = await this.transcribe(bundle, job, { signal });
       if (speech.ok) {
         effectiveBundle = {
           ...bundle,
-          transcripts: normalizeTranscripts([...(bundle.transcripts ?? []), speech.transcript]),
+          transcripts: normalizeTranscripts(speech.transcripts
+            || [...(bundle.transcripts ?? []), ...(speech.transcript ? [speech.transcript] : [])]),
         };
+        if (speech.reason) transcriptNote = speech.reason;
         // 转写结果必须立刻落进任务账本：否则进程崩溃后重来一遍要再付一次 ASR 费用，
         // 而且用户会看到同一段音频被转了两次（内容相同、ID 相同，但费用是真的）。
         await this.jobStore.patch(jobId, {
@@ -1006,6 +1235,7 @@ class PipelineCoordinator {
       courseNoteContext: rawSnapshot || '',
       title: courseTitle,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
+      incrementalRanges: effectiveBundle.incrementalRanges ?? null,
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
@@ -1317,22 +1547,31 @@ class PipelineCoordinator {
     }
     // notes.commit 已成功返回；与视觉桥草稿、sanitizer 后草稿分开记录。
     await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
+
+    // Markdown 已成功写入，但任务仍保持 COMMITTING，直到覆盖账本完整持久化。
+    // 这样其它并发 ingest 始终能通过 in-flight 索引复用这个任务，不会从
+    // “笔记已写”到“coverage 写盘”的间隙重复处理同一段课程内容。
+    try {
+      await this.recordCoverage(job);
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      this.emit();
+      return {
+        ok: false,
+        status: JOB_STATUS.COMMITTING,
+        recoverable: true,
+        noteCommitted: true,
+        reason: `笔记已写入，但覆盖账本尚未确认：${error.message}`,
+      };
+    }
+
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
       expectedNoteDigest: null,
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
     });
     this.emit();
-
-    // 提交成功之后才记覆盖。
-    // 顺序不能反：写入失败会走 settleFailure 返回，不会到这里；
-    // 若提前记录，那一段会被当成"已覆盖"，用户就永久拿不回来了。
-    await this.recordCoverage(job).catch(() => {
-      // 覆盖记录失败不影响本次提交的正确性：
-      // 最坏结果是下次重播多写一遍，而不是丢失已写内容。
-      // 但不能静默——记下警告，便于诊断。
-      this.emit();
-    });
 
     // 提交成功后才更新课程上下文（索引用的是已提交内容）
     if (courseContext && normalized.contextDelta) {
