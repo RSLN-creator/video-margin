@@ -282,6 +282,32 @@ test('公式规则优先于"写完整"的冲动', () => {
   );
 });
 
+test('完整目标笔记原样进入每次生成上下文，不受最近正文短窗口截断', () => {
+  const { buildUserMessage } = require('../ai/prompts/follow-note');
+  const longParagraph = '这是已经写入的历史课程解释，包含知识关系与推导线索。'.repeat(180);
+  const fullNote = [
+    '---',
+    'video: https://www.bilibili.com/video/BV1xx411c7mD/',
+    '---',
+    '## 随堂笔记',
+    '### 电流镜',
+    longParagraph,
+  ].join('\n');
+  const message = buildUserMessage({
+    title: '模电',
+    courseNoteContext: fullNote,
+    contextView: '已讲概念：镜像电流源',
+    sequence: '[00:04.0] 字幕（sub-001-4000）：输出电流如何计算',
+  });
+
+  assert.ok(fullNote.length > 1200, '测试输入必须超过旧 recentBody 字符预算');
+  assert.ok(message.includes(fullNote), '完整 note snapshot 必须逐字进入模型消息');
+  assert.match(message, /完整已有内容/);
+  assert.match(message, /不是本段新证据/);
+  assert.match(message, /本段直接证据/);
+  assert.match(message, /sub-001-4000/);
+});
+
 test('字幕原文与提示词一起构成完整请求，符号不外泄为指令', () => {
   const { buildUserMessage, buildSystemPrompt } = require('../ai/prompts/follow-note');
   // 真实场景：字幕里出现 LaTeX 反斜杠与数学符号，不能破坏消息结构

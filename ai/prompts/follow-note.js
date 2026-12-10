@@ -37,8 +37,11 @@ const { createHash } = require('node:crypto');
  *   段落内写明优先级：产品硬约束 > 用户偏好 > 单次任务上下文，
  *   偏好不得覆盖证据边界、安全与隐私约束。此前生产链路传空对象，
  *   偏好只在 Golden Set 评测链路生效，属于"评测比生产更宽松"。
+ * 3.4.0：每次生成显式携带完整目标笔记，而不是只传最近 1,200 字正文；
+ *   完整笔记用于跨章节理解、去重、指代和纠错，当前片段证据仍独立标注；
+ *   历史正文不得冒充当前片段新证据。prompt/version 与 Job 记录同步递增。
  */
-const PROMPT_VERSION = '3.3.0';
+const PROMPT_VERSION = '3.4.0';
 
 const SYSTEM = `你是一名专业的学科教师、教材编写者和学习内容组织者。你要依据本段真实的课堂证据，把它写成一段逻辑完整、解释充分、脱离视频也能独立读懂的中文教材正文。
 
@@ -288,8 +291,8 @@ function buildPreferenceSection(customPrompt) {
 }
 
 /**
- * 用户消息：证据序列 + 课程上下文 + 用户写作偏好。
- * 上下文放前面，证据放后面——模型先知道"讲到哪"，再读证据。
+ * 用户消息：完整目标笔记 + 结构化课程索引 + 本段证据 + 用户写作偏好。
+ * 完整笔记帮助理解课程全貌；本段证据仍单独标记，是判断本段新事实的依据。
  *
  * `speechGap` 是"本该有语音文本却没有"的原因。它必须进消息：
  * 只给截图时模型看不到"缺了什么"，容易把画面里认出的半个公式直接写成结论。
@@ -300,13 +303,17 @@ function buildPreferenceSection(customPrompt) {
  * 摆在证据与最终指令之间最不容易被长证据冲淡，也不打断证据的时间顺序。
  */
 function buildUserMessage({
-  sequence, contextView = '', title = '', rangeText = '', speechGap = '', customPrompt = '',
+  sequence, contextView = '', courseNoteContext = '', title = '', rangeText = '', speechGap = '', customPrompt = '',
 }) {
   const parts = [];
   if (title) parts.push(`课程：${title}`);
   if (rangeText) parts.push(`本段区间：${rangeText}`);
-  if (contextView) parts.push(`## 已讲内容（仅用于判断是否重复，不是本段事实来源）\n${contextView}`);
-  parts.push(`## 本段证据（按媒体时间排序，画面图片紧随对应标记）\n${sequence}`);
+  const fullNote = String(courseNoteContext || '').trim();
+  if (fullNote) {
+    parts.push(`## 当前目标笔记的完整已有内容（用于整体理解，不是本段新证据）\n${fullNote}\n\n这份笔记包含此前已写知识、章节和可能的手工补充。请用它理解概念依赖、跨章节关系、已有解释和重复内容；不要机械重写。它不是本段课堂事实来源，也不保证历史内容绝对正确：若本段直接证据足以发现前文错误，应明确纠正；不得把历史文字当成当前片段新观察到的内容。`);
+  }
+  if (contextView) parts.push(`## 已讲内容索引（辅助定位，不是本段事实来源）\n${contextView}`);
+  parts.push(`## 本段直接证据（按媒体时间排序，画面图片紧随对应标记）\n${sequence}`);
   if (speechGap) {
     parts.push(`## 本段语音证据缺失\n${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
