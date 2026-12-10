@@ -1,7 +1,10 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { STRATEGIES, validateManifest, validateResults, intersectionOverUnion, matchRegions, evaluate } =
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { STRATEGIES, validateManifest, validateResults, intersectionOverUnion, matchRegions, evaluate, runCli } =
   require('../tools/visual-golden-set-evaluator');
 
 function makeManifest() {
@@ -143,4 +146,32 @@ test('costs preserve currency and distinguish provider actual from estimates', (
     { currency: 'CNY', amount: 2, actualRuns: 1, estimatedRuns: 0, sources: ['provider ledger'] },
     { currency: 'USD', amount: 0.03, actualRuns: 1, estimatedRuns: 1, sources: ['invoice usage', 'catalog price'] },
   ]);
+});
+
+test('CLI writes valid JSON with a real trailing newline', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-visual-eval-'));
+  try {
+    const manifestPath = path.join(directory, 'manifest.json');
+    const resultsPath = path.join(directory, 'results.json');
+    const outputPath = path.join(directory, 'report.json');
+    fs.writeFileSync(manifestPath, JSON.stringify(makeManifest()));
+    fs.writeFileSync(resultsPath, JSON.stringify({ schemaVersion: 1, runs: [] }));
+    runCli(['--manifest', manifestPath, '--results', resultsPath, '--out', outputPath]);
+    const output = fs.readFileSync(outputPath, 'utf8');
+    assert.ok(output.endsWith('\n'), 'report must end with an actual newline');
+    assert.equal(JSON.parse(output).schemaVersion, 1);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('cost aggregation keeps sub-cent precision', () => {
+  const manifest = makeManifest();
+  const result = evaluate(manifest, { schemaVersion: 1, runs: [{
+    caseId: 'frame-0',
+    strategy: 'geometry',
+    status: 'completed',
+    cost: { amount: 0.00001, currency: 'USD', source: 'provider rate card', estimated: true },
+  }] });
+  assert.equal(result.strategies[0].costByCurrency[0].amount, 0.00001);
 });
