@@ -331,10 +331,13 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
 
   /**
-   * 把一次已提交的片段写进课程覆盖索引。
+   * 把已经成功写入 Markdown 的任务区间写进课程覆盖索引。
    *
-   * 只有 commitDraft 走到 COMMITTED 之后才调用。失败 / BLOCKED / 未提交的片段
-   * 一律不记，否则用户会永久丢掉那一段内容。
+   * 调用时任务仍处于 COMMITTING：必须先原子持久化全部新增区间，再转为 COMMITTED。
+   * 这样并发 ingest 始终能从 in-flight 任务或 committed coverage 至少看到一个，
+   * 不会在两者之间出现可重复排队的竞态窗口。写入失败时保留 COMMITTING，恢复只补账本。
+   * 未成功写入 Markdown 的任务（失败 / BLOCKED / 未提交）一律不记覆盖，
+   * 否则用户会永久丢掉那一段内容。
    */
   async recordCoverage(job) {
     if (!this.coverage
