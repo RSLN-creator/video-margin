@@ -169,7 +169,7 @@ function percentile(values, p) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1))];
 }
-function round(value) { return Math.round(value * 10000) / 10000; }
+function round(value, digits = 4) { const factor = 10 ** digits; return Math.round(value * factor) / factor; }
 
 function summarizeStrategy(cases, runs, strategy, threshold) {
   const byCase = new Map(runs.map((run) => [run.caseId, run]));
@@ -278,7 +278,7 @@ function runCli(argv) {
   }
   const manifest = JSON.parse(fs.readFileSync(path.resolve(argv[manifestIndex + 1]), 'utf8'));
   const results = JSON.parse(fs.readFileSync(path.resolve(argv[resultsIndex + 1]), 'utf8'));
-  const output = JSON.stringify(evaluate(manifest, results), null, 2) + '\\n';
+  const output = JSON.stringify(evaluate(manifest, results), null, 2) + '\n';
   if (outputIndex >= 0 && argv[outputIndex + 1]) {
     fs.writeFileSync(path.resolve(argv[outputIndex + 1]), output);
   } else {
@@ -288,7 +288,7 @@ function runCli(argv) {
 if (require.main === module) {
   try { runCli(process.argv.slice(2)); }
   catch (error) {
-    process.stderr.write(String(error && error.message ? error.message : error) + '\\n');
+    process.stderr.write(String(error && error.message ? error.message : error) + '\n');
     process.exitCode = 1;
   }
 }
