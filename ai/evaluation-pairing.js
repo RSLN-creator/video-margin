@@ -133,6 +133,7 @@ function createBlindReviewPackets(pairedResults, {
           text: cue.text ?? '',
         })),
         contextView: sample.contextView ?? '',
+        courseNoteContext: sample.courseNoteContext ?? '',
         speechGap: sample.speechGap ?? '',
         frames: (sample.frames ?? []).map((frame) => ({
           evidenceId: frame.evidenceId ?? null,
@@ -148,6 +149,7 @@ function createBlindReviewPackets(pairedResults, {
         task: {
           title: sample.title ?? '',
           categories: Array.isArray(sample.categories) ? sample.categories : [],
+          mediaType: sample.mediaType ?? 'unknown',
           provenance: sample.provenance ?? 'unspecified',
           sourceLanguage: sample.sourceLanguage ?? null,
           transcriptLanguage: sample.transcriptLanguage ?? null,
@@ -157,14 +159,15 @@ function createBlindReviewPackets(pairedResults, {
         },
         sourceEvidence,
         A: {
-          status: first.status ?? 'unknown',
+          availability: first.status === 'ok' ? 'available' : 'unavailable',
           markdown: typeof first.markdown === 'string' ? first.markdown : null,
-          failure: first.status === 'ok' ? null : (first.reason ?? first.code ?? 'generation failed'),
+          // 不把 provider 错误细节暴露给盲评者，避免侧信道提示版本。
+          failure: first.status === 'ok' ? null : '该输出未能成功生成或通过解析；请按 insufficient-evidence 处理。',
         },
         B: {
-          status: second.status ?? 'unknown',
+          availability: second.status === 'ok' ? 'available' : 'unavailable',
           markdown: typeof second.markdown === 'string' ? second.markdown : null,
-          failure: second.status === 'ok' ? null : (second.reason ?? second.code ?? 'generation failed'),
+          failure: second.status === 'ok' ? null : '该输出未能成功生成或通过解析；请按 insufficient-evidence 处理。',
         },
         review: {
           scores: { A: emptyScores(), B: emptyScores() },
