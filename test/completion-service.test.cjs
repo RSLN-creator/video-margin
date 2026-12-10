@@ -258,7 +258,7 @@ test('reviewDueFrom 在固定 America/New_York 时区真实跨越 DST 仍按日�
     '  ...[1, 3, 7, 14].map((days) => reviewDueFrom(start(2026, 3, 7, 23, 30), days)),',
     '];',
     'process.stdout.write(JSON.stringify(results));',
-  ].join('\\n');
+  ].join('\n');
   const child = spawnSync(process.execPath, ['-e', script], {
     encoding: 'utf8',
     env: { ...process.env, TZ: 'America/New_York' },
