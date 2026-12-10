@@ -37,6 +37,30 @@ const bundle = {
   transcripts: [{ startMs: 11_000, endMs: 13_000, text: '电流源可以提高稳定性', source: 'whisper' }],
 };
 
+test('archives original subtitle media times rather than task-clipped boundaries', async () => {
+  const { createCourseTranscriptStore } = require('../infrastructure/course-transcript-store');
+  let raw = null;
+  const store = createCourseTranscriptStore({
+    read: async () => raw,
+    write: async (_courseId, text) => { raw = text; },
+  });
+  const coordinator = makeCoordinator(store);
+  const clipped = {
+    subtitles: [{
+      startMs: 18_000,
+      endMs: 20_000,
+      sourceStartMs: 18_000,
+      sourceEndMs: 22_000,
+      text: '跨片段完整字幕',
+    }],
+    transcripts: [],
+  };
+  await coordinator.persistCourseTranscriptArchive(makeJob(), clipped);
+  const [entry] = await store.all({ courseId: 'bilibili:BV1xx411c7mD' });
+  assert.equal(entry.startMs, 18_000);
+  assert.equal(entry.endMs, 22_000);
+});
+
 test('archives effective subtitle and ASR evidence with stable course and part identity', async () => {
   let received;
   const coordinator = makeCoordinator({
