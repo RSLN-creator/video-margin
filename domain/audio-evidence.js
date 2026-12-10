@@ -111,6 +111,52 @@ function wavFromPcmBase64(base64, sampleRate) {
 }
 
 /**
+ * 将原始单声道 Float32 PCM 按多个未覆盖时间区间切片。
+ *
+ * 每个输出片段都重新计算实际样本边界；不拼接不同时间段，也不生成词级时间戳。
+ * 时间范围按半开区间 [startMs, endMs) 处理，避免相邻片段重复包含边界样本。
+ */
+function slicePcmBase64(base64, sampleRate, audioStartMs, ranges = []) {
+  const rate = Math.max(1, Math.round(Number(sampleRate) || 16000));
+  const origin = Number(audioStartMs);
+  if (!Number.isSafeInteger(origin) || origin < 0 || !Array.isArray(ranges)) return [];
+  const pcm = decodePcmBase64(base64);
+  if (!pcm.length) return [];
+
+  const actualEndMs = origin + (pcm.length * 1000) / rate;
+  const output = [];
+  for (const range of ranges) {
+    const requestedStart = Number(range?.startMs);
+    const requestedEnd = Number(range?.endMs);
+    if (!Number.isFinite(requestedStart) || !Number.isFinite(requestedEnd) || requestedEnd <= requestedStart) continue;
+
+    const fromMs = Math.max(origin, requestedStart);
+    const toMs = Math.min(actualEndMs, requestedEnd);
+    if (toMs <= fromMs) continue;
+
+    // ceil 将每个样本归入其时间戳所在的半开区间；小 epsilon 仅消除浮点边界误差。
+    const epsilon = 1e-9;
+    const fromIndex = Math.max(0, Math.min(pcm.length, Math.ceil(((fromMs - origin) * rate) / 1000 - epsilon)));
+    const toIndex = Math.max(fromIndex, Math.min(pcm.length, Math.ceil(((toMs - origin) * rate) / 1000 - epsilon)));
+    if (toIndex <= fromIndex) continue;
+
+    const slice = pcm.slice(fromIndex, toIndex);
+    const startMs = origin + Math.round((fromIndex * 1000) / rate);
+    const endMs = origin + Math.round((toIndex * 1000) / rate);
+    if (endMs <= startMs) continue;
+    const bytes = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+    output.push({
+      pcmBase64: Buffer.from(bytes).toString('base64'),
+      sampleRate: rate,
+      startMs,
+      endMs,
+      sampleCount: slice.length,
+    });
+  }
+  return output;
+}
+
+/**
  * 一段 PCM 是否值得送去转写。
  *
  * 阈值与 legacy 采集层一致（|x| > 0.012）：低于它基本是播放器静音或
@@ -145,6 +191,7 @@ module.exports = {
   decodePcmBase64,
   encodeWavPcm16,
   wavFromPcmBase64,
+  slicePcmBase64,
   hasAudibleSignal,
   audioRange,
 };
