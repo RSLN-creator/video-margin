@@ -118,6 +118,10 @@ const DEFAULTS = {
   withImages: true,
   // 上下文
   contextEntries: 3,
+  // 百分比是相对于官方可用输入容量/输出上限；输入容量先为最大输出上限留足空间。
+  inputBudgetPercent: 100,
+  outputBudgetPercent: 100,
+  modelCatalogCache: null,
   useSubtitles: true,
   asrFallback: false,
   // 输出
