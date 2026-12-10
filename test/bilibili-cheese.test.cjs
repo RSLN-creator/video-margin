@@ -130,8 +130,8 @@ test('cheeseParams 使用 pugv season 接口，且区分 ep/ss 两种入口', ()
 });
 
 test('字幕请求对付费课程改用 aid+cid', () => {
-  assert.match(mediaSrc, /const query = aid \? `aid=\$\{aid\}` : `bvid=\$\{bvid\}`;/,
-    '付费课程的 bvid 在普通接口里查不到，必须用 aid');
+  assert.match(mediaSrc, /const query = aid \? `aid=\$\{aid\}` : \(bvid \? `bvid=\$\{bvid\}` : ''\);/,
+    '付费课程优先使用 aid，缺少 aid 时才允许回退 bvid；两者都没有必须拒绝请求');
 });
 
 test('未购买必须可判定，不能只看 code===0', () => {
@@ -145,7 +145,8 @@ test('未购买必须可判定，不能只看 code===0', () => {
 /* ------------------------------------------------------------------ */
 
 test('付费课程时长从 season 的 episode.duration 取', () => {
-  assert.match(mediaSrc, /found\?\.duration/, '时长缺失会让字幕校验退化为"无法核对"而放行错字幕');
+  assert.match(mediaSrc, /Number\(params\?\.cheese\?\.duration\)/,
+    '时长应从已解析的 season episode 复用，避免重复请求或用错集');
 });
 
 /* ------------------------------------------------------------------ */
