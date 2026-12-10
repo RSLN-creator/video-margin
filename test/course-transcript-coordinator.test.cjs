@@ -120,6 +120,99 @@ test('empty subtitle and ASR bundles do not create empty archive revisions', asy
   assert.equal(writes, 0);
 });
 
+test('generateAndCommit durably archives evidence before the model generation call', async () => {
+  const order = [];
+  let archivedInput;
+  const coordinator = makeCoordinator({
+    appendMany: async (input) => {
+      order.push('archive');
+      archivedInput = input;
+      return { appended: 2, total: 2 };
+    },
+  });
+  const job = makeJob({
+    attempts: 0,
+    createdAtMs: 1_700_000_000_000,
+    evidence: { bundle: { ...bundle } },
+  });
+  coordinator.notes = { read: async () => '# 课程笔记\n' };
+  coordinator.jobStore = { patch: async () => {} };
+  coordinator.stateErrors = [];
+  coordinator.generating = 0;
+  coordinator.emit = () => {};
+  coordinator.transitionOrThrow = async (_jobId, _status, patch) => ({ ...job, ...patch });
+  coordinator.assembler = { existingSections: () => [] };
+  coordinator.context = {
+    rebuildFromMarkdown: () => ({}),
+    buildContextView: () => '历史章节摘要',
+  };
+  coordinator.prompt = {
+    PROMPT_VERSION: 'test',
+    DEFAULT_OUTPUT_LANGUAGE: 'zh-CN',
+    buildUserMessage: () => 'message',
+    normalizePreference: (value) => String(value ?? ''),
+    normalizeOutputLanguage: (value) => String(value || 'zh-CN'),
+    preferenceHash: () => 'hash',
+  };
+  coordinator.evidence = { buildSequence: () => 'direct evidence' };
+  coordinator.model = { name: 'test-model' };
+  coordinator.generateWithRetry = async () => {
+    order.push('generate');
+    return {
+      ok: true,
+      draft: { markdown: 'draft' },
+      preference: '',
+      outputLanguage: 'zh-CN',
+      requestParams: {},
+    };
+  };
+  coordinator.commitDraft = async () => ({ ok: true, status: 'committed' });
+
+  const result = await coordinator.generateAndCommit(job, {
+    ...bundle,
+    range: { startMs: 10_000, endMs: 20_000 },
+    incrementalRanges: [{ startMs: 10_000, endMs: 20_000 }],
+  });
+
+  assert.deepEqual(order, ['archive', 'generate']);
+  assert.equal(archivedInput.courseId, 'bilibili:BV1xx411c7mD');
+  assert.equal(archivedInput.subtitles.length, 1);
+  assert.equal(archivedInput.transcripts.length, 1);
+  assert.deepEqual(result, { ok: true, status: 'committed' });
+  assert.equal(coordinator.generating, 0);
+});
+
+test('generateAndCommit never calls the model when the durable transcript archive fails', async () => {
+  const blocked = [];
+  const coordinator = makeCoordinator({
+    appendMany: async () => { throw new Error('archive disk failure'); },
+  }, blocked);
+  const job = makeJob({
+    attempts: 0,
+    createdAtMs: 1_700_000_000_000,
+    evidence: { bundle: { ...bundle } },
+  });
+  let modelCalls = 0;
+  coordinator.notes = { read: async () => '# 课程笔记\n' };
+  coordinator.jobStore = { patch: async () => {} };
+  coordinator.stateErrors = [];
+  coordinator.generating = 0;
+  coordinator.emit = () => {};
+  coordinator.generateWithRetry = async () => { modelCalls += 1; return { ok: true }; };
+
+  const result = await coordinator.generateAndCommit(job, {
+    ...bundle,
+    range: { startMs: 10_000, endMs: 20_000 },
+    incrementalRanges: [{ startMs: 10_000, endMs: 20_000 }],
+  });
+
+  assert.equal(result.blocked, true);
+  assert.equal(modelCalls, 0, '档案未持久化时不得消耗模型额度');
+  assert.equal(blocked.length, 1);
+  assert.match(blocked[0][2], /archive disk failure/);
+  assert.equal(coordinator.generating, 0);
+});
+
 test('tests and compatibility callers without a configured archive remain non-breaking', async () => {
   const coordinator = makeCoordinator(null);
   assert.deepEqual(
