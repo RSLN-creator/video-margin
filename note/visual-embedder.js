@@ -168,12 +168,21 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       continue;
     }
     const caption = String(item.request?.alt || asset.alt || '').trim();
+    const fullFrameFallback = asset.source === VISUAL_SOURCE.VIDEO_CROP
+      && asset.provenance?.fallback === 'full-frame';
+    const videoCaption = [
+      caption,
+      fullFrameFallback
+        ? '整帧回退：未能确认可靠的精准裁切区域，保留完整视频画面作为上下文参考'
+        : '',
+    ].filter(Boolean).join('｜');
     // 图注按来源分流：
-    //   截图 —— 一句斜体说明即可，溯源靠嵌入路径与视频时间戳；
-    //   外部图 —— 必须带来源页/作者/许可，否则读者无法核实、作者无法履行署名。
+    //   精准截图 —— 简短说明，来源由资产 provenance 与时间戳追溯；
+    //   整帧回退 —— 必须明确说明不是精准裁图；
+    //   外部图 —— 必须带来源页/作者/许可。
     const block = asset.source === VISUAL_SOURCE.EXTERNAL
       ? `${embed}\n${externalCaptionBlock(asset, caption)}`
-      : (caption ? `${embed}\n*${caption}*` : embed);
+      : (videoCaption ? `${embed}\n*${videoCaption}*` : embed);
 
     text = appendParagraph(text, block);
     if (asset.assetId) already.add(asset.assetId);
@@ -188,6 +197,7 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       atMs: Number.isInteger(asset.atMs) ? asset.atMs : null,
       sourceEvidenceRefs: Array.isArray(item.request?.sourceEvidenceRefs) ? item.request.sourceEvidenceRefs.slice() : [],
       relatedTopic: String(item.request?.relatedTopic || '').trim(),
+      fallback: fullFrameFallback ? 'full-frame' : null,
     });
   }
 

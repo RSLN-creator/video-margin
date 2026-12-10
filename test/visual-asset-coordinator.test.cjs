@@ -147,7 +147,37 @@ test('成功落盘：资产带 region 与 provenance，可追溯到原始帧与�
   assert.equal(asset.provenance.algorithm, PLANNER_VERSION);
   assert.equal(asset.provenance.coordinator, COORDINATOR_VERSION);
   assert.equal(asset.provenance.candidateId, candidate.id);
+  assert.equal(asset.provenance.fallback, undefined, '精准裁图不能被误标成整帧回退');
   assert.deepEqual(asset.provenance.crop, { x: 192, y: 216, width: 768, height: 216 });
+});
+
+test('整帧回退状态写入资产 provenance，保留规划原因', async () => {
+  const { coordinator } = makeCoordinator();
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [makeCandidate()],
+    fallback: 'full-frame',
+    fallbackReasons: ['完整性判定未通过', '缺少关键板书边界'],
+  });
+  const asset = result.assets[0];
+  assert.equal(asset.provenance.fallback, 'full-frame');
+  assert.deepEqual(asset.provenance.fallbackReasons, ['完整性判定未通过', '缺少关键板书边界']);
+});
+
+test('未知回退类型不写入整帧标记', async () => {
+  const { coordinator } = makeCoordinator();
+  const result = await coordinator.materialize({
+    courseKey: 'c',
+    frameBuffer: PNG_1X1,
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    candidates: [makeCandidate()],
+    fallback: 'unknown',
+  });
+  assert.equal(result.assets[0].provenance.fallback, undefined);
 });
 
 test('成功落盘：裁剪矩形由 regionToPixels 统一换算（不在协调层另算一遍）', async () => {

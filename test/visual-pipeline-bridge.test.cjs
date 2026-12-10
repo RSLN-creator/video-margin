@@ -45,14 +45,15 @@ function draftWithRequest(overrides = {}) {
 /** 可控的视觉协调器替身：能指定 plan 与 materialize 的行为。 */
 function fakeCoordinator({ planResult = { planned: [{ frameEvidenceId: 'evidence-frame-120000', atMs: 120000, framePath: 'p.png', candidates: [] }] }, produce = [asset()], planError = null, materializeError = null } = {}) {
   return {
-    calls: { plan: 0, materialize: 0 },
+    calls: { plan: 0, materialize: 0, materializeArgs: null },
     async plan() {
       this.calls.plan += 1;
       if (planError) throw planError;
       return planResult;
     },
-    async materialize() {
+    async materialize(args) {
       this.calls.materialize += 1;
+      this.calls.materializeArgs = args;
       if (materializeError) throw materializeError;
       return { ok: true, assets: produce };
     },
@@ -96,6 +97,29 @@ test('正常路径：图片插入正文，且原有字段不动', async () => {
   assert.ok(result.draft.markdown.includes('![['), '图片必须进去了');
   assert.deepEqual(result.draft.section, draft.section);
   assert.deepEqual(result.draft.evidenceRefs, draft.evidenceRefs);
+});
+
+test('把规划器的整帧回退及原因传给资产协调器', async () => {
+  const coordinator = fakeCoordinator({
+    planResult: {
+      frames: [{
+        frameEvidenceId: 'evidence-frame-120000',
+        atMs: 120000,
+        framePath: 'p.png',
+        candidates: [],
+        fallback: 'full-frame',
+        reasons: ['完整性判定未通过'],
+      }],
+    },
+  });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: coordinator,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  await bridge.enrich({}, draftWithRequest(), { bundle: {} });
+  assert.equal(coordinator.calls.materializeArgs.fallback, 'full-frame');
+  assert.deepEqual(coordinator.calls.materializeArgs.fallbackReasons, ['完整性判定未通过']);
 });
 
 test('资产不在磁盘上时不插入坏链接，改为标缺图', async () => {
