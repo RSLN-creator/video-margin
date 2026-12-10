@@ -52,6 +52,38 @@ test('同一 jobId 重复 append 是幂等的，不重复写盘', async () => {
   assert.equal(all.length, 1);
 });
 
+test('同一个媒体 Job 写入不同目标笔记时，各自建立覆盖记录', async () => {
+  const { store, writes } = memStore();
+  await store.append({
+    media: MEDIA, targetPath: NOTE,
+    range: { startMs: 0, endMs: 30000 }, jobId: 'same-media-job',
+  });
+  await store.append({
+    media: MEDIA, targetPath: 'Video Notes/电磁场复习.md',
+    range: { startMs: 0, endMs: 30000 }, jobId: 'same-media-job',
+  });
+  assert.equal(writes.length, 2,
+    '幂等身份必须同时包含 coverageKey，不能让一篇笔记的写入阻止另一篇笔记认账');
+  assert.equal((await store.all()).length, 2);
+});
+
+test('结构损坏的 records 不得静默降级为空覆盖索引', async () => {
+  for (const records of [
+    undefined,
+    null,
+    {},
+    [{ key: `${MEDIA.sourceKey}::${NOTE}`, startMs: 0, endMs: 30000 }],
+    [{ key: `${MEDIA.sourceKey}::${NOTE}`, startMs: -1, endMs: 30000, jobId: 'bad-range' }],
+    [{ key: `${MEDIA.sourceKey}::${NOTE}`, startMs: 0, endMs: 30000, jobId: '' }],
+  ]) {
+    const { store } = memStore(JSON.stringify({ schemaVersion: 1, records }));
+    await assert.rejects(
+      () => store.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } }),
+      /coverage\.json/,
+    );
+  }
+});
+
 test('首次并发读取与 appendMany 共用同一个磁盘快照，不回退新缓存', async () => {
   let disk = null;
   let reads = 0;
