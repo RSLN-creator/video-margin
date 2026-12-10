@@ -5,6 +5,7 @@ const MIN_PERCENT = 10;
 const MAX_PERCENT = 100;
 
 function normalizePercent(value, fallback = DEFAULT_PERCENT) {
+  if (value === null || value === undefined || value === '') return fallback;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, Math.round(numeric)));
@@ -89,7 +90,7 @@ function calculateModelBudgets({
   // Remaining context becomes the input capacity; both sliders at 100% consume
   // the whole model window without exceeding it, while lowering output frees room
   // for additional input instead of leaving that capacity artificially unused.
-  const percentageOutput = Math.floor(providerOutputLimit * outputPct / 100);
+  const percentageOutput = Math.max(1, Math.floor(providerOutputLimit * outputPct / 100));
   const maxOutputTokens = Math.min(percentageOutput, contextWindow);
   const providerInputCapacity = Math.max(0, contextWindow - maxOutputTokens);
   const configuredInput = Math.floor(providerInputCapacity * inputPct / 100);
@@ -120,22 +121,31 @@ function calculateModelBudgets({
  * remains authoritative after the request. Image estimate uses DeepSeek's
  * documented upper bound of 1,024 tokens per image.
  */
-function estimateInputTokens({ text = '', imageCount = 0 } = {}) {
+function estimateInputTokens({ text = '', imageCount = 0, safetyFactor = 1.2 } = {}) {
   const value = String(text || '');
-  let cjk = 0;
-  let other = 0;
+  let chineseCharacters = 0;
+  let otherCharacters = 0;
   for (const character of value) {
-    if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(character)) cjk += 1;
-    else other += 1;
+    if (/\p{Script=Han}/u.test(character)) chineseCharacters += 1;
+    else otherCharacters += 1;
   }
-  const textEstimate = Math.ceil((cjk * 1.5) + (other / 3));
+  // DeepSeek's published rough ratios: Chinese character ≈ 0.6 token,
+  // English/other character ≈ 0.3 token. Add a visible safety factor because
+  // this is not the provider tokenizer and punctuation/code may vary.
+  const baselineTextTokens = (chineseCharacters * 0.6) + (otherCharacters * 0.3);
+  const factor = Number.isFinite(Number(safetyFactor))
+    ? Math.max(1, Math.min(2, Number(safetyFactor)))
+    : 1.2;
+  const textEstimate = Math.ceil(baselineTextTokens * factor);
   const images = Math.max(0, Math.floor(Number(imageCount) || 0));
   return {
     estimatedTextTokens: textEstimate,
+    baselineTextTokens: Math.ceil(baselineTextTokens),
+    textSafetyFactor: factor,
     estimatedImageTokens: images * 1024,
     estimatedTotalTokens: textEstimate + images * 1024,
     imageCount: images,
-    method: 'heuristic-not-provider-tokenizer',
+    method: 'deepseek-character-ratio-heuristic-not-tokenizer',
   };
 }
 
