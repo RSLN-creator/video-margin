@@ -43,7 +43,7 @@ test('official model list normalizes input/output capability metadata without gu
   assert.deepEqual(flash.inputModalities, ['text', 'image']);
   assert.deepEqual(flash.supportedEffortLevels, ['low', 'high', 'max']);
   assert.equal(pro.inputModalities.includes('image'), false);
-  assert.equal(pro.supportedEffortLevels.length, 0);
+  assert.equal(pro.supportedEffortLevels, null);
   assert.equal(findModelMetadata(catalog, 'unknown-model'), null);
 });
 
