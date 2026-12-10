@@ -19,7 +19,12 @@ function playbackTarget(entry, anchor = null) {
     if (!bvid || page === null) return null;
     const url = new URL('https://www.bilibili.com/video/' + bvid + '/');
     url.searchParams.set('p', String(page));
-    if (startMs > 0) url.searchParams.set('t', String(Math.floor(startMs / 1000)));
+    if (startMs > 0) {
+      // Bilibili's t parameter is seconds; retain fractional seconds instead of
+      // silently rounding every transcript/frame anchor down to a whole second.
+      const seconds = Number((startMs / 1000).toFixed(3));
+      url.searchParams.set('t', String(seconds));
+    }
     return { kind: 'bilibili', url: url.href, startMs };
   }
 
