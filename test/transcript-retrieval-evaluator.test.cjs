@@ -119,6 +119,12 @@ test('dataset validation enforces the persistent archive evidence source contrac
   assert.throws(() => validateDataset(invalidType), /evidenceType must be subtitle or transcript/);
 });
 
+test('committed synthetic dataset example conforms to the evaluator contract', () => {
+  const examplePath = path.join(__dirname, '..', 'docs', 'transcript-retrieval-golden-set.example.json');
+  const example = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
+  assert.equal(validateDataset(example), example);
+});
+
 test('dataset validation requires exhaustive historical candidate judgements', () => {
   const dataset = fixture();
   assert.equal(validateDataset(dataset), dataset);
