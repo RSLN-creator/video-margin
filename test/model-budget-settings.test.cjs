@@ -1,0 +1,42 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const ROOT = path.join(__dirname, '..');
+const settingsSchema = fs.readFileSync(path.join(ROOT, 'ui', 'settings-schema.js'), 'utf8');
+const settingsTab = fs.readFileSync(path.join(ROOT, 'ui', 'settings-tab.js'), 'utf8');
+const pipelineAdapter = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-pipeline.js'), 'utf8');
+const coordinator = fs.readFileSync(path.join(ROOT, 'application', 'pipeline-coordinator.js'), 'utf8');
+
+test('model token budgets are separate from the historical context entry count', () => {
+  assert.match(settingsSchema, /contextEntries:\s*3/);
+  assert.match(settingsSchema, /inputBudgetPercent:\s*100/);
+  assert.match(settingsSchema, /outputBudgetPercent:\s*100/);
+  assert.match(settingsTab, /回传上文条目数/);
+  assert.match(settingsTab, /输入预算比例/);
+  assert.match(settingsTab, /输出预算比例/);
+  assert.match(settingsTab, /setLimits\(10, 100, 1\)/);
+});
+
+test('production request estimates input, refuses silent evidence loss and sends the output cap', () => {
+  assert.match(pipelineAdapter, /estimateInputTokens\(/);
+  assert.match(pipelineAdapter, /超过输入预算/);
+  assert.match(pipelineAdapter, /未自动丢弃课堂证据/);
+  assert.match(pipelineAdapter, /max_tokens: requestConfig\.maxTokens/);
+  assert.match(pipelineAdapter, /本次模型预算/);
+});
+
+test('generation Job persists selected model, budget settings, estimate method and server usage', () => {
+  for (const field of [
+    'model: generated.requestParams?.model',
+    'inputBudgetTokens: generated.requestParams?.inputBudgetTokens',
+    'inputBudgetPercent: generated.requestParams?.inputBudgetPercent',
+    'outputBudgetPercent: generated.requestParams?.outputBudgetPercent',
+    'estimatedInputTokens: generated.requestParams?.estimatedInputTokens',
+    'inputEstimateMethod: generated.requestParams?.inputEstimateMethod',
+    'actualUsage: generated.requestParams?.actualUsage',
+  ]) assert.ok(coordinator.includes(field), `missing Job field: ${field}`);
+});
