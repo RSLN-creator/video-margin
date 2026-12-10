@@ -144,9 +144,10 @@ function groupDuplicateEvidence(entries) {
     ].join('\u0000');
     const current = grouped.get(key);
     if (!current) {
-      grouped.set(key, { ...entry, sources: [entry.source] });
-    } else if (!current.sources.includes(entry.source)) {
-      current.sources.push(entry.source);
+      grouped.set(key, { ...entry, sources: [entry.source], entryIds: entry.id ? [entry.id] : [] });
+    } else {
+      if (!current.sources.includes(entry.source)) current.sources.push(entry.source);
+      if (entry.id && !current.entryIds.includes(entry.id)) current.entryIds.push(entry.id);
     }
   }
   return [...grouped.values()];
@@ -171,7 +172,7 @@ function retrieveRelevantTranscriptEvidence({
   if (!Array.isArray(entries) || !media || !range
     || !Number.isSafeInteger(range.startMs) || !Number.isSafeInteger(range.endMs)
     || range.endMs <= range.startMs) {
-    return { text: '', candidates: 0, selected: 0, usedChars: 0, queryTerms: 0 };
+    return { text: '', candidates: 0, selected: 0, usedChars: 0, queryTerms: 0, selectedEntryIds: [], selectedEvidence: [] };
   }
 
   const currentRows = [
@@ -181,7 +182,7 @@ function retrieveRelevantTranscriptEvidence({
   const currentText = currentRows.map((item) => item?.text || '').join('\n').slice(0, 5000);
   const weights = queryWeights(currentText, String(contextText || '').slice(0, 1800));
   if (!weights.size) {
-    return { text: '', candidates: 0, selected: 0, usedChars: 0, queryTerms: 0 };
+    return { text: '', candidates: 0, selected: 0, usedChars: 0, queryTerms: 0, selectedEntryIds: [], selectedEvidence: [] };
   }
 
   const ranges = Array.isArray(currentRanges) && currentRanges.length
@@ -207,6 +208,7 @@ function retrieveRelevantTranscriptEvidence({
   const cap = Math.max(0, Math.min(20, Math.floor(Number(maxResults) || 0)));
   const charCap = Math.max(0, Math.min(8000, Math.floor(Number(maxChars) || 0)));
   const lines = [];
+  const selectedEvidence = [];
   let usedChars = 0;
   for (const item of scored) {
     if (lines.length >= cap || usedChars >= charCap) break;
@@ -223,6 +225,7 @@ function retrieveRelevantTranscriptEvidence({
       : text;
     const line = prefix + clipped;
     lines.push(line);
+    selectedEvidence.push({ entryIds: item.entryIds.slice(), score: item.score });
     usedChars += Array.from(line).length + 1;
   }
 
@@ -236,6 +239,9 @@ function retrieveRelevantTranscriptEvidence({
     selected: lines.length,
     usedChars: Math.min(charCap, usedChars),
     queryTerms: weights.size,
+    // Stable archive IDs allow evaluators to score ranking without parsing prompt text.
+    selectedEntryIds: selectedEvidence.flatMap((item) => item.entryIds),
+    selectedEvidence,
   };
 }
 
