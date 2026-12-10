@@ -271,10 +271,10 @@ test('incremental ranges may not escape the original segment range', () => {
     incrementalRanges: [{ startMs: 0, endMs: 20000 }],
   }), /必须位于原始片段范围内/);
 
-  const job = bareJob({
-    targetPath: '课程/x.md',
+  const job = {
+    ...bareJob({ targetPath: '课程/x.md' }),
     coverageRanges: [{ startMs: 0, endMs: 50000 }],
-  });
+  };
   assert.throws(() => C.validateJob(job), /必须位于原始片段范围内/);
 });
 
