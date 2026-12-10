@@ -184,7 +184,7 @@ function retrieveRelevantTranscriptEvidence({
       && Number.isSafeInteger(item?.endMs) && item.endMs > item.startMs)
     : [{ startMs: range.startMs, endMs: range.endMs }];
   const historyStartMs = ranges.length
-    ? Math.max(...ranges.map((item) => item.startMs))
+    ? ranges.reduce((maximum, item) => Math.max(maximum, item.startMs), Number.NEGATIVE_INFINITY)
     : range.startMs;
   const historyRange = { ...range, startMs: historyStartMs };
   const historical = entries.filter((entry) => isHistoricalEntry(entry, media, historyRange, ranges));
