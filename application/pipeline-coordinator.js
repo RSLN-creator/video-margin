@@ -972,33 +972,21 @@ class PipelineCoordinator {
         && item.endMs >= segment.range.endMs));
     if (!pending.length) return { ok: true, transcripts: already, cached: true };
 
-    // 有字幕且覆盖所有待转写时间片时不再追加 ASR；部分字幕只跳过已完整覆盖的音频片段。
-    const subtitleCovers = (range) => {
-      const spans = (bundle.subtitles || [])
-        .map((cue) => [Math.max(range.startMs, Number(cue.startMs)), Math.min(range.endMs, Number(cue.endMs))])
-        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
-        .sort((a, b) => a[0] - b[0]);
-      let cursor = range.startMs;
-      for (const [start, end] of spans) {
-        if (start > cursor) return false;
-        cursor = Math.max(cursor, end);
-        if (cursor >= range.endMs) return true;
-      }
-      return cursor >= range.endMs;
-    };
+    // 保持原有安全规则：本段只要有字幕，就不叠加整段机器 ASR，
+    // 避免同一课堂内容同时出现两份可能不一致的文本。新增片段已经在 ingest 入口过滤。
+    if ((bundle.subtitles?.length ?? 0) > 0) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '本段已有字幕，不需要语音转写' };
+    }
 
     const transcripts = already.slice();
     const failures = [];
-    let skippedForSubtitles = 0;
     for (const segment of pending) {
       if (signal?.aborted) throw new Error('用户取消');
       const { audioPath, range } = segment;
       if (!range) {
         failures.push('音频缺少覆盖区间，无法标注转写时间范围');
-        continue;
-      }
-      if (subtitleCovers(range)) {
-        skippedForSubtitles += 1;
         continue;
       }
       // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
@@ -1047,9 +1035,6 @@ class PipelineCoordinator {
       };
     }
     if (failures.length) return { ok: false, reason: failures.join('；') };
-    if (skippedForSubtitles === pending.length) {
-      return { ok: false, skipped: true, reason: '新增音频时间片已有完整字幕覆盖，不需要语音转写' };
-    }
     return already.length
       ? { ok: true, transcripts: already, cached: true }
       : { ok: false, skipped: true, reason: '没有可转写的新增音频样本' };
