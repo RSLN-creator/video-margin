@@ -207,6 +207,17 @@ function validateRangesWithin(ranges, parentRange, field = 'ranges') {
   return ranges;
 }
 
+function validateRangesWithin(container, ranges, field = 'ranges') {
+  requireRange(container, `${field}.container`);
+  validateMediaRanges(ranges, field);
+  for (const [index, range] of ranges.entries()) {
+    if (range.startMs < container.startMs || range.endMs > container.endMs) {
+      fail(`${field}[${index}]`, '增量时间片必须位于原始片段范围内');
+    }
+  }
+  return ranges;
+}
+
 function validateAudioSegments(segments, field = 'audioSegments') {
   if (!Array.isArray(segments)) fail(field, `${field} 必须是数组`);
   const ranges = segments.map((segment) => segment?.range);
@@ -377,7 +388,7 @@ function createEvidenceBundle({
     return { evidenceId, assetId, atMs: f.atMs, sourceTimes, path: f.path, sha256: f.sha256 };
   }).sort((a, b) => a.atMs - b.atMs);
   const speech = normalizeTranscripts(transcripts);
-  if (incrementalRanges !== null) validateMediaRanges(incrementalRanges, 'incrementalRanges');
+  if (incrementalRanges !== null) validateRangesWithin(range, incrementalRanges, 'incrementalRanges');
   validateAudioSegments(audioSegments, 'audioSegments');
   return Object.freeze({
     segmentId,
@@ -480,7 +491,7 @@ function validateEvidenceBundle(bundle) {
     validateRangesWithin(bundle.audioSegments.map((segment) => segment.range), bundle.range, 'audioSegments.ranges');
   }
   if (bundle.incrementalRanges !== undefined) {
-    validateMediaRanges(bundle.incrementalRanges, 'incrementalRanges');
+    validateRangesWithin(bundle.range, bundle.incrementalRanges, 'incrementalRanges');
     validateRangesWithin(bundle.incrementalRanges, bundle.range, 'incrementalRanges');
   }
   return bundle;
