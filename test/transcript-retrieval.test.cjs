@@ -165,6 +165,8 @@ test('identical subtitle and ASR rows are merged with both source labels', () =>
   assert.equal(result.candidates, 1);
   assert.equal(result.selected, 1);
   assert.match(result.text, /字幕\+ASR:whisper/);
+  assert.deepEqual(result.selectedEvidence[0].entryIds, entries.map((entry) => entry.id));
+  assert.deepEqual(result.selectedEntryIds, entries.map((entry) => entry.id));
 });
 
 test('partial replay retrieval uses uncovered ranges and keeps previously covered gaps as history', () => {
@@ -279,6 +281,8 @@ test('retrieval enforces result and character budgets and returns empty without 
     selected: 0,
     usedChars: 0,
     queryTerms: 0,
+    selectedEntryIds: [],
+    selectedEvidence: [],
   });
 });
 
