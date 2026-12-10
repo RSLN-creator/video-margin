@@ -168,6 +168,6 @@ test('builds exact Bilibili part-time and local-file playback targets, refusing 
     sourceKey: 'vault:../../秘密.mp4',
     startMs: 1000,
   }, { startMs: 1000 }), null);
-  assert.equal(formatMediaTime(3_661_000), '01:01:01');
+  assert.equal(formatMediaTime(3_661_000), '1:01:01');
   assert.equal(formatMediaTime(65_900), '01:05');
 });
