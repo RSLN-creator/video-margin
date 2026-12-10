@@ -946,49 +946,114 @@ class PipelineCoordinator {
    *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
    */
   async transcribe(bundle, job, { signal = null } = {}) {
+    const already = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
     const configured = this.transcriber && typeof this.transcriber.transcribe === 'function';
-    if (!configured) return { ok: false, skipped: true, reason: '未接入语音转写' };
-    if (!bundle?.audioPath) return { ok: false, skipped: true, reason: '本段没有音频证据' };
-    // 已有字幕就不要转写：字幕是人工校对过的精确文本，
-    // 用它再加一份机器转写只会让模型在两份不一致的文本之间挑选。
-    if ((bundle.subtitles?.length ?? 0) > 0) {
-      return { ok: false, skipped: true, reason: '本段已有字幕，不需要语音转写' };
+    if (!configured) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '未接入语音转写' };
     }
-    const already = bundle.transcripts ?? [];
-    if (already.length) return { ok: true, transcript: already[0], cached: true };
 
-    const range = job?.evidence?.audioRange ?? null;
-    if (!range) return { ok: false, reason: '音频缺少覆盖区间，无法标注转写时间范围' };
+    // 新格式支持多个不连续音频片段；旧任务继续从 audioPath/audioRange 迁移读取。
+    const segments = Array.isArray(bundle?.audioSegments) && bundle.audioSegments.length
+      ? bundle.audioSegments
+      : (bundle?.audioPath
+        ? [{ audioPath: bundle.audioPath, range: job?.evidence?.audioRange ?? null }]
+        : []);
+    if (!segments.length) {
+      return already.length
+        ? { ok: true, transcripts: already, cached: true }
+        : { ok: false, skipped: true, reason: '本段没有音频证据' };
+    }
 
-    // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
-    const buffer = await this.assetStore.readBytes?.(bundle.audioPath);
-    if (!buffer) return { ok: false, reason: `音频文件读不到：${bundle.audioPath}` };
+    const pending = segments.filter((segment) => segment?.audioPath
+      && segment.range
+      && !already.some((item) => item.source === 'asr'
+        && item.startMs <= segment.range.startMs
+        && item.endMs >= segment.range.endMs));
+    if (!pending.length) return { ok: true, transcripts: already, cached: true };
 
-    try {
-      const result = await this.transcriber.transcribe({
-        buffer, path: bundle.audioPath, range, signal,
-      });
-      const text = String(result?.text ?? '').trim();
-      if (!text) return { ok: false, reason: '语音转写返回空文本' };
-      // 只采用区间级时间戳：这里用音频实际覆盖区间，不按"转写文本长度"去猜。
-      const startMs = Math.max(0, Math.round(Number(result?.startMs ?? range.startMs)));
-      const endMs = Math.max(startMs, Math.round(Number(result?.endMs ?? range.endMs)));
-      return {
-        ok: true,
-        transcript: {
+    // 有字幕且覆盖所有待转写时间片时不再追加 ASR；部分字幕只跳过已完整覆盖的音频片段。
+    const subtitleCovers = (range) => {
+      const spans = (bundle.subtitles || [])
+        .map((cue) => [Math.max(range.startMs, Number(cue.startMs)), Math.min(range.endMs, Number(cue.endMs))])
+        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
+        .sort((a, b) => a[0] - b[0]);
+      let cursor = range.startMs;
+      for (const [start, end] of spans) {
+        if (start > cursor) return false;
+        cursor = Math.max(cursor, end);
+        if (cursor >= range.endMs) return true;
+      }
+      return cursor >= range.endMs;
+    };
+
+    const transcripts = already.slice();
+    const failures = [];
+    let skippedForSubtitles = 0;
+    for (const segment of pending) {
+      if (signal?.aborted) throw new Error('用户取消');
+      const { audioPath, range } = segment;
+      if (!range) {
+        failures.push('音频缺少覆盖区间，无法标注转写时间范围');
+        continue;
+      }
+      if (subtitleCovers(range)) {
+        skippedForSubtitles += 1;
+        continue;
+      }
+      // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
+      const buffer = await this.assetStore.readBytes?.(audioPath);
+      if (!buffer) {
+        failures.push(`音频文件读不到：${audioPath}`);
+        continue;
+      }
+      try {
+        const result = await this.transcriber.transcribe({
+          buffer, path: audioPath, range, signal,
+        });
+        const text = String(result?.text ?? '').trim();
+        if (!text) {
+          failures.push(`语音转写返回空文本：${range.startMs}–${range.endMs}ms`);
+          continue;
+        }
+        // ASR 只提供区间级文本；把供应商区间限制在真实音频片段内，不推造词级时间戳。
+        const reportedStart = Number(result?.startMs ?? range.startMs);
+        const reportedEnd = Number(result?.endMs ?? range.endMs);
+        const startMs = Math.max(range.startMs, Math.min(range.endMs, Math.round(reportedStart)));
+        const endMs = Math.max(startMs, Math.min(range.endMs, Math.round(reportedEnd)));
+        if (endMs <= startMs) {
+          failures.push(`语音转写时间范围无效：${range.startMs}–${range.endMs}ms`);
+          continue;
+        }
+        transcripts.push({
           id: `asr-${startMs}-${endMs}`,
           startMs,
           endMs,
           text,
           source: 'asr',
-        },
-      };
-    } catch (error) {
-      // 用户取消必须原样抛给上层，否则会被当成"转写失败但可继续"，
-      // 用户点了取消却还在烧额度。
-      if (signal?.aborted) throw error;
-      return { ok: false, reason: `语音转写失败：${error?.message ?? error}` };
+        });
+      } catch (error) {
+        // 用户取消必须原样抛给上层，否则可能继续烧额度。
+        if (signal?.aborted) throw error;
+        failures.push(`语音转写失败（${range.startMs}–${range.endMs}ms）：${error?.message ?? error}`);
+      }
     }
+
+    if (transcripts.length > already.length) {
+      return {
+        ok: true,
+        transcripts: normalizeTranscripts(transcripts),
+        reason: failures.length ? failures.join('；') : '',
+      };
+    }
+    if (failures.length) return { ok: false, reason: failures.join('；') };
+    if (skippedForSubtitles === pending.length) {
+      return { ok: false, skipped: true, reason: '新增音频时间片已有完整字幕覆盖，不需要语音转写' };
+    }
+    return already.length
+      ? { ok: true, transcripts: already, cached: true }
+      : { ok: false, skipped: true, reason: '没有可转写的新增音频样本' };
   }
 
   /**
@@ -1013,13 +1078,17 @@ class PipelineCoordinator {
     // 永远进不了这一段笔记，等于白花钱。
     let effectiveBundle = bundle;
     let transcriptNote = '';
-    if (!(bundle.transcripts?.length)) {
+    const hasAudioEvidence = Boolean(bundle.audioPath)
+      || (Array.isArray(bundle.audioSegments) && bundle.audioSegments.length > 0);
+    if (!(bundle.transcripts?.length) || hasAudioEvidence) {
       const speech = await this.transcribe(bundle, job, { signal });
       if (speech.ok) {
         effectiveBundle = {
           ...bundle,
-          transcripts: normalizeTranscripts([...(bundle.transcripts ?? []), speech.transcript]),
+          transcripts: normalizeTranscripts(speech.transcripts
+            || [...(bundle.transcripts ?? []), ...(speech.transcript ? [speech.transcript] : [])]),
         };
+        if (speech.reason) transcriptNote = speech.reason;
         // 转写结果必须立刻落进任务账本：否则进程崩溃后重来一遍要再付一次 ASR 费用，
         // 而且用户会看到同一段音频被转了两次（内容相同、ID 相同，但费用是真的）。
         await this.jobStore.patch(jobId, {
@@ -1085,6 +1154,7 @@ class PipelineCoordinator {
       courseNoteContext: rawSnapshot || '',
       title: courseTitle,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
+      incrementalRanges: effectiveBundle.incrementalRanges ?? null,
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
