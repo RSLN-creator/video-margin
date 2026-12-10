@@ -67,6 +67,7 @@ const TASK_PROFILES = Object.freeze({
 });
 
 const TASK_NAMES = Object.freeze(Object.keys(TASK_PROFILES));
+const { calculateModelBudgets, findModelMetadata } = require('./model-capabilities');
 
 /**
  * 解析一次请求的配置。
@@ -78,12 +79,19 @@ const TASK_NAMES = Object.freeze(Object.keys(TASK_PROFILES));
  *   防止调用方又各自写一份预算
  * @returns {{task:string, maxTokens:number, thinking:object|null, temperature:number|null, source:string}}
  */
-function resolveModelRequestConfig({ task, settings = null, overrides = null } = {}) {
+function resolveModelRequestConfig({ task, settings = null, overrides = null, modelMetadata = null } = {}) {
   if (!TASK_NAMES.includes(task)) {
     // 显式失败：静默退回默认档会让"某条新链路用了错的预算"再次发生，而它不会报错。
     throw new Error(`未知的模型任务类型「${String(task)}」；可用：${TASK_NAMES.join(' / ')}`);
   }
   const profile = TASK_PROFILES[task];
+  const metadata = modelMetadata || findModelMetadata(settings?.modelCatalogCache?.models, settings?.model);
+  const budgets = calculateModelBudgets({
+    metadata,
+    inputPercent: settings?.inputBudgetPercent,
+    outputPercent: settings?.outputBudgetPercent,
+    taskOutputCap: profile.maxTokens,
+  });
 
   // maxTokens 只能来自档位表。这里刻意不支持覆盖：
   // 一旦允许，"单一来源"就退化成"默认值 + 若干例外"，而例外总会忘记同步。
@@ -97,7 +105,13 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null } =
 
   return {
     task,
-    maxTokens: profile.maxTokens,
+    maxTokens: budgets.maxOutputTokens ?? profile.maxTokens,
+    inputBudgetTokens: budgets.maxInputTokens,
+    outputBudgetTokens: budgets.maxOutputTokens,
+    modelContextWindow: budgets.contextWindow,
+    modelBudgetSource: budgets.source,
+    inputBudgetPercent: budgets.inputPercent,
+    outputBudgetPercent: budgets.outputPercent,
     thinking: thinking ?? null,
     temperature: Object.hasOwn(overrides || {}, 'temperature')
       ? overrides.temperature
