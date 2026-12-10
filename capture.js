@@ -110,7 +110,6 @@ function isBlankCanvas(canvas) {
     return false;
   }
 }
-
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
 //
 // 缓冲区长度决定"一次能补回多少语音"。旧实现只留 18 秒，于是无字幕片段
@@ -259,15 +258,12 @@ class PlayerCapture {
     const data = webview
       ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
-    if (!data) return data;
-
-    if (!options.frame) return data;
+    if (!data || !options.frame) return data;
     const shouldFallback = Boolean(data.blank) || !data.dataUrl;
     if (!shouldFallback) return data;
     const failed = () => Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
     if (!data.playing && !options.force) return data.blank ? failed() : data;
     if (!contents) return failed();
-
     try {
       const { x, y, width, height } = data.rect || {};
       const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
@@ -275,12 +271,7 @@ class PlayerCapture {
       const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
       const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
       if (!Number.isFinite(captureWidth) || !Number.isFinite(captureHeight) || captureWidth < 2 || captureHeight < 2) return failed();
-      const image = await contents.capturePage({
-        x: Math.max(0, Math.floor(x)),
-        y: Math.max(0, Math.floor(y)),
-        width: captureWidth,
-        height: captureHeight,
-      });
+      const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
       if (!image || image.isEmpty()) return failed();
       const size = image.getSize();
       const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
@@ -298,130 +289,6 @@ class PlayerCapture {
       return failed();
     }
   }
-
-  audio(view, from, end, reset = false) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
-    return webview
-      ? webview.executeJavaScript(`(${readAudio})(document,${Number(from)},${Number(end)},${Boolean(reset)})`)
-      : Promise.resolve(readAudio(view.containerEl, from, end, reset));
-  }
-}
-
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-    } catch (_) { return false; }
-  }
-  async snapshot(view, options, contents) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return null;
-    const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
-      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
-    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
-    const { x, y, width, height } = data.rect;
-    const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
-      : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
-    const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
-    const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
-    const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
-    const size = image.getSize();
-    const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
-    const decoded = new Image();
-    decoded.src = scaled.toDataURL();
-    await decoded.decode();
-    const canvas = view.containerEl.ownerDocument.createElement('canvas');
-    canvas.width = decoded.naturalWidth;
-    canvas.height = decoded.naturalHeight;
-    canvas.getContext('2d').drawImage(decoded, 0, 0);
-    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
-    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
-    return Object.assign(data, described);
-  }
-
-  audio(view, from, end, reset = false) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
-    return webview
-      ? webview.executeJavaScript(`(${readAudio})(document,${Number(from)},${Number(end)},${Boolean(reset)})`)
-      : Promise.resolve(readAudio(view.containerEl, from, end, reset));
-  }
-}
-
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-    } catch (_) { return false; }
-  }
-  async snapshot(view, options, contents) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return null;
-    const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
-      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
-    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
-    const { x, y, width, height } = data.rect;
-    const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
-      : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
-    const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
-    const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
-    const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
-    const size = image.getSize();
-    const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
-    const decoded = new Image();
-    decoded.src = scaled.toDataURL();
-    await decoded.decode();
-    const canvas = view.containerEl.ownerDocument.createElement('canvas');
-    canvas.width = decoded.naturalWidth;
-    canvas.height = decoded.naturalHeight;
-    canvas.getContext('2d').drawImage(decoded, 0, 0);
-    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
-    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
-    return Object.assign(data, described);
-  }
-
-  audio(view, from, end, reset = false) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
-    return webview
-      ? webview.executeJavaScript(`(${readAudio})(document,${Number(from)},${Number(end)},${Boolean(reset)})`)
-      : Promise.resolve(readAudio(view.containerEl, from, end, reset));
-  }
-}
-
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-    } catch (_) { return false; }
-  }
-  async snapshot(view, options, contents) {
-    const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return null;
-    const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
-      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
-    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
-    const { x, y, width, height } = data.rect;
-    const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
-      : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
-    const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
-    const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
-    const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
-    const size = image.getSize();
-    const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
-    const decoded = new Image();
-    decoded.src = scaled.toDataURL();
-    await decoded.decode();
-    const canvas = view.containerEl.ownerDocument.createElement('canvas');
-    canvas.width = decoded.naturalWidth;
-    canvas.height = decoded.naturalHeight;
-    canvas.getContext('2d').drawImage(decoded, 0, 0);
-    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
-    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
-    return Object.assign(data, described);
-  }
-
   audio(view, from, end, reset = false) {
     const webview = this.webview(view);
     if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
