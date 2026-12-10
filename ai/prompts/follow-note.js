@@ -344,7 +344,7 @@ function buildPreferenceSection(customPrompt) {
  * 摆在证据与最终指令之间最不容易被长证据冲淡，也不打断证据的时间顺序。
  */
 function buildUserMessage({
-  sequence, contextView = '', courseNoteContext = '', title = '', rangeText = '',
+  sequence, contextView = '', historicalEvidence = '', courseNoteContext = '', title = '', rangeText = '',
   incrementalRanges = null, speechGap = '', customPrompt = '',
   outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
 }) {
@@ -364,6 +364,9 @@ function buildUserMessage({
     parts.push(`## 当前目标笔记的完整已有内容（用于整体理解，不是本段新证据）\n${fullNote}\n\n这份笔记包含此前已写知识、章节和可能的手工补充。请用它理解概念依赖、跨章节关系、已有解释和重复内容；不要机械重写。它不是本段课堂事实来源，也不保证历史内容绝对正确：若本段直接证据足以发现前文错误，应明确纠正；不得把历史文字当成当前片段新观察到的内容。`);
   }
   if (contextView) parts.push(`## 已有相关上下文（用于连续性、指代与去重，不是本段事实来源）\n${contextView}`);
+  if (historicalEvidence) {
+    parts.push(`## 全片历史相关证据（只用于理解、关联、纠错与去重，不是本段新事实）\n${historicalEvidence}\n历史证据必须保留自己的分P和媒体时间归属。不得把它写成当前片段刚刚观察到或讲授的事实；当前段的新结论必须由下一节的直接证据支持。`);
+  }
   parts.push(`## 本段直接证据（按媒体时间排序，画面图片紧随对应标记）\n${sequence}`);
   if (speechGap) {
     parts.push(`## 本段语音证据状态\n${speechGap}\n本段并非所有原始音频都成功转写。请严格区分：本段直接证据中已经提供的字幕和成功 ASR 文本仍然有效，必须正常使用；因“已有字幕”而跳过 ASR 的时间范围由对应字幕覆盖，不属于语音缺失；只有明确报告转写失败、空文本或音频读取失败的区间才是语音证据缺口。不得把局部 ASR 失败扩大成“整段只有截图”，也不得假设缺口中的老师口述内容。\n对于缺少文字证据的部分，凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
