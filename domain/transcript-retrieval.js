@@ -192,13 +192,16 @@ function retrieveRelevantTranscriptEvidence({
       .map((source) => source === 'subtitle' ? '字幕' : 'ASR:' + source)
       .join('+');
     const prefix = '- [' + mediaLabel(item.entry) + '] [' + sourceNames + '] ';
-    const remaining = charCap - usedChars - prefix.length - 1;
+    const remaining = charCap - usedChars - Array.from(prefix).length - 1;
     if (remaining <= 0) break;
     const text = String(item.entry.text).replace(/\s+/g, ' ').trim();
-    const clipped = text.length > remaining ? text.slice(0, Math.max(0, remaining - 1)) + '…' : text;
+    const characters = Array.from(text);
+    const clipped = characters.length > remaining
+      ? characters.slice(0, Math.max(0, remaining - 1)).join('') + '…'
+      : text;
     const line = prefix + clipped;
     lines.push(line);
-    usedChars += line.length + 1;
+    usedChars += Array.from(line).length + 1;
   }
 
   const text = lines.length
