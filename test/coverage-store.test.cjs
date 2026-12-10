@@ -52,6 +52,59 @@ test('同一 jobId 重复 append 是幂等的，不重复写盘', async () => {
   assert.equal(all.length, 1);
 });
 
+test('首次并发读取与 appendMany 共用同一个磁盘快照，不回退新缓存', async () => {
+  let disk = null;
+  let reads = 0;
+  let releaseRead;
+  const gate = new Promise((resolve) => { releaseRead = resolve; });
+  const store = createCoverageStore({
+    read: async () => {
+      reads += 1;
+      await gate;
+      return disk;
+    },
+    write: async (text) => { disk = text; },
+  });
+
+  const initialRead = store.all();
+  const append = store.append({
+    media: MEDIA, targetPath: NOTE,
+    range: { startMs: 0, endMs: 10000 }, jobId: 'concurrent-first-read',
+  });
+  await Promise.resolve();
+  assert.equal(reads, 1, 'initial readers and writers must share one in-flight read');
+  releaseRead();
+  assert.deepEqual(await initialRead, []);
+  await append;
+  assert.equal(reads, 1, 'a slower second stale read must not be started');
+  assert.equal((await store.all()).length, 1,
+    'the cache must still contain the just-persisted record');
+  assert.equal(JSON.parse(disk).records.length, 1);
+});
+
+test('clear waits for the shared initial read and cannot be undone by its late completion', async () => {
+  let disk = JSON.stringify({
+    schemaVersion: COVERAGE_SCHEMA_VERSION,
+    records: [{
+      key: `${MEDIA.sourceKey}::${NOTE}`,
+      startMs: 0, endMs: 10000, jobId: 'old', committedAtMs: 1,
+    }],
+  });
+  let releaseRead;
+  const gate = new Promise((resolve) => { releaseRead = resolve; });
+  const store = createCoverageStore({
+    read: async () => { await gate; return disk; },
+    write: async (text) => { disk = text; },
+  });
+  const readBeforeClear = store.all();
+  const clear = store.clear();
+  releaseRead();
+  assert.equal((await readBeforeClear).length, 1);
+  await clear;
+  assert.equal((await store.all()).length, 0);
+  assert.equal(JSON.parse(disk).records.length, 0);
+});
+
 test('appendMany 原子写入：一条批次持久化失败时不留下部分覆盖记录', async () => {
   let disk = null;
   let failNextWrite = true;
