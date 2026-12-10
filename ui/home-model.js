@@ -1,5 +1,7 @@
 'use strict';
 
+const { localDateString } = require('../domain/completion-policy');
+
 function getRecentMarkdownFiles(vault, limit = 8) {
   return [...vault.getMarkdownFiles()]
     .sort((a, b) => b.stat.mtime - a.stat.mtime)
@@ -19,28 +21,35 @@ function getRecentMarkdownFiles(vault, limit = 8) {
  */
 const HOME_ACTIONS = Object.freeze([
   {
+    ids: ['video-margin:open-player'],
+    icon: 'play-square', title: '打开媒体', description: '播放视频',
+    hint: '打开本地视频，或在 Obsidian 网页浏览器中打开视频。',
+    primary: true,
+  },
+  {
     ids: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'],
-    icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N · Obsidian 原生命令',
+    icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N',
+    hint: '使用 Obsidian 原生命令新建 Markdown 笔记。',
   },
   {
     ids: ['bases:new-file', 'bases:create-new-base'],
-    icon: 'database', title: '新建数据库', description: '使用 Obsidian Bases',
+    icon: 'database', title: '新建数据库', description: '新建 Bases',
+    hint: '使用 Obsidian Bases 创建数据库。',
   },
   {
     ids: ['canvas:new-file'],
-    icon: 'layout-dashboard', title: '新建白板', description: '使用 Obsidian Canvas',
+    icon: 'layout-dashboard', title: '新建白板', description: '画布',
+    hint: '使用 Obsidian Canvas 创建白板。',
   },
   {
     ids: ['app:open-file'],
-    icon: 'folder-open', title: '打开文件', description: '使用 Obsidian 文件打开器',
+    icon: 'folder-open', title: '打开文件', description: '浏览文件',
+    hint: '打开 Obsidian 文件选择器。',
   },
   {
     ids: ['webviewer:open'],
-    icon: 'globe', title: '网页浏览器', description: '打开 Obsidian 网页浏览器',
-  },
-  {
-    ids: ['video-margin:open-player'],
-    icon: 'play-square', title: '打开媒体', description: '本地视频或网页视频',
+    icon: 'globe', title: '网页浏览器', description: '打开网页',
+    hint: '在 Obsidian 网页浏览器中打开网页。',
   },
 ]);
 
@@ -65,6 +74,8 @@ function getQuickActionStates(findCommand) {
       icon: action.icon,
       title: action.title,
       description: action.description,
+      hint: action.hint || action.description,
+      primary: action.primary === true,
       available,
       unavailableReason: available ? '' : unavailableReasonFor(candidates[0]),
     };
@@ -91,6 +102,49 @@ function getRecentCourseFiles(vault, metadataCache, noteBindings = {}, limit = 8
     })
     .sort((a, b) => b.stat.mtime - a.stat.mtime)
     .slice(0, Math.max(0, limit));
+}
+
+
+/**
+ * 返回已经到期的课程笔记。这里只读取插件写入的 review_due，
+ * 不把建议性的 review_plan 冒充成已接入的自动间隔调度。
+ */
+function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
+  const today = localDateString(now);
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : Infinity;
+  const files = vault?.getMarkdownFiles?.() || [];
+
+  return [...files]
+    .map((file) => {
+      let frontmatter = {};
+      try {
+        frontmatter = metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      } catch (_) {
+        return null;
+      }
+      const raw = frontmatter.review_due;
+      if (!raw) return null;
+
+      const due = raw instanceof Date
+        ? (Number.isFinite(raw.getTime()) ? localDateString(raw.getTime()) : '')
+        : String(raw).trim().slice(0, 10);
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(due)) return null;
+
+      const [year, month, day] = due.split('-').map(Number);
+      const calendarDate = new Date(Date.UTC(year, month - 1, day));
+      if (calendarDate.getUTCFullYear() !== year
+        || calendarDate.getUTCMonth() !== month - 1
+        || calendarDate.getUTCDate() !== day) return null;
+
+      return {
+        file,
+        due,
+        plan: String(frontmatter.review_plan || '').trim(),
+      };
+    })
+    .filter((item) => item && item.due <= today)
+    .sort((a, b) => a.due.localeCompare(b.due) || b.file.stat.mtime - a.file.stat.mtime)
+    .slice(0, max);
 }
 
 function chooseHomeLeaf(workspace, viewType) {
@@ -204,6 +258,7 @@ module.exports = {
   formatPlaybackPosition,
   getQuickActionStates,
   getRecentCourseFiles,
+  getDueReviewFiles,
   chooseHomeLeaf,
   getRecentMarkdownFiles,
   isMarkdownVaultChange,
