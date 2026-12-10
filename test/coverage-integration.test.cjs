@@ -46,6 +46,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
   const notes = new Map([[NOTE, initialNote]]);
   let jobText = null;
   let coverageText = null;
+  let coverageWrites = 0;
 
   const jobStore = new JobStore({
     read: async () => jobText,
@@ -54,7 +55,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
   });
   const coverage = createCoverageStore({
     read: async () => coverageText,
-    write: async (text) => { coverageText = text; },
+    write: async (text) => { coverageText = text; coverageWrites += 1; },
   });
   const assetStore = new AssetStore({
     exists: async () => false, mkdir: async () => {},
@@ -80,7 +81,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     embedSanitizer,
   });
 
-  return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); } };
+  return { coordinator, jobStore, coverage, notes, get note() { return notes.get(NOTE); }, get coverageWrites() { return coverageWrites; } };
 }
 
 function baseJob(overrides = {}) {
@@ -443,9 +444,12 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
 
   const before = await h.coverage.all();
   assert.equal(before.length, 2, '采集阶段不能提前认账');
+  const writesBeforeCommit = h.coverageWrites;
   await h.coordinator.recordCoverage(result.job);
   const after = await h.coverage.all();
   assert.equal(after.length, 5, '只登记三个真正新增的时间片');
+  assert.equal(h.coverageWrites, writesBeforeCommit + 1,
+    '三个不连续覆盖区间必须在一次 appendMany 持久化中原子提交');
   await h.coordinator.recordCoverage(result.job);
   assert.equal((await h.coverage.all()).length, 5,
     '提交认账恢复重复进入时，每个增量时间片必须独立幂等');
