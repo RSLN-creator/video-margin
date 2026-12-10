@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { MediaTimeline, mergeRange, coveragePercent, totalMs } = require('../domain/media-timeline');
-const { evaluateCompletion, toFrontmatterFields } = require('../domain/completion-policy');
+const { evaluateCompletion, toFrontmatterFields, localDateString, reviewDueFrom } = require('../domain/completion-policy');
 
 const WATCH_STATUS = require('../contracts').WATCH_STATUS;
 const NOTE_STATUS = require('../contracts').NOTE_STATUS;
@@ -199,4 +199,24 @@ test('frontmatter 写真实覆盖率，不写 progress:100', () => {
   assert.equal(fm.notes_status, NOTE_STATUS.COMPLETE);
   assert.equal(fm.learning_status, LEARNING_STATUS.NOT_REVIEWED);
   assert.equal(Object.hasOwn(fm, 'progress'), false);
+});
+
+
+test('MediaTimeline 记录首个播放采样时间，并在换媒体时重置', () => {
+  const timeline = new MediaTimeline();
+  timeline.setFingerprint('course:first');
+  timeline.durationMs = 60_000;
+  timeline.push({ tMs: 0, playing: true, wallClockMs: 1_000 });
+  timeline.push({ tMs: 1_000, playing: true, wallClockMs: 2_000 });
+  assert.equal(timeline.snapshot().startedWallClockMs, 1_000);
+  timeline.setFingerprint('course:second');
+  assert.equal(timeline.snapshot().startedWallClockMs, null);
+});
+
+test('reviewDueFrom 使用本地日历日且处理无效时间', () => {
+  const start = new Date(2026, 11, 31, 23, 30).getTime();
+  assert.equal(localDateString(start), '2026-12-31');
+  assert.equal(reviewDueFrom(start, 1), '2027-01-01');
+  assert.equal(reviewDueFrom(start, 3), '2027-01-03');
+  assert.match(localDateString(Number.NaN), /^\\d{4}-\\d{2}-\\d{2}$/);
 });
