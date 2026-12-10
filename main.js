@@ -2295,12 +2295,24 @@ class VideoMarginPlugin extends Plugin {
   }
 
 
+  /**
+   * 没有字幕时给用户看的原因。
+   *
+   * `locked` 与 `login` 必须分开说：前者是"这集没买"，后者是"没登录"。
+   * 合成一句"需要登录态"会让未购买的用户反复去登录，白折腾。
+   */
+  noSubtitleReason(status) {
+    if (status === 'locked') return '这集还没购买，只能看到试看部分；购买后才能取到完整字幕与笔记';
+    if (status === 'login') return '没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨';
+    return '没读到字幕：这段视频没有可用字幕；MX 视频请先启用字幕轨';
+  }
+
   /** 整段字幕落盘 */
   async dumpSubtitles(view) {
     try {
       const cues = L.dedupeCues(await this.media.cues(view));
       if (!cues.length) {
-        new Notice('没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨', 6000);
+        new Notice(this.noSubtitleReason(cues.status), 6000);
         return;
       }
       const file = await this.media.noteFileFor(view);

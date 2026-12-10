@@ -276,3 +276,32 @@ test('biliURL 接受付费课程链接，否则连播放都进不去', () => {
   assert.equal(biliURL('https://www.bilibili.com/cheese/detail/ss136679049'), '');
   assert.equal(biliURL('https://www.bilibili.com/cheese/play/ss'), '');
 });
+
+/* ------------------------------------------------------------------ */
+/* 未购买：必须与"未登录"分开报                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 未购买的集，player/v2 照样返回 code:0，只是没有字幕。
+ * 若只按 need_login_subtitle 报 `login`，用户会反复去登录——
+ * 而真正原因是没买。这条区分是产品性的，不是措辞问题。
+ */
+test('未购买的集报 locked，而不是 login', () => {
+  const src = mediaSrc;
+  // 解析 payable=false 后必须先于 need_login_subtitle 判断返回 locked
+  assert.match(src, /info\.cheese && info\.cheese\.payable === false\) return status\('locked'\)/,
+    '未购买必须先判为 locked，否则用户会被引去反复登录');
+  // 顺序必须是 locked 在 login 之前
+  const lockedAt = src.indexOf("return status('locked')");
+  const loginAt = src.indexOf("status(result.data?.need_login_subtitle ? 'login' : 'empty')");
+  assert.ok(lockedAt > 0 && loginAt > 0 && lockedAt < loginAt, 'locked 的判断必须早于 login');
+});
+
+test('用户界面把 locked 与 login 说成不同的话', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(src, /noSubtitleReason\(status\)/, '必须有统一的措辞入口');
+  assert.match(src, /status === 'locked'[\s\S]{0,160}还没购买/, 'locked 要说"还没购买"，不能说"需要登录"');
+  assert.match(src, /status === 'login'[\s\S]{0,160}需要登录态/, 'login 才说需要登录');
+});

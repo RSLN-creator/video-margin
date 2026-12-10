@@ -685,7 +685,12 @@ class MediaAdapter {
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
-      if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      if (!track?.subtitle_url) {
+        // 付费课程未购买：接口照样返回 code:0，只是没有字幕。
+        // 必须与"登录即可"分开报，否则用户会去反复登录，而真正原因是没买。
+        if (info.cheese && info.cheese.payable === false) return status('locked');
+        return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
       // 防串集：URL 明确带了 cid 就必须与所选分 P 一致，不一致直接拒绝。
       // B 站 AI 字幕（aisubtitle.hdslb.com）的路径与参数都不带 cid，
