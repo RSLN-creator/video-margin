@@ -41,6 +41,7 @@ const visualEmbedder = require('../note/visual-embedder');
 const visualCoordinatorLib = require('../application/visual-asset-coordinator');
 const visualPlanner = require('../ai/visual-region-planner');
 const visualCompleteness = require('../ai/visual-completeness');
+const visualSemanticSelectorLib = require('../ai/visual-semantic-selector');
 const { VisualPipelineBridge } = require('../application/visual-pipeline-bridge');
 const externalImageLib = require('../application/external-image-coordinator');
 const imageDownloadLib = require('../adapters/image-download');
@@ -115,6 +116,7 @@ function createVisualBridge({
    */
   let visualCoordinator = null;
   let layoutExtractor = null;
+  let semanticSelector = null;
   if (videoEnabled) {
     // 裁剪器：有平台解码能力就用它（能解 JPEG/WebP），否则退回内置 PNG 实现。
     // 两种都不可用（例如既没有 canvas 又遇到 JPEG 帧）时，裁剪会明确报
@@ -134,11 +136,55 @@ function createVisualBridge({
       return frameLayoutLib.extractLayout({ buffer, mime, gridWidth, decode: decodeFrame });
     };
 
+    if (settings?.visualSemanticSelection === true) {
+      const selectorModel = modelAdapter(getModel);
+      semanticSelector = async ({
+        frameBuffer, frameMime, target, subtitles, geometryCandidates,
+        signal, maxCalls, maxRegions,
+      }) => {
+        if (!Buffer.isBuffer(frameBuffer) || !frameBuffer.length || !frameMime) {
+          throw new Error('语义选框缺少可用的原始帧图片');
+        }
+        const image = `data:${frameMime};base64,${frameBuffer.toString('base64')}`;
+        const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+        const selected = await visualSemanticSelectorLib.selectSemanticRegions({
+          image,
+          target,
+          subtitles,
+          geometryCandidates,
+          maxCalls,
+          maxRegions,
+          callVision: async ({ image: sourceImage, prompt, signal: requestSignal }) => {
+            const generated = await selectorModel.generate({
+              system: '你是课堂截图的语义区域定位器。严格按用户要求返回 JSON，不解释、不生成 OCR 之外的推测。',
+              message: prompt,
+              images: [sourceImage],
+              signal: requestSignal || signal,
+              maxTokensCap: 768,
+              disableThinking: true,
+            });
+            const params = generated?.requestParams || {};
+            if (params.imageInputSupported === false || params.omittedImageCount > 0
+              || params.unavailableImageCount > 0) {
+              throw new Error('当前所选模型未实际接收到图片，语义选框已回退');
+            }
+            const actual = params.actualUsage || {};
+            for (const key of ['promptTokens', 'completionTokens', 'totalTokens']) {
+              if (Number.isFinite(actual[key]) && actual[key] > 0) usage[key] += actual[key];
+            }
+            return generated.raw;
+          },
+        });
+        return { ...selected, usage };
+      };
+    }
+
     visualCoordinator = new visualCoordinatorLib.VisualAssetCoordinator({
       assetStore,
       planner: visualPlanner,
       completeness: visualCompleteness,
       cropper,
+      semanticSelector,
       onState,
       onError: typeof onState === 'function' ? null : null,
     });
@@ -159,6 +205,7 @@ function createVisualBridge({
     // 桥内部的 externalReady 判定恒为 false——Q3 的整条链路在运行时是断的。
     // 单测直接 new VisualPipelineBridge 传参，正好绕过了这个接缝。
     externalImages,
+    semanticSelectionEnabled: settings?.visualSemanticSelection === true,
   });
 }
 
@@ -336,7 +383,9 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
     get name() {
       return getModel()?.name || 'deepseek';
     },
-    generate: async ({ system, message, images = [], signal }) => {
+    generate: async ({
+      system, message, images = [], signal, maxTokensCap = null, disableThinking = false,
+    }) => {
       const model = getModel();
       if (!model) throw errorWithKind('模型未就绪', ERROR_KIND.BAD_REQUEST);
       // 没密钥是最常见的第一道坎，必须报成 auth 而不是 bad-request，
@@ -378,6 +427,12 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
       // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
       const requestConfig = resolveModelRequestConfig({ task: 'follow', settings, modelMetadata });
+      if (maxTokensCap !== null && (!Number.isSafeInteger(maxTokensCap) || maxTokensCap <= 0)) {
+        throw errorWithKind('maxTokensCap 必须是正安全整数', ERROR_KIND.BAD_REQUEST);
+      }
+      const effectiveMaxTokens = maxTokensCap === null
+        ? requestConfig.maxTokens
+        : Math.min(requestConfig.maxTokens, maxTokensCap);
       const estimate = estimateInputTokens({
         text: `${system || ''}\n${message || ''}`,
         imageCount: content.filter((part) => part.type === 'image_url').length,
@@ -385,11 +440,11 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       const budgetGuidance = [];
       if (requestConfig.inputBudgetTokens !== null && Number.isFinite(requestConfig.inputBudgetTokens)) {
         budgetGuidance.push(
-          `本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens} tokens（启发式估算，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${requestConfig.maxTokens}。请根据材料难度与用户目标自行决定实际输出长度，不要为了用满预算而扩写，也不要静默省略证据、推理步骤或知识联系。`,
+          `本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens} tokens（启发式估算，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${effectiveMaxTokens}。请根据材料难度与用户目标自行决定实际输出长度，不要为了用满预算而扩写，也不要静默省略证据、推理步骤或知识联系。`,
         );
       } else {
         budgetGuidance.push(
-          `当前未取得所选模型的官方上下文元数据；本次使用保守回退 max_tokens=${requestConfig.maxTokens}，不要据此推断模型实际上下文窗口。`,
+          `当前未取得所选模型的官方上下文元数据；本次使用保守回退 max_tokens=${effectiveMaxTokens}，不要据此推断模型实际上下文窗口。`,
         );
       }
       if (omittedImageCount > 0) {
@@ -415,7 +470,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         );
       }
       content.push({ type: 'text', text: budgetDirective });
-      if (Array.isArray(modelMetadata?.supportedEffortLevels)
+      if (!disableThinking && Array.isArray(modelMetadata?.supportedEffortLevels)
         && settings.effort && settings.effort !== 'none'
         && !modelMetadata.supportedEffortLevels.includes(settings.effort)) {
         throw errorWithKind(
@@ -429,12 +484,12 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           { role: 'system', content: system || '' },
           { role: 'user', content },
         ],
-        max_tokens: requestConfig.maxTokens,
+        max_tokens: effectiveMaxTokens,
         stream: false,
       };
-      if (settings.effort === 'none') {
+      if (disableThinking || settings.effort === 'none') {
         body.thinking = { type: 'disabled' };
-        body.temperature = 0.3;
+        body.temperature = disableThinking ? 0.1 : 0.3;
       } else if (settings.effort) {
         body.thinking = { type: 'enabled' };
         body.reasoning_effort = settings.effort;
@@ -461,8 +516,8 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         requestParams: {
           model: body.model,
           maxTokens: body.max_tokens,
-          outputBudgetTokens: requestConfig.outputBudgetTokens,
-          preferredOutputTokens: requestConfig.preferredOutputTokens,
+          outputBudgetTokens: body.max_tokens,
+          preferredOutputTokens: Math.min(requestConfig.preferredOutputTokens || body.max_tokens, body.max_tokens),
           omittedImageCount,
           unavailableImageCount,
           imageInputSupported,
