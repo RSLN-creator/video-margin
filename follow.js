@@ -114,13 +114,9 @@ class FollowSession {
       // settle('ended')，此刻队列还是空的，直接调 whenIdle() 会立刻返回
       // "已经空闲"，屏障等于没等。让出到微任务后 settle 已入队、drain 已在跑。
       queueMicrotask(() => {
-        void this.whenIdle().then((outcome) => {
-          try {
-            this.onEnded?.(this.completionSnapshot(), outcome);
-          } catch (_) {
-            // 完成回调失败不能反向影响采集；宿主会把自己的异常写进诊断。
-          }
-        });
+        void this.whenIdle()
+          .then((outcome) => this.onEnded?.(this.completionSnapshot(), outcome))
+          .catch((error) => this.report({ error }));
       });
     }
     return step;
