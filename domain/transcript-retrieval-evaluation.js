@@ -479,6 +479,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
   const cases = dataset.cases.map((testCase) => evaluateCase(testCase, dataset));
   const judgedCases = cases.filter((item) => item.metrics.recallAtKJudgedPool !== null);
   const fullCorpusCases = cases.filter((item) => item.evaluationScope === 'full-corpus');
+  const fullCorpusRelevantCases = fullCorpusCases.filter((item) => item.metrics.recallAtK !== null);
   const metrics = cases.map((item) => item.metrics);
   const totalSelected = cases.reduce((sum, item) => sum + item.candidateAudit.selectedGroups, 0);
   const sumAudit = (field) => cases.reduce((sum, item) => sum + item.candidateAudit[field], 0);
@@ -527,12 +528,12 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       noRelevantJudgedPoolCaseCount: cases.length - judgedCases.length,
       meanPrecisionAtK: roundMetric(mean(metrics.map((item) => item.precisionAtK))),
       meanRecallAtK: fullCoverage
-        ? roundMetric(mean(fullCorpusCases.map((item) => item.metrics.recallAtK)))
+        ? roundMetric(mean(fullCorpusRelevantCases.map((item) => item.metrics.recallAtK)))
         : null,
       meanRecallAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.recallAtKJudgedPool))),
       meanMrrAtK: roundMetric(mean(metrics.map((item) => item.mrrAtK))),
       meanNdcgAtK: fullCoverage
-        ? roundMetric(mean(fullCorpusCases.map((item) => item.metrics.ndcgAtK)))
+        ? roundMetric(mean(fullCorpusRelevantCases.map((item) => item.metrics.ndcgAtK)))
         : null,
       meanNdcgAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.ndcgAtKJudgedPool))),
       meanSelectedGroups: roundMetric(mean(cases.map((item) => item.candidateAudit.selectedGroups))),
