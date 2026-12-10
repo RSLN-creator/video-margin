@@ -381,7 +381,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         );
       }
       const budgetDirective = requestConfig.inputBudgetTokens
-        ? `\\n\\n本次模型预算（估算值，不是精确 tokenizer）：输入上限约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens}；输出 max_tokens 上限 ${requestConfig.maxTokens}。请根据材料本身选择必要的解释深度与呈现结构，优先保留证据、推理步骤和知识联系，不要为满足预算而硬套固定模板或无声省略信息。`
+        ? `\n\n本次模型预算（估算值，不是精确 tokenizer）：输入上限约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens}；输出 max_tokens 上限 ${requestConfig.maxTokens}。请根据材料本身选择必要的解释深度与呈现结构，优先保留证据、推理步骤和知识联系，不要为满足预算而硬套固定模板或无声省略信息。`
         : '';
       const body = {
         model: modelId,
