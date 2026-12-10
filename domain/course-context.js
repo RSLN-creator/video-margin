@@ -418,27 +418,34 @@ function buildContextView(context, options = {}) {
 
   const concepts = context.concepts.slice(-DEFAULT_LIMITS.concepts);
   if (concepts.length) {
-    lines.push('已讲概念：');
+    lines.push('已讲概念（含已有解释摘要）：');
     for (const c of concepts) {
-      const conditions = c.conditions ? `（条件：${c.conditions}）` : '';
-      lines.push(`- ${c.name}${conditions}`);
+      const summary = String(c.definitionSummary || '').trim().slice(0, 160);
+      const conditions = String(c.conditions || '').trim().slice(0, 100);
+      lines.push(`- ${c.name}${summary ? `：${summary}` : ''}${conditions ? `（条件：${conditions}）` : ''}`);
     }
   }
 
   const formulas = context.formulas.slice(-DEFAULT_LIMITS.formulas);
   if (formulas.length) {
-    lines.push('已讲公式：');
+    lines.push('已讲公式（含适用条件与已记录符号）：');
     for (const f of formulas) {
-      const conditions = f.conditions ? `（适用条件：${f.conditions}）` : '';
-      lines.push(`- ${f.expression}${conditions}`);
+      const conditions = String(f.conditions || '').trim().slice(0, 120);
+      const symbols = String(f.symbols || '').trim().slice(0, 120);
+      lines.push(`- ${f.expression}${conditions ? `（适用条件：${conditions}）` : ''}${symbols ? `（符号：${symbols}）` : ''}`);
     }
   }
 
-  const open = context.examples.filter((e) => e.status === 'open').slice(-DEFAULT_LIMITS.examples);
-  if (open.length) {
-    lines.push('未完成例题：');
-    for (const e of open) {
-      lines.push(`- ${e.questionSummary}${e.currentStep ? `｜已进行到：${e.currentStep}` : ''}`);
+  // Markdown 重建无法可靠判断一道例题在课堂里是否已经完全讲完；
+  // 因此不能把 status=open 当成"未完成"，也不能漏掉已标记 completed 的历史步骤。
+  // 这里统一列出题干与已写步骤，只提供去重依据，不替模型判断本段是否有新步骤。
+  const examples = context.examples.slice(-DEFAULT_LIMITS.examples);
+  if (examples.length) {
+    lines.push('已记录例题（题干与已有步骤；不代表解题状态）：');
+    for (const e of examples) {
+      const question = String(e.questionSummary || '').trim().slice(0, 180);
+      const step = String(e.currentStep || '').trim().slice(-320);
+      lines.push(`- ${question}${step ? `｜已有步骤：${step}` : ''}`);
     }
   }
 
