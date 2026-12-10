@@ -38,7 +38,7 @@ The adjacent JSON file is a synthetic dataset example, not a JSON Schema or a re
 - Out of scope: foreign course or target-note rows; these are excluded before retrieval and must never be selected.
 - Character usage and selected archive IDs support prompt-budget and evidence-level audits.
 
-No-relevant cases use null for Recall/MRR@K/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
+Cases with no relevant judged items use null for Recall and nDCG; MRR@K is zero when no relevant item appears in the judged top K. Recall/nDCG pool averages exclude no-relevant-pool cases, while MRR@K and Precision@K include all cases. Reported averages are macro averages across cases, not pooled per-row scores. Full-corpus Recall/nDCG averages are available only when the full archive corpus is exhaustively judged; otherwise the report exposes judged-pool averages and leaves full-corpus fields null.
 
 ## Annotation protocol
 
