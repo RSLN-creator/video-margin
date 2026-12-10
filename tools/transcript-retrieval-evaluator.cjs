@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { evaluateDataset } = require('../domain/transcript-retrieval-evaluation');
@@ -28,6 +30,29 @@ function parseArgs(argv) {
   return args;
 }
 
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function detectImplementation() {
+  const root = path.resolve(__dirname, '..');
+  let commitSha = null;
+  let workingTreeDirty = null;
+  try {
+    commitSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+    const status = execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    workingTreeDirty = Boolean(status.trim());
+  } catch {
+    // Git metadata is optional for archives or packaged source exports.
+  }
+  return {
+    commitSha,
+    workingTreeDirty,
+    retrievalSourceSha256: sha256File(path.join(root, 'domain', 'transcript-retrieval.js')),
+    evaluatorSourceSha256: sha256File(path.join(root, 'domain', 'transcript-retrieval-evaluation.js')),
+  };
+}
+
 function evaluateFile(datasetPath) {
   const resolved = path.resolve(datasetPath);
   const raw = fs.readFileSync(resolved, 'utf8');
@@ -37,7 +62,7 @@ function evaluateFile(datasetPath) {
   } catch (error) {
     throw new Error('Cannot parse dataset JSON: ' + error.message);
   }
-  return evaluateDataset(dataset, { datasetText: raw });
+  return evaluateDataset(dataset, { datasetText: raw, implementation: detectImplementation() });
 }
 
 function writeReport(outputPath, report, { force = false } = {}) {
@@ -57,6 +82,9 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   const args = parseArgs(argv);
   const report = evaluateFile(args.dataset);
   if (args.out) {
+    if (path.resolve(args.out) === path.resolve(args.dataset)) {
+      throw new Error('Report output must not overwrite the input dataset');
+    }
     const output = writeReport(args.out, report, { force: args.force });
     stdout.write('Transcript retrieval report written: ' + output + '\n');
   } else {
