@@ -1031,6 +1031,8 @@ class PipelineCoordinator {
       estimatedInputTokens: generated.requestParams?.estimatedInputTokens ?? null,
       inputEstimateMethod: generated.requestParams?.inputEstimateMethod ?? null,
       actualUsage: generated.requestParams?.actualUsage ?? null,
+      omittedImageCount: generated.requestParams?.omittedImageCount ?? 0,
+      imageInputSupported: generated.requestParams?.imageInputSupported ?? null,
       noteBaseDigest,
       targetPath,
       nextAttemptAtMs: null,
