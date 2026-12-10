@@ -325,22 +325,35 @@ class PipelineCoordinator {
     const ranges = Array.isArray(job.coverageRanges) && job.coverageRanges.length
       ? job.coverageRanges
       : [job.range];
-    const results = [];
-    for (const range of ranges) {
-      // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
-      const coverageJobId = ranges.length === 1
+    const entries = ranges.map((range) => ({
+      media: job.media,
+      targetPath,
+      range,
+      jobId: ranges.length === 1
         ? job.jobId
-        : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`;
-      results.push(await this.coverage.append({
-        media: job.media,
-        targetPath,
-        range,
-        jobId: coverageJobId,
-        parentJobId: ranges.length > 1 ? job.jobId : null,
-        committedAtMs: Date.now(),
-      }));
+        : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`,
+      parentJobId: ranges.length > 1 ? job.jobId : null,
+      committedAtMs: Date.now(),
+    }));
+
+    let result;
+    if (typeof this.coverage.appendMany === 'function') {
+      result = await this.coverage.appendMany(entries);
+    } else if (entries.length === 1 && typeof this.coverage.append === 'function') {
+      // 兼容只处理单区间的旧测试适配器；多区间必须原子写，不能逐条降级。
+      result = await this.coverage.append(entries[0]);
+    } else {
+      throw new Error('覆盖存储不支持多区间原子写入，拒绝留下部分覆盖账本');
     }
-    return results.length === 1 ? results[0] : { appended: results.some((item) => item.appended), ranges: results };
+
+    // 标记在覆盖记录持久化之后写入。若本次 patch 失败，下次 resume 会重复
+    // 调用 appendMany；其子 jobId 稳定且幂等，因此可安全补齐并再写标记。
+    if (typeof this.jobStore.patch === 'function') {
+      await this.jobStore.patch(job.jobId, {
+        coverageRecordedAtMs: Date.now(),
+      });
+    }
+    return result;
   }
 
   /**
@@ -757,7 +770,20 @@ class PipelineCoordinator {
     };
 
     for (const job of jobs) {
-      if (job.status === JOB_STATUS.COMMITTED) { counts.committed += 1; continue; }
+      if (job.status === JOB_STATUS.COMMITTED) {
+        counts.committed += 1;
+        if (!job.coverageRecordedAtMs) {
+          try {
+            await this.recordCoverage(job);
+          } catch (error) {
+            counts.errors.push({
+              jobId: job.jobId,
+              message: `笔记已提交，但覆盖账本恢复失败：${error.message}`,
+            });
+          }
+        }
+        continue;
+      }
       if (job.status === JOB_STATUS.CANCELLED) { counts.cancelled += 1; continue; }
       if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
       if (job.status === JOB_STATUS.BLOCKED) { counts.blocked += 1; continue; }
@@ -826,7 +852,22 @@ class PipelineCoordinator {
   async process(jobId, { bundle = null, title = '', courseContext = null, signal = null } = {}) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
-    if (job.status === JOB_STATUS.COMMITTED) return { ok: true, status: job.status };
+    if (job.status === JOB_STATUS.COMMITTED) {
+      if (job.coverageRecordedAtMs) return { ok: true, status: job.status, coverageRecorded: true };
+      try {
+        const coverage = await this.recordCoverage(job);
+        return { ok: true, status: job.status, coverageRecorded: Boolean(coverage) };
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+        return {
+          ok: true,
+          status: job.status,
+          coverageRecorded: false,
+          warning: `笔记已提交，但覆盖账本尚未确认：${error.message}`,
+        };
+      }
+    }
     if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
     if (job.status === JOB_STATUS.FAILED) {
       return { ok: false, status: job.status, reason: job.lastError?.reason || '任务已失败，需人工重试' };
