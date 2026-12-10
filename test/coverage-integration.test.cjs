@@ -311,6 +311,56 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
 });
 
 
+test('resume repairs a committed job whose coverage ledger confirmation is missing', async () => {
+  const h = makeHarness();
+  const ranges = [
+    { startMs: 600000, endMs: 610000 },
+    { startMs: 620000, endMs: 630000 },
+  ];
+  const job = baseJob({
+    jobId: 'job:committed-ledger-recovery',
+    status: JOB_STATUS.COMMITTED,
+    coverageRanges: ranges,
+    updatedAtMs: 10,
+  });
+  await h.jobStore.enqueue(job);
+
+  const first = await h.coordinator.resume();
+  assert.equal(first.ok, true);
+  assert.equal(first.committed, 1);
+  const saved = await h.jobStore.get(job.jobId);
+  assert.ok(Number.isSafeInteger(saved.coverageRecordedAtMs),
+    '只有全部覆盖区间写入后才持久化确认标记');
+  assert.deepEqual((await h.coverage.all()).map((entry) => ({
+    startMs: entry.startMs, endMs: entry.endMs, parentJobId: entry.parentJobId,
+  })), ranges.map((range) => ({ ...range, parentJobId: job.jobId })));
+
+  const second = await h.coordinator.resume();
+  assert.equal(second.ok, true);
+  assert.equal((await h.coverage.all()).length, 2,
+    '后续启动不能重复创建覆盖记录');
+});
+
+test('process 对已提交但缺少覆盖确认标记的任务只补账本，不重写笔记', async () => {
+  const h = makeHarness();
+  const before = h.note;
+  const job = baseJob({
+    jobId: 'job:committed-process-recovery',
+    status: JOB_STATUS.COMMITTED,
+    coverageRanges: [
+      { startMs: 600000, endMs: 615000 },
+      { startMs: 615000, endMs: 630000 },
+    ],
+    updatedAtMs: 11,
+  });
+  await h.jobStore.enqueue(job);
+  const result = await h.coordinator.process(job.jobId);
+  assert.equal(result.status, JOB_STATUS.COMMITTED);
+  assert.equal(result.coverageRecorded, true);
+  assert.equal(h.note, before, '补账本不能再次进入 Markdown 提交路径');
+  assert.equal((await h.coverage.all()).length, 2);
+});
+
 test('partial ingest filters frames, timed text and PCM to exact uncovered intervals', async () => {
   const h = makeHarness();
   await h.coverage.append({
