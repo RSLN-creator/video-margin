@@ -12,6 +12,9 @@ const { test } = require('node:test');
 
 const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock } = require('../application/visual-pipeline-bridge');
 const embedder = require('../note/visual-embedder');
+const visualDiagnostics = require('../application/visual-diagnostics');
+const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+const { sanitizeEmbeds } = require('../note/embed-sanitizer');
 
 function asset(overrides = {}) {
   return {
@@ -522,3 +525,157 @@ test('external 需求未开启联网搜图时，不回退到现场截图或谎�
   assert.ok(result.draft.markdown.includes('待补充图示'));
 });
 
+
+
+test('visual pipeline exposes bounded stage counts and asset paths for post-run diagnosis', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest();
+  const bundle = { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] };
+  const result = await bridge.enrich({}, draft, { bundle });
+
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.visual.plannedFrameCount, 1);
+  assert.equal(result.visual.assetRecords.length, 1);
+  assert.equal(result.visual.assetRecords[0].path, asset().path);
+  assert.equal(result.visual.inserted, 1);
+  assert.equal(result.visual.skipped, 0);
+});
+
+test('diagnostic summary distinguishes no-request and failed-embed outcomes without note bodies', async () => {
+  const noRequest = await new VisualPipelineBridge({ embedder }).enrich(
+    {},
+    { markdown: '没有请求插图。', visualRequests: [] },
+    { bundle: { frames: [{ evidenceId: 'f1', atMs: 1000, path: 'frame.png' }] } },
+  );
+  const snapshot = visualDiagnostics.summarizeVisualAttempt(
+    noRequest.visual,
+    noRequest.draft,
+    { bundle: { frames: [{ evidenceId: 'f1', atMs: 1000, path: 'frame.png' }] } },
+  );
+  assert.equal(snapshot.outcome, VISUAL_OUTCOME.SKIPPED_NO_REQUEST);
+  assert.equal(snapshot.requestCount, 0);
+  assert.equal(snapshot.evidenceFrameCount, 1);
+
+  const brokenEmbedder = { async embedVisuals() { throw new Error('插入器不可用'); } };
+  const failedBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: brokenEmbedder,
+  });
+  const failed = await failedBridge.enrich({}, draftWithRequest());
+  assert.equal(failed.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.match(failed.visual.reason, /插入失败/);
+});
+
+test('diagnostic job summary does not copy private note or subtitle bodies and omits target paths', () => {
+  const summary = visualDiagnostics.summarizeVisualJobs([{
+    jobId: 'job:1',
+    status: 'committed',
+    targetPath: 'Private/course-name.md',
+    range: { startMs: 0, endMs: 30000 },
+    visualDiagnostics: {
+      outcome: 'failed',
+      requestCount: 1,
+      evidenceFrameCount: 2,
+      plannedFrameCount: 1,
+      reason: '候选图均未能插入正文',
+      draftMarkdownUniqueImagePathCountBeforeSanitization: 0,
+      postSanitizationDraftUniqueImagePathCount: 0,
+    },
+    draft: { markdown: 'PRIVATE NOTE BODY', visualRequests: [{ kind: 'video_crop' }] },
+    evidence: { bundle: { subtitles: [{ text: 'PRIVATE SUBTITLE BODY' }] } },
+  }]);
+  assert.equal(summary.visualRelevantJobs, 1);
+  assert.equal(summary.jobsWithVisualDiagnostics, 1);
+  assert.equal(summary.jobs[0].visualDiagnostics.plannedFrameCount, 1);
+  const serialized = JSON.stringify(summary);
+  assert.equal(serialized.includes('PRIVATE NOTE BODY'), false);
+  assert.equal(serialized.includes('PRIVATE SUBTITLE BODY'), false);
+  assert.equal(serialized.includes('Private/course-name.md'), false);
+});
+
+test('visual diagnostics distinguish draft embeds from embeds surviving sanitization and commit', async () => {
+  const markdown = [
+    '推导正文仍然保留。',
+    '',
+    '![[Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png]]',
+    '',
+    '![[../../Secret/凭据.png]]',
+  ].join(String.fromCharCode(10));
+  const before = visualDiagnostics.summarizeVisualAttempt(
+    { outcome: 'succeeded', inserted: 2 },
+    { markdown },
+  );
+  assert.equal(before.draftMarkdownUniqueImagePathCountBeforeSanitization, 2);
+
+  const sanitized = await sanitizeEmbeds(markdown, {
+    assetPrefix: 'Video Notes/_assets',
+    exists: async () => true,
+  });
+  assert.equal(sanitized.removed.length, 1);
+  assert.equal(sanitized.markdown.includes('../../Secret'), false);
+
+  const record = { jobId: 'job-visual-1', visualDiagnostics: before };
+  const coordinator = Object.create(PipelineCoordinator.prototype);
+  coordinator.stateErrors = [];
+  coordinator.jobStore = {
+    async get(jobId) {
+      assert.equal(jobId, record.jobId);
+      return record;
+    },
+    async patch(jobId, patch) {
+      assert.equal(jobId, record.jobId);
+      record.visualDiagnostics = patch.visualDiagnostics;
+      return record;
+    },
+  };
+
+  await coordinator.recordPostSanitizationVisualDiagnostics(record.jobId, sanitized.markdown);
+  assert.equal(record.visualDiagnostics.draftMarkdownUniqueImagePathCountBeforeSanitization, 2);
+  assert.equal(record.visualDiagnostics.postSanitizationDraftUniqueImagePathCount, 1);
+  assert.deepEqual(
+    record.visualDiagnostics.postSanitizationDraftImagePaths,
+    ['Video Notes/_assets/course/sha256-aaaaaaaaaaaaaaaa.png'],
+  );
+
+  const committedNote = [
+    '![[Video Notes/_assets/course/sha256-bbbbbbbbbbbbbbbb.png]]',
+    sanitized.markdown,
+  ].join(String.fromCharCode(10));
+  await coordinator.recordCommittedNoteVisualDiagnostics(record.jobId, committedNote);
+  assert.equal(record.visualDiagnostics.committedNoteUniqueImagePathCount, 2);
+  assert.equal(record.visualDiagnostics.committedNoteDiagnosticStage, 'note-commit-returned-success');
+});
+
+test('diagnostic image paths redact traversal and absolute paths before sanitizer evidence is exported', () => {
+  const summary = visualDiagnostics.summarizeVisualAttempt(
+    { outcome: 'failed' },
+    { markdown: '![[../../Private/secret.png]]\\n![[C:/Users/alice/private.png]]\\n![[safe/course/asset.png]]' },
+  );
+  assert.deepEqual(summary.draftMarkdownImagePathsBeforeSanitization, [
+    '[REDACTED_UNSAFE_PATH]',
+    '[REDACTED_UNSAFE_PATH]',
+    'safe/course/asset.png',
+  ]);
+});
+
+test('debug summary preserves the original visual attempt timestamp', () => {
+  const summary = visualDiagnostics.summarizeVisualAttempt({ atMs: 123456, outcome: 'failed' }, null);
+  assert.equal(summary.atMs, 123456);
+});
+
+test('diagnostic redaction handles secret-like errors and prototype-shaped request kinds', () => {
+  assert.equal(
+    visualDiagnostics.redactDiagnosticText('request failed: Bearer abcdef1234567890 and api_key=secret-value'),
+    'request failed: Bearer [REDACTED] and api_key=[REDACTED]',
+  );
+  const summary = visualDiagnostics.summarizeVisualAttempt(
+    { outcome: 'failed' },
+    { visualRequests: [{ kind: '__proto__' }] },
+  );
+  assert.equal(Object.getPrototypeOf(summary.requestKinds), null);
+  assert.equal(summary.requestKinds.__proto__, 1);
+});

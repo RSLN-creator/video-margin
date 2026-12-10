@@ -26,6 +26,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const visualDiagnostics = require('./visual-diagnostics');
 const { findInFlightCovering, isInFlightJobStatus } = require('../domain/coverage-index');
 
 const {
@@ -1166,6 +1167,19 @@ class PipelineCoordinator {
         courseKey: job.courseAssetKey || courseAssetKey(job.courseId),
         signal,
       });
+      if (result?.visual && job?.jobId && typeof this.jobStore?.patch === 'function') {
+        const diagnostic = visualDiagnostics.summarizeVisualAttempt(
+          result.visual,
+          result.draft ?? draft,
+          { requests: draft?.visualRequests, bundle },
+        );
+        try {
+          await this.jobStore.patch(job.jobId, { visualDiagnostics: diagnostic });
+        } catch (error) {
+          this.stateErrors.push(error);
+          if (this.stateErrors.length > 20) this.stateErrors.shift();
+        }
+      }
       return result?.draft ?? draft;
     } catch (error) {
       // bridge 自己的契约是永不抛错，这里是第二道防线：
@@ -1174,6 +1188,45 @@ class PipelineCoordinator {
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       return draft;
     }
+  }
+
+  /**
+   * 补写视觉诊断的后续阶段快照。诊断是 best-effort 元数据，
+   * 不得改变笔记提交结果，也不得覆盖原始 note body。
+   */
+  async patchVisualDiagnosticStages(jobId, additions) {
+    if (!jobId || typeof this.jobStore?.get !== 'function' || typeof this.jobStore?.patch !== 'function') return;
+    try {
+      const current = await this.jobStore.get(jobId);
+      if (!current?.visualDiagnostics) return;
+      await this.jobStore.patch(jobId, {
+        visualDiagnostics: { ...current.visualDiagnostics, ...additions },
+      });
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+    }
+  }
+
+  async recordPostSanitizationVisualDiagnostics(jobId, markdown) {
+    const paths = visualDiagnostics.extractImageEmbedPaths(markdown)
+      .map((path) => visualDiagnostics.redactImagePath(path));
+    await this.patchVisualDiagnosticStages(jobId, {
+      postSanitizationDraftUniqueImagePathCount: paths.length,
+      postSanitizationDraftImagePaths: paths.slice(0, 12),
+      postSanitizationAtMs: Date.now(),
+    });
+  }
+
+  async recordCommittedNoteVisualDiagnostics(jobId, markdown) {
+    const paths = visualDiagnostics.extractImageEmbedPaths(markdown)
+      .map((path) => visualDiagnostics.redactImagePath(path));
+    await this.patchVisualDiagnosticStages(jobId, {
+      committedNoteUniqueImagePathCount: paths.length,
+      committedNoteImagePaths: paths.slice(0, 12),
+      committedNoteDiagnosticStage: 'note-commit-returned-success',
+      committedNoteAtMs: Date.now(),
+    });
   }
 
   /**
@@ -1228,6 +1281,7 @@ class PipelineCoordinator {
     //   后果：模型可诱导用户把库内任意文件嵌进笔记，也可制造坏链接。
     //   规范 §5.3 要求"图片资产实际存在""资源引用合法"，这一层就是它的执行点。
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
+    await this.recordPostSanitizationVisualDiagnostics(jobId, sanitized.markdown);
 
     const sections = this.assembler.existingSections(raw);
     const normalized = this.assembler.normalizeSection(sanitized, {
@@ -1261,6 +1315,8 @@ class PipelineCoordinator {
       // 写入失败：任务留在待恢复，不标记完成
       return this.settleFailure(jobId, { retryable: true, reason: `写入失败：${error.message}` });
     }
+    // notes.commit 已成功返回；与视觉桥草稿、sanitizer 后草稿分开记录。
+    await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
       expectedNoteDigest: null,
       nextAttemptAtMs: null,
