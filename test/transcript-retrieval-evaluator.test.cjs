@@ -171,7 +171,7 @@ test('CLI validates paths, emits reproducible reports and protects private outpu
     assert.equal(written.dataset.sha256, report.dataset.sha256);
     assert.throws(() => writeReport(outputPath, report), /EEXIST/);
     assert.throws(() => require('../tools/transcript-retrieval-evaluator.cjs').main(
-      ['--dataset', datasetPath, '--out', datasetPath, '--force], { stdout: { write() {} } }
+      ['--dataset', datasetPath, '--out', datasetPath, '--force'], { stdout: { write() {} } }
     ), /must not overwrite/);
     writeReport(outputPath, { replaced: true }, { force: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(outputPath, 'utf8')), { replaced: true });
