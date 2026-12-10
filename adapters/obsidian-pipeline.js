@@ -51,6 +51,7 @@ const frameLayoutLib = require('../adapters/frame-layout');
 const frameCropperLib = require('../adapters/frame-cropper');
 const { courseAssetKey } = require('../domain/asset-key');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
+const { findModelMetadata, estimateInputTokens } = require('../ai/model-capabilities');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
@@ -345,18 +346,29 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       }
 
       const settings = model.plugin?.settings ?? {};
+      const modelId = settings.model || 'deepseek-flash';
+      const modelMetadata = findModelMetadata(settings.modelCatalogCache?.models, modelId);
+      const inputModalitiesKnown = Array.isArray(modelMetadata?.inputModalities);
+      const imageInputSupported = inputModalitiesKnown
+        ? modelMetadata.inputModalities.includes('image')
+        : null;
       const content = [{ type: 'text', text: message }];
-      // 图片详情档位只在一张图真的送出去时才算"使用过"：
-      // 一段只有字幕的内容没有 imageDetail 可言，账本里记一个值会误导追溯。
       const imageDetail = settings.detail || 'high';
-      for (const image of images) {
-        // coordinator 给的是证据里的 path；模型要的是 data URL。
-        // 这里才做一次真实读取——读不到就跳过该帧，不让整段失败：
-        // 少了图仍可凭字幕生成，而整段失败会丢掉课堂内容。
-        const url = typeof image === 'string' && image.startsWith('data:')
-          ? image
-          : (readImageAsDataUrl ? await readImageAsDataUrl(image).catch(() => null) : null);
-        if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
+      let omittedImageCount = 0;
+      let unavailableImageCount = 0;
+      if (imageInputSupported === false) {
+        // 不向 text-only 模型发送图片；明确记录并告知模型它没有看到画面。
+        omittedImageCount = images.length;
+      } else {
+        for (const image of images) {
+          // coordinator 给的是证据里的 path；模型要的是 data URL。
+          // 读不到就跳过该帧，不让整段失败；字幕仍可用于生成。
+          const url = typeof image === 'string' && image.startsWith('data:')
+            ? image
+            : (readImageAsDataUrl ? await readImageAsDataUrl(image).catch(() => null) : null);
+          if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
+          else unavailableImageCount += 1;
+        }
       }
 
       // 输出预算来自 ai/model-request-config 的 follow 档位，不再写在这里。
@@ -365,9 +377,54 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       //   2. 即使关闭思考，一段 12–13 条字幕的课程内容 + JSON 外壳也会超过 1200。
       // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
       // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
-      const requestConfig = resolveModelRequestConfig({ task: 'follow', settings });
+      const requestConfig = resolveModelRequestConfig({ task: 'follow', settings, modelMetadata });
+      const estimate = estimateInputTokens({
+        text: `${system || ''}\n${message || ''}`,
+        imageCount: content.filter((part) => part.type === 'image_url').length,
+      });
+      const budgetGuidance = [];
+      if (requestConfig.inputBudgetTokens !== null && Number.isFinite(requestConfig.inputBudgetTokens)) {
+        budgetGuidance.push(
+          `本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens} tokens（启发式估算，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${requestConfig.maxTokens}。请根据材料难度与用户目标自行决定实际输出长度，不要为了用满预算而扩写，也不要静默省略证据、推理步骤或知识联系。`,
+        );
+      } else {
+        budgetGuidance.push(
+          `当前未取得所选模型的官方上下文元数据；本次使用保守回退 max_tokens=${requestConfig.maxTokens}，不要据此推断模型实际上下文窗口。`,
+        );
+      }
+      if (omittedImageCount > 0) {
+        budgetGuidance.push(
+          `当前模型官方声明不接受图片输入。本段有 ${omittedImageCount} 张截图未发送；你没有看到这些画面，不得依据截图推断板书、公式、图表或题目内容，只能使用实际收到的文字证据。`,
+        );
+      }
+      if (unavailableImageCount > 0) {
+        budgetGuidance.push(
+          `另有 ${unavailableImageCount} 张截图文件未能读取并发送；你没有看到这些画面，不能对其中的板书、符号、图表或题目内容作视觉判断。`,
+        );
+      }
+      const budgetDirective = `本轮运行时预算与能力提示：${budgetGuidance.join(' ')}`;
+      const finalEstimate = estimateInputTokens({
+        text: `${system || ''}\n${message || ''}\n${budgetDirective}`,
+        imageCount: content.filter((part) => part.type === 'image_url').length,
+      });
+      if (Number.isFinite(requestConfig.inputBudgetTokens)
+        && finalEstimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
+        throw errorWithKind(
+          `加入请求说明后的输入估算约 ${finalEstimate.estimatedTotalTokens} tokens，超过输入预算 ${requestConfig.inputBudgetTokens}。未自动删除证据；请调整预算或输入内容后重试。`,
+          ERROR_KIND.BAD_REQUEST,
+        );
+      }
+      content.push({ type: 'text', text: budgetDirective });
+      if (Array.isArray(modelMetadata?.supportedEffortLevels)
+        && settings.effort && settings.effort !== 'none'
+        && !modelMetadata.supportedEffortLevels.includes(settings.effort)) {
+        throw errorWithKind(
+          `当前模型不支持 reasoning_effort=${settings.effort}；官方支持档位为 ${modelMetadata.supportedEffortLevels.join(', ')}。请在设置中选择受支持的档位。`,
+          ERROR_KIND.BAD_REQUEST,
+        );
+      }
       const body = {
-        model: settings.model || 'deepseek-flash',
+        model: modelId,
         messages: [
           { role: 'system', content: system || '' },
           { role: 'user', content },
@@ -402,7 +459,32 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
          *   null              两个分支都没走到（settings.effort 为空）
          */
         requestParams: {
+          model: body.model,
           maxTokens: body.max_tokens,
+          outputBudgetTokens: requestConfig.outputBudgetTokens,
+          preferredOutputTokens: requestConfig.preferredOutputTokens,
+          omittedImageCount,
+          unavailableImageCount,
+          imageInputSupported,
+          inputBudgetTokens: requestConfig.inputBudgetTokens,
+          inputBudgetPercent: requestConfig.inputBudgetPercent,
+          outputBudgetPercent: requestConfig.outputBudgetPercent,
+          modelCatalogFetchedAt: settings.modelCatalogCache?.fetchedAt || null,
+          modelContextWindow: requestConfig.modelContextWindow,
+          modelBudgetSource: requestConfig.modelBudgetSource,
+          providerOutputLimit: modelMetadata?.maxOutputTokens ?? null,
+          providerInputModalities: modelMetadata?.inputModalities ?? null,
+          estimatedInputTokens: finalEstimate.estimatedTotalTokens,
+          inputEstimateMethod: finalEstimate.method,
+          actualUsage: data?.usage ? {
+            promptTokens: Number(data.usage.prompt_tokens) || null,
+            completionTokens: Number(data.usage.completion_tokens) || null,
+            totalTokens: Number(data.usage.total_tokens) || null,
+            promptCacheHitTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_hit_tokens
+              ?? data.usage.prompt_tokens_details?.cached_tokens) || 0,
+            promptCacheMissTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_miss_tokens) || 0,
+            reasoningTokens: Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0,
+          } : null,
           thinking: body.thinking
             ? (body.thinking.type === 'enabled' ? `enabled:${body.reasoning_effort ?? ''}` : 'disabled')
             : null,

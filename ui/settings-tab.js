@@ -17,6 +17,8 @@
 
 const { PluginSettingTab, Setting, Notice, setIcon } = require('obsidian');
 const promptLib = require('../ai/prompts/follow-note');
+const { findModelMetadata } = require('../ai/model-capabilities');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
@@ -627,16 +629,81 @@ class VMSettingTab extends PluginSettingTab {
     section('advanced', '高级', false, 'settings-2');
     subSection('模型');
 
+    const cachedModels = this.plugin.settings.modelCatalogCache?.models || [];
+    const modelOptions = cachedModels.length
+      ? cachedModels.map((model) => ({
+        id: model.id,
+        label: `${model.name || model.id} · ${model.id}${model.inputModalities?.includes('image') ? ' · 视觉' : ''}`,
+      }))
+      : MODELS;
+    if (!modelOptions.some((item) => item.id === this.plugin.settings.model)) {
+      modelOptions.push({ id: this.plugin.settings.model, label: `${this.plugin.settings.model} · 当前配置（未出现在缓存列表）` });
+    }
+
     new Setting(sectionContainer)
       .setName('模型')
-      .setDesc('只有 deepseek-flash 支持视觉；Pro 不支持图片。')
+      .setDesc('从上次成功获取的官方模型目录中选择；首次刷新后重新打开设置页以更新下拉列表。视觉能力以模型元数据为准。')
       .addDropdown((d) => {
-        for (const m of MODELS) d.addOption(m.id, m.label);
+        for (const item of modelOptions) d.addOption(item.id, item.label);
         d.setValue(this.plugin.settings.model).onChange(async (v) => {
           this.plugin.settings.model = v;
           await this.plugin.saveData(this.plugin.settings);
+          renderModelCapability();
+          renderTokenBudget();
         });
       });
+
+    const capabilityHost = sectionContainer.createDiv({ cls: 'setting-item-description vm-model-capability' });
+    const formatTokens = (value) => Number.isFinite(value) ? `${value.toLocaleString('en-US')} tokens` : '官方未提供';
+    const renderModelCapability = () => {
+      capabilityHost.empty();
+      const cache = this.plugin.settings.modelCatalogCache;
+      const metadata = findModelMetadata(cache?.models, this.plugin.settings.model);
+      if (!metadata) {
+        capabilityHost.setText('尚无当前模型的官方能力缓存。刷新后会显示模型上下文总窗口、单次输出上限、输入/输出模态和 reasoning 支持档位；读取失败时不会编造默认数值。');
+        return;
+      }
+      const lines = [
+        `模型：${metadata.name || metadata.id}（${metadata.id}）`,
+        `上下文总窗口（输入 + 输出）：${formatTokens(metadata.contextWindow)}`,
+        `单次回复输出上限 max_tokens：${formatTokens(metadata.maxOutputTokens)}`,
+        `本次输出预算预留后可分配输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - resolveModelRequestConfig({ task: 'follow', settings: this.plugin.settings }).maxTokens) : null)}`,
+        `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
+        `Reasoning 支持档位：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}；当前选择 ${this.plugin.settings.effort || 'none'}：${this.plugin.settings.effort === 'none' ? '关闭思考' : Array.isArray(metadata.supportedEffortLevels) ? (metadata.supportedEffortLevels.includes(this.plugin.settings.effort) ? '官方支持' : '官方未声明支持') : '暂无法确认'}`,
+        `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
+      ];
+      for (const line of lines) capabilityHost.createDiv({ text: line });
+    };
+    let refreshingModelCatalog = false;
+    const refreshModelCatalog = async ({ silent = false } = {}) => {
+      if (refreshingModelCatalog || !this.plugin.model?.fetchModelCatalog) return;
+      if (!this.plugin.model.key?.()) {
+        if (!silent) new Notice('请先配置 DeepSeek API Key，再刷新官方模型能力。');
+        return;
+      }
+      refreshingModelCatalog = true;
+      try {
+        const result = await this.plugin.model.fetchModelCatalog();
+        this.plugin.settings.modelCatalogCache = result;
+        await this.plugin.saveData(this.plugin.settings);
+        renderModelCapability();
+        renderTokenBudget();
+        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；请重新打开设置页以更新模型和 reasoning 选项。`);
+      } catch (error) {
+        if (!silent) new Notice(`官方模型能力刷新失败：${error.message}。保留上次成功缓存。`, 8000);
+      } finally {
+        refreshingModelCatalog = false;
+      }
+    };
+    new Setting(sectionContainer)
+      .setName('官方模型能力')
+      .setDesc('默认读取 DeepSeek GET /models。模型元数据会缓存并显示更新时间；网络或权限失败时保留上次成功缓存。')
+      .addButton((button) => button.setButtonText('刷新官方信息').onClick(() => refreshModelCatalog()));
+    renderModelCapability();
+    const cacheAgeMs = Date.now() - Date.parse(this.plugin.settings.modelCatalogCache?.fetchedAt || '');
+    if (!Number.isFinite(cacheAgeMs) || cacheAgeMs > 24 * 60 * 60 * 1000) {
+      void refreshModelCatalog({ silent: true });
+    }
 
     new Setting(sectionContainer)
       .setName('视觉精度 detail')
@@ -651,12 +718,13 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
-      .setDesc('官方取值：none（关闭）/ low / high / max。关闭最快，max 最准也最贵。')
+      .setDesc('可选档位以当前模型官方元数据为准，详情显示在上方；若已保存的档位未获官方支持，生成前会明确拒绝该配置。none 表示关闭思考。')
       .addDropdown((d) => {
-        for (const x of EFFORTS) d.addOption(x.id, x.label);
+        for (const item of EFFORTS) d.addOption(item.id, item.label);
         d.setValue(this.plugin.settings.effort).onChange(async (v) => {
           this.plugin.settings.effort = v;
           await this.plugin.saveData(this.plugin.settings);
+          renderModelCapability();
         });
       });
 
@@ -665,13 +733,60 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('回传上文条目数')
-      .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）。')
+      .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）；这不是模型 Token 上下文长度。')
       .addSlider((s) =>
         s.setLimits(0, 10, 1).setValue(this.plugin.settings.contextEntries).setDynamicTooltip().onChange(async (v) => {
           this.plugin.settings.contextEntries = v;
           await this.plugin.saveData(this.plugin.settings);
         }),
       );
+
+    const budgetHost = sectionContainer.createDiv({ cls: 'setting-item-description vm-token-budget' });
+    const renderTokenBudget = () => {
+      budgetHost.empty();
+      const settings = this.plugin.settings;
+      const config = resolveModelRequestConfig({ task: 'follow', settings });
+      if (Number.isFinite(config.modelContextWindow) && Number.isFinite(config.inputBudgetTokens)) {
+        budgetHost.setText(
+          `当前模型上下文 ${config.modelContextWindow.toLocaleString('en-US')} tokens；输入预算上限约 ${config.inputBudgetTokens.toLocaleString('en-US')} tokens（${config.inputBudgetPercent}%）；`
+          + `本次输出 max_tokens 硬上限 ${config.maxTokens.toLocaleString('en-US')}（${config.outputBudgetPercent}%）；模型根据内容自行决定实际输出长度，不要求用满预算。`
+          + '输入估算是保守启发式，不是官方 tokenizer；服务器返回的 usage 才是实际计量。',
+        );
+      } else {
+        budgetHost.setText(
+          `尚未读取所选模型的官方上下文长度。当前使用保守回退 max_tokens 上限 ${config.maxTokens.toLocaleString('en-US')}；刷新官方模型信息后即可按模型能力计算输入与输出预算。`,
+        );
+      }
+    };
+
+    new Setting(sectionContainer)
+      .setName('输入预算比例')
+      .setDesc('相对于当前输出预算预留后剩余的可用输入容量；降低输出比例会释放更多上下文给输入使用。100% 表示使用该剩余容量，80%/90% 为保守留量。')
+      .addSlider((s) => s
+        .setLimits(10, 100, 1)
+        .setValue(this.plugin.settings.inputBudgetPercent ?? 100)
+        .setDynamicTooltip()
+        .onChange(async (v) => {
+          this.plugin.settings.inputBudgetPercent = v;
+          await this.plugin.saveData(this.plugin.settings);
+          renderTokenBudget();
+        }),
+      );
+
+    new Setting(sectionContainer)
+      .setName('输出预算比例')
+      .setDesc('相对于模型官方单次输出上限，直接调整请求 max_tokens 硬上限；任务档位只作为模型的常规篇幅参考，不会把官方预算再次锁死。')
+      .addSlider((s) => s
+        .setLimits(10, 100, 1)
+        .setValue(this.plugin.settings.outputBudgetPercent ?? 100)
+        .setDynamicTooltip()
+        .onChange(async (v) => {
+          this.plugin.settings.outputBudgetPercent = v;
+          await this.plugin.saveData(this.plugin.settings);
+          renderTokenBudget();
+        }),
+      );
+    renderTokenBudget();
 
     new Setting(sectionContainer)
       .setName('读取字幕')

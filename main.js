@@ -45,6 +45,8 @@ const {
 } = require('./ui/settings-schema');
 const { VMSettingTab } = require('./ui/settings-tab');
 const { NotePreview } = require('./ui/note-preview');
+const { resolveModelRequestConfig } = require('./ai/model-request-config');
+const { estimateInputTokens } = require('./ai/model-capabilities');
 
 /* ============================ 常量 ============================ */
 
@@ -2154,13 +2156,7 @@ class VideoMarginPlugin extends Plugin {
         })
         .join('\n\n');
 
-      const data = await this.model.post('/chat/completions', {
-        model: this.pluginSafeModel(),
-        messages: [
-          { role: 'system', content: this.settings.prompt },
-          {
-            role: 'user',
-            content: `下面是同一段视频的 ${managed.length} 条随堂笔记。请合并去重、统一格式，保留全部时间戳与顺序。
+      const tidyMessage = `下面是同一段视频的 ${managed.length} 条随堂笔记。请合并去重、统一格式，保留全部时间戳与顺序。
 
 要求：
 - 每条必须以 "- **mm:ss**" 开头（保留原时间戳）
@@ -2169,10 +2165,28 @@ class VideoMarginPlugin extends Plugin {
 - 不要新增原文没有的内容
 
 原文：
-${payload}`,
-          },
+${payload}`;
+      const requestConfig = resolveModelRequestConfig({ task: 'tidy', settings: this.settings });
+      const estimate = estimateInputTokens({
+        text: `${this.settings.prompt || ''}\n${tidyMessage}`,
+      });
+      const budgetDirective = requestConfig.inputBudgetTokens !== null
+        ? `\n\n本次输入预算约 ${requestConfig.inputBudgetTokens} tokens，输入估算约 ${estimate.estimatedTotalTokens}（启发式，不是官方 tokenizer）；输出 max_tokens 硬上限为 ${requestConfig.maxTokens}。请按笔记实际内容决定输出长度，不要为了用满预算而扩写，也不要静默省略原有知识或时间信息。`
+        : `\n\n当前未取得模型官方上下文元数据；本次使用保守回退 max_tokens=${requestConfig.maxTokens}。`;
+      const finalEstimate = estimateInputTokens({
+        text: `${this.settings.prompt || ''}\n${tidyMessage}\n${budgetDirective}`,
+      });
+      if (requestConfig.inputBudgetTokens !== null
+        && finalEstimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
+        throw new Error(`整理请求输入估算约 ${finalEstimate.estimatedTotalTokens} tokens，超过输入预算 ${requestConfig.inputBudgetTokens}；未缩短原文或静默丢弃笔记，请调整预算后重试。`);
+      }
+      const data = await this.model.post('/chat/completions', {
+        model: this.pluginSafeModel(),
+        messages: [
+          { role: 'system', content: `${this.settings.prompt || ''}${budgetDirective}` },
+          { role: 'user', content: tidyMessage },
         ],
-        max_tokens: resolveModelRequestConfig({ task: 'tidy' }).maxTokens,
+        max_tokens: requestConfig.maxTokens,
         thinking: { type: 'disabled' },
         temperature: 0.2,
       });
