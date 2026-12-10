@@ -147,11 +147,32 @@ test('empty subtitle and ASR bundles do not create empty archive revisions', asy
 test('generateAndCommit durably archives evidence before the model generation call', async () => {
   const order = [];
   let archivedInput;
+  let archiveQuery;
+  let promptArgs;
+  const jobPatches = [];
+  const historicalRow = {
+    courseId: 'bilibili:BV1xx411c7mD',
+    targetPath: '课程/模拟电子技术.md',
+    sourceKey: 'bilibili:BV1xx411c7mD#p1',
+    provider: 'bilibili',
+    videoId: 'BV1xx411c7mD',
+    pageId: 'p1',
+    evidenceType: 'subtitle',
+    source: 'subtitle',
+    startMs: 1_000,
+    endMs: 9_000,
+    text: '电流源的输出电阻与负载有关',
+  };
   const coordinator = makeCoordinator({
     appendMany: async (input) => {
       order.push('archive');
       archivedInput = input;
       return { appended: 2, total: 2 };
+    },
+    all: async (query) => {
+      order.push('retrieve');
+      archiveQuery = query;
+      return [historicalRow];
     },
   });
   const job = makeJob({
@@ -160,7 +181,7 @@ test('generateAndCommit durably archives evidence before the model generation ca
     evidence: { bundle: { ...bundle } },
   });
   coordinator.notes = { read: async () => '# 课程笔记\n' };
-  coordinator.jobStore = { patch: async () => {} };
+  coordinator.jobStore = { patch: async (_jobId, patch) => { jobPatches.push(patch); } };
   coordinator.stateErrors = [];
   coordinator.cancelRequested = new Set();
   coordinator.abort = new AbortController();
@@ -175,7 +196,10 @@ test('generateAndCommit durably archives evidence before the model generation ca
   coordinator.prompt = {
     PROMPT_VERSION: 'test',
     DEFAULT_OUTPUT_LANGUAGE: 'zh-CN',
-    buildUserMessage: () => 'message',
+    buildUserMessage: (args) => {
+      promptArgs = args;
+      return 'message';
+    },
     normalizePreference: (value) => String(value ?? ''),
     normalizeOutputLanguage: (value) => String(value || 'zh-CN'),
     preferenceHash: () => 'hash',
@@ -200,8 +224,21 @@ test('generateAndCommit durably archives evidence before the model generation ca
     incrementalRanges: [{ startMs: 10_000, endMs: 20_000 }],
   });
 
-  assert.deepEqual(order, ['archive', 'generate']);
+  assert.deepEqual(order, ['archive', 'retrieve', 'generate']);
+  assert.deepEqual(archiveQuery, {
+    courseId: 'bilibili:BV1xx411c7mD',
+    targetPath: '课程/模拟电子技术.md',
+  });
   assert.equal(archivedInput.courseId, 'bilibili:BV1xx411c7mD');
+  assert.equal(Object.hasOwn(promptArgs, 'courseNoteContext'), false, '完整目标 Markdown 不再传入每次模型请求');
+  assert.match(promptArgs.contextView, /历史章节摘要/);
+  assert.match(promptArgs.historicalEvidence, /P1 00:01–00:09/);
+  assert.match(promptArgs.historicalEvidence, /电流源的输出电阻与负载有关/);
+  assert.match(promptArgs.sequence, /direct evidence/);
+  const retrievalPatch = jobPatches.find((patch) => patch.transcriptRetrieval);
+  assert.ok(retrievalPatch, '检索摘要必须写进 JobStore 以便事后复盘');
+  assert.equal(retrievalPatch.transcriptRetrieval.selected, 1);
+  assert.equal(retrievalPatch.transcriptRetrieval.source, 'course-transcript-archive');
   assert.equal(archivedInput.subtitles.length, 1);
   assert.equal(archivedInput.transcripts.length, 1);
   assert.deepEqual(result, { ok: true, status: 'committed' });
