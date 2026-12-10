@@ -63,7 +63,9 @@
           "rationale": "Directly explains the current concept."
         }
       ],
-      "noRelevantEvidence": false
+      "noRelevantEvidence": false,
+      "noRelevantJudgedInPool": false
     }
-  ]
+  ],
+  "judgementCoverage": "exhaustive"
 }
