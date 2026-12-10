@@ -27,6 +27,16 @@ function redactDiagnosticText(value, max = 300) {
     .slice(0, max);
 }
 
+function redactImagePath(value) {
+  const path = String(value ?? '').trim();
+  if (!path) return '';
+  if (/^https?:\\/\\//i.test(path)) return '[REDACTED_EXTERNAL_PATH]';
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\\/)/.test(path) || /(?:^|[\\/])\\.\\.(?:[\\/]|$)/.test(path)) {
+    return '[REDACTED_UNSAFE_PATH]';
+  }
+  return redactDiagnosticText(path, 300);
+}
+
 function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null, nowMs = Date.now() } = {}) {
   const sourceRequests = Array.isArray(requests)
     ? requests
@@ -42,14 +52,14 @@ function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null,
     ? visual.assetRecords
     : (Array.isArray(draft?.visualAssets) ? draft.visualAssets : []);
   const assets = rawAssets.slice(0, 12).map((asset) => ({
-    path: redactDiagnosticText(asset?.path, 300),
+    path: redactImagePath(asset?.path),
     assetId: redactDiagnosticText(asset?.assetId, 100),
     source: redactDiagnosticText(asset?.source, 40),
     kind: redactDiagnosticText(asset?.kind, 60),
     evidenceId: redactDiagnosticText(asset?.evidenceId, 120),
     atMs: Number.isInteger(asset?.atMs) ? asset.atMs : null,
   })).filter((asset) => asset.path);
-  const embeddedPaths = extractImageEmbedPaths(markdown).slice(0, 12);
+  const embeddedPaths = extractImageEmbedPaths(markdown).slice(0, 12).map(redactImagePath);
 
   return {
     atMs: Number.isFinite(visual?.atMs) ? visual.atMs : (Number.isFinite(nowMs) ? nowMs : null),
@@ -63,7 +73,7 @@ function summarizeVisualAttempt(visual, draft, { requests = null, bundle = null,
     evidenceFrames: frames.slice(0, 12).map((frame) => ({
       evidenceId: redactDiagnosticText(frame?.evidenceId || frame?.id, 120),
       atMs: Number.isInteger(frame?.atMs) ? frame.atMs : null,
-      path: redactDiagnosticText(frame?.path, 300),
+      path: redactImagePath(frame?.path),
     })),
     layoutAnalyzedCount: Number.isInteger(visual?.layoutAnalyzedCount) ? visual.layoutAnalyzedCount : null,
     layoutNotes: Array.isArray(visual?.layoutNotes) ? visual.layoutNotes.slice(0, 12).map((item) => redactDiagnosticText(item)) : [],
@@ -122,6 +132,7 @@ function summarizeVisualJobs(jobs, { maxJobs = 20 } = {}) {
 module.exports = {
   extractImageEmbedPaths,
   redactDiagnosticText,
+  redactImagePath,
   summarizeVisualAttempt,
   summarizeVisualJobs,
 };
