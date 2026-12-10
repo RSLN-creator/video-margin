@@ -243,11 +243,11 @@ test('EvidenceBundle validates exact incremental ranges and disjoint audio segme
   assert.throws(() => C.createEvidenceBundle({
     ...base,
     audioSegments: [{ audioPath: 'outside.wav', range: { startMs: 80000, endMs: 95000 } }],
-  }), /完全位于所属媒体片段范围内/);
+  }), /必须位于原始片段范围内/);
   assert.throws(() => C.validateEvidenceBundle({
     ...bundle,
     incrementalRanges: [{ startMs: 80000, endMs: 95000 }],
-  }), /完全位于所属媒体片段范围内/);
+  }), /必须位于原始片段范围内/);
   assert.throws(() => C.validateEvidenceBundle({
     ...bundle,
     audioSegments: [
