@@ -611,7 +611,7 @@ class MediaAdapter {
 
     const aid = Number(episode.aid) || 0;
     const cid = Number(episode.cid) || 0;
-    if (!cid) return null;
+    if (!cid || !aid) return null;
     // 记住"这一集属于哪一季"，供 identity() 把集身份合成 `ep…@ss…`。
     // 只缓存，不改变本次返回值；identity() 是同步的，只能读缓存。
     if (episode.id && seasonId && !episode.__guessed) {
@@ -696,6 +696,7 @@ class MediaAdapter {
       if (!info) return status('error');
       const { aid, bvid, cid, wc, webview } = info;
       if (info.cheese?.guessed) return status('unknown-episode');
+      if (info.cheese?.purchase === 'preview-only') return status('locked');
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
       const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
