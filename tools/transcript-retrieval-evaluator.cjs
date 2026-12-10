@@ -4,14 +4,29 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { evaluateDataset } = require('../domain/transcript-retrieval-evaluation');
+const {
+  buildCandidatePools,
+  evaluateDataset,
+  mergeCandidatePools,
+} = require('../domain/transcript-retrieval-evaluation');
 
 function parseArgs(argv) {
-  const args = { dataset: null, out: null, force: false };
+  const args = { dataset: null, out: null, force: false, poolOnly: false, mergePools: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const option = argv[index];
     if (option === '--force') {
       args.force = true;
+      continue;
+    }
+    if (option === '--pool-only') {
+      args.poolOnly = true;
+      continue;
+    }
+    if (option === '--merge-pools') {
+      while (argv[index + 1] && !argv[index + 1].startsWith('--')) {
+        args.mergePools.push(argv[++index]);
+      }
+      if (args.mergePools.length < 2) throw new Error('--merge-pools requires at least two report paths');
       continue;
     }
     if ((option === '--dataset' || option === '--out') && argv[index + 1]) {
@@ -23,10 +38,15 @@ function parseArgs(argv) {
     }
     throw new Error('Unknown or incomplete argument: ' + option);
   }
-  if (!args.dataset) {
-    throw new Error('Usage: npm run eval:transcript -- --dataset <private.json> [--out <report.json>] [--force]');
-  }
   if (args.force && !args.out) throw new Error('--force requires --out');
+  if (args.poolOnly && args.mergePools.length) throw new Error('--pool-only and --merge-pools are mutually exclusive');
+  if (args.mergePools.length) {
+    if (!args.out) throw new Error('--merge-pools requires --out');
+    if (args.dataset) throw new Error('--merge-pools does not accept --dataset');
+  } else if (!args.dataset) {
+    throw new Error('Usage: npm run eval:transcript -- --dataset <private.json> [--out <report.json>] [--force] [--pool-only]');
+  }
+  if (args.poolOnly && !args.out) throw new Error('--pool-only requires --out because candidate pools contain private transcript text');
   return args;
 }
 
@@ -88,6 +108,21 @@ function assertDistinctInputAndOutput(inputPath, outputPath) {
   }
 }
 
+function readJsonFile(filePath, label) {
+  const resolved = path.resolve(filePath);
+  const raw = fs.readFileSync(resolved, 'utf8');
+  try {
+    return { value: JSON.parse(raw), raw, resolved };
+  } catch (error) {
+    throw new Error('Cannot parse ' + label + ' JSON: ' + error.message);
+  }
+}
+
+function buildCandidatePoolFile(datasetPath) {
+  const { value, raw } = readJsonFile(datasetPath, 'dataset');
+  return buildCandidatePools(value, { datasetText: raw, implementation: detectImplementation() });
+}
+
 function evaluateFile(datasetPath) {
   const resolved = path.resolve(datasetPath);
   const raw = fs.readFileSync(resolved, 'utf8');
@@ -115,14 +150,24 @@ function writeReport(outputPath, report, { force = false } = {}) {
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   const args = parseArgs(argv);
-  if (args.out) assertDistinctInputAndOutput(args.dataset, args.out);
-  const report = evaluateFile(args.dataset);
-  if (args.out) {
+  if (args.mergePools.length) {
+    for (const inputPath of args.mergePools) assertDistinctInputAndOutput(inputPath, args.out);
+    const reports = args.mergePools.map((filePath) => readJsonFile(filePath, 'candidate-pool report').value);
+    const report = mergeCandidatePools(reports);
     const output = writeReport(args.out, report, { force: args.force });
-    stdout.write('Transcript retrieval report written: ' + output + '\n');
-  } else {
-    stdout.write(JSON.stringify(report, null, 2) + '\n');
+    stdout.write('Transcript relevance pool written: ' + output + '\n');
+    return report;
   }
+
+  assertDistinctInputAndOutput(args.dataset, args.out);
+  const report = args.poolOnly
+    ? buildCandidatePoolFile(args.dataset)
+    : evaluateFile(args.dataset);
+  const output = writeReport(args.out, report, { force: args.force });
+  stdout.write(
+    (args.poolOnly ? 'Transcript candidate pool written: ' : 'Transcript retrieval report written: ')
+    + output + '\n'
+  );
   return report;
 }
 
@@ -135,4 +180,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { assertDistinctInputAndOutput, evaluateFile, main, parseArgs, writeReport };
+module.exports = { assertDistinctInputAndOutput, buildCandidatePoolFile, evaluateFile, main, parseArgs, readJsonFile, writeReport };
