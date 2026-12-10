@@ -333,11 +333,13 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
     },
   };
 
-  const times = [12000, 18000, 27000, 36000, 45000];
+  const times = [12000, 15000, 18000, 25000, 27000, 35000, 36000, 40000, 50000];
   const samples = times.map((t) => ({
     t,
     dataUrl: `data:image/png;base64,${Buffer.from(`frame-${t}`).toString('base64')}`,
   }));
+  // 同一张图在一个已覆盖时间和一个新增时间都出现：保留图片，但只保留新增锚点。
+  samples.find((sample) => sample.t === 36000).sourceTimes = [36000, 45000];
   const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 23));
   const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
 
@@ -372,8 +374,10 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   ];
   assert.deepEqual(result.job.coverageRanges, expectedRanges);
   assert.deepEqual(result.bundle.incrementalRanges, expectedRanges);
-  assert.deepEqual(frameInput.map((sample) => sample.t), [12000, 27000, 45000],
-    '已覆盖截图必须在 selectFrames 前被剔除');
+  assert.deepEqual(frameInput.map((sample) => sample.t), [12000, 25000, 27000, 40000, 45000],
+    '半开区间边界与部分 sourceTimes 必须在 selectFrames 前准确过滤');
+  assert.deepEqual(frameInput.find((sample) => sample.t === 45000).sourceTimes, [45000],
+    '同图跨已覆盖/新增边界时只保留新增时间锚点');
   assert.deepEqual(result.bundle.subtitles.map((cue) => cue.id), [
     'sub-boundary-start', 'sub-middle-delta', 'sub-boundary-end',
   ], '跨边界字幕保留完整原文，完全落在旧区间的字幕被剔除');
