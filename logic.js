@@ -848,7 +848,7 @@ function videoKey(url) {
   }
 
   // 付费课程（pugv）：整季与单集必须有不同身份，且只接受官方 Bilibili 域名。
-  const cheese = /^\\/cheese\\/play\\/(ss|ep)(\\d+)/i.exec(cheesePath(base));
+  const cheese = new RegExp('^/cheese/play/(ss|ep)([0-9]+)', 'i').exec(cheesePath(base));
   if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
   try {
     const u = new URL(base);
