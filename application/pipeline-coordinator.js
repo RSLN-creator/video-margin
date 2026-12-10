@@ -1517,10 +1517,11 @@ class PipelineCoordinator {
     // 提交成功之后才记覆盖。
     // 顺序不能反：写入失败会走 settleFailure 返回，不会到这里；
     // 若提前记录，那一段会被当成"已覆盖"，用户就永久拿不回来了。
-    await this.recordCoverage(job).catch(() => {
-      // 覆盖记录失败不影响本次提交的正确性：
-      // 最坏结果是下次重播多写一遍，而不是丢失已写内容。
-      // 但不能静默——记下警告，便于诊断。
+    await this.recordCoverage(job).catch((error) => {
+      // 笔记已提交，但覆盖账本失败必须可见；coverageRecordedAtMs 保持缺失，
+      // resume()/process() 会安全重试账本操作，不会重新生成或改写笔记。
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
       this.emit();
     });
 
