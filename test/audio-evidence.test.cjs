@@ -293,7 +293,7 @@ test('部分重叠的生成提示明确区分新增时间片与跨边界上下�
 
 test('语音缺失原因必须进提示词，否则模型会拿截图编结论', () => {
   const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
-  assert.match(withGap, /本段语音证据缺失/);
+  assert.match(withGap, /本段语音证据状态/);
   assert.match(withGap, /网络错误/);
   // 缺语音时的正确交代方式（F-01 改口径）：正文对认不全的符号留 \cdots 缺口，
   // 需要人回看的疑点进 uncertainClaims。旧断言要求正文写"待核对"，
@@ -304,7 +304,7 @@ test('语音缺失原因必须进提示词，否则模型会拿截图编结论',
   assert.ok(!/写成"（此处板书不清/.test(withGap), '不得再要求正文插占位语');
 
   const noGap = buildUserMessage({ sequence: '证据' });
-  assert.ok(!noGap.includes('本段语音证据缺失'));
+  assert.ok(!noGap.includes('本段语音证据状态'));
 });
 
 test('partial ASR failure does not tell the model to discard successful transcript evidence', () => {
