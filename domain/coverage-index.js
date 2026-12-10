@@ -302,8 +302,12 @@ function appendCoverage(records = [], { media, targetPath, range, jobId, parentJ
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     throw new Error('覆盖记录的时间范围非法');
   }
-  // 同一 jobId 只记一次：提交恢复路径可能重复调用
-  if (records.some((r) => r.jobId === jobId)) return records.slice();
+  // 同一媒体 + 目标笔记键下的同一 jobId 只记一次。
+  // jobId 本身表示媒体区间，不含目标路径；同一片段写入另一篇笔记时
+  // 必须能为新 coverageKey 单独认账。
+  if (records.some((record) => record.key === key && record.jobId === jobId)) {
+    return records.slice();
+  }
   return records.concat([{ key, startMs, endMs, jobId, ...(parentJobId ? { parentJobId } : {}), committedAtMs }]).sort((a, b) => a.startMs - b.startMs);
 }
 
