@@ -76,7 +76,7 @@ function buildOutputPatternReference() {
   }
   lines.push('选择规则：只保留能提高准确性、理解效率或回看效率的结构；若两种形式都能表达，优先更简洁的；所有结构都必须受当前证据和用户目标约束。');
   lines.push('不要固定标题数量、卡片数量、表格列数、颜色、章节间隔、每段字数或截图数量。不要凭空创建事实、来源链接、图像资产路径和时间戳。');
-  return lines.join('\\n');
+  return lines.join('\n');
 }
 
 module.exports = { PATTERNS, buildOutputPatternReference };
