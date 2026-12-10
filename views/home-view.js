@@ -9,6 +9,7 @@ const {
   playbackResumeViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
+  getDueReviewFiles,
   isMarkdownVaultChange,
   relativeTime,
 } = require('../ui/home-model');
@@ -34,10 +35,7 @@ class VideoMarginHomeView extends ItemView {
       () => this.renderResumePlayback(),
     );
     const refreshRecentForMarkdown = (file, oldPath) => {
-      if (isMarkdownVaultChange(file, oldPath)) {
-        this.renderRecent();
-        this.renderRecentCourses();
-      }
+      if (isMarkdownVaultChange(file, oldPath)) this.scheduleRecentRefresh();
     };
     this.registerEvent(this.app.vault.on('create', refreshRecentForMarkdown));
     this.registerEvent(this.app.vault.on('modify', refreshRecentForMarkdown));
@@ -50,8 +48,27 @@ class VideoMarginHomeView extends ItemView {
     this.unsubscribePipeline = null;
     this.unsubscribePlaybackCheckpoint?.();
     this.unsubscribePlaybackCheckpoint = null;
+    if (this.recentRefreshTimer) {
+      clearTimeout(this.recentRefreshTimer);
+      this.recentRefreshTimer = null;
+    }
     this.contentEl.empty();
     this.contentEl.removeClass('vm-home');
+  }
+
+  /**
+   * A vault save may emit several markdown events. Coalesce them into one
+   * refresh so Home does not repeatedly scan the entire vault for one edit.
+   */
+  scheduleRecentRefresh() {
+    if (this.recentRefreshTimer) clearTimeout(this.recentRefreshTimer);
+    this.recentRefreshTimer = setTimeout(() => {
+      this.recentRefreshTimer = null;
+      if (!this.contentEl?.isConnected) return;
+      this.renderRecent();
+      this.renderRecentCourses();
+      this.renderReviewDue();
+    }, 150);
   }
 
   // Resolve every quick action against the host at render/click time; unavailable core commands remain visible but disabled.
@@ -62,10 +79,14 @@ class VideoMarginHomeView extends ItemView {
   }
 
   action(parent, action, callback) {
-    const button = parent.createEl('button', { cls: `vm-home-action${action.available ? '' : ' is-unavailable'}`, attr: { type: 'button' } });
+    const button = parent.createEl('button', {
+      cls: `vm-home-action${action.primary ? ' is-primary' : ''}${action.available ? '' : ' is-unavailable'}`,
+      attr: { type: 'button' },
+    });
     button.disabled = !action.available;
-    button.title = action.available ? action.description : action.unavailableReason;
+    button.title = action.available ? action.hint : action.unavailableReason;
     button.setAttribute('aria-disabled', action.available ? 'false' : 'true');
+    button.setAttribute('aria-label', `${action.title}。 ${action.available ? action.hint : action.unavailableReason}`);
     const iconEl = button.createSpan({ cls: 'vm-home-action-icon' });
     setIcon(iconEl, action.icon);
     const copy = button.createDiv({ cls: 'vm-home-action-copy' });
@@ -81,9 +102,12 @@ class VideoMarginHomeView extends ItemView {
     root.addClass('vm-home');
     const header = root.createDiv({ cls: 'vm-home-header' });
     const heading = header.createDiv();
-    heading.createDiv({ cls: 'vm-home-eyebrow', text: 'VIDEO MARGIN / STUDY WORKSPACE' });
-    heading.createEl('h1', { cls: 'vm-home-title', text: '把课堂变成可复习的知识' });
-    heading.createDiv({ cls: 'vm-home-subtitle', text: '从视频采集、课程笔记到复习入口，在同一个工作台继续学习。' });
+    heading.createDiv({ cls: 'vm-home-eyebrow', text: 'VIDEO MARGIN' });
+    heading.createEl('h1', { cls: 'vm-home-title', text: '学习工作台' });
+    heading.createDiv({ cls: 'vm-home-subtitle', text: '接着上次的课程继续，或打开一篇课程笔记。' });
+
+    this.reviewDueEl = root.createDiv({ cls: 'vm-home-due' });
+    this.renderReviewDue();
 
     const quick = root.createDiv({ cls: 'vm-home-section' });
     quick.createEl('h3', { text: '快速操作' });
@@ -127,6 +151,35 @@ class VideoMarginHomeView extends ItemView {
     status.createEl('h3', { text: '当前学习状态' });
     this.pipelineStatusEl = status.createDiv({ cls: 'vm-home-status-summary' });
     this.renderPipelineStatus(this.plugin.pipeline2?.state?.snapshot?.() || null);
+  }
+
+  /**
+   * review_due 是课程完成流程写入的到期日期；在 Home 展示它，
+   * 让“下次复习”成为可执行入口，而不是只存在于 frontmatter 的字段。
+   */
+  renderReviewDue() {
+    if (!this.reviewDueEl?.isConnected) return;
+    this.reviewDueEl.empty();
+    const due = getDueReviewFiles(this.app.vault, this.app.metadataCache, Date.now(), Infinity);
+    this.reviewDueEl.hidden = due.length === 0;
+    if (!due.length) return;
+
+    const head = this.reviewDueEl.createDiv({ cls: 'vm-home-due-head' });
+    head.createSpan({ cls: 'vm-home-due-count', text: `待复习 · ${due.length}` });
+    head.createSpan({ cls: 'vm-home-due-hint', text: '按到期日排序' });
+    for (const item of due.slice(0, 3)) {
+      const button = this.reviewDueEl.createEl('button', {
+        cls: 'vm-home-due-item',
+        attr: { type: 'button' },
+      });
+      button.createSpan({ cls: 'vm-home-due-name', text: item.file.basename || item.file.path });
+      button.createSpan({ cls: 'vm-home-due-date', text: item.due });
+      button.title = `打开 ${item.file.path}（复习到期 ${item.due}${item.plan ? `；记录的复习计划 ${item.plan}` : ''}）`;
+      button.addEventListener('click', () => {
+        const leaf = this.app.workspace.getLeaf(false);
+        void leaf.openFile(item.file);
+      });
+    }
   }
 
   renderPipelineStatus(snapshot) {
@@ -206,37 +259,66 @@ class VideoMarginHomeView extends ItemView {
     this.recentCoursesEl.empty();
     const files = getRecentCourseFiles(this.app.vault, this.app.metadataCache, this.plugin.settings?.noteBindings, 8);
     if (!files.length) {
+      this.selectedCoursePath = null;
       this.recentCoursesEl.createDiv({ cls: 'vm-home-empty', text: '还没有绑定课程。开始跟随或打开已有课程笔记后，会在这里显示。' });
       return;
     }
+
+    // Review actions belong to one selected course, not every row in the list.
+    const selected = files.find((file) => file.path === this.selectedCoursePath) || files[0];
+    this.selectedCoursePath = selected.path;
+    const cardsPath = this.plugin.reviewCardsPath?.(selected);
+    const cardsFile = cardsPath ? this.app.vault.getAbstractFileByPath(cardsPath) : null;
+    const reviewHandler = cardsFile ? this.plugin.openReviewCards : this.plugin.makeReviewCards;
+
+    const actions = this.recentCoursesEl.createDiv({ cls: 'vm-home-review-actions' });
+    const target = actions.createDiv({ cls: 'vm-home-review-target' });
+    target.createDiv({ cls: 'vm-home-review-label', text: '复习目标' });
+    target.createDiv({ cls: 'vm-home-review-name', text: selected.basename || selected.path });
+    const review = actions.createEl('button', {
+      cls: 'vm-home-review-selected',
+      attr: { type: 'button' },
+    });
+    review.textContent = cardsFile ? '打开复习卡' : '生成复习卡';
+    review.title = cardsFile ? '打开当前课程已生成的复习卡' : '为当前课程生成复习卡';
+    review.disabled = typeof reviewHandler !== 'function';
+    if (reviewHandler) {
+      review.addEventListener('click', async () => {
+        await reviewHandler.call(this.plugin, selected);
+        this.renderRecentCourses();
+      });
+    }
+
     for (const file of files) {
-      const row = this.recentCoursesEl.createDiv({ cls: 'vm-home-course-row' });
+      const isSelected = file.path === this.selectedCoursePath;
+      const row = this.recentCoursesEl.createDiv({
+        cls: `vm-home-course-row${isSelected ? ' is-selected' : ''}`,
+      });
       const open = row.createEl('button', { cls: 'vm-home-course-open', attr: { type: 'button' } });
       open.createSpan({ cls: 'vm-home-recent-name', text: file.basename || file.path });
+      const frontmatter = this.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+      if (frontmatter.course_status === 'completed') {
+        open.createSpan({ cls: 'vm-home-course-badge', text: '已完成' });
+      }
       open.createSpan({ cls: 'vm-home-recent-time', text: relativeTime(file.stat.mtime) });
       open.addEventListener('click', () => {
+        this.selectedCoursePath = file.path;
+        this.renderRecentCourses();
         const leaf = this.app.workspace.getLeaf(false);
         void leaf.openFile(file);
       });
 
-      // The course note is the source of truth. Reuse the plugin's existing
-      // review-card generation/open methods; do not guess an external SR command.
-      const cardsPath = this.plugin.reviewCardsPath?.(file);
-      const cardsFile = cardsPath ? this.app.vault.getAbstractFileByPath(cardsPath) : null;
-      const reviewAction = cardsFile ? '打开复习卡' : '生成复习卡';
-      const reviewHandler = cardsFile ? this.plugin.openReviewCards : this.plugin.makeReviewCards;
-      const review = row.createEl('button', {
-        cls: 'vm-home-course-review',
+      const select = row.createEl('button', {
+        cls: 'vm-home-course-select',
         attr: { type: 'button' },
       });
-      review.createSpan({ text: reviewAction });
-      review.title = reviewAction;
-      review.disabled = typeof reviewHandler !== 'function';
-      if (reviewHandler) {
-        review.addEventListener('click', () => {
-          void reviewHandler.call(this.plugin, file);
-        });
-      }
+      select.textContent = isSelected ? '已选' : '选择';
+      select.title = isSelected ? '当前复习目标' : `将「${file.basename || file.path}」设为复习目标`;
+      select.setAttribute('aria-pressed', String(isSelected));
+      select.addEventListener('click', () => {
+        this.selectedCoursePath = file.path;
+        this.renderRecentCourses();
+      });
     }
   }
 

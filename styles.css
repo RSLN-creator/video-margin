@@ -2046,3 +2046,106 @@ button.vm-settings-nav-link:focus-visible {
     animation-iteration-count: 1 !important;
   }
 }
+
+
+/* Home learning workflow: one primary entry, one selected review action, and due items. */
+.vm-home-action.is-primary {
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary-alt);
+}
+.vm-home-action.is-primary .vm-home-action-icon {
+  color: var(--interactive-accent);
+}
+.vm-home-due {
+  margin: 0 0 18px;
+  padding: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+.vm-home-due[hidden] { display: none; }
+.vm-home-due-head,
+.vm-home-review-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.vm-home-due-head { margin-bottom: 6px; }
+.vm-home-due-count { font-weight: 650; }
+.vm-home-due-hint,
+.vm-home-review-label { color: var(--text-muted); font-size: var(--font-smaller); }
+.vm-home-due-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+.vm-home-due-item:hover,
+.vm-home-course-select:hover { background: var(--background-modifier-hover); }
+.vm-home-due-name,
+.vm-home-review-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-home-due-date { flex: 0 0 auto; color: var(--text-muted); font-size: var(--font-smaller); font-variant-numeric: tabular-nums; }
+.vm-home-review-actions {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-secondary);
+}
+.vm-home-review-target { min-width: 0; }
+.vm-home-review-name { margin-top: 2px; font-weight: 600; }
+.vm-home-review-selected {
+  flex: 0 0 auto;
+  width: auto !important;
+  padding: 7px 11px !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  border-radius: 8px !important;
+  background: var(--background-primary) !important;
+  white-space: nowrap;
+}
+.vm-home-review-selected:disabled { opacity: .5; cursor: not-allowed; }
+.vm-home-course-open { flex: 1 1 auto; width: auto !important; min-inline-size: 0; }
+.vm-home-course-select {
+  flex: 0 0 auto;
+  width: auto !important;
+  min-width: 44px;
+  padding: 7px 9px !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-size: var(--font-smaller);
+  white-space: nowrap;
+}
+.vm-home-course-select:hover { background: var(--background-modifier-hover) !important; }
+.vm-home-due-item:focus-visible,
+.vm-home-review-selected:focus-visible,
+.vm-home-course-select:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+.vm-home-course-select[aria-pressed="true"] {
+  color: var(--text-accent) !important;
+  font-weight: 650;
+}
+.vm-home-course-badge {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+}
+@media (max-width: 560px) {
+  .vm-home-review-actions { align-items: flex-start; flex-direction: column; }
+}
+
