@@ -27,7 +27,7 @@
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
 const visualDiagnostics = require('./visual-diagnostics');
-const { findInFlightCovering, isInFlightJobStatus } = require('../domain/coverage-index');
+const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
 const {
   JOB_STATUS,
@@ -505,6 +505,17 @@ class PipelineCoordinator {
     const incrementalTranscripts = partialOverlap
       ? timedEvidenceInRanges(input.transcripts, incrementalRanges)
       : (Array.isArray(input.transcripts) ? input.transcripts : []);
+    // 部分重叠时只对没有字幕/已有转写覆盖的新增时间片保留原始 PCM。
+    // 不把不连续区间拼接，也不对已有文字证据重复付 ASR 费用。
+    const audioEvidenceRanges = partialOverlap
+      ? incrementalRanges.flatMap((range) => uncoveredRanges(range, [
+        ...incrementalSubtitles,
+        ...incrementalTranscripts,
+      ].map((item) => ({
+        startMs: item.startMs,
+        endMs: item.endMs,
+      })))
+      : incrementalRanges;
     const picked = this.evidence.selectFrames(incrementalSamples);
     const frames = [];
     // 附件目录名：**全链路唯一来源**是 domain/asset-key。
@@ -557,7 +568,7 @@ class PipelineCoordinator {
               input.audio.pcmBase64,
               input.audio.sampleRate,
               audioStartMs,
-              incrementalRanges,
+              audioEvidenceRanges,
             );
           })()
           : [{
