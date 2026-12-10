@@ -1580,8 +1580,9 @@ class VideoMarginPlugin extends Plugin {
         sessionId: followSessionId,
         // B 站字幕偶发取不到时，在片段结算前补一次，避免整节课永久无字幕。
         onBeforeSettle: (binding) => this.ensureSubtitles(binding),
-        // 自然播完才进入完成判定；回调在最后一个片段 settle 之后触发。
-        onEnded: (snapshot) => { void this.handleFollowEnded(follow, snapshot); },
+        // 自然播完才进入完成判定。回调在**最后一段成功落盘之后**触发：
+        // FollowSession.whenIdle() 是持久化屏障，outcome 里带着"是否停在失败上"。
+        onEnded: (snapshot, outcome) => { void this.handleFollowEnded(follow, snapshot, outcome); },
       });
       follow.binding = binding;
       this.followers.add(follow);
@@ -1973,10 +1974,26 @@ class VideoMarginPlugin extends Plugin {
    * 自然播完后的收尾：生成泵可能还在跑，等任务落定再判完成。
    * 不阻塞播放器，也不因为超时就谎称完成。
    */
-  async handleFollowEnded(follow, snapshot) {
+  /**
+   * 自然播完后的收尾：等**落盘**落定再判完成。
+   *
+   * 调用时机由 FollowSession.whenIdle() 保证：进入这里时最后一段的 persist()
+   * 已经完成（成功或明确失败），因此 JobStore 里看得见它。这不是"等久一点"，
+   * 而是等一个语义明确的状态——旧实现靠 queueMicrotask + 轮询，会漏掉
+   * 仍在持久化中的最后一段。
+   *
+   * outcome.stalled 说明落盘失败、队列里还压着段：这时不能写完成，
+   * 也不能说"都写完了"，必须把失败原因交给用户。
+   */
+  async handleFollowEnded(follow, snapshot, outcome = null) {
     const file = follow?.binding?.file;
     if (!file || this.unloading) return;
     try {
+      if (outcome?.stalled) {
+        const reason = outcome.error?.message ? `：${this.short(outcome.error.message)}` : '';
+        new Notice(`课程未标记完成：还有 ${outcome.pending} 段未能保存${reason}`, 9000);
+        return;
+      }
       for (let i = 0; i < 30; i += 1) {
         if (this.unloading) return;
         const result = await this.evaluateCourseCompletion(file, { timeline: snapshot });
@@ -1993,6 +2010,7 @@ class VideoMarginPlugin extends Plugin {
         }
         // 没有待处理片段时，继续等不会等来完成：覆盖率不足/拖到结尾/有取消段
         // 都是确定性结论，必须立刻把真实原因告诉用户，不能空转 60 秒后说“仍在处理”。
+        // 采集侧已落盘完毕（屏障已过），这里看到的 pending 只可能是生成泵的进度。
         if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;

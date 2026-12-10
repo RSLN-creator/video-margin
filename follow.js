@@ -66,6 +66,12 @@ class FollowSession {
     this.sceneOrdinal = 0;
     this.jobs = [];
     this.abort = new AbortController();
+    // 持久化屏障的等待者。见 whenIdle()：完成判定必须等在途的 persist 落定，
+    // 不能只读 JobStore 的瞬时快照。
+    this.idleWaiters = [];
+    this.drainingRun = null;
+    // 上次 drain 因落盘失败停住的原因。null 表示没停；有值时队列里还压着段。
+    this.stallError = null;
     // 一次实际观看 = 一个 Session。必须是"这次跟随"自己的身份，不能拿课程 key 顶替：
     // 用 `session:<sourceKey>` 兜底会让同一视频的每次观看共用同一个 sessionId，
     // 于是"重看"与"同一次观看的续段"在数据上无法区分，覆盖去重也就无从判断。
@@ -103,14 +109,28 @@ class FollowSession {
     });
     if (step.ended && this.timeline.naturallyEnded && !this.endedNotified) {
       this.endedNotified = true;
-      // 等本次 sample 把最后一个片段 settle 进队后再通知宿主；
-      // 否则完成判定会漏掉刚结束的这一段，提前得出“都写完了”的结论。
+      // 等最后一个片段**真正落盘**后再通知宿主。
+      //
+      // 这里曾经是 queueMicrotask：它只保证排在当前 sample() 的同步部分之后，
+      // 而最后一段的 settle('ended') 只是把它放进内存队列；随后 drain() 里
+      // 的 onBeforeSettle 与 persist(job) 还是异步的，微任务跑完时磁盘上什么都没有。
+      // 宿主 handleFollowEnded() 立刻读 JobStore，于是可能提前判定完成，
+      // 或看到 pending === 0 直接退出、最后一段随后才提交也不再触发。
+      //
+      // 改为等 whenIdle()：它同时等 drain 结束与内存队列清空。落盘失败不是
+      // "完成"，此时把 stallError 一起交出去，让宿主说"还有段没保存"。
+      //
+      // 必须再让出一拍才问屏障：recordTimeline() 早于同一拍 sample() 里的
+      // settle('ended')，此刻队列还是空的，直接调 whenIdle() 会立刻返回
+      // "已经空闲"，屏障等于没等。让出到微任务后 settle 已入队、drain 已在跑。
       queueMicrotask(() => {
-        try {
-          this.onEnded?.(this.completionSnapshot());
-        } catch (_) {
-          // 完成回调失败不能反向影响采集；宿主会把自己的异常写进诊断。
-        }
+        void this.whenIdle().then((outcome) => {
+          try {
+            this.onEnded?.(this.completionSnapshot(), outcome);
+          } catch (_) {
+            // 完成回调失败不能反向影响采集；宿主会把自己的异常写进诊断。
+          }
+        });
       });
     }
     return step;
@@ -302,44 +322,105 @@ class FollowSession {
    *   - 无 persist：保持旧行为的"入队即生成"，供纯逻辑测试与旧装配使用。
    */
   async drain() {
-    if (this.draining) return;
+    // 已经有一轮在跑：返回同一个 Promise，调用方 await 到的就是那一轮的结束。
+    // 旧实现直接 `return`（undefined），于是"落盘完成"对调用方不可观测。
+    if (this.draining) return this.drainingRun;
     this.draining = true;
-    try {
-      while (this.jobs.length && !this.abort.signal.aborted) {
-        const job = this.jobs[0];
-        this.report({ generating: true, pending: this.jobs.length });
-        try {
-          // 处理前补一次字幕：must be await 的，否则字幕还是在"已判定无字幕"
-          // 之后才回来，本段照样只剩截图。失败不阻塞——没有字幕也照常记录。
-          if (this.onBeforeSettle) {
-            await Promise.resolve().then(() => this.onBeforeSettle(job.binding)).catch(() => {});
-          }
-          if (this.persist) {
-            // 先落盘再出队。落盘失败必须留在队列里重试，
-            // 否则这一段的截图与音频只存在于内存，崩溃即永久消失。
-            const persisted = await this.persist(job);
+    const run = (async () => {
+      try {
+        while (this.jobs.length && !this.abort.signal.aborted) {
+          const job = this.jobs[0];
+          this.report({ generating: true, pending: this.jobs.length });
+          try {
+            // 处理前补一次字幕：must be await 的，否则字幕还是在"已判定无字幕"
+            // 之后才回来，本段照样只剩截图。失败不阻塞——没有字幕也照常记录。
+            if (this.onBeforeSettle) {
+              await Promise.resolve().then(() => this.onBeforeSettle(job.binding)).catch(() => {});
+            }
+            if (this.persist) {
+              // 先落盘再出队。落盘失败必须留在队列里重试，
+              // 否则这一段的截图与音频只存在于内存，崩溃即永久消失。
+              const persisted = await this.persist(job);
+              this.jobs.shift();
+              if (!this.abort.signal.aborted) this.report({ persisted: job.from, source: persisted });
+            } else {
+              this.jobs.shift();
+              const source = await this.generate(job, this.abort.signal);
+              if (!this.abort.signal.aborted) this.report({ written: job.from, source });
+            }
+          } catch (error) {
+            if (this.abort.signal.aborted) break;
+            // 落盘路径的失败是可重试的：不弹出队列，等一下再试，并把积压量告诉用户。
+            if (this.persist) {
+              this.stallError = error;
+              this.report({ error, backpressure: this.jobs.length });
+              break;
+            }
             this.jobs.shift();
-            if (!this.abort.signal.aborted) this.report({ persisted: job.from, source: persisted });
-          } else {
-            this.jobs.shift();
-            const source = await this.generate(job, this.abort.signal);
-            if (!this.abort.signal.aborted) this.report({ written: job.from, source });
+            this.report({ error });
           }
-        } catch (error) {
-          if (this.abort.signal.aborted) break;
-          // 落盘路径的失败是可重试的：不弹出队列，等一下再试，并把积压量告诉用户。
-          if (this.persist) {
-            this.report({ error, backpressure: this.jobs.length });
-            break;
-          }
-          this.jobs.shift();
-          this.report({ error });
         }
+      } finally {
+        this.draining = false;
+        this.drainingRun = null;
+        // 队列真清空了才算"没有卡住的段"；失败的段还在队列里，stallError 继续有效。
+        if (this.jobs.length === 0) this.stallError = null;
+        this.report({ generating: this.jobs.length > 0 });
+        this.settleIdleWaiters();
       }
-    } finally {
-      this.draining = false;
-      this.report({ generating: this.jobs.length > 0 });
+    })();
+    this.drainingRun = run;
+    return run;
+  }
+  /**
+   * 持久化屏障：等到"没有在途 drain，且队列要么清空、要么停在一个确定的失败上"。
+   *
+   * 完成判定需要这个屏障，而不是只读 JobStore：最后一段在 persist() 成功
+   * 之后才进账本，读账本的瞬时快照可能看不到它。等这个 Promise 之后的
+   * 快照才反映"本次会话采到的内容是否都已落盘"。
+   *
+   * 两种返回都是确定的，绝不无限等：
+   *   - 队列清空 → stalled:false；
+   *   - 落盘失败且队列还压着段 → stalled:true + error，调用方据此说"还有段没保存"。
+   *     后续一次成功的 drain 会清掉 stallError，再排队等一次就能拿到失败后的结果。
+   */
+  whenIdle() {
+    if (!this.draining && this.jobs.length === 0) {
+      return Promise.resolve({ idle: true, stalled: false, pending: 0, error: null });
     }
+    if (!this.draining && this.stallError) {
+      return Promise.resolve(this.stalledOutcome());
+    }
+    return new Promise((resolve) => {
+      this.idleWaiters.push(resolve);
+    });
+  }
+
+  stalledOutcome() {
+    return {
+      idle: true,
+      stalled: true,
+      pending: this.jobs.length,
+      error: this.stallError ? { message: this.stallError.message || String(this.stallError) } : null,
+    };
+  }
+
+  /**
+   * 在 drain 收尾 / dispose 时唤醒等待者。
+   *
+   * 队列非空且有 stallError 时必须照样唤醒：否则落盘失败会让完成判定
+   * 挂在一个永远不会 resolve 的 Promise 上，用户看不到任何结论。
+   */
+  settleIdleWaiters() {
+    if (this.draining) return;
+    const waiters = this.idleWaiters;
+    if (waiters.length === 0) return;
+    if (this.jobs.length > 0 && !this.stallError) return;
+    const outcome = this.jobs.length === 0
+      ? { idle: true, stalled: false, pending: 0, error: null }
+      : this.stalledOutcome();
+    this.idleWaiters = [];
+    for (const resolve of waiters) resolve(outcome);
   }
 
   stop() {
@@ -354,6 +435,11 @@ class FollowSession {
     this.abort.abort();
     this.jobs.length = 0;
     this.window = null;
+    // 会话被销毁时不能留下永远不 resolve 的完成等待者。
+    this.draining = false;
+    this.drainingRun = null;
+    this.stallError = null;
+    this.settleIdleWaiters();
     void this.resetAudio();
   }
 }
