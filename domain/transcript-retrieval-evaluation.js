@@ -529,6 +529,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       provenance: dataset.provenance,
       corpusCoverage: dataset.corpusCoverage,
       judgementCoverage: dataset.judgementCoverage,
+      provenance: dataset.provenance,
       schemaVersion: dataset.schemaVersion,
       sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
       annotation: {
@@ -684,6 +685,7 @@ function mergeCandidatePools(reports) {
   }
 
   const implementationIds = new Set();
+  let sharedEvaluatorHash = null;
   const caseIds = first.cases?.map((item) => item.id);
   if (!Array.isArray(caseIds) || !caseIds.length || caseIds.some((id) => typeof id !== 'string' || !id)) {
     throw new Error('candidate-pool report has no valid case list');
@@ -701,14 +703,22 @@ function mergeCandidatePools(reports) {
       || report.evaluator?.version !== first.evaluator?.version
       || report.dataset?.sha256 !== datasetHash
       || report.dataset?.id !== first.dataset?.id
+      || report.dataset?.corpusCoverage !== first.dataset?.corpusCoverage
+      || report.dataset?.judgementCoverage !== first.dataset?.judgementCoverage
       || report.protocol?.k !== k
       || report.protocol?.maxChars !== maxChars) {
       throw new Error('candidate-pool reports must use the same dataset, evaluator and retrieval limits');
     }
     const sourceHash = report.implementation?.retrievalSourceSha256;
-    if (typeof sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(sourceHash)) {
-      throw new Error('each pool report must include a valid retrieval source SHA-256');
+    const evaluatorHash = report.implementation?.evaluatorSourceSha256;
+    if (typeof sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(sourceHash)
+      || typeof evaluatorHash !== 'string' || !/^[a-f0-9]{64}$/.test(evaluatorHash)) {
+      throw new Error('each pool report must include valid retrieval and evaluator source SHA-256 values');
     }
+    if (sharedEvaluatorHash !== null && evaluatorHash !== sharedEvaluatorHash) {
+      throw new Error('candidate-pool reports must use the same evaluator source');
+    }
+    sharedEvaluatorHash = evaluatorHash;
     if (implementationIds.has(sourceHash)) {
       throw new Error('candidate-pool reports must come from distinct retrieval implementations');
     }
@@ -730,8 +740,10 @@ function mergeCandidatePools(reports) {
       }
       const caseGroups = mergedCases.get(testCase.id);
       const seenInReport = new Set();
+      const seenRanks = new Set();
+      let previousRank = 0;
       for (const candidate of testCase.candidates) {
-        if (!isRecord(candidate) || !Number.isInteger(candidate.rank) || candidate.rank < 1
+        if (!isRecord(candidate) || !Number.isInteger(candidate.rank) || candidate.rank < 1 || candidate.rank > k
           || !Number.isFinite(candidate.score)
           || !Array.isArray(candidate.entryIds) || !candidate.entryIds.length
           || !Array.isArray(candidate.rows) || candidate.rows.length !== candidate.entryIds.length) {
@@ -740,10 +752,22 @@ function mergeCandidatePools(reports) {
         const ids = candidate.entryIds.slice();
         if (ids.some((id) => typeof id !== 'string' || !id)
           || new Set(ids).size !== ids.length
-          || candidate.rows.some((row, index) => !isRecord(row) || row.id !== ids[index])) {
+          || candidate.rows.some((row, index) => !isRecord(row) || row.id !== ids[index]
+            || typeof row.sourceKey !== 'string' || !row.sourceKey.trim()
+            || typeof row.provider !== 'string' || !row.provider.trim()
+            || !['subtitle', 'transcript'].includes(row.evidenceType)
+            || typeof row.source !== 'string' || !row.source.trim()
+            || !Number.isSafeInteger(row.startMs) || !Number.isSafeInteger(row.endMs)
+            || row.startMs < 0 || row.endMs <= row.startMs
+            || typeof row.text !== 'string' || !row.text.trim())) {
           throw new Error('candidate-pool evidence IDs and rows do not match');
         }
         const key = ids.slice().sort().join('\u0000');
+        if (candidate.rank <= previousRank || seenRanks.has(candidate.rank)) {
+          throw new Error('candidate-pool ranks must be unique and ordered');
+        }
+        previousRank = candidate.rank;
+        seenRanks.add(candidate.rank);
         if (seenInReport.has(key)) throw new Error('candidate-pool report repeats an evidence group');
         seenInReport.add(key);
         const current = caseGroups.get(key);
@@ -793,6 +817,7 @@ function mergeCandidatePools(reports) {
       noModelCalls: true,
       noQualityMetrics: true,
       mergePolicy: 'union of ranked evidence groups; duplicates retain each implementation rank',
+      evaluatorSourceSha256: sharedEvaluatorHash,
     },
     implementations,
     summary: {
