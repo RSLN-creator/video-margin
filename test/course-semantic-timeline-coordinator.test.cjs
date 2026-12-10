@@ -132,7 +132,17 @@ test('backfill only processes committed jobs for the exact course and target not
     makeJob({ jobId: 'committed-match' }),
     makeJob({ jobId: 'queued', status: 'queued' }),
     makeJob({ jobId: 'other-note', targetPath: '课程/另一篇.md' }),
-    makeJob({ jobId: 'other-course', courseId: 'bilibili:BVOTHER12345' }),
+    makeJob({
+      jobId: 'other-course',
+      courseId: 'bilibili:BVOTHER12345',
+      media: {
+        provider: 'bilibili',
+        sourceKey: 'bilibili:BVOTHER12345#p2',
+        videoId: 'BVOTHER12345',
+        pageId: 'p2',
+        durationMs: 600_000,
+      },
+    }),
     makeJob({ jobId: 'already-recorded', semanticTimelineRecordedAtMs: 1_700_000_000_000 }),
   ];
   const patched = [];
