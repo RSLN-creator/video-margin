@@ -16,8 +16,8 @@
  * 只要还允许各写一份，下一次改预算就会再次只改一处。
  *
  * 不可违反的约束：
- *   - 任务档位是有证据的**基础上限**；用户的输出比例只能缩小该上限，
- *     不能越过任务档位或 DeepSeek 官方单次输出上限。
+ *   - 内容生成类任务使用所选模型的官方输入/输出能力和用户百分比；
+ *     ping 等探针任务保留极小任务上限，不能申请模型的完整输出窗口。
  *   - 输入/输出能力边界来自所选模型的官方 /models 元数据；未取得元数据时
  *     明确退回任务档位，不猜模型窗口，也不把估算值冒充官方数值。
  *   - 每个任务基础上限都要写出来源（实测、历史触顶、任务长度），不写"经验值"。
@@ -105,13 +105,15 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null, mo
     throw new Error('maxTokens 只能由模型预算解析层决定，不接受调用方覆盖');
   }
 
+  const maxTokens = task === 'ping' ? profile.maxTokens : (budgets.maxOutputTokens ?? profile.maxTokens);
+
   const thinking = Object.hasOwn(overrides || {}, 'thinking')
     ? overrides.thinking
     : (profile.thinking ?? effortThinking(settings));
 
   return {
     task,
-    maxTokens: budgets.maxOutputTokens ?? profile.maxTokens,
+    maxTokens,
     inputBudgetTokens: budgets.maxInputTokens,
     outputBudgetTokens: budgets.maxOutputTokens,
     preferredOutputTokens: budgets.preferredOutputTokens,
