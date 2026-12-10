@@ -10,6 +10,8 @@ const settingsSchema = fs.readFileSync(path.join(ROOT, 'ui', 'settings-schema.js
 const settingsTab = fs.readFileSync(path.join(ROOT, 'ui', 'settings-tab.js'), 'utf8');
 const pipelineAdapter = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-pipeline.js'), 'utf8');
 const coordinator = fs.readFileSync(path.join(ROOT, 'application', 'pipeline-coordinator.js'), 'utf8');
+const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+const requestConfig = fs.readFileSync(path.join(ROOT, 'ai', 'model-request-config.js'), 'utf8');
 
 test('model token budgets are separate from the historical context entry count', () => {
   assert.match(settingsSchema, /contextEntries:\s*3/);
@@ -29,6 +31,10 @@ test('production request estimates input, refuses silent evidence loss and sends
   assert.match(pipelineAdapter, /自行决定实际输出长度/);
   assert.match(pipelineAdapter, /imageInputSupported === false/);
   assert.match(pipelineAdapter, /你没有看到这些画面/);
+  assert.match(pipelineAdapter, /finalEstimate\.estimatedTotalTokens/);
+  assert.match(main, /task: 'tidy', settings: this\.settings/);
+  assert.match(main, /整理请求输入估算/);
+  assert.match(main, /max_tokens: requestConfig\.maxTokens/);
 });
 
 test('generation Job persists selected model, budget settings, estimate method and server usage', () => {
@@ -44,5 +50,15 @@ test('generation Job persists selected model, budget settings, estimate method a
     'actualUsage: generated.requestParams?.actualUsage',
     'omittedImageCount: generated.requestParams?.omittedImageCount',
     'imageInputSupported: generated.requestParams?.imageInputSupported',
+    'modelCatalogFetchedAt: generated.requestParams?.modelCatalogFetchedAt',
+    'modelContextWindow: generated.requestParams?.modelContextWindow',
+    'modelBudgetSource: generated.requestParams?.modelBudgetSource',
+    'providerOutputLimit: generated.requestParams?.providerOutputLimit',
+    'providerInputModalities: generated.requestParams?.providerInputModalities',
   ]) assert.ok(coordinator.includes(field), `missing Job field: ${field}`);
+});
+
+test('connectivity probes keep their small cap even when official model metadata is cached', () => {
+  assert.match(requestConfig, /task === 'ping' \? profile\.maxTokens/);
+  assert.match(requestConfig, /outputBudgetTokens: maxTokens/);
 });
