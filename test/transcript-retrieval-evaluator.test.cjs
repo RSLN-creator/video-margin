@@ -480,6 +480,10 @@ test('CLI validates paths, emits reproducible reports and protects private outpu
     const outputPath = path.join(directory, 'report.json');
     fs.writeFileSync(datasetPath, JSON.stringify(fixture()), 'utf8');
     const report = evaluateFile(datasetPath);
+    const stdoutReport = { value: '', write(value) { this.value += value; } };
+    const stdoutResult = main(['--dataset', datasetPath], { stdout: stdoutReport });
+    assert.equal(stdoutResult.dataset.sha256, report.dataset.sha256);
+    assert.equal(JSON.parse(stdoutReport.value).dataset.sha256, report.dataset.sha256);
     assert.equal(report.dataset.sha256.length, 64);
     assert.match(report.implementation.retrievalSourceSha256, /^[a-f0-9]{64}$/);
     assert.match(report.implementation.evaluatorSourceSha256, /^[a-f0-9]{64}$/);
