@@ -177,9 +177,23 @@ function validateDataset(dataset) {
       nonEmptyString(testCase.media.videoId, label + '.media.videoId');
     }
     if (!validRange(testCase.range)) fail(label + '.range is invalid');
+    if (testCase.currentRanges !== undefined && testCase.currentRanges !== null
+      && !Array.isArray(testCase.currentRanges)) {
+      fail(label + '.currentRanges must be an array when provided');
+    }
     const ranges = rangesFor(testCase);
     if (!ranges.length || ranges.some((range) => !validRange(range))) {
       fail(label + '.currentRanges contains an invalid interval');
+    }
+    let previousRangeEnd = testCase.range.startMs;
+    for (const [rangeIndex, range] of ranges.entries()) {
+      if (range.startMs < testCase.range.startMs || range.endMs > testCase.range.endMs) {
+        fail(label + '.currentRanges[' + rangeIndex + '] must be contained in range');
+      }
+      if (range.startMs < previousRangeEnd) {
+        fail(label + '.currentRanges must be sorted and non-overlapping');
+      }
+      previousRangeEnd = range.endMs;
     }
     if (testCase.contextText !== undefined && typeof testCase.contextText !== 'string') {
       fail(label + '.contextText must be a string');
@@ -518,6 +532,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       duplicateGrouping: 'same sourceKey + media interval + normalized text; relevance=max grade',
       rankingCorpus: dataset.corpusCoverage,
       judgementCoverage: dataset.judgementCoverage,
+      aggregation: 'macro average; no-relevant judged pools excluded from Recall/nDCG, included as zero in MRR@K and Precision@K',
       exactRecallAndNdcgAvailable: fullCoverage,
       topKRequiresJudgements: true,
       noModelCalls: true,
