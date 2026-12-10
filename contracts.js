@@ -185,6 +185,32 @@ function requireRange(range, field = 'range') {
   return range;
 }
 
+/** 增量时间片必须按时间排序、互不重叠且具有正时长。 */
+function validateMediaRanges(ranges, field = 'ranges') {
+  if (!Array.isArray(ranges) || ranges.length === 0) fail(field, `${field} 必须是非空数组`);
+  let previousEnd = -1;
+  for (const [index, range] of ranges.entries()) {
+    requireRange(range, `${field}[${index}]`);
+    if (range.endMs <= range.startMs) fail(`${field}[${index}]`, '增量时间片必须具有正时长');
+    if (range.startMs < previousEnd) fail(`${field}[${index}]`, '增量时间片必须按时间排序且不得重叠');
+    previousEnd = range.endMs;
+  }
+  return ranges;
+}
+
+function validateAudioSegments(segments, field = 'audioSegments') {
+  if (!Array.isArray(segments)) fail(field, `${field} 必须是数组`);
+  for (const [index, segment] of segments.entries()) {
+    if (!segment || typeof segment !== 'object') fail(`${field}[${index}]`, '音频片段必须是对象');
+    requireNonEmptyString(segment.audioPath, `${field}[${index}].audioPath`);
+    requireRange(segment.range, `${field}[${index}].range`);
+    if (segment.range.endMs <= segment.range.startMs) {
+      fail(`${field}[${index}].range`, '音频片段必须具有正时长');
+    }
+  }
+  return segments;
+}
+
 /* ------------------------------------------------------------------ */
 /* 媒体指纹                                                            */
 /* ------------------------------------------------------------------ */
@@ -301,7 +327,10 @@ function validateSegment(segment) {
  *   都只能是编造的。因此这里只记录「这段文本覆盖哪一段播放位置」，
  *   并强制要求 startMs/endMs 与音频实际覆盖区间一致。
  */
-function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], transcripts = [], audioPath = null, sourceFingerprint }) {
+function createEvidenceBundle({
+  segmentId, range, subtitles = [], frames = [], transcripts = [],
+  audioPath = null, audioSegments = [], incrementalRanges = null, sourceFingerprint,
+}) {
   requireNonEmptyString(segmentId, 'segmentId');
   requireRange(range);
   requireNonEmptyString(sourceFingerprint, 'sourceFingerprint');
@@ -337,8 +366,18 @@ function createEvidenceBundle({ segmentId, range, subtitles = [], frames = [], t
     return { evidenceId, assetId, atMs: f.atMs, sourceTimes, path: f.path, sha256: f.sha256 };
   }).sort((a, b) => a.atMs - b.atMs);
   const speech = normalizeTranscripts(transcripts);
+  if (incrementalRanges !== null) validateMediaRanges(incrementalRanges, 'incrementalRanges');
+  validateAudioSegments(audioSegments, 'audioSegments');
   return Object.freeze({
-    segmentId, range, subtitles: subs, frames: pics, transcripts: speech, audioPath, sourceFingerprint,
+    segmentId,
+    range,
+    subtitles: subs,
+    frames: pics,
+    transcripts: speech,
+    audioPath,
+    audioSegments: audioSegments.slice(),
+    ...(incrementalRanges !== null ? { incrementalRanges: incrementalRanges.slice() } : {}),
+    sourceFingerprint,
   });
 }
 
@@ -425,6 +464,10 @@ function validateEvidenceBundle(bundle) {
   if (bundle.audioPath !== undefined && bundle.audioPath !== null) {
     requireNonEmptyString(bundle.audioPath, 'audioPath');
   }
+  if (bundle.audioSegments !== undefined) validateAudioSegments(bundle.audioSegments, 'audioSegments');
+  if (bundle.incrementalRanges !== undefined) {
+    validateMediaRanges(bundle.incrementalRanges, 'incrementalRanges');
+  }
   return bundle;
 }
 
@@ -475,6 +518,7 @@ function validateJob(job) {
   requireNonEmptyString(job.segmentId, 'segmentId');
   validateMediaFingerprint(job.media);
   requireRange(job.range);
+  if (job.coverageRanges !== undefined) validateMediaRanges(job.coverageRanges, 'job.coverageRanges');
   if (!Object.values(JOB_STATUS).includes(job.status)) fail('job.status', `job.status 非法：${job.status}`);
   if (!Number.isInteger(job.attempts) || job.attempts < 0) fail('job.attempts', 'job.attempts 必须是非负整数');
   requireMediaMs(job.createdAtMs, 'createdAtMs');
