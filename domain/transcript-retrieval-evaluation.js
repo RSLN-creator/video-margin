@@ -255,7 +255,7 @@ function calculateRankingMetrics(rankedRelevance, allRelevance, k) {
   return {
     precisionAtK: hits / k,
     recallAtK: relevantCount ? hits / relevantCount : null,
-    mrr: relevantCount ? (firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0) : null,
+    mrrAtK: relevantCount ? (firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0) : null,
     ndcgAtK: idealDcg > 0 ? actualDcg / idealDcg : null,
     relevantCount,
     relevantRetrievedAtK: hits,
@@ -337,6 +337,7 @@ function evaluateCase(testCase, dataset) {
     id: testCase.id,
     courseId: testCase.courseId,
     targetPath: testCase.targetPath,
+    noRelevantEvidence: testCase.noRelevantEvidence,
     metrics: Object.fromEntries(Object.entries(metrics).map(([key, value]) => [
       key, typeof value === 'number' ? roundMetric(value) : value,
     ])),
@@ -405,7 +406,7 @@ function evaluateDataset(dataset, { datasetText = null } = {}) {
       noRelevantEvidenceCaseCount: cases.length - relevantCases.length,
       meanPrecisionAtK: roundMetric(mean(metrics.map((item) => item.precisionAtK))),
       meanRecallAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.recallAtK))),
-      meanMrr: roundMetric(mean(relevantCases.map((item) => item.metrics.mrr))),
+      meanMrrAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.mrr))),
       meanNdcgAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.ndcgAtK))),
       meanSelectedGroups: roundMetric(mean(cases.map((item) => item.candidateAudit.selectedGroups))),
       futureLeakageGroups: futureGroups,
