@@ -96,7 +96,7 @@ test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () =
   assert.deepEqual(perfect, {
     precisionAtK: 1,
     recallAtK: 1,
-    mrr: 1,
+    mrrAtK: 1,
     ndcgAtK: 1,
     relevantCount: 2,
     relevantRetrievedAtK: 2,
@@ -105,7 +105,7 @@ test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () =
   const reversed = calculateRankingMetrics([0, 3], [3, 2, 0], 2);
   assert.equal(reversed.precisionAtK, 0.5);
   assert.equal(reversed.recallAtK, 0.5);
-  assert.equal(reversed.mrr, 0.5);
+  assert.equal(reversed.mrrAtK, 0.5);
   assert.ok(reversed.ndcgAtK < 1);
 });
 
@@ -142,7 +142,7 @@ test('no-relevant cases report undefined recall, MRR and nDCG rather than false 
   const report = calculateRankingMetrics([0, 0], [0, 0, 0], 2);
   assert.equal(report.precisionAtK, 0);
   assert.equal(report.recallAtK, null);
-  assert.equal(report.mrr, null);
+  assert.equal(report.mrrAtK, null);
   assert.equal(report.ndcgAtK, null);
 });
 
