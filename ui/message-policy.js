@@ -14,7 +14,7 @@ function characterCount(value) {
 }
 
 function compactText(value, limit) {
-  const normalized = String(value ?? '').replace(/\\s+/gu, ' ').trim();
+  const normalized = String(value ?? '').replace(/\s+/gu, ' ').trim();
   const characters = Array.from(normalized);
   if (characters.length <= limit) return normalized;
   return characters.slice(0, Math.max(0, limit - 1)).join('') + '…';
