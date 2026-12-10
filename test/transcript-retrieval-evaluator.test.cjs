@@ -65,6 +65,7 @@ function fixture() {
     datasetId: 'synthetic-cross-part-retrieval',
     provenance: 'constructed',
     corpusCoverage: 'complete',
+    judgementCoverage: 'exhaustive',
     k: 2,
     maxChars: 500,
     annotation: { method: 'expert', rubricVersion: 'v1', adjudicated: true },
@@ -87,7 +88,7 @@ function fixture() {
         { entryId: 'relevant-b', relevance: 2, rationale: 'Same concept expressed with different terminology.' },
         { entryId: 'irrelevant', relevance: 0, rationale: 'This row discusses filter capacitor impedance.' },
       ],
-      noRelevantEvidence: false,
+      noRelevantJudgedInPool: false,
     }],
   };
 }
@@ -96,18 +97,18 @@ test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () =
   const perfect = calculateRankingMetrics([3, 2], [3, 2, 0], 2);
   assert.deepEqual(perfect, {
     precisionAtK: 1,
-    recallAtK: 1,
+    recallAtKJudgedPool: 1,
     mrrAtK: 1,
-    ndcgAtK: 1,
+    ndcgAtKJudgedPool: 1,
     relevantCount: 2,
     relevantRetrievedAtK: 2,
   });
 
   const reversed = calculateRankingMetrics([0, 3], [3, 2, 0], 2);
   assert.equal(reversed.precisionAtK, 0.5);
-  assert.equal(reversed.recallAtK, 0.5);
+  assert.equal(reversed.recallAtKJudgedPool, 0.5);
   assert.equal(reversed.mrrAtK, 0.5);
-  assert.ok(reversed.ndcgAtK < 1);
+  assert.ok(reversed.ndcgAtKJudgedPool < 1);
 });
 
 test('dataset validation enforces the persistent archive evidence source contract', () => {
@@ -131,11 +132,37 @@ test('committed synthetic dataset example conforms to the evaluator contract', (
   assert.equal(validateDataset(example), example);
 });
 
-test('dataset validation requires exhaustive historical candidate judgements', () => {
+test('exhaustive judgement coverage requires every historical candidate to be labelled', () => {
   const dataset = fixture();
   assert.equal(validateDataset(dataset), dataset);
   dataset.cases[0].judgements.pop();
-  assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate/);
+  assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate exactly once for exhaustive coverage/);
+});
+
+test('pooled judgements preserve the complete BM25 corpus and require every selected historical top-K result to be judged', () => {
+  const dataset = fixture();
+  dataset.judgementCoverage = 'pooled';
+  dataset.cases[0].judgements = dataset.cases[0].judgements.filter((item) => item.entryId !== 'irrelevant');
+  const report = evaluateDataset(dataset);
+  const item = report.cases[0];
+  assert.equal(item.candidateAudit.scopedRows, 5);
+  assert.equal(item.candidateAudit.historicalRows, 3);
+  assert.equal(item.candidateAudit.historicalJudgedRows, 2);
+  assert.equal(item.candidateAudit.historicalUnjudgedRows, 1);
+  assert.equal(item.evaluationScope, 'judged-pool');
+  assert.equal(item.metrics.precisionAtK, 1);
+  assert.equal(item.metrics.recallAtK, null);
+  assert.equal(item.metrics.recallAtKJudgedPool, 1);
+  assert.equal(item.metrics.mrrAtK, 1);
+  assert.equal(item.metrics.ndcgAtK, null);
+  assert.equal(item.metrics.ndcgAtKJudgedPool, 1);
+  assert.equal(report.dataset.judgementCoverage, 'pooled');
+  assert.equal(report.protocol.exactRecallAndNdcgAvailable, false);
+
+  const unjudgedTopK = structuredClone(dataset);
+  unjudgedTopK.cases[0].judgements = unjudgedTopK.cases[0].judgements
+    .filter((item) => item.entryId !== 'relevant-a');
+  assert.throws(() => evaluateDataset(unjudgedTopK), /selected unjudged historical evidence in top-K/);
 });
 
 test('real-course Gold Sets require per-item dual ratings and adjudicated disagreements', () => {
@@ -221,7 +248,7 @@ test('partial replay judges historical evidence in gaps but excludes overlapping
       bundle: { subtitles: [{ text: '共射放大器电压增益如何计算' }] },
       entries,
       judgements: [{ entryId: 'gap-relevant', relevance: 3, rationale: 'The gap segment explains the same gain relation needed by the current query.' }],
-      noRelevantEvidence: false,
+      noRelevantJudgedInPool: false,
     }],
   };
   const item = evaluateDataset(dataset).cases[0];
@@ -235,9 +262,9 @@ test('partial replay judges historical evidence in gaps but excludes overlapping
 test('no-relevant cases report undefined recall, MRR and nDCG rather than false zero', () => {
   const report = calculateRankingMetrics([0, 0], [0, 0, 0], 2);
   assert.equal(report.precisionAtK, 0);
-  assert.equal(report.recallAtK, null);
-  assert.equal(report.mrrAtK, null);
-  assert.equal(report.ndcgAtK, null);
+  assert.equal(report.recallAtKJudgedPool, null);
+  assert.equal(report.mrrAtK, 0);
+  assert.equal(report.ndcgAtKJudgedPool, null);
 });
 
 test('CLI validates paths, emits reproducible reports and protects private output files', () => {
