@@ -31,6 +31,8 @@ test('production request estimates input, refuses silent evidence loss and sends
   assert.match(pipelineAdapter, /自行决定实际输出长度/);
   assert.match(pipelineAdapter, /imageInputSupported === false/);
   assert.match(pipelineAdapter, /你没有看到这些画面/);
+  assert.match(pipelineAdapter, /unavailableImageCount \+= 1/);
+  assert.match(pipelineAdapter, /截图文件未能读取并发送/);
   assert.match(pipelineAdapter, /finalEstimate\.estimatedTotalTokens/);
   assert.match(main, /task: 'tidy', settings: this\.settings/);
   assert.match(main, /整理请求输入估算/);
@@ -49,6 +51,7 @@ test('generation Job persists selected model, budget settings, estimate method a
     'inputEstimateMethod: generated.requestParams?.inputEstimateMethod',
     'actualUsage: generated.requestParams?.actualUsage',
     'omittedImageCount: generated.requestParams?.omittedImageCount',
+    'unavailableImageCount: generated.requestParams?.unavailableImageCount',
     'imageInputSupported: generated.requestParams?.imageInputSupported',
     'modelCatalogFetchedAt: generated.requestParams?.modelCatalogFetchedAt',
     'modelContextWindow: generated.requestParams?.modelContextWindow',
