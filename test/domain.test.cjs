@@ -202,15 +202,21 @@ test('frontmatter 写真实覆盖率，不写 progress:100', () => {
 });
 
 
-test('MediaTimeline 记录首个播放采样时间，并在换媒体时重置', () => {
+test('MediaTimeline 记录首个播放采样时间，并在换媒体时重置且可恢复', () => {
   const timeline = new MediaTimeline();
+  assert.equal(timeline.snapshot().startedWallClockMs, null);
   timeline.setFingerprint('course:first');
   timeline.durationMs = 60_000;
   timeline.push({ tMs: 0, playing: true, wallClockMs: 1_000 });
   timeline.push({ tMs: 1_000, playing: true, wallClockMs: 2_000 });
   assert.equal(timeline.snapshot().startedWallClockMs, 1_000);
-  timeline.setFingerprint('course:second');
-  assert.equal(timeline.snapshot().startedWallClockMs, null);
+
+  const restored = new MediaTimeline();
+  restored.restore(timeline.snapshot());
+  assert.equal(restored.snapshot().startedWallClockMs, 1_000);
+
+  restored.setFingerprint('course:second');
+  assert.equal(restored.snapshot().startedWallClockMs, null);
 });
 
 test('reviewDueFrom 使用本地日历日且处理无效时间', () => {
