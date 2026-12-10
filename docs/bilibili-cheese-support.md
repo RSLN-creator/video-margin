@@ -1,0 +1,28 @@
+# Bilibili Cheese / PUGV support
+
+## Scope
+
+This change adds a safe, explicitly bounded path for Bilibili paid-course playback pages:
+
+- `/cheese/play/ss<seasonId>` — season page.
+- `/cheese/play/ep<episodeId>` — explicit episode page.
+
+The identity parser and Web Viewer trust check only accept HTTPS playback URLs on the official Bilibili hosts. Other Cheese routes and unrelated hosts are rejected.
+
+## Playback and subtitle identity
+
+Paid-course season metadata comes from `pugv/view/web/season`, not the ordinary `x/web-interface/view?bvid=` endpoint. Subtitle lookup uses the episode's numeric `aid` + `cid`; it must not send an empty `bvid`.
+
+An explicit episode URL is authoritative. A season URL is only resolved when the API exposes `user_status.progress.last_ep_id`; if the current episode cannot be identified, subtitle lookup returns `unknown-episode` rather than silently using another episode's subtitles. A guessed fallback episode is never accepted for subtitle output.
+
+Purchase state is derived from `user_status.payed` first, then explicit preview/purchase labels. `playable` and `episode_can_view` are not purchase signals: a preview can be playable. Preview-only episodes are marked `locked` before subtitle retrieval. Unknown purchase state is not silently labelled as purchased.
+
+## Protected-frame handling
+
+DRM-protected video may produce a uniform black frame through canvas capture. Such frames are detected from sampled pixel luminance/variance and are not forwarded to the model. The capture path attempts the host screenshot fallback; if that also fails, the frame is returned as unavailable rather than as black evidence. The helper is explicitly included in the isolated Web Viewer script scope.
+
+## Verification boundary
+
+Automated tests cover URL identity, paid-course API contracts, purchase-state distinctions, preview blocking, subtitle request parameters, trusted-host boundaries, and black-frame handling.
+
+These tests do not prove that the current episode can always be resolved from a season page in a real signed-in Obsidian Web Viewer, nor that Electron `capturePage` succeeds for every DRM surface. Keep real Vault acceptance open until an actual paid course is played and the resulting episode identity, subtitle cues, and saved image assets are inspected.
