@@ -35,12 +35,12 @@ function memoryStore(options = {}) {
   let writes = 0;
   let reads = 0;
   const store = createCourseTranscriptStore({
-    read: async () => {
+    read: async (courseId) => {
       reads += 1;
-      if (options.read) return options.read();
+      if (options.read) return options.read(courseId);
       return raw;
     },
-    write: async (value) => {
+    write: async (_courseId, value) => {
       writes += 1;
       if (options.write) return options.write(value);
       raw = value;
@@ -135,7 +135,7 @@ test('failed writes do not publish the new in-memory snapshot and can be retried
   let failWrite = true;
   const store = createCourseTranscriptStore({
     read: async () => raw,
-    write: async (value) => {
+    write: async (_courseId, value) => {
       if (failWrite) throw new Error('disk full');
       raw = value;
     },
