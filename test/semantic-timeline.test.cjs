@@ -141,7 +141,7 @@ test('builds exact Bilibili part-time and local-file playback targets, refusing 
   assert.equal(url.hostname, 'www.bilibili.com');
   assert.equal(url.pathname, '/video/BV1xx411c7mD/');
   assert.equal(url.searchParams.get('p'), '3');
-  assert.equal(url.searchParams.get('t'), '125');
+  assert.equal(url.searchParams.get('t'), '125.9', 'Bilibili 秒级参数应保留小数，不应把证据锚点向前截断');
 
   assert.equal(playbackTarget({
     provider: 'bilibili',
