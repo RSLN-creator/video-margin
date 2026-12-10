@@ -296,6 +296,17 @@ test('Job 持久化的 coverageRanges 必须为排序、不重叠的整数毫秒
   }), /不得重叠/);
 });
 
+test('coverageRecordedAtMs is optional legacy metadata but must be a media-millisecond integer', () => {
+  const job = bareJob({
+    targetPath: '课程/x.md',
+    status: C.JOB_STATUS.COMMITTED,
+    coverageRecordedAtMs: 123456,
+  });
+  assert.doesNotThrow(() => C.validateJob(job));
+  assert.throws(() => C.validateJob({ ...job, coverageRecordedAtMs: 12.5 }), /整数毫秒/);
+  assert.throws(() => C.validateJob({ ...job, coverageRecordedAtMs: -1 }), /非负整数毫秒/);
+});
+
 test('schemaVersion 不匹配即拒绝，不做兼容猜测', () => {
   const course = C.createCourse({
     courseId: 'c1',
