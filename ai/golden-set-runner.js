@@ -19,7 +19,7 @@
  *     不同的请求体，对照结论就不再适用于生产——这正是 F-02 的成因。
  */
 
-const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash } = require('./prompts/follow-note');
+const DEFAULT_PROMPT_LIB = require('./prompts/follow-note');
 const { buildSequence } = require('./evidence-builder');
 
 /**
@@ -29,7 +29,7 @@ const { buildSequence } = require('./evidence-builder');
  * 提示词里的画面标记由 evidenceId 决定。这一点必须写进返回的 warnings，
  * 否则报告会让人以为"模型真的看了图"。
  */
-function buildEvidenceMessages(sample, { customPrompt = '' } = {}) {
+function buildEvidenceMessages(sample, { customPrompt = '', promptLib = DEFAULT_PROMPT_LIB } = {}) {
   if (!sample || typeof sample !== 'object') throw new Error('样本缺失');
   if (!sample.key) throw new Error('样本缺少 key');
 
@@ -63,21 +63,27 @@ function buildEvidenceMessages(sample, { customPrompt = '' } = {}) {
     warnings.push('样本帧上的 note 字段仅用于评估，不会进入请求');
   }
 
-  const message = buildUserMessage({
+  const outputLanguage = promptLib.normalizeOutputLanguage
+    ? promptLib.normalizeOutputLanguage(sample.outputLanguage ?? promptLib.DEFAULT_OUTPUT_LANGUAGE ?? 'zh-CN')
+    : (sample.outputLanguage ?? 'zh-CN');
+  const message = promptLib.buildUserMessage({
     sequence,
     contextView: sample.contextView ?? '',
+    courseNoteContext: sample.courseNoteContext ?? '',
     title: sample.title ?? '',
     rangeText: `${Math.round(range.startMs / 1000)}s – ${Math.round(range.endMs / 1000)}s`,
     speechGap: sample.speechGap ?? '',
     // 偏好走用户消息，与生产链路同一位置（F-02）；system 因此保持恒定
     customPrompt,
+    outputLanguage,
   });
 
   return {
     sampleKey: sample.key,
-    promptVersion: PROMPT_VERSION,
-    preferenceHash: preferenceHash(customPrompt),
-    system: buildSystemPrompt(),
+    promptVersion: promptLib.PROMPT_VERSION,
+    preferenceHash: promptLib.preferenceHash(customPrompt),
+    outputLanguage,
+    system: promptLib.buildSystemPrompt(),
     message,
     range,
     frameCount: frames.length,
