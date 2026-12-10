@@ -174,7 +174,7 @@ class VideoMarginHomeView extends ItemView {
       });
       button.createSpan({ cls: 'vm-home-due-name', text: item.file.basename || item.file.path });
       button.createSpan({ cls: 'vm-home-due-date', text: item.due });
-      button.title = `打开 ${item.file.path}（复习到期 ${item.due}${item.plan ? `；复习节奏 ${item.plan}` : ''}）`;
+      button.title = `打开 ${item.file.path}（复习到期 ${item.due}${item.plan ? `；记录的复习计划 ${item.plan}` : ''}）`;
       button.addEventListener('click', () => {
         const leaf = this.app.workspace.getLeaf(false);
         void leaf.openFile(item.file);
