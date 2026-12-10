@@ -1504,6 +1504,13 @@ class VideoMarginPlugin extends Plugin {
             message: '无法确认当前播放的付费课程集数。请打开明确的 /cheese/play/ep… 单集链接后再开始跟随，避免把其他集的内容写入同一篇笔记。',
           });
         }
+        if (resolved.cheese.purchase !== 'purchased') {
+          return this.rejectStart(s, {
+            message: resolved.cheese.purchase === 'preview-only'
+              ? 'B 站确认这集仅可试看，不能按完整课程生成笔记；购买后再开始跟随。'
+              : 'B 站暂未确认这集已购买。为避免把试看内容误记为完整课程，请确认购买状态后重试。',
+          });
+        }
       }
       const base = L.preflightReason({
         hasKey: Boolean(this.model.key()), model: this.settings.model,
