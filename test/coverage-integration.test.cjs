@@ -305,7 +305,7 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
     samples: [], subtitles: [{ id: 'sub-001', startMs: 30000, endMs: 60000, text: '讲' }], nowMs: 0,
   });
   await h2.coordinator.process(ing2.job.jobId, {});
-  assert.ok(/课程：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的"课程："');
+  assert.ok(/视频\/课程标题：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的媒体标题');
 });
 
 
