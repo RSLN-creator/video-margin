@@ -159,6 +159,36 @@ test('rejects invalid timestamps, blank evidence and malformed identities', asyn
   await assert.rejects(memory.store.appendMany(missingIdentity), /media.sourceKey/);
 });
 
+test('dedupes the same boundary-spanning subtitle by its original media timestamps', async () => {
+  const memory = memoryStore();
+  const firstWindow = batch();
+  firstWindow.subtitles = [{
+    startMs: 18_000,
+    endMs: 20_000,
+    sourceStartMs: 18_000,
+    sourceEndMs: 22_000,
+    text: '跨片段完整字幕',
+  }];
+  firstWindow.transcripts = [];
+  await memory.store.appendMany(firstWindow);
+
+  const secondWindow = batch({ startMs: 20_000 });
+  secondWindow.subtitles = [{
+    startMs: 20_000,
+    endMs: 22_000,
+    sourceStartMs: 18_000,
+    sourceEndMs: 22_000,
+    text: '跨片段完整字幕',
+  }];
+  secondWindow.transcripts = [];
+  const replay = await memory.store.appendMany(secondWindow);
+
+  assert.equal(replay.appended, 0, '同一句跨两个采集窗口不能因裁剪边界不同而重复入档');
+  const [entry] = await memory.store.all({ courseId: 'bilibili:BV1xx411c7mD' });
+  assert.equal(entry.startMs, 18_000);
+  assert.equal(entry.endMs, 22_000);
+});
+
 test('requires course-scoped reads and rejects a shard containing another course', async () => {
   const memory = memoryStore();
   await memory.store.appendMany(batch());
