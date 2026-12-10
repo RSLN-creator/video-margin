@@ -307,6 +307,22 @@ test('语音缺失原因必须进提示词，否则模型会拿截图编结论',
   assert.ok(!noGap.includes('本段语音证据缺失'));
 });
 
+test('partial ASR failure does not tell the model to discard successful transcript evidence', () => {
+  const message = buildUserMessage({
+    sequence: [
+      '字幕 [10000, 12000)ms：已有字幕',
+      'ASR [13000, 15000)ms：成功转写的语音',
+    ].join('\\n'),
+    speechGap: 'ASR 失败（15000–17000ms）：temporary network error；1 个新增音频片段已有字幕，按字幕优先规则跳过 ASR',
+  });
+  assert.match(message, /本段直接证据中已经提供的字幕和成功 ASR 文本仍然有效/);
+  assert.match(message, /已有字幕.*不属于语音缺失/);
+  assert.match(message, /只有明确报告转写失败、空文本或音频读取失败的区间才是语音证据缺口/);
+  assert.match(message, /不得把局部 ASR 失败扩大成“整段只有截图”/);
+  assert.match(message, /成功转写的语音/);
+  assert.match(message, /temporary network error/);
+});
+
 test('音频以 Promise 形式交来时必须被解析（真机曾整段丢失语音）', async () => {
   // 真实故障：FollowSession.segmentAudio() 返回 Promise，直接塞进 job.audio。
   // 桥接层若不 await，typeof 仍是 'object'，但没有 chunks/pcmBase64 →
