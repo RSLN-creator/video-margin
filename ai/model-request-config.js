@@ -16,9 +16,11 @@
  * 只要还允许各写一份，下一次改预算就会再次只改一处。
  *
  * 不可违反的约束：
- *   - 档位是**静态映射**，不做需要真实课程对照才能定的动态预算。
- *     issue 明确要求"先实现任务类型 → 档位，每档数值必须有依据"。
- *   - 每个数值都要写出它的来源（实测、历史触顶、任务长度），不写"经验值"。
+ *   - 任务档位是有证据的**基础上限**；用户的输出比例只能缩小该上限，
+ *     不能越过任务档位或 DeepSeek 官方单次输出上限。
+ *   - 输入/输出能力边界来自所选模型的官方 /models 元数据；未取得元数据时
+ *     明确退回任务档位，不猜模型窗口，也不把估算值冒充官方数值。
+ *   - 每个任务基础上限都要写出来源（实测、历史触顶、任务长度），不写"经验值"。
  *   - 未知任务类型必须显式失败，不静默退回某个默认档——
  *     静默默认正是"某条链路悄悄用了错的预算"的成因。
  */
@@ -67,6 +69,7 @@ const TASK_PROFILES = Object.freeze({
 });
 
 const TASK_NAMES = Object.freeze(Object.keys(TASK_PROFILES));
+const { calculateModelBudgets, findModelMetadata } = require('./model-capabilities');
 
 /**
  * 解析一次请求的配置。
@@ -76,19 +79,28 @@ const TASK_NAMES = Object.freeze(Object.keys(TASK_PROFILES));
  * @param {object} [input.settings] 用户设置（可用于覆盖 thinking 等可选字段）
  * @param {object} [input.overrides] 显式覆盖；只允许覆盖 maxTokens 以外的字段，
  *   防止调用方又各自写一份预算
- * @returns {{task:string, maxTokens:number, thinking:object|null, temperature:number|null, source:string}}
+ * @returns {{task:string, maxTokens:number, inputBudgetTokens:number|null, thinking:object|null, temperature:number|null, source:string}}
  */
-function resolveModelRequestConfig({ task, settings = null, overrides = null } = {}) {
+function resolveModelRequestConfig({ task, settings = null, overrides = null, modelMetadata = null } = {}) {
   if (!TASK_NAMES.includes(task)) {
     // 显式失败：静默退回默认档会让"某条新链路用了错的预算"再次发生，而它不会报错。
     throw new Error(`未知的模型任务类型「${String(task)}」；可用：${TASK_NAMES.join(' / ')}`);
   }
   const profile = TASK_PROFILES[task];
+  const metadata = modelMetadata || findModelMetadata(settings?.modelCatalogCache?.models, settings?.model);
+  const budgets = calculateModelBudgets({
+    metadata,
+    inputPercent: settings?.inputBudgetPercent,
+    outputPercent: settings?.outputBudgetPercent,
+    // 官方元数据可用时，百分比直接作用于模型完整输出上限；任务档只作离线/失败回退。
+    // 该值只决定 preferredOutputTokens，不限制官方百分比计算出的 max_tokens 硬上限。
+    taskOutputCap: profile.maxTokens,
+  });
 
-  // maxTokens 只能来自档位表。这里刻意不支持覆盖：
-  // 一旦允许，"单一来源"就退化成"默认值 + 若干例外"，而例外总会忘记同步。
+  // 任务档位提供常规输出目标；官方百分比决定 provider 硬上限。禁止调用方直接覆盖 maxTokens，
+  // 避免在各调用点重新建立一份没有来源说明的预算。
   if (overrides && Object.hasOwn(overrides, 'maxTokens')) {
-    throw new Error('maxTokens 只能由任务档位决定，不接受调用方覆盖；需要新预算请新增档位');
+    throw new Error('maxTokens 只能由模型预算解析层决定，不接受调用方覆盖');
   }
 
   const thinking = Object.hasOwn(overrides || {}, 'thinking')
@@ -97,7 +109,14 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null } =
 
   return {
     task,
-    maxTokens: profile.maxTokens,
+    maxTokens: budgets.maxOutputTokens ?? profile.maxTokens,
+    inputBudgetTokens: budgets.maxInputTokens,
+    outputBudgetTokens: budgets.maxOutputTokens,
+    preferredOutputTokens: budgets.preferredOutputTokens,
+    modelContextWindow: budgets.contextWindow,
+    modelBudgetSource: budgets.source,
+    inputBudgetPercent: budgets.inputPercent,
+    outputBudgetPercent: budgets.outputPercent,
     thinking: thinking ?? null,
     temperature: Object.hasOwn(overrides || {}, 'temperature')
       ? overrides.temperature
