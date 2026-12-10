@@ -170,9 +170,10 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
   for (const rec of sameKey) {
     const recRange = { startMs: Number(rec.startMs), endMs: Number(rec.endMs) };
     if (!Number.isFinite(recRange.startMs) || !Number.isFinite(recRange.endMs)) continue;
-    // 相邻段是连续播放的正常切分，不是重复
-    if (isAdjacent(range, recRange)) continue;
     const ratio = overlapRatio(range, recRange);
+    // 仅当两段完全不相交时，才把首尾相邻视作正常连续播放。
+    // 有实际交集的记录仍必须参与并集覆盖判定（例如两条相邻记录合起来覆盖全段）。
+    if (ratio === 0 && isAdjacent(range, recRange)) continue;
     if (ratio > bestRatio) {
       bestRatio = ratio;
       best = rec;
