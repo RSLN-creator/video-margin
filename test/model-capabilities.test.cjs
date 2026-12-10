@@ -22,6 +22,7 @@ const catalog = normalizeModelCatalogResponse({
       input_modalities: ['text', 'image'],
       output_modalities: ['text'],
       effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+      api_capabilities: { anthropic_messages: { system_prompt_update: 'in-history' } },
     },
     {
       id: 'deepseek-v4-pro',
@@ -89,10 +90,28 @@ test('missing official metadata falls back only to the existing task profile', (
   assert.equal(budgets.source, 'task-profile-fallback');
 });
 
-test('input estimation identifies itself as a heuristic and budgets images at documented maximum', () => {
-  const estimate = estimateInputTokens({ text: '电路 current voltage', imageCount: 2 });
+test('input estimation follows DeepSeek published character ratios with an explicit safety margin', () => {
+  const estimate = estimateInputTokens({ text: '中文ABCD', imageCount: 2 });
+  assert.equal(estimate.baselineTextTokens, 3);
+  assert.equal(estimate.textSafetyFactor, 1.2);
+  assert.equal(estimate.estimatedTextTokens, 3);
   assert.equal(estimate.imageCount, 2);
   assert.equal(estimate.estimatedImageTokens, 2048);
-  assert.ok(estimate.estimatedTextTokens > 0);
-  assert.equal(estimate.method, 'heuristic-not-provider-tokenizer');
+  assert.equal(estimate.method, 'deepseek-character-ratio-heuristic-not-tokenizer');
+});
+
+test('missing modality metadata stays unknown and is not silently normalized to text-only', () => {
+  const partial = normalizeModelCatalogResponse({
+    object: 'list',
+    data: [{ id: 'custom-model', context_window: 8192, max_output_tokens: 2048 }],
+  });
+  assert.equal(partial[0].inputModalities, null);
+  assert.equal(partial[0].outputModalities, null);
+  assert.equal(partial[0].supportedEffortLevels, null);
+});
+
+test('null slider values use defaults rather than the minimum setting', () => {
+  const budgets = calculateModelBudgets({ metadata: findModelMetadata(catalog, 'deepseek-flash'), inputPercent: null, outputPercent: null });
+  assert.equal(budgets.inputPercent, 100);
+  assert.equal(budgets.outputPercent, 100);
 });
