@@ -26,6 +26,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const { findInFlightCovering, isInFlightJobStatus } = require('../domain/coverage-index');
 
 const {
   JOB_STATUS,
@@ -166,6 +167,9 @@ class PipelineCoordinator {
       throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer.stripEmbeds（过滤异常时的兜底剥离）');
     }
     Object.assign(this, deps);
+    // Serialize ingest decisions through enqueue so simultaneous seek/replay events
+    // cannot both miss an in-flight job before either one reaches the job store.
+    this.ingestTail = Promise.resolve();
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
     this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
@@ -298,7 +302,15 @@ class PipelineCoordinator {
    *   必须比"转写成功"更早持久化；转写失败也能重来。
    * @param {number} [input.nowMs]
    */
-  async ingest(input) {
+  ingest(input) {
+    const task = this.ingestTail.then(() => this.ingestUnlocked(input));
+    // Keep the serial chain alive after a failed ingest; callers still receive
+    // their own rejection from task.
+    this.ingestTail = task.catch(() => {});
+    return task;
+  }
+
+  async ingestUnlocked(input) {
     const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0 } = input;
     const targetPath = input.targetPath ?? null;
 
@@ -318,6 +330,13 @@ class PipelineCoordinator {
         bundle: existing.evidence?.bundle ?? null,
         frames: existing.evidence?.bundle?.frames ?? [],
         deduplicated: true,
+        covered: existing.status === JOB_STATUS.COMMITTED,
+        inFlight: isInFlightJobStatus(existing.status),
+        needsAttention: [
+          JOB_STATUS.BLOCKED,
+          JOB_STATUS.FAILED,
+          JOB_STATUS.CANCELLED,
+        ].includes(existing.status),
       };
     }
 
@@ -337,6 +356,30 @@ class PipelineCoordinator {
           bundle: null,
           frames: [],
           covered: true,
+          coverage: decision,
+        };
+      }
+    }
+
+    // A committed-coverage index cannot see queued/generating work. Check active
+    // jobs as a second layer so a small playback-time drift cannot enqueue the
+    // same lesson range twice. Failed/blocked/cancelled jobs are excluded by the
+    // domain helper and therefore remain eligible for explicit recovery.
+    if (targetPath && typeof this.jobStore.all === 'function') {
+      const jobs = await this.jobStore.all();
+      const decision = findInFlightCovering({
+        segment: { media, targetPath, range },
+        jobs,
+        threshold: this.coverage?.threshold,
+      });
+      if (decision.status === 'covered' && decision.best?.job) {
+        const activeJob = decision.best.job;
+        return {
+          job: activeJob,
+          bundle: activeJob.evidence?.bundle ?? null,
+          frames: activeJob.evidence?.bundle?.frames ?? [],
+          inFlight: true,
+          deduplicated: true,
           coverage: decision,
         };
       }
