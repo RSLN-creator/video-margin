@@ -28,12 +28,12 @@ test('every generation request receives the compact output-format reference', ()
     title: '测试课程',
     sequence: '[00:01] 证据',
   });
-  assert.match(PROMPT_VERSION, /^3\.5\.0$/);
+  assert.equal(PROMPT_VERSION, '3.8.0');
   assert.match(message, /输出呈现方式参考/);
   assert.match(message, /完整例题/);
   assert.match(message, /原图/);
   assert.match(message, /不得把参考目录变成固定模板/);
   assert.match(message, /本段直接证据/);
-  assert.match(SYSTEM, /证据中包含可验证的来源时间/);
-  assert.match(SYSTEM, /JSON 的 markdown 字段可以在确有帮助时使用标准 Markdown 代码块/);
+  assert.match(SYSTEM, /可验证的媒体时间/);
+  assert.match(SYSTEM, /JSON 的 markdown 字段可以按需使用标准 Markdown，包括 Mermaid 代码围栏/);
 });

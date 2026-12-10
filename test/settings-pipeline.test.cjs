@@ -330,3 +330,34 @@ test('每个主题内部用二级分组标题分区，而不是一长串无标�
   assert.equal(withGroups.length, panels.length,
     '每个主题都要用 vm-settings-group 分区；否则合并后的内容会连成一片，用户分不清哪些项是一组');
 });
+
+
+test('写作偏好设置提供明确的输出语言选择，并刷新实际语言契约预览', async () => {
+  const view = render();
+  try {
+    const record = view.records.find((item) => item.name === '输出语言');
+    assert.ok(record, '写作偏好区必须有独立的输出语言设置项');
+    const selector = record.controls.find((control) => control.kind === 'dropdown');
+    assert.ok(selector, '输出语言必须使用可操作的下拉控件');
+    assert.deepEqual(selector.options, [
+      ['zh-CN', '简体中文（默认）'],
+      ['en', 'English'],
+      ['source', '跟随视频原语言'],
+    ]);
+    assert.equal(selector.value, 'zh-CN', '旧配置与未设置状态必须保持简体中文默认行为');
+    assert.equal(typeof selector.onChange, 'function');
+
+    await selector.onChange('en');
+    assert.equal(view.plugin.settings.outputLanguage, 'en',
+      '用户选择必须写回插件设置');
+    const preview = view.container.findAll((el) => el.hasClass('vm-preference-preview'))[0];
+    assert.ok(preview, '设置页必须展示实际生效的提示词预览');
+    const previewText = [preview, ...preview.findAll(() => true)]
+      .map((element) => element.text || '')
+      .join(' ');
+    assert.match(previewText, /English/,
+      '语言变更后预览必须显示 English 输出契约');
+  } finally {
+    view.uninstall();
+  }
+});

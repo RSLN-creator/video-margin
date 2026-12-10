@@ -254,13 +254,13 @@ test('真实调用路径下模型必须收到课程标识与已有章节清单',
   assert.equal(seen.length, 1, '应当恰好吃到一次模型请求');
 
   const msg = seen[0];
-  assert.ok(msg.includes('## 已讲内容'), '必须有"已讲内容"区块，否则模型不知道讲到哪');
+  assert.ok(msg.includes('## 已有相关上下文'), '必须有"已讲内容"区块，否则模型不知道讲到哪');
   assert.ok(msg.includes('笔记里已有的章节'), '必须给出已有章节清单，否则会重复建近似标题');
   assert.ok(msg.includes('电荷密度与电场的高斯定律'), '清单里要有真实已有章节');
   assert.ok(msg.includes('当前目标笔记的完整已有内容'), '生产请求必须携带完整目标笔记');
   assert.ok(msg.includes('老师先按空间维数区分电荷密度'), '完整历史正文必须逐字进入请求');
   assert.ok(msg.includes('本段直接证据'), '当前片段证据必须与历史上下文分开标注');
-  assert.ok(/课程：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
+  assert.ok(/视频\/课程标题：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
   // 这里的 media 用的是 BV1xx#p3，兜底应当从 sourceKey 解析出视频号
   assert.ok(msg.includes('BV1xx'), '课程标识来自媒体指纹/源键，不能为空');
 });
@@ -284,7 +284,7 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
     samples: [], subtitles: [{ id: 'sub-001', startMs: 0, endMs: 30000, text: '讲' }], nowMs: 0,
   });
   await h.coordinator.process(ing.job.jobId, { title: '第二章 静电场' });
-  assert.ok(seen[0].includes('课程：第二章 静电场'), '显式标题必须原样用上');
+  assert.ok(seen[0].includes('视频/课程标题：第二章 静电场'), '显式标题必须原样用上');
 
   // 第二次不带 title：应当退回媒体指纹，而不是空
   const h2 = makeHarness();
@@ -305,7 +305,7 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
     samples: [], subtitles: [{ id: 'sub-001', startMs: 30000, endMs: 60000, text: '讲' }], nowMs: 0,
   });
   await h2.coordinator.process(ing2.job.jobId, {});
-  assert.ok(/课程：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的"课程："');
+  assert.ok(/视频\/课程标题：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的媒体标题');
 });
 
 

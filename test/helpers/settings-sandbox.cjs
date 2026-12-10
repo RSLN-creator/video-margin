@@ -273,6 +273,7 @@ function makePlugin(overrides = {}, state = null) {
     model: 'deepseek-flash',
     detail: 'high',
     effort: 'none',
+    outputLanguage: 'zh-CN',
     contextEntries: 3,
     useSubtitles: true,
     ttsEnabled: false,

@@ -131,6 +131,7 @@ class PipelineCoordinator {
    * @param {object} deps.retry            { classifyError, nextAction }
    * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash }
    * @param {() => (string|{customPrompt?:string})} [deps.getPreferences]
+   * @param {() => string} [deps.getOutputLanguage] 独立输出语言配置来源
    *   用户写作偏好来源。**本模块不读 settings**：偏好属于插件配置，
    *   由装配层（adapters/obsidian-pipeline.js）从 settings 取出后注入。
    *   缺省时视为"用户没有设置偏好"，请求里就没有偏好段落——
@@ -225,6 +226,25 @@ class PipelineCoordinator {
   }
 
   /**
+   * 当前输出语言独立于写作偏好；读取异常时记录并安全回退到默认语言。
+   */
+  readOutputLanguage() {
+    let value;
+    try {
+      value = typeof this.getOutputLanguage === 'function'
+        ? this.getOutputLanguage()
+        : this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN';
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      value = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN';
+    }
+    return this.prompt.normalizeOutputLanguage
+      ? this.prompt.normalizeOutputLanguage(value)
+      : String(value || 'zh-CN');
+  }
+
+  /**
    * 当前生效写作规则的只读快照，供设置页预览。
    *
    * 存在的理由：用户改完偏好、保存、重新跟随，如果输出风格没变，
@@ -240,9 +260,15 @@ class PipelineCoordinator {
     const section = this.prompt.buildPreferenceSection
       ? this.prompt.buildPreferenceSection(customPrompt)
       : '';
+    const outputLanguage = this.readOutputLanguage();
+    const outputLanguageSection = this.prompt.buildOutputLanguageSection
+      ? this.prompt.buildOutputLanguageSection(outputLanguage)
+      : '';
     return {
       promptVersion: this.prompt.PROMPT_VERSION,
       customPrompt,
+      outputLanguage,
+      outputLanguageSection,
       preferenceHash: this.prompt.preferenceHash
         ? this.prompt.preferenceHash(customPrompt)
         : null,
@@ -969,6 +995,7 @@ class PipelineCoordinator {
     // 偏好只在 Golden Set 评测链路里被传进去，于是"设置页改了偏好、
     // 生产输出完全不变"成为默认行为。现在偏好走用户消息，system 保持恒定。
     const preference = this.readPreferences();
+    const outputLanguage = this.readOutputLanguage();
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: this.context.buildContextView(view, { sections }),
@@ -982,12 +1009,13 @@ class PipelineCoordinator {
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
       customPrompt: preference,
+      outputLanguage,
     });
 
     let generated;
     try {
       generated = await this.generateWithRetry({
-        job: generating, bundle: effectiveBundle, message, allowed, signal, preference,
+        job: generating, bundle: effectiveBundle, message, allowed, signal, preference, outputLanguage,
       });
     } finally {
       this.generating -= 1;
@@ -1019,6 +1047,7 @@ class PipelineCoordinator {
       // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
       promptVersion: this.prompt.PROMPT_VERSION,
       preferenceHash: this.prompt.preferenceHash ? this.prompt.preferenceHash(generated.preference) : null,
+      outputLanguage: generated.outputLanguage || outputLanguage,
       model: generated.requestParams?.model || this.model.name || null,
       maxTokens: generated.requestParams?.maxTokens ?? null,
       outputBudgetTokens: generated.requestParams?.outputBudgetTokens ?? null,
@@ -1299,7 +1328,10 @@ class PipelineCoordinator {
    * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
    * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
    */
-  async generateWithRetry({ job, bundle, message, allowed, signal = null, preference = '' }) {
+  async generateWithRetry({
+    job, bundle, message, allowed, signal = null, preference = '',
+    outputLanguage = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN',
+  }) {
     const allowedIds = allowed ?? evidenceIdsOf(bundle);
     let attempt = 0;
 
@@ -1360,6 +1392,9 @@ class PipelineCoordinator {
           // 偏好不能在这里重新读：读第二次可能拿到用户刚改的新值，
           // 账本就会记成"用新偏好生成的"，而正文其实是旧偏好写的。
           preference,
+          outputLanguage: this.prompt.normalizeOutputLanguage
+            ? this.prompt.normalizeOutputLanguage(outputLanguage)
+            : outputLanguage,
           requestParams: response.requestParams ?? null,
         };
       }
