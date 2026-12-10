@@ -1037,6 +1037,7 @@ class PipelineCoordinator {
       providerOutputLimit: generated.requestParams?.providerOutputLimit ?? null,
       providerInputModalities: generated.requestParams?.providerInputModalities ?? null,
       omittedImageCount: generated.requestParams?.omittedImageCount ?? 0,
+      unavailableImageCount: generated.requestParams?.unavailableImageCount ?? 0,
       imageInputSupported: generated.requestParams?.imageInputSupported ?? null,
       noteBaseDigest,
       targetPath,
