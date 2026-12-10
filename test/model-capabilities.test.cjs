@@ -1,0 +1,92 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const {
+  normalizeModelCatalogResponse,
+  findModelMetadata,
+  calculateModelBudgets,
+  estimateInputTokens,
+} = require('../ai/model-capabilities');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
+
+const catalog = normalizeModelCatalogResponse({
+  object: 'list',
+  data: [
+    {
+      id: 'deepseek-flash',
+      name: 'DeepSeek Flash',
+      owned_by: 'deepseek',
+      context_window: 1048576,
+      max_output_tokens: 393216,
+      input_modalities: ['text', 'image'],
+      output_modalities: ['text'],
+      effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+    },
+    {
+      id: 'deepseek-v4-pro',
+      context_window: 1048576,
+      max_output_tokens: 393216,
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+    },
+  ],
+});
+
+test('official model list normalizes input/output capability metadata without guessing missing fields', () => {
+  const flash = findModelMetadata(catalog, 'deepseek-flash');
+  const pro = findModelMetadata(catalog, 'deepseek-v4-pro');
+  assert.equal(flash.contextWindow, 1048576);
+  assert.equal(flash.maxOutputTokens, 393216);
+  assert.deepEqual(flash.inputModalities, ['text', 'image']);
+  assert.deepEqual(flash.supportedEffortLevels, ['low', 'high', 'max']);
+  assert.equal(pro.inputModalities.includes('image'), false);
+  assert.equal(pro.supportedEffortLevels.length, 0);
+  assert.equal(findModelMetadata(catalog, 'unknown-model'), null);
+});
+
+test('model list schema failures are explicit rather than replaced with guessed defaults', () => {
+  assert.throws(() => normalizeModelCatalogResponse({ data: [] }), /结构无效/);
+  assert.throws(() => normalizeModelCatalogResponse({ object: 'list', data: [] }), /未返回可用模型/);
+});
+
+test('100 percent input/output budgets stay within the advertised total context and provider output ceiling', () => {
+  const flash = findModelMetadata(catalog, 'deepseek-flash');
+  const budgets = calculateModelBudgets({ metadata: flash, taskOutputCap: 4000 });
+  assert.equal(budgets.providerInputCapacity, 655360);
+  assert.equal(budgets.maxInputTokens, 655360);
+  assert.equal(budgets.maxOutputTokens, 4000);
+  assert.ok(budgets.maxInputTokens + budgets.maxOutputTokens <= budgets.contextWindow);
+});
+
+test('input and output sliders scale independently and affect actual request max_tokens', () => {
+  const flash = findModelMetadata(catalog, 'deepseek-flash');
+  const full = resolveModelRequestConfig({
+    task: 'follow',
+    settings: { model: 'deepseek-flash', modelCatalogCache: { models: catalog }, inputBudgetPercent: 100, outputBudgetPercent: 100 },
+  });
+  const reduced = resolveModelRequestConfig({
+    task: 'follow',
+    settings: { model: 'deepseek-flash', modelCatalogCache: { models: catalog }, inputBudgetPercent: 80, outputBudgetPercent: 80 },
+  });
+  assert.equal(full.maxTokens, 4000);
+  assert.equal(reduced.maxTokens, 3200);
+  assert.equal(reduced.inputBudgetTokens, Math.floor(655360 * 0.8));
+  assert.ok(reduced.inputBudgetTokens + reduced.maxTokens <= flash.contextWindow);
+});
+
+test('missing official metadata falls back only to the existing task profile', () => {
+  const budgets = calculateModelBudgets({ metadata: null, inputPercent: 80, outputPercent: 80, taskOutputCap: 4000 });
+  assert.equal(budgets.available, false);
+  assert.equal(budgets.maxInputTokens, null);
+  assert.equal(budgets.maxOutputTokens, 3200);
+  assert.equal(budgets.source, 'task-profile-fallback');
+});
+
+test('input estimation identifies itself as a heuristic and budgets images at documented maximum', () => {
+  const estimate = estimateInputTokens({ text: '电路 current voltage', imageCount: 2 });
+  assert.equal(estimate.imageCount, 2);
+  assert.equal(estimate.estimatedImageTokens, 2048);
+  assert.ok(estimate.estimatedTextTokens > 0);
+  assert.equal(estimate.method, 'heuristic-not-provider-tokenizer');
+});
