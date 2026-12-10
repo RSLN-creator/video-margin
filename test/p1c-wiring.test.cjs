@@ -145,8 +145,8 @@ test('课程档案适配器按 courseId 写入独立文件，且路径不受课�
   const firstPath = courseTranscriptArchivePath('.obsidian/plugins/video-margin/pipeline2', 'bilibili:BV1xx411c7mD');
   const secondPath = courseTranscriptArchivePath('.obsidian/plugins/video-margin/pipeline2', '../../other-course');
   assert.notEqual(firstPath, secondPath);
-  assert.match(firstPath, /course-transcripts\\/[a-f0-9]{64}\\.json$/);
-  assert.match(secondPath, /course-transcripts\\/[a-f0-9]{64}\\.json$/);
+  assert.match(firstPath, /course-transcripts\/[a-f0-9]{64}\.json$/);
+  assert.match(secondPath, /course-transcripts\/[a-f0-9]{64}\.json$/);
   assert.equal(JSON.parse(app.files.get(firstPath)).entries.length, 1);
   assert.equal(JSON.parse(app.files.get(secondPath)).entries.length, 1);
   assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD' })).length, 1);
