@@ -708,3 +708,23 @@ test('定义句尾的教学提示被裁掉，答案保持干净', () => {
   assert.equal(/老师强调/.test(concept.definitionSummary), false, '教学提示不应进答案');
   assert.match(concept.definitionSummary, /单位正电荷/);
 });
+
+
+test('Markdown rebuild resolves repeated heading text at its actual occurrence', () => {
+  const note = [
+    '## 随堂笔记',
+    '### 第一章',
+    '#### 基本概念',
+    '**电场强度**：描述电场中单位正电荷受到的力。',
+    '',
+    '### 第二章',
+    '#### 基本概念',
+    '**电位移**：描述电场中与自由电荷相关的矢量场。',
+  ].join('\n');
+
+  const context = rebuildFromMarkdown(note);
+  assert.equal(context.currentSectionTitle, '基本概念');
+  assert.deepEqual(context.currentSectionPath, ['第二章', '基本概念']);
+  const displacement = context.concepts.find((item) => item.name === '电位移');
+  assert.deepEqual(displacement.sectionPath, ['第二章', '基本概念']);
+});
