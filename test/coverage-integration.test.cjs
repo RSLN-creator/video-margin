@@ -33,7 +33,7 @@ const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
-const { createMediaFingerprint, JOB_STATUS } = require('../contracts');
+const { createMediaFingerprint, JOB_STATUS, BLOCK_REASON } = require('../contracts');
 
 const NOTE = '课程/覆盖接线.md';
 const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1xx#p3', durationMs: 1143000 });
@@ -304,4 +304,65 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
   });
   await h2.coordinator.process(ing2.job.jobId, {});
   assert.ok(/课程：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的"课程："');
+});
+
+
+test('并发提交同一时间段的微小漂移回放，只入队一次并复用在途任务', async () => {
+  const h = makeHarness();
+  const makeInput = (jobId, startMs, endMs) => ({
+    jobId,
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: `sess:${jobId}`,
+    segmentId: `seg:bilibili:BV1xx#p3:${startMs}-${endMs}`,
+    media,
+    targetPath: NOTE,
+    range: { startMs, endMs },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    nowMs: 1,
+  });
+
+  const [first, replay] = await Promise.all([
+    h.coordinator.ingest(makeInput('job:first', 600000, 630000)),
+    h.coordinator.ingest(makeInput('job:replay-drift', 600400, 630400)),
+  ]);
+
+  assert.equal(first.inFlight, undefined, '首次采集应建立新任务');
+  assert.equal(replay.inFlight, true, '漂移回放应匹配已排队任务');
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.job.jobId, first.job.jobId, '必须返回原任务而非创建第二个任务');
+  assert.equal(replay.coverage.status, 'covered');
+  assert.equal((await h.jobStore.all()).length, 1, '并发回放只能落一条任务记录');
+});
+
+test('相似区间若只有 BLOCKED 任务，不得被误认为处理中或已覆盖', async () => {
+  const h = makeHarness();
+  const blocked = baseJob({
+    jobId: 'job:blocked-original',
+    segmentId: 'seg:blocked-original',
+    range: { startMs: 600000, endMs: 630000 },
+    status: JOB_STATUS.BLOCKED,
+    blockReason: BLOCK_REASON.TRUNCATED,
+  });
+  await h.jobStore.enqueue(blocked);
+
+  const result = await h.coordinator.ingest({
+    jobId: 'job:retry-after-block',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:retry',
+    segmentId: 'seg:retry-after-block',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 600400, endMs: 630400 },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    nowMs: 2,
+  });
+
+  assert.notEqual(result.job.jobId, blocked.jobId, 'BLOCKED 不应拦截新的恢复采集');
+  assert.equal(result.inFlight, undefined);
+  assert.equal(result.job.status, JOB_STATUS.QUEUED);
+  assert.equal((await h.jobStore.all()).length, 2);
 });
