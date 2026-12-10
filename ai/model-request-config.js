@@ -88,13 +88,15 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null, mo
   }
   const profile = TASK_PROFILES[task];
   const metadata = modelMetadata || findModelMetadata(settings?.modelCatalogCache?.models, settings?.model);
+  const hasOfficialBudget = Number.isSafeInteger(metadata?.contextWindow) && metadata.contextWindow > 0
+    && Number.isSafeInteger(metadata?.maxOutputTokens) && metadata.maxOutputTokens > 0;
   const budgets = calculateModelBudgets({
     metadata,
     inputPercent: settings?.inputBudgetPercent,
     outputPercent: settings?.outputBudgetPercent,
     // 官方元数据可用时，百分比直接作用于模型完整输出上限；任务档只作离线/失败回退。
     // 官方元数据可用时不设固定任务长度目标；缺失时只退回历史安全上限。
-    taskOutputCap: metadata ? null : profile.maxTokens,
+    taskOutputCap: hasOfficialBudget ? null : profile.maxTokens,
   });
 
   // 官方百分比决定 provider 硬上限；任务档只在官方元数据不可用时作回退。禁止调用方直接覆盖 maxTokens，
