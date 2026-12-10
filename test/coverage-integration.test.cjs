@@ -257,7 +257,9 @@ test('真实调用路径下模型必须收到课程标识与已有章节清单',
   assert.ok(msg.includes('## 已讲内容'), '必须有"已讲内容"区块，否则模型不知道讲到哪');
   assert.ok(msg.includes('笔记里已有的章节'), '必须给出已有章节清单，否则会重复建近似标题');
   assert.ok(msg.includes('电荷密度与电场的高斯定律'), '清单里要有真实已有章节');
-  assert.ok(msg.includes('已写入的最近正文'), '必须带上已写入正文，用于判断是否重复');
+  assert.ok(msg.includes('当前目标笔记的完整已有内容'), '生产请求必须携带完整目标笔记');
+  assert.ok(msg.includes('老师先按空间维数区分电荷密度'), '完整历史正文必须逐字进入请求');
+  assert.ok(msg.includes('本段直接证据'), '当前片段证据必须与历史上下文分开标注');
   assert.ok(/课程：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
   // 这里的 media 用的是 BV1xx#p3，兜底应当从 sourceKey 解析出视频号
   assert.ok(msg.includes('BV1xx'), '课程标识来自媒体指纹/源键，不能为空');

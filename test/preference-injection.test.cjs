@@ -180,7 +180,7 @@ test('出厂默认写法不作为"用户偏好"重复注入', async () => {
   await runOnce(pipeline);
   const { user } = payloadText(model.requests[0]);
   assert.equal(user.includes('用户写作偏好'), false, '出厂默认不得产生偏好段落');
-  assert.ok(user.includes('本段证据'), '证据段必须仍在');
+  assert.ok(user.includes('本段直接证据'), '直接证据段必须仍在');
   pipeline.dispose();
 });
 
@@ -205,7 +205,7 @@ test('偏好为空时请求里没有偏好段落，但证据与动作指令仍�
   await runOnce(pipeline);
   const { user } = payloadText(model.requests[0]);
   assert.equal(user.includes('用户写作偏好'), false, '空偏好不该产生空段落');
-  assert.ok(user.includes('本段证据'), '证据段不能因为偏好为空而消失');
+  assert.ok(user.includes('本段直接证据'), '直接证据段不能因为偏好为空而消失');
   assert.ok(user.includes('依据以上证据'), '动作指令必须仍在');
   pipeline.dispose();
 });

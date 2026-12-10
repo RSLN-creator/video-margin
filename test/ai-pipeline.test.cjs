@@ -285,7 +285,14 @@ test('公式规则优先于"写完整"的冲动', () => {
 test('完整目标笔记原样进入每次生成上下文，不受最近正文短窗口截断', () => {
   const { buildUserMessage } = require('../ai/prompts/follow-note');
   const longParagraph = '这是已经写入的历史课程解释，包含知识关系与推导线索。'.repeat(180);
-  const fullNote = `---\\nvideo: https://www.bilibili.com/video/BV1xx411c7mD/\\n---\\n## 随堂笔记\\n### 电流镜\\n${longParagraph}`;
+  const fullNote = [
+    '---',
+    'video: https://www.bilibili.com/video/BV1xx411c7mD/',
+    '---',
+    '## 随堂笔记',
+    '### 电流镜',
+    longParagraph,
+  ].join('\n');
   const message = buildUserMessage({
     title: '模电',
     courseNoteContext: fullNote,
