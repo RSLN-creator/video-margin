@@ -762,7 +762,7 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('输入预算比例')
-      .setDesc('相对于“预留模型官方最大输出上限后”的可用输入容量；100% 表示使用该容量上限，80%/90% 为保守留量。')
+      .setDesc('相对于当前输出预算预留后剩余的可用输入容量；降低输出比例会释放更多上下文给输入使用。100% 表示使用该剩余容量，80%/90% 为保守留量。')
       .addSlider((s) => s
         .setLimits(10, 100, 1)
         .setValue(this.plugin.settings.inputBudgetPercent ?? 100)
