@@ -15,7 +15,7 @@ Paid-course season metadata comes from `pugv/view/web/season`, not the ordinary 
 
 An explicit episode URL is authoritative. A season URL is resolved against the active HTML video duration and the season episode list. Only one unique duration match is accepted; the `last_ep_id` resume field is not treated as proof of current playback. The current episode is rechecked before each sample. If no unique match exists, follow is blocked with a clear instruction to open an explicit `/cheese/play/ep…` URL; subtitle lookup also returns `unknown-episode` rather than silently using another episode's subtitles.
 
-Purchase state is derived from `user_status.payed` first, then explicit preview/purchase labels. `playable` and `episode_can_view` are not purchase signals: a preview can be playable. Preview-only episodes are marked `locked` before subtitle retrieval. Unknown purchase state is not silently labelled as purchased.
+Purchase state is derived from `user_status.payed` first, then explicit preview/purchase labels. `playable` and `episode_can_view` are not purchase signals: a preview can be playable. Preview-only episodes are marked `locked` before subtitle retrieval. Follow startup requires a confirmed `purchased` state. Preview-only and unknown purchase states are blocked before note binding, so a partial preview cannot be silently written as a complete course.
 
 ## Protected-frame handling
 
