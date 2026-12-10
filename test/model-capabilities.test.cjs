@@ -37,6 +37,7 @@ test('official model list normalizes input/output capability metadata without gu
   const flash = findModelMetadata(catalog, 'deepseek-flash');
   const pro = findModelMetadata(catalog, 'deepseek-v4-pro');
   assert.equal(flash.contextWindow, 1048576);
+  assert.equal(flash.apiCapabilities.anthropic_messages.system_prompt_update, 'in-history');
   assert.equal(flash.maxOutputTokens, 393216);
   assert.deepEqual(flash.inputModalities, ['text', 'image']);
   assert.deepEqual(flash.supportedEffortLevels, ['low', 'high', 'max']);
@@ -56,7 +57,7 @@ test('100 percent input/output budgets stay within the advertised total context 
   assert.equal(budgets.providerInputCapacity, 655360);
   assert.equal(budgets.maxInputTokens, 655360);
   assert.equal(budgets.maxOutputTokens, 393216);
-  assert.equal(budgets.preferredOutputTokens, 4000);
+  assert.equal(budgets.preferredOutputTokens, null);
   assert.ok(budgets.maxInputTokens + budgets.maxOutputTokens <= budgets.contextWindow);
 });
 
@@ -71,9 +72,9 @@ test('input and output sliders scale independently; lowering output frees input 
     settings: { model: 'deepseek-flash', modelCatalogCache: { models: catalog }, inputBudgetPercent: 80, outputBudgetPercent: 80 },
   });
   assert.equal(full.maxTokens, 393216);
-  assert.equal(full.preferredOutputTokens, 4000);
+  assert.equal(full.preferredOutputTokens, null);
   assert.equal(reduced.maxTokens, Math.floor(393216 * 0.8));
-  assert.equal(reduced.preferredOutputTokens, 3200);
+  assert.equal(reduced.preferredOutputTokens, null);
   const remainingInputCapacity = flash.contextWindow - reduced.maxTokens;
   assert.equal(reduced.inputBudgetTokens, Math.floor(remainingInputCapacity * 0.8));
   assert.ok(reduced.inputBudgetTokens + reduced.maxTokens <= flash.contextWindow);
@@ -84,6 +85,7 @@ test('missing official metadata falls back only to the existing task profile', (
   assert.equal(budgets.available, false);
   assert.equal(budgets.maxInputTokens, null);
   assert.equal(budgets.maxOutputTokens, 3200);
+  assert.equal(budgets.preferredOutputTokens, null);
   assert.equal(budgets.source, 'task-profile-fallback');
 });
 
