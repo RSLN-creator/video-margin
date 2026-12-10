@@ -364,6 +364,18 @@ test('未购买判据不能用 playable——真实数据里它恒为 true', () 
   assert.match(src, /info\.cheese\.purchase === 'preview-only'/, 'locked 必须由 purchase 状态驱动');
 });
 
+test('preview-only episode is blocked before requesting subtitles', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  adapter.biliParams = async () => ({
+    aid: 123, cid: 456, wc: null, webview: null,
+    cheese: { purchase: 'preview-only', guessed: false },
+  });
+  adapter.fetchJson = async () => { throw new Error('player/v2 must not be requested for preview-only access'); };
+  const result = await adapter.biliSubtitle(null, { video: 'https://www.bilibili.com/cheese/play/ep1658773', title: 'sample' });
+  assert.equal(result.status, 'locked');
+});
+
 test('cheesePurchaseState 对真实返回形态给出正确结论', () => {
   const { cheesePurchaseState } = require('../adapters/obsidian-media');
   // 真实数据：未购买，payed=0，label='部分试看'
