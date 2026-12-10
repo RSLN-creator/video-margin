@@ -7,8 +7,8 @@
  * 用 pricing 记账（addUsage）→ 返回原始响应体。
  *
  * 不可违反的约束：
- *   - 预算与思考开关一律取自 ai/model-request-config 的档位，本文件不出现数字字面量；
- *   - 超时与外部 signal 由同一个 AbortController 合并，避免依赖较新的 AbortSignal.any；
+ *   - 内容请求预算来自 ai/model-request-config；本文件只负责官方能力读取和实际 HTTP 参数执行；
+ *   - 官方模型目录请求使用单一 AbortController 合并超时与外部取消；
  *   - 错误消息只带状态码与响应片段，绝不回显密钥。
  */
 
