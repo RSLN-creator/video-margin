@@ -703,7 +703,7 @@ class MediaAdapter {
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
       if (!track?.subtitle_url) {
-        if (info.cheese?.purchase === 'preview-only') return status('locked');
+        if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
         return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
