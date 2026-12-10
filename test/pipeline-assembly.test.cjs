@@ -68,7 +68,7 @@ test('声明不支持图片的模型在网络请求前拒绝语义选框', async
         model: 'deepseek-flash',
         effort: 'high',
         modelCatalogCache: {
-          models: [{ id: 'deepseek-flash', input_modalities: ['text'] }],
+          models: [{ id: 'deepseek-flash', inputModalities: ['text'] }],
         },
       },
     },
