@@ -1030,6 +1030,53 @@ class PipelineCoordinator {
    *   { ok: false, reason, skipped: true }  不该转（对应音频片段已有字幕 / 无音频 / 关闭）
    *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
    */
+  /**
+   * 将本段已经获得的字幕与 ASR 结果写入独立课程档案。
+   * 档案记录来源证据，不是 Markdown 提交成功标记；写入具备内容幂等性，
+   * 因此任务重试不会重复追加，也不依赖 JobStore 保留期。
+   */
+  async persistCourseTranscriptArchive(job, bundle) {
+    if (!this.transcriptStore || typeof this.transcriptStore.appendMany !== 'function') {
+      return { ok: true, skipped: true };
+    }
+    const subtitles = Array.isArray(bundle?.subtitles) ? bundle.subtitles : [];
+    const transcripts = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
+    if (!subtitles.length && !transcripts.length) {
+      return { ok: true, appended: 0, total: this.transcriptStore.revision ?? 0 };
+    }
+    const courseId = job?.courseId;
+    const targetPath = job?.targetPath ?? job?.evidence?.targetPath ?? null;
+    if (typeof courseId !== 'string' || !courseId.trim()
+      || typeof targetPath !== 'string' || !targetPath.trim()
+      || !job?.media || !job?.jobId || !job?.sessionId || !job?.segmentId) {
+      return this.block(
+        job?.jobId,
+        BLOCK_REASON.TRANSCRIPT_ARCHIVE,
+        '课程字幕档案缺少课程、目标笔记或媒体来源身份，拒绝丢弃历史证据',
+      );
+    }
+    try {
+      const result = await this.transcriptStore.appendMany({
+        courseId,
+        targetPath,
+        media: job.media,
+        jobId: job.jobId,
+        sessionId: job.sessionId,
+        segmentId: job.segmentId,
+        capturedAtMs: Number.isSafeInteger(job.createdAtMs) ? job.createdAtMs : Date.now(),
+        subtitles,
+        transcripts,
+      });
+      return { ok: true, appended: result.appended, total: result.total };
+    } catch (error) {
+      return this.block(
+        job.jobId,
+        BLOCK_REASON.TRANSCRIPT_ARCHIVE,
+        `课程字幕档案写入失败：${error?.message ?? error}`,
+      );
+    }
+  }
+
   async transcribe(bundle, job, { signal = null } = {}) {
     const already = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
     const configured = this.transcriber && typeof this.transcriber.transcribe === 'function';
@@ -1189,6 +1236,11 @@ class PipelineCoordinator {
         transcriptNote = speech.reason;
       }
     }
+
+    // 独立于 JobStore 生命周期持久化字幕/ASR 历史证据，再调用模型。
+    // 写入失败时阻止生成；重试依靠档案内容幂等，不会重复追加。
+    const archived = await this.persistCourseTranscriptArchive(job, effectiveBundle);
+    if (!archived.ok) return archived;
 
     // 课程标题：优先用调用方给的，其次用任务上已入账的，最后从媒体指纹兜底。
     //
