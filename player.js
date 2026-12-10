@@ -55,6 +55,10 @@ function biliURL(input) {
     }
 
     if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return '';
+    const cheeseEp = /^\/cheese\/play\/ep(\d+)\/?$/i.exec(url.pathname);
+    if (cheeseEp) return `https://www.bilibili.com/cheese/play/ep${cheeseEp[1]}`;
+    const cheeseSs = /^\/cheese\/play\/ss(\d+)\/?$/i.exec(url.pathname);
+    if (cheeseSs) return `https://www.bilibili.com/cheese/play/ss${cheeseSs[1]}`;
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
     const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
