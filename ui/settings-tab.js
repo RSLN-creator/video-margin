@@ -783,6 +783,8 @@ class VMSettingTab extends PluginSettingTab {
       .setDesc('下拉选项按当前模型的官方 effort.supported_levels 动态生成；none 始终可选。若官方元数据缺失，仅保留当前保存值并标记未验证，不猜测其他档位。切换模型或刷新目录会立即重建选项。')
       .addDropdown((d) => {
         reasoningDropdown = d;
+        // Keep the settings sandbox and production control bound to the persisted effort field.
+        d.setValue(this.plugin.settings.effort);
         refreshReasoningDropdown();
         d.onChange(async (v) => {
           const metadata = findModelMetadata(this.plugin.settings.modelCatalogCache?.models, this.plugin.settings.model);
