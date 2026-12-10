@@ -92,7 +92,8 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null, mo
     metadata,
     inputPercent: settings?.inputBudgetPercent,
     outputPercent: settings?.outputBudgetPercent,
-    taskOutputCap: profile.maxTokens,
+    // 官方元数据可用时，百分比直接作用于模型完整输出上限；任务档只作离线/失败回退。
+    taskOutputCap: metadata ? null : profile.maxTokens,
   });
 
   // 任务档位提供硬上限；百分比解析只允许向下缩放。禁止调用方覆盖 maxTokens，
