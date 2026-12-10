@@ -1,19 +1,10 @@
 'use strict';
 
 /**
- * 课程知识索引（CourseContext）：给模型提供"这门课讲到哪了"。
- *
- * 这个模块是什么：概念、公式、例题、当前章节的增量索引，以及按 token 预算裁剪
- * 后的提示词视图。
- *
- * 关键数据流：每段生成成功后模型返回 contextDelta → applyDelta 校验证据引用
- * → 更新索引 → buildContextView 按预算裁剪 → 交给 ai/context-builder。
- *
- * 不可违反的约束：
- *   - 索引不是第二套笔记，也不是 Markdown 正文的替代品。它只是上下文缓存，
- *     必须能从已提交段落重建（rebuild 只读正文，不读索引）。
- *   - 只接受带合法证据引用的增量；无证据的增量丢弃，不许"大概记得"。
- *   - 不依赖 Obsidian、DOM、网络。
+ * @role Maintain the rebuildable course concept/formula/example context.
+ * @flow Evidence-checked delta → context index → token-bounded prompt view.
+ * @invariant Markdown is source of truth; reject deltas without evidence refs.
+ * @boundary Pure module: no Obsidian, DOM, network or note writes.
  */
 
 const { requireNonEmptyString } = require('../contracts');
@@ -97,17 +88,9 @@ function resolveParentConceptIds(context) {
 }
 
 /**
- * 从概念名推断父子关系，只填 parentConceptName，不猜更深的结构。
- *
- * 判据（保守）：
- *   - 子概念名必须以父概念名开头；
- *   - 紧跟其后的必须是一个连接词或标点（「的」「与」「之」「-」「·」等），
- *     不能是普通字，否则「电感」会把「电感耦合」之外的无关词也吞进来；
- *   - 父概念必须真实存在于本课程；
- *   - 同章节内出现多个同名前缀候选时放弃（宁可无父，不要错父）。
- *
- * 不做的事：不从语义推断"这两个概念有关"、不从章节顺序猜上下级。
- * 猜错的父子会让卡片挂到错误路径下，比没有父子更糟。
+ * @role Infer a conservative parent name from existing concept names.
+ * @accept Prefix + separator; choose one longest candidate, then resolve uniquely.
+ * @reject Semantic/order guesses; ambiguous or unresolved parents remain empty.
  */
 function linkParentConceptNames(context) {
   const concepts = Array.isArray(context?.concepts) ? context.concepts : [];
@@ -262,15 +245,10 @@ function upsertExample(context, delta, segmentId) {
 }
 
 /**
- * 应用一个 contextDelta。
- *
- * @param {object} context 现有索引（会被原地修改）
- * @param {object} delta 模型返回的增量
- * @param {object} options
- * @param {string} options.segmentId 本段 ID
- * @param {Set<string>} options.allowedEvidenceRefs 本段或历史允许的证据 ID
- * @param {{sectionAction:string, sectionId:string, title?:string}} options.section
- * @returns {{applied:boolean, rejected:Array<{field:string, reason:string}>, ids:object}}
+ * @role Validate and merge one model delta; mutates context.
+ * @input segment ID, allowed evidence refs, section state and optional visual assets.
+ * @invariant Require evidence refs; when allowlisted, every ref must belong to the set.
+ * @output Applied flag, field-level rejections and created entity IDs.
  */
 function applyDelta(context, delta, options = {}) {
   const rejected = [];
@@ -385,18 +363,9 @@ function applyDelta(context, delta, options = {}) {
   return { applied: true, rejected, ids };
 }
 /**
- * 生成提示词视图。分三层预算：
- *   长期：概念 + 公式（含适用条件）——只放必要字段
- *   中期：当前章节 + 未完成例题 + 已有章节清单
- *   短期：最近段落由调用方另行提供，这里不重复
- *
- * `sections` 是笔记里已经存在的章节标题（按出现顺序）。
- *
- * 为什么必须给这份清单：只给「当前章节」一个标题时，模型看不到自己上一段
- * 究竟建过哪些章节，于是针对同一主题换一种说法再建一个——
- * 真机表现就是「电荷密度与电场的高斯定律」之后又出现
- * 「电场的高斯定律：积分形式与微分形式」，同一主题两个标题。
- * 给出清单并明确要求"同主题必须用 continue"，是让模型有机会自己选对。
+ * @role Build the token-bounded prompt context.
+ * @budget Long-term concepts/formulas; mid-term section/open examples/section list.
+ * @invariant Recent body text belongs to the caller; section titles prevent duplicate headings.
  */
 function buildContextView(context, options = {}) {
   const maxChars = Number.isInteger(options.maxChars) ? options.maxChars : DEFAULT_LIMITS.maxChars;
@@ -470,23 +439,10 @@ function buildContextView(context, options = {}) {
 }
 
 /**
- * 从已提交正文重建索引骨架。索引丢失或损坏时的唯一恢复路径。
- * 只做确定性提取（章节标题 + 加粗术语 + 其后的定义句 + 独立公式块），不调模型。
- *
- * 为什么必须带上定义句而不只是术语名：
- * 早期版本只把 `**加粗术语**` 收成概念，`definitionSummary` 恒为空。
- * 对"给模型当前讲到哪里"这件事没影响（模型只需要知道讲过哪些词），
- * 但对**复习卡**是致命的：只有名字没有内容的概念产出的卡答案是空的，
- * 下游只能整批丢弃——用户看到的是"生成了 0 张卡"，而笔记明明写着定义。
- *
- * 真实笔记上跑出的五类假概念（每一类都会变成一张垃圾复习卡）：
- *   1. 时间戳 `**11:11**` —— 是插件自己写的时间轴标记，不是知识；
- *   2. `**结论**`、`**适用条件**`、`**定义式**` —— 是段落小标题，通称"结构词"；
- *   3. `**自由电荷**` 后面跟着的是并列项的另一半，取到的"定义"其实是别人的；
- *   4. 行内公式里的 `**` 被误当术语边界；
- *   5. 同一概念在正文里以"电位移矢量 $\\vec{D}$"和"电位移矢量"两种形态出现。
- * 处理方式：跳过标记与结构词、剥离公式与行内代码后再判断、取"紧跟术语的那一句"
- * 而不是整段。全部是确定性规则，不引入模型。
+ * @role Rebuild CourseContext deterministically from committed Markdown.
+ * @extract Headings, bold terms, valid definitions, standalone formulas and examples.
+ * @invariant Preserve source terms; never invent definitions or call a model.
+ * @safety Mask timestamps/structural labels and inline math/code before term matching.
  */
 
 /** 结构词：在课程笔记里是段落小标题或元信息，本身没有可考内容。 */
@@ -520,17 +476,9 @@ function stripEmphasis(text) {
 }
 
 /**
- * 一个候选术语是否值得作为概念。
- *
- * 加粗在课程笔记里不只用于术语，也用于**强调整句结论**
- * （`**只有 方向的分量**`、`**要求用高斯定律来做**`、`**一共有三个镜像电荷**`）。
- * 这些是句子碎片，做成"XX 是什么？"必然是垃圾卡。
- *
- * 判据（真机三篇笔记的实测归纳）：
- *   - 太长：超过 24 字的基本是句子，不是术语；
- *   - 含疑问/动词短语开头（要求/需要/应当/一共有/只有…）：是论述不是名词；
- *   - 以"的/了/呢/吗"结尾：是半句话；
- *   - 含空白开头的"某 方向"这类被行内公式切断的残片（`只有 方向的分量`）。
+ * @role Accept bold text only when it can name a reusable concept.
+ * @reject >24 characters, structural/meta labels, timestamps, sentence fragments and verb-led claims.
+ * @evidence Heuristics were tuned against three real course notes; see regression fixtures.
  */
 function isConceptName(name) {
   const raw = stripEmphasis(name);
@@ -578,28 +526,15 @@ function isConceptName(name) {
 }
 
 /**
- * 提取一个术语的定义。
- *
- * 两种形态，按优先级尝试（真实笔记里两种经常同时出现）：
- *   1. 行内形态：`**术语**是/：…` —— 紧跟术语的那一句；
- *   2. 列表项形态：`- **术语**：定义` —— 术语在列表项开头时，取该项冒号后的内容。
- *
- * 行内形态在并列句里会失效（`由**自由电荷**和**极化电荷**共同产生`），
- * 此时必须靠列表项形态拿到各自的定义，否则两个词都落空。
+ * @role Extract the first valid definition for a concept.
+ * @order Inline sentence first; list-item definition is the fallback.
+ * @invariant Reject parallel-item bleed; keep each term's own definition.
  */
 /**
- * 一段文本"像不像定义"。
- *
- * 为什么要这道门（真机三篇真实笔记的实测）：`rebuildFromMarkdown` 只能确定性地
- * 取"术语后面的第一句话"，而课程笔记里加粗术语后面紧跟的经常不是定义，而是：
- *   - 并列项的另一半：`**线电荷密度**：…；如果是二维、三维空间，就有**面电荷密度**…`
- *   - 讲解片段：`**电场的高斯定律**：老师强调表达式很简单：…`
- *   - 动作指令：`**余弦定理** 把 R 和 R' 表示出来`
- *   - 残句：`**无限长** 的。这意味着…`、`**体电荷密度** 画面上的定义式为`
- *
- * 这些都会被下游做成"XX 是什么？"→ 一句无关讲解 的垃圾复习卡。
- * 判据刻意保守：**宁可少一张卡，也不出一张答非所问的卡**。
- * 卡片是拿来背的，错一张就误导一次。
+ * @role Reject text that cannot safely answer a concept card.
+ * @reject Continuations, prompts, classroom narration, transcription notes and fragments.
+ * @exception "已知" is valid only when the sentence contains a conclusion/definition clause.
+ * @invariant Prefer an empty definition to a misleading answer.
  */
 function looksLikeDefinition(text) {
   const s = String(text || '').replace(/\s+/g, '').trim();
@@ -763,20 +698,8 @@ function definitionAfter(text, fromIndex) {
     .trim();
 }
 /**
- * 章节标题的**去重键**（不是显示名）。
- *
- * 为什么要单独做一个键（真实笔记实测，`课程/E1 首次播放.md`）：
- * 同一节课的标题会被转录成多个变体，而概念的分组键带章节，
- * 于是同一个知识点在不同"章节"下被当成不同概念，产出近乎重复的卡片：
- *
- *   `2.3 标量电位和电偶极子`
- *   `2.3 标量电位和电偶极子：电偶极子的定义与远场近似`   ← 同一节的副标题
- *
- * 三者各生成了 `电偶极子` / `电偶极矩` 卡片，内容几乎相同。
- *
- * 关键：**只用于去重，不改显示名**。
- * 显示的章节标题要保持笔记原样（`1. 物理背景与电荷分类` 的编号是笔记的一部分，
- * 用户按编号找原文；既有测试也锁定这一点）。
+ * @role Normalize a section title for grouping only.
+ * @invariant Keep the original title and numbering for display/source navigation.
  */
 function sectionDedupeKey(title) {
   let out = String(title || '').trim();
@@ -836,15 +759,8 @@ function sourceMsAt(text, position) {
 }
 
 /**
- * 从一段 Markdown 里取出本地图片引用。
- *
- * 必须同时认两种真实写法，否则会出现"笔记里明明有板书图、卡片却一张都关联不上"：
- *   - Obsidian wiki 嵌入：`![[板书.png]]`、`![[板书.png|300]]`
- *   - 标准 Markdown：`![](assets/板书.png)`、`![板书](assets/板书.png)`
- * 扩展名大小写不敏感（真机笔记里 `PNG` 与 `png` 都存在）。
- *
- * 只接受相对路径的本地位图；绝对路径与 `..` 一律跳过——那是越界引用，
- * 卡片不该把库外文件写进 Markdown。
+ * @role Extract local raster embeds from Obsidian wiki and Markdown syntax.
+ * @allow Relative PNG/JPEG/WebP paths only; reject absolute and parent-traversal paths.
  */
 function imagePathsIn(text) {
   const paths = [];
@@ -863,12 +779,9 @@ function imagePathsIn(text) {
 }
 
 /**
- * 取「概念定义所在段落」及其紧邻的图片段落。
- *
- * 为什么不能只用 paragraphAround：真实笔记里图片通常单独成段
- * （定义一段、`![[板书.png]]` 另一段），只取定义那一段永远拿不到图。
- * 这里在定义段落之后再看至多两段，遇到下一个标题就停——
- * 标题之后属于下一节，继续往后找会把别的知识点的图错配过来。
+ * @role Attach nearby visual embeds to a concept definition.
+ * @scope Inspect at most two following paragraphs; stop at the next heading.
+ * @invariant Never associate an image from a later section.
  */
 function imageParagraphsAfter(text, position, { maxParagraphs = 2 } = {}) {
   const source = String(text || '');
@@ -1150,18 +1063,9 @@ function rebuildFromMarkdown(markdown, options = {}) {
     seen.add(key);
 
     /*
-     * 定义与条件都为空时仍然保留这个概念，但**标记为不可出题**。
-     *
-     * 分层职责：
-     *   - 重建层负责"忠实记录笔记里出现了哪些术语"，没有定义就留空，
-     *     不能把无关段落硬当定义（这是既有契约，见
-     *     `test/context-rebuild.test.cjs` 的"没有定义句的术语：留空而不是编造"）；
-     *   - 卡片层负责"只有拿得出答案的单元才出卡"（见 note/study-units.js）。
-     *
-     * 真机实测（`课程/E1 首次播放.md`）：25 个加粗术语里有 17 个
-     * 既无章节又无定义——它们只是正文被强调的词（`极性相反`、`总的电荷量`）。
-     * 这些本不该变成"XX 是什么？"的卡片，但判断依据要放在卡片层，
-     * 不能让重建层假装它们不存在。
+     * @invariant Retain detected terms even when definition/conditions are empty.
+     * @owner Rebuild records source facts; note/study-units.js decides card eligibility.
+     * @evidence E1 audit: 17 of 25 bold terms lacked both section and definition.
      */
     context.concepts.push({
       conceptId: rebuiltEntityId('concept', courseId, sectionPath, name),
@@ -1205,18 +1109,9 @@ function rebuildFromMarkdown(markdown, options = {}) {
 
   rebuildExamples(text, context, courseId);
   /*
-   * 知识层级：给"子概念"找回它的父概念。
-   *
-   * 用户要求建立「课程 → 章节 → 知识模块 → 知识点」的上下级关系，
-   * 而重建路径一直把 parentConceptId 写死为空——`resolveParentConceptIds`
-   * 只在增量路径（applyDelta）里被调用过，重建从来没有。
-   * 后果是卡片只有"课程 / 章节"两级，子概念与父概念断开，
-   * 用户看到的还是彼此无关的散卡。
-   *
-   * 推断规则刻意保守：只有当某个概念名**以另一个已存在概念名开头**、
-   * 且中间只隔一个连接词/标点时，才认作子概念。
-   * 例如「电感的自感系数」→ 父「电感」。不做语义猜测，
-   * 因为猜错父子比没有父子更糟：卡片会挂到错误的上级路径下。
+   * @role Restore lexical parent-child links after source rebuild.
+   * @invariant Link only an existing name-prefix candidate separated by a connector.
+   * @safety Ambiguous or semantic relationships remain unlinked.
    */
   linkParentConceptNames(context);
   resolveParentConceptIds(context);
