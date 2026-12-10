@@ -696,7 +696,7 @@ class MediaAdapter {
       if (!info) return status('error');
       const { aid, bvid, cid, wc, webview } = info;
       if (info.cheese?.guessed) return status('unknown-episode');
-      if (info.cheese?.purchase === 'preview-only') return status('locked');
+      if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
       const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
