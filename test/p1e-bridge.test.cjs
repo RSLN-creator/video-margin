@@ -169,7 +169,9 @@ test('字幕只取与窗口重叠的部分，且边界被夹到窗口内', () =>
     assert.ok(cue.endMs <= 45000, `${cue.text}: endMs 不得超出窗口`);
   }
   const crossing = out.find((c) => c.text === '跨窗口结尾');
-  assert.equal(crossing.endMs, 45000, '超出部分必须夹到窗口边界');
+  assert.equal(crossing.endMs, 45000, '当前任务证据仍必须夹到窗口边界');
+  assert.equal(crossing.sourceStartMs, 40000, '长期档案必须保留字幕原始开始时间');
+  assert.equal(crossing.sourceEndMs, 60000, '长期档案必须保留字幕原始结束时间');
 });
 
 test('空文本字幕被剔除，不生成空证据', () => {
