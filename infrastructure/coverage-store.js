@@ -82,16 +82,39 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
       return findCovering({ segment, records: data.records, threshold });
     },
 
-    /** 记录一次成功提交。同一 jobId 重复调用是幂等的。 */
+    /** 一次记录单个成功提交。同一 jobId 重复调用是幂等的。 */
     async append({ media, targetPath, range, jobId, parentJobId = null, committedAtMs = Date.now() }) {
+      return this.appendMany([{
+        media, targetPath, range, jobId, parentJobId, committedAtMs,
+      }]);
+    },
+
+    /**
+     * 原子记录一个任务产生的全部覆盖区间。
+     *
+     * 先在内存副本上应用并校验整个批次，再只执行一次 persist；
+     * 多区间任务不会出现“前两段已写、第三段失败”的半份覆盖账本。
+     */
+    async appendMany(entries = []) {
+      if (!Array.isArray(entries) || entries.length === 0) {
+        throw new Error('appendMany 需要至少一个覆盖区间');
+      }
       const data = await load();
-      const next = appendCoverage(data.records, { media, targetPath, range, jobId, parentJobId, committedAtMs });
+      let next = data.records.slice();
+      for (const [index, entry] of entries.entries()) {
+        if (!entry || typeof entry !== 'object') {
+          throw new Error(`appendMany[${index}] 必须是对象`);
+        }
+        next = appendCoverage(next, {
+          ...entry,
+          committedAtMs: entry.committedAtMs ?? Date.now(),
+        });
+      }
       if (next.length === data.records.length) {
-        // 已记过，不必重写文件
-        return { appended: false, total: data.records.length };
+        return { appended: false, total: data.records.length, entries: entries.length };
       }
       await persist({ schemaVersion: COVERAGE_SCHEMA_VERSION, records: next });
-      return { appended: true, total: next.length };
+      return { appended: true, total: next.length, entries: entries.length };
     },
 
     /** 某篇笔记在某门课下已覆盖的区间，供诊断与 UI。 */
