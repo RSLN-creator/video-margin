@@ -676,7 +676,7 @@ class VMSettingTab extends PluginSettingTab {
         `模型：${metadata.name || metadata.id}（${metadata.id}）`,
         `上下文总窗口（输入 + 输出）：${formatTokens(metadata.contextWindow)}`,
         `单次回复输出上限 max_tokens：${formatTokens(metadata.maxOutputTokens)}`,
-        `预留完整输出上限后的输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - metadata.maxOutputTokens) : null)}`,
+        `本次输出预算预留后可分配输入容量：${formatTokens(metadata.contextWindow && metadata.maxOutputTokens ? Math.max(0, metadata.contextWindow - resolveModelRequestConfig({ task: 'follow', settings: this.plugin.settings }).maxTokens) : null)}`,
         `输入模态：${metadata.inputModalities?.join(', ') || '官方未提供'}；输出模态：${metadata.outputModalities?.join(', ') || '官方未提供'}`,
         `Reasoning：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}`,
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
@@ -714,8 +714,6 @@ class VMSettingTab extends PluginSettingTab {
     const cacheAgeMs = Date.now() - Date.parse(this.plugin.settings.modelCatalogCache?.fetchedAt || '');
     if (!Number.isFinite(cacheAgeMs) || cacheAgeMs > 24 * 60 * 60 * 1000) {
       void refreshModelCatalog({ silent: true });
-    } else if (!this.plugin.settings.modelCatalogCache?.fetchedAt) {
-      void refreshModelCatalog({ silent: true });
     }
 
     new Setting(sectionContainer)
@@ -736,10 +734,10 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.modelCatalogCache?.models,
         this.plugin.settings.model,
       );
-      const choices = metadata
+      const choices = Array.isArray(metadata?.supportedEffortLevels)
         ? [
           { id: 'none', label: 'none — 关闭思考' },
-          ...(metadata.supportedEffortLevels || []).map((id) => ({ id, label: id })),
+          ...metadata.supportedEffortLevels.map((id) => ({ id, label: id })),
         ]
         : EFFORTS;
       if (!choices.some((item) => item.id === this.plugin.settings.effort)) {
@@ -751,7 +749,7 @@ class VMSettingTab extends PluginSettingTab {
     };
     new Setting(sectionContainer)
       .setName('思考强度 reasoning_effort')
-      .setDesc('有官方模型元数据时按该模型声明的档位提供选项；none 表示关闭思考。')
+      .setDesc('官方返回支持档位时按该模型能力显示；未提供该字段时保留通用选项，并明确标记未获官方确认。none 表示关闭思考。')
       .addDropdown((d) => {
         effortDropdown = d;
         renderEffortOptions();
