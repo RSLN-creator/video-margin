@@ -111,6 +111,30 @@ test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () =
   assert.ok(reversed.ndcgAtKJudgedPool < 1);
 });
 
+test('current incremental ranges must be valid, ordered, non-overlapping and inside the outer range', () => {
+  const invalidType = fixture();
+  invalidType.cases[0].currentRanges = '40-50';
+  assert.throws(() => validateDataset(invalidType), /currentRanges must be an array/);
+
+  const outside = fixture();
+  outside.cases[0].currentRanges = [{ startMs: 9_000, endMs: 11_000 }];
+  assert.throws(() => validateDataset(outside), /must be contained in range/);
+
+  const overlap = fixture();
+  overlap.cases[0].currentRanges = [
+    { startMs: 10_000, endMs: 12_000 },
+    { startMs: 11_000, endMs: 13_000 },
+  ];
+  assert.throws(() => validateDataset(overlap), /sorted and non-overlapping/);
+
+  const unsorted = fixture();
+  unsorted.cases[0].currentRanges = [
+    { startMs: 13_000, endMs: 14_000 },
+    { startMs: 10_000, endMs: 12_000 },
+  ];
+  assert.throws(() => validateDataset(unsorted), /sorted and non-overlapping/);
+});
+
 test('dataset validation enforces the persistent archive evidence source contract', () => {
   const missingSource = fixture();
   delete missingSource.cases[0].entries[0].source;
