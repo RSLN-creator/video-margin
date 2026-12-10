@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { STRATEGIES, validateManifest, validateResults, intersectionOverUnion, matchRegions, evaluate, runCli } =
-  require('../tools/visual-golden-set-evaluator');
+  require('../tools/visual-golden-set-evaluator.cjs');
 
 function makeManifest() {
   return {
