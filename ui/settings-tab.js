@@ -662,7 +662,7 @@ class VMSettingTab extends PluginSettingTab {
     );
     let reasoningDropdown = null;
     const refreshReasoningDropdown = () => {
-      const state = reasoningState();
+      const state = normalizeEffortForCurrentModel();
       if (!reasoningDropdown) return state;
       // Rebuild the live native select when the selected model or official cache changes.
       const selectEl = reasoningDropdown.selectEl;
