@@ -261,10 +261,12 @@ class PlayerCapture {
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
     if (!data) return data;
 
+    if (!options.frame) return data;
     const shouldFallback = Boolean(data.blank) || !data.dataUrl;
     if (!shouldFallback) return data;
     const failed = () => Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
-    if (!options.frame || (!data.playing && !options.force) || !contents) return failed();
+    if (!data.playing && !options.force) return data.blank ? failed() : data;
+    if (!contents) return failed();
 
     try {
       const { x, y, width, height } = data.rect || {};
