@@ -650,6 +650,18 @@ test('visual diagnostics distinguish draft embeds from embeds surviving sanitiza
   assert.equal(record.visualDiagnostics.committedNoteDiagnosticStage, 'note-commit-returned-success');
 });
 
+test('diagnostic image paths redact traversal and absolute paths before sanitizer evidence is exported', () => {
+  const summary = visualDiagnostics.summarizeVisualAttempt(
+    { outcome: 'failed' },
+    { markdown: '![[../../Private/secret.png]]\\n![[C:/Users/alice/private.png]]\\n![[safe/course/asset.png]]' },
+  );
+  assert.deepEqual(summary.draftMarkdownImagePathsBeforeSanitization, [
+    '[REDACTED_UNSAFE_PATH]',
+    '[REDACTED_UNSAFE_PATH]',
+    'safe/course/asset.png',
+  ]);
+});
+
 test('debug summary preserves the original visual attempt timestamp', () => {
   const summary = visualDiagnostics.summarizeVisualAttempt({ atMs: 123456, outcome: 'failed' }, null);
   assert.equal(summary.atMs, 123456);
