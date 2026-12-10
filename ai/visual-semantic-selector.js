@@ -176,9 +176,8 @@ async function selectSemanticRegions({
   image, target, subtitles = [], geometryCandidates = [], callVision, signal = null,
   fallbackRegions = [], ...overrides
 } = {}) {
-  const optionEntries = Object.entries(overrides);
   const options = { ...DEFAULTS, ...overrides };
-  const invalid = (Number.isFinite(options.maxCalls) && Number.isInteger(options.maxCalls)
+  const optionsValid = (Number.isFinite(options.maxCalls) && Number.isInteger(options.maxCalls)
       && options.maxCalls > 0 && options.maxCalls <= HARD_LIMITS.maxCalls
       && Number.isFinite(options.maxRegions) && Number.isInteger(options.maxRegions)
       && options.maxRegions > 0 && options.maxRegions <= HARD_LIMITS.maxRegions
@@ -201,7 +200,7 @@ async function selectSemanticRegions({
       trace,
     };
   };
-  if (!invalid) return makeFallback('invalid or unsafe selector options');
+  if (!optionsValid) return makeFallback('invalid or unsafe selector options');
   if (typeof image !== 'string' || !image.trim() || typeof callVision !== 'function') {
     return makeFallback('missing image or vision adapter');
   }
