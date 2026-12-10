@@ -402,9 +402,9 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           `当前模型官方声明不接受图片输入。本段有 ${omittedImageCount} 张截图未发送；你没有看到这些画面，不得依据截图推断板书、公式、图表或题目内容，只能使用实际收到的文字证据。`,
         );
       }
-      const budgetDirective = `\\n\\n${budgetGuidance.join(' ')}`;
+      const budgetDirective = `\n\n${budgetGuidance.join(' ')}`;
       const finalEstimate = estimateInputTokens({
-        text: `${system || ''}\\n${message || ''}\\n${budgetDirective}`,
+        text: `${system || ''}\n${message || ''}\n${budgetDirective}`,
         imageCount: content.filter((part) => part.type === 'image_url').length,
       });
       if (Number.isFinite(requestConfig.inputBudgetTokens)
