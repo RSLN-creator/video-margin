@@ -134,10 +134,6 @@ test('committed synthetic dataset example conforms to the evaluator contract', (
 test('dataset validation requires exhaustive historical candidate judgements', () => {
   const dataset = fixture();
   assert.equal(validateDataset(dataset), dataset);
-  const report = evaluateDataset(dataset);
-  assert.deepEqual(report.dataset.annotation, {
-    method: 'human', annotatorCount: 2, adjudicated: true, rubricVersion: 'v1',
-  });
   dataset.cases[0].judgements.pop();
   assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate/);
 });
@@ -159,6 +155,10 @@ test('real-course Gold Sets require per-item dual ratings and adjudicated disagr
   dataset.cases[0].judgements[0].ratings[1].relevance = 2;
   dataset.cases[0].judgements[0].adjudicationNote = 'Reviewer disagreement resolved against the rubric.';
   assert.equal(validateDataset(dataset), dataset);
+  const report = evaluateDataset(dataset);
+  assert.deepEqual(report.dataset.annotation, {
+    method: 'human', annotatorCount: 2, adjudicated: true, rubricVersion: 'v1',
+  });
 
   const missingRating = structuredClone(dataset);
   missingRating.cases[0].judgements[0].ratings.pop();
