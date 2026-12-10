@@ -14,7 +14,7 @@ const { test } = require('node:test');
 
 const {
   overlapRatio, isAdjacent, findCovering, appendCoverage, coveredRanges, DEFAULT_THRESHOLD,
-  uncoveredMs, MAX_UNCOVERED_MS, IN_FLIGHT_JOB_STATUSES, findInFlightCovering,
+  uncoveredMs, uncoveredRanges, MAX_UNCOVERED_MS, IN_FLIGHT_JOB_STATUSES, findInFlightCovering,
 } = require('../domain/coverage-index');
 
 const MEDIA = { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p3' };
@@ -103,6 +103,29 @@ test('反样本：不同视频（不同 bvid）不能判重', () => {
     records,
   });
   assert.equal(d.status, 'new');
+});
+
+test('未覆盖区间按覆盖记录并集合并，返回精确连续时间片', () => {
+  const range = { startMs: 0, endMs: 100000 };
+  const records = [
+    rec(20000, 40000),
+    rec(35000, 60000),
+    rec(70000, 80000),
+    rec(100000, 120000),
+    rec(-10000, 5000),
+  ];
+  assert.deepEqual(uncoveredRanges(range, records), [
+    { startMs: 5000, endMs: 20000 },
+    { startMs: 60000, endMs: 70000 },
+    { startMs: 80000, endMs: 100000 },
+  ]);
+  assert.equal(uncoveredMs(range, records), 45000);
+});
+
+test('非法或零长度区间不产生增量时间片', () => {
+  assert.deepEqual(uncoveredRanges(null, [rec(0, 100)]), []);
+  assert.deepEqual(uncoveredRanges({ startMs: 10, endMs: 10 }, [rec(0, 20)]), []);
+  assert.deepEqual(uncoveredRanges({ startMs: 20, endMs: 10 }, []), []);
 });
 
 test('部分重叠判 partial，保留新增内容而不是丢弃', () => {
