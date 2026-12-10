@@ -233,8 +233,10 @@ function validateSamples(samples) {
       }
     }
     if (!evidenceIds.size) throw new Error(`样本 ${sample.key} 没有字幕或画面证据`);
-    if (sample.taskInstruction !== undefined && typeof sample.taskInstruction !== 'string') {
-      throw new Error(`样本 ${sample.key} 的 taskInstruction 必须是字符串`);
+    for (const field of ['taskInstruction', 'contextView', 'courseNoteContext', 'speechGap', 'mediaType', 'sourceLanguage', 'transcriptLanguage']) {
+      if (sample[field] !== undefined && typeof sample[field] !== 'string') {
+        throw new Error(`样本 ${sample.key} 的 ${field} 必须是字符串`);
+      }
     }
   }
   return samples;
@@ -465,8 +467,10 @@ function summarize(pairs) {
   return Object.fromEntries(variants.map((variant) => {
     const rows = pairs.map((pair) => pair[variant]);
     const successful = rows.filter((row) => row.status === 'ok');
-    const sum = (selector) => successful.reduce((total, row) => total + (Number(selector(row)) || 0), 0);
-    const costRows = successful.filter((row) => row.cost
+    const measuredLatency = rows.filter((row) => Number.isFinite(row.elapsedMs));
+    const usageRows = rows.filter((row) => row.usage && typeof row.usage === 'object');
+    const sum = (items, selector) => items.reduce((total, row) => total + (Number(selector(row)) || 0), 0);
+    const costRows = rows.filter((row) => row.cost
       && Array.isArray(row.cost.hit) && Array.isArray(row.cost.miss) && Array.isArray(row.cost.output));
     const costLow = costRows.reduce((total, row) => total
       + row.cost.hit[0] + row.cost.miss[0] + row.cost.output[0], 0);
@@ -475,11 +479,11 @@ function summarize(pairs) {
     return [variant, {
       successCount: successful.length,
       failureCount: rows.length - successful.length,
-      averageLatencyMs: successful.length ? Math.round(sum((row) => row.elapsedMs) / successful.length) : null,
-      estimatedInputTokens: sum((row) => row.estimatedInputTokens),
-      inputTokens: sum((row) => row.usage?.prompt_tokens),
-      outputTokens: sum((row) => row.usage?.completion_tokens),
-      totalTokens: sum((row) => row.usage?.total_tokens),
+      averageLatencyMs: measuredLatency.length ? Math.round(sum(measuredLatency, (row) => row.elapsedMs) / measuredLatency.length) : null,
+      estimatedInputTokens: sum(rows, (row) => row.estimatedInputTokens),
+      inputTokens: sum(usageRows, (row) => row.usage?.prompt_tokens),
+      outputTokens: sum(usageRows, (row) => row.usage?.completion_tokens),
+      totalTokens: sum(usageRows, (row) => row.usage?.total_tokens),
       costKnownCount: costRows.length,
       estimatedCostUsd: costRows.length ? {
         low: Math.round(costLow * 1e8) / 1e8,
