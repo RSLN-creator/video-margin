@@ -51,6 +51,73 @@ function findModelMetadata(catalog, modelId) {
   return models.find((item) => item?.id === modelId) || null;
 }
 
+const EFFORT_LABELS = Object.freeze({
+  low: 'low — 轻',
+  medium: 'medium — 中',
+  high: 'high — 标准',
+  max: 'max — 最深',
+});
+
+/**
+ * Resolve reasoning choices without guessing provider capabilities.
+ *
+ * - "none" is always available because it disables reasoning.
+ * - A known supported_levels array is authoritative.
+ * - Missing metadata preserves only the current saved value (marked unverified by
+ *   the caller); it does not expose a guessed static list.
+ * - When a known model no longer supports the saved value, normalize to its
+ *   declared default, then first supported level, then "none".
+ */
+function resolveReasoningEffort(metadata, currentEffort = 'none') {
+  const current = typeof currentEffort === 'string' && currentEffort.trim()
+    ? currentEffort.trim()
+    : 'none';
+  const rawLevels = metadata?.supportedEffortLevels;
+  const known = Array.isArray(rawLevels);
+  const levels = known
+    ? [...new Set(rawLevels.filter((level) => typeof level === 'string' && level.trim())
+      .map((level) => level.trim())
+      .filter((level) => level !== 'none'))]
+    : [];
+  const defaultLevel = typeof metadata?.defaultEffortLevel === 'string'
+    ? metadata.defaultEffortLevel.trim()
+    : '';
+  const fallback = levels.includes(defaultLevel) ? defaultLevel : (levels[0] || 'none');
+
+  if (!known) {
+    const options = [{ id: 'none', label: 'none — 关闭思考' }];
+    if (current !== 'none') {
+      options.push({
+        id: current,
+        label: `${current} — 当前保存值（官方能力未验证）`,
+      });
+    }
+    return {
+      known: false,
+      options,
+      value: current,
+      corrected: false,
+      supportedLevels: null,
+    };
+  }
+
+  const options = [
+    { id: 'none', label: 'none — 关闭思考' },
+    ...levels.map((level) => ({
+      id: level,
+      label: EFFORT_LABELS[level] || `${level} — 官方支持`,
+    })),
+  ];
+  const value = current === 'none' || levels.includes(current) ? current : fallback;
+  return {
+    known: true,
+    options,
+    value,
+    corrected: value !== current,
+    supportedLevels: levels,
+  };
+}
+
 /**
  * Input capacity is conservatively derived while reserving the provider's full
  * single-response output ceiling. Percentages scale the official input/output
@@ -157,6 +224,7 @@ module.exports = {
   normalizeModelMetadata,
   normalizeModelCatalogResponse,
   findModelMetadata,
+  resolveReasoningEffort,
   calculateModelBudgets,
   estimateInputTokens,
 };
