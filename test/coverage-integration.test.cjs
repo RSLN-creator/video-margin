@@ -30,6 +30,7 @@ const assembler = require('../note/markdown-assembler');
 const embedSanitizer = require('../note/embed-sanitizer');
 const contextLib = require('../domain/course-context');
 const evidenceLib = require('../ai/evidence-builder');
+const audioEvidence = require('../domain/audio-evidence');
 const parserLib = require('../ai/response-parser');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
@@ -71,6 +72,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     jobStore, assetStore, coverage,
     model: { name: 'stub', generate: async () => ({ raw: '{}', finishReason: 'stop' }) },
     assembler, context: contextLib, notes: noteIo, evidence: evidenceLib,
+    audio: audioEvidence,
     parser: parserLib, retry: retryLib, prompt: promptLib,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
@@ -308,6 +310,100 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
   assert.ok(/视频\/课程标题：\S/.test(seen2[0]), '缺 title 时必须兜底，不能是空的媒体标题');
 });
 
+
+test('partial ingest filters frames, timed text and PCM to exact uncovered intervals', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-a',
+  });
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 35000, endMs: 40000 }, jobId: 'covered-b',
+  });
+
+  let frameInput = null;
+  h.coordinator.evidence = {
+    ...evidenceLib,
+    selectFrames(samples) {
+      frameInput = samples;
+      return samples.map((sample) => ({
+        ...sample,
+        sourceTimes: sample.sourceTimes || [sample.t],
+        role: 'change',
+      }));
+    },
+  };
+
+  const times = [12000, 18000, 27000, 36000, 45000];
+  const samples = times.map((t) => ({
+    t,
+    dataUrl: `data:image/png;base64,${Buffer.from(`frame-${t}`).toString('base64')}`,
+  }));
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 23));
+  const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');
+
+  const result = await h.coordinator.ingest({
+    jobId: 'job:partial-delta',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-delta',
+    segmentId: 'seg:partial-delta',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples,
+    subtitles: [
+      { id: 'sub-boundary-start', startMs: 14000, endMs: 16000, text: '跨越起始覆盖边界的字幕' },
+      { id: 'sub-already-covered', startMs: 16000, endMs: 20000, text: '已覆盖字幕' },
+      { id: 'sub-middle-delta', startMs: 27000, endMs: 29000, text: '中间新增字幕' },
+      { id: 'sub-boundary-end', startMs: 39000, endMs: 42000, text: '跨越结束覆盖边界的字幕' },
+    ],
+    transcripts: [
+      { id: 'manual-boundary', startMs: 14000, endMs: 16000, text: '边界转写', source: 'manual' },
+      { id: 'manual-covered', startMs: 16000, endMs: 20000, text: '旧转写', source: 'manual' },
+      { id: 'manual-new', startMs: 42000, endMs: 48000, text: '新增转写', source: 'manual' },
+    ],
+    audio: { pcmBase64, sampleRate: 1000, startMs: 10000, endMs: 50000, seconds: 40 },
+    nowMs: 5,
+  });
+
+  const expectedRanges = [
+    { startMs: 10000, endMs: 15000 },
+    { startMs: 25000, endMs: 35000 },
+    { startMs: 40000, endMs: 50000 },
+  ];
+  assert.deepEqual(result.job.coverageRanges, expectedRanges);
+  assert.deepEqual(result.bundle.incrementalRanges, expectedRanges);
+  assert.deepEqual(frameInput.map((sample) => sample.t), [12000, 27000, 45000],
+    '已覆盖截图必须在 selectFrames 前被剔除');
+  assert.deepEqual(result.bundle.subtitles.map((cue) => cue.id), [
+    'sub-boundary-start', 'sub-middle-delta', 'sub-boundary-end',
+  ], '跨边界字幕保留完整原文，完全落在旧区间的字幕被剔除');
+  assert.deepEqual(result.bundle.subtitles[0], {
+    id: 'sub-boundary-start', startMs: 14000, endMs: 16000, text: '跨越起始覆盖边界的字幕',
+  }, '不制造词级裁切时间戳');
+  assert.deepEqual(result.bundle.transcripts.map((item) => item.id), [
+    'manual-boundary', 'manual-new',
+  ]);
+  assert.equal(result.bundle.audioPath, null, '不连续音频不能伪装成单条连续音频');
+  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), expectedRanges,
+    'PCM 必须分别保存为三个真实连续音频区间');
+
+  const before = await h.coverage.all();
+  assert.equal(before.length, 2, '采集阶段不能提前认账');
+  await h.coordinator.recordCoverage(result.job);
+  const after = await h.coverage.all();
+  assert.equal(after.length, 5, '只登记三个真正新增的时间片');
+  assert.deepEqual(after.slice(2).map((record) => ({
+    startMs: record.startMs, endMs: record.endMs, parentJobId: record.parentJobId,
+  })), expectedRanges.map((range) => ({
+    ...range, parentJobId: 'job:partial-delta',
+  })));
+  const replay = await h.coverage.find({
+    segment: { media, targetPath: NOTE, range: { startMs: 10000, endMs: 50000 } },
+  });
+  assert.equal(replay.status, 'covered',
+    '新增时间片提交后，原始回放区间应由覆盖记录并集完整覆盖');
+  assert.deepEqual(replay.uncoveredRanges, []);
+});
 
 test('并发提交同一时间段的微小漂移回放，只入队一次并复用在途任务', async () => {
   const h = makeHarness();
