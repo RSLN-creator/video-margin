@@ -524,11 +524,12 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   await h.coordinator.recordCoverage(result.job);
   assert.equal((await h.coverage.all()).length, 5,
     '提交认账恢复重复进入时，每个增量时间片必须独立幂等');
-  assert.deepEqual(after.slice(2).map((record) => ({
-    startMs: record.startMs, endMs: record.endMs, parentJobId: record.parentJobId,
-  })), expectedRanges.map((range) => ({
-    ...range, parentJobId: 'job:partial-delta',
-  })));
+  assert.deepEqual(after
+    .filter((record) => record.parentJobId === 'job:partial-delta')
+    .map((record) => ({ startMs: record.startMs, endMs: record.endMs }))
+    .sort((a, b) => a.startMs - b.startMs),
+  expectedRanges,
+  '账本按 startMs 排序，必须按 parentJobId 识别本次新增记录，而不是假定新记录都追加在末尾');
   const replay = await h.coverage.find({
     segment: { media, targetPath: NOTE, range: { startMs: 10000, endMs: 50000 } },
   });
