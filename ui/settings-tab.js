@@ -739,7 +739,9 @@ class VMSettingTab extends PluginSettingTab {
           { id: 'none', label: 'none — 关闭思考' },
           ...metadata.supportedEffortLevels.map((id) => ({ id, label: id })),
         ]
-        : EFFORTS;
+        : metadata
+          ? EFFORTS.map((item) => ({ ...item, label: `${item.label}（官方未提供该字段）` }))
+          : EFFORTS;
       if (!choices.some((item) => item.id === this.plugin.settings.effort)) {
         choices.push({ id: this.plugin.settings.effort, label: `${this.plugin.settings.effort} — 当前设置（官方未声明支持）` });
       }
