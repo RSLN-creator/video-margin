@@ -60,7 +60,7 @@ test('100 percent input/output budgets stay within the advertised total context 
   assert.ok(budgets.maxInputTokens + budgets.maxOutputTokens <= budgets.contextWindow);
 });
 
-test('input and output sliders scale independently and affect actual request max_tokens', () => {
+test('input and output sliders scale independently; lowering output frees input capacity', () => {
   const flash = findModelMetadata(catalog, 'deepseek-flash');
   const full = resolveModelRequestConfig({
     task: 'follow',
@@ -74,7 +74,8 @@ test('input and output sliders scale independently and affect actual request max
   assert.equal(full.preferredOutputTokens, 4000);
   assert.equal(reduced.maxTokens, Math.floor(393216 * 0.8));
   assert.equal(reduced.preferredOutputTokens, 3200);
-  assert.equal(reduced.inputBudgetTokens, Math.floor(655360 * 0.8));
+  const remainingInputCapacity = flash.contextWindow - reduced.maxTokens;
+  assert.equal(reduced.inputBudgetTokens, Math.floor(remainingInputCapacity * 0.8));
   assert.ok(reduced.inputBudgetTokens + reduced.maxTokens <= flash.contextWindow);
 });
 
