@@ -53,6 +53,28 @@ function detectImplementation() {
   };
 }
 
+function assertDistinctInputAndOutput(inputPath, outputPath) {
+  const inputResolved = path.resolve(inputPath);
+  const outputResolved = path.resolve(outputPath);
+  if (inputResolved === outputResolved) {
+    throw new Error('Report output must not overwrite the input dataset');
+  }
+  const inputStat = fs.statSync(inputResolved);
+  try {
+    const outputStat = fs.statSync(outputResolved);
+    if (inputStat.dev === outputStat.dev && inputStat.ino === outputStat.ino) {
+      throw new Error('Report output must not alias the input dataset');
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const inputReal = fs.realpathSync(inputResolved);
+  const outputParentReal = fs.realpathSync(path.dirname(outputResolved));
+  if (inputReal === path.join(outputParentReal, path.basename(outputResolved))) {
+    throw new Error('Report output must not alias the input dataset');
+  }
+}
+
 function evaluateFile(datasetPath) {
   const resolved = path.resolve(datasetPath);
   const raw = fs.readFileSync(resolved, 'utf8');
@@ -80,11 +102,9 @@ function writeReport(outputPath, report, { force = false } = {}) {
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   const args = parseArgs(argv);
+  if (args.out) assertDistinctInputAndOutput(args.dataset, args.out);
   const report = evaluateFile(args.dataset);
   if (args.out) {
-    if (path.resolve(args.out) === path.resolve(args.dataset)) {
-      throw new Error('Report output must not overwrite the input dataset');
-    }
     const output = writeReport(args.out, report, { force: args.force });
     stdout.write('Transcript retrieval report written: ' + output + '\n');
   } else {
@@ -102,4 +122,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evaluateFile, main, parseArgs, writeReport };
+module.exports = { assertDistinctInputAndOutput, evaluateFile, main, parseArgs, writeReport };
