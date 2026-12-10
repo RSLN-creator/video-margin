@@ -316,8 +316,8 @@ test('整季 URL 退回第一集时必须标记 guessed，不能当作确定身�
   assert.equal(params.cheese.guessed, true, '必须标记为猜测，上层据此拒绝取字幕/写笔记');
 });
 
-test('服务端有续播记录时按它定位当前集，不退回第一集', async () => {
-  // 真实返回形态：user_status.progress.last_ep_id 指出上次看到哪一集
+test('服务端 last_ep_id 只是续播提示，没有播放器证据时仍标记 guessed', async () => {
+  // last_ep_id 只说明上次续播位置，不证明当前正在播放哪一集
   const { adapter } = makeAdapter({
     handler: (url) => {
       if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
@@ -341,7 +341,7 @@ test('服务端有续播记录时按它定位当前集，不退回第一集', as
   );
   assert.equal(params.cid, 222, '必须落在续播记录指出的那一集');
   assert.equal(params.cheese.epId, 1658776);
-  assert.equal(params.cheese.guessed, false, '有续播记录时身份是确定的');
+  assert.equal(params.cheese.guessed, true, '没有当前播放器时长证据时不能把续播提示当成当前播放身份');
 });
 
 test('单集 URL 但该集不在 season 列表里 → 返回 null，不悄悄退回第一集', async () => {
