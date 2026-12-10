@@ -28,30 +28,43 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     throw new Error('createCoverageStore 需要 read 与 write');
   }
   let cache = null;
+  let loadPromise = null;
 
   async function load() {
     if (cache) return cache;
-    const text = await read();
-    if (!text) {
-      cache = EMPTY();
-      return cache;
+    // Concurrent find()/all()/appendMany() during the first read must share one
+    // disk snapshot. Otherwise a slower stale read can overwrite the in-memory
+    // cache after an append has already persisted a newer index.
+    if (!loadPromise) {
+      loadPromise = (async () => {
+        const text = await read();
+        if (!text) {
+          cache = EMPTY();
+          return cache;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (error) {
+          throw new Error(`coverage.json 无法解析，已停止覆盖判定以免重复写入：${error.message}`);
+        }
+        const version = Number(parsed?.schemaVersion ?? 0);
+        if (version > COVERAGE_MAX_SUPPORTED) {
+          throw new Error(
+            `coverage.json 的 schemaVersion=${version} 高于本版支持的 ${COVERAGE_MAX_SUPPORTED}，`
+            + '拒绝载入。请升级插件，不要用旧版覆盖新格式。',
+          );
+        }
+        const records = Array.isArray(parsed?.records) ? parsed.records : [];
+        cache = { schemaVersion: COVERAGE_SCHEMA_VERSION, records };
+        return cache;
+      })();
     }
-    let parsed;
     try {
-      parsed = JSON.parse(text);
-    } catch (error) {
-      throw new Error(`coverage.json 无法解析，已停止覆盖判定以免重复写入：${error.message}`);
+      return await loadPromise;
+    } finally {
+      loadPromise = null;
     }
-    const version = Number(parsed?.schemaVersion ?? 0);
-    if (version > COVERAGE_MAX_SUPPORTED) {
-      throw new Error(
-        `coverage.json 的 schemaVersion=${version} 高于本版支持的 ${COVERAGE_MAX_SUPPORTED}，`
-        + '拒绝载入。请升级插件，不要用旧版覆盖新格式。',
-      );
-    }
-    const records = Array.isArray(parsed?.records) ? parsed.records : [];
-    cache = { schemaVersion: COVERAGE_SCHEMA_VERSION, records };
-    return cache;
   }
 
   async function persist(next) {
@@ -130,7 +143,12 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
 
     /** 测试与"清除某课程记录"用。 */
     async clear() {
-      return serializeMutation(() => persist(EMPTY()));
+      return serializeMutation(async () => {
+        // Drain an in-progress initial read before replacing the snapshot, or its
+        // late completion could resurrect the pre-clear cache in memory.
+        await load();
+        await persist(EMPTY());
+      });
     },
 
     /** 仅测试用：丢弃内存缓存，强制下次读盘。 */
