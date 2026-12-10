@@ -55,3 +55,8 @@ Each report includes the dataset SHA-256, Git commit when available, whether the
 - Pyserini experiment replication notes: use the same evaluation scripts across variants and report rounded scores consistently for reproducibility. https://github.com/castorini/pyserini/blob/master/docs/experiments-dpr.md
 
 The evaluator intentionally records raw ratings separately from adjudicated labels so future experiments can inspect assessor disagreement instead of treating the consensus score as an unexplained fact.
+
+
+## Report privacy
+
+The report omits per-case `courseId` and `targetPath`, and strips individual annotator IDs. It retains the dataset content hash, opaque case IDs, aggregate annotation metadata and archive entry IDs so results can be reviewed without exposing Vault note paths or reviewer identities. Use non-identifying dataset and case IDs; keep the source dataset local.
