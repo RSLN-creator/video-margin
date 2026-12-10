@@ -279,6 +279,18 @@ test('证据包持久化去重帧的全部时间锚点', () => {
   }), /必须包含代表帧/);
 });
 
+test('部分重叠的生成提示明确区分新增时间片与跨边界上下文', () => {
+  const message = buildUserMessage({
+    sequence: '字幕 [25000, 55000)ms：跨边界字幕全文',
+    incrementalRanges: [{ startMs: 30000, endMs: 55000 }, { startMs: 70000, endMs: 80000 }],
+  });
+  assert.match(message, /本次新增内容的精确边界/);
+  assert.match(message, /只有：\[30000, 55000\)ms、\[70000, 80000\)ms/);
+  assert.match(message, /跨越边界的字幕或语音片段为了保留原始上下文会保持完整文本和原始起止时间/);
+  assert.match(message, /不得伪造拆词后的时间/);
+  assert.match(message, /边界外文本当成本次新讲授的事实/);
+});
+
 test('语音缺失原因必须进提示词，否则模型会拿截图编结论', () => {
   const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
   assert.match(withGap, /本段语音证据缺失/);
