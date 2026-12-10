@@ -672,7 +672,7 @@ class VMSettingTab extends PluginSettingTab {
         `Reasoning：${metadata.supportedEffortLevels?.join(', ') || '官方未提供'}${metadata.defaultEffortLevel ? `（默认 ${metadata.defaultEffortLevel}）` : ''}`,
         `来源：${cache.source || 'https://api.deepseek.com/models'}；刷新时间：${cache.fetchedAt || '未知'}`,
       ];
-      capabilityHost.setText(lines.join(' · '));
+      for (const line of lines) capabilityHost.createDiv({ text: line });
     };
     let refreshingModelCatalog = false;
     const refreshModelCatalog = async ({ silent = false } = {}) => {
@@ -686,8 +686,9 @@ class VMSettingTab extends PluginSettingTab {
         const result = await this.plugin.model.fetchModelCatalog();
         this.plugin.settings.modelCatalogCache = result;
         await this.plugin.saveData(this.plugin.settings);
-        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息。`);
-        this.display();
+        renderModelCapability();
+        renderTokenBudget();
+        if (!silent) new Notice(`已获取 ${result.models.length} 个官方模型的能力信息；重新打开设置页即可刷新模型下拉列表。`);
       } catch (error) {
         if (!silent) new Notice(`官方模型能力刷新失败：${error.message}。保留上次成功缓存。`, 8000);
       } finally {
@@ -700,7 +701,7 @@ class VMSettingTab extends PluginSettingTab {
       .addButton((button) => button.setButtonText('刷新官方信息').onClick(() => refreshModelCatalog()));
     renderModelCapability();
     const cacheAgeMs = Date.now() - Date.parse(this.plugin.settings.modelCatalogCache?.fetchedAt || '');
-    if (Number.isFinite(cacheAgeMs) && cacheAgeMs > 24 * 60 * 60 * 1000) {
+    if (!Number.isFinite(cacheAgeMs) || cacheAgeMs > 24 * 60 * 60 * 1000) {
       void refreshModelCatalog({ silent: true });
     } else if (!this.plugin.settings.modelCatalogCache?.fetchedAt) {
       void refreshModelCatalog({ silent: true });
