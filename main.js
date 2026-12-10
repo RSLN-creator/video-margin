@@ -25,6 +25,7 @@ const { FollowSession, recordInterval } = require('./follow');
 const { NoteLedger, digest } = require('./note-ledger');
 const { PlaybackCheckpointStore } = require('./infrastructure/playback-checkpoint-store');
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
+const visualDiagnostics = require('./application/visual-diagnostics');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
@@ -2637,6 +2638,27 @@ ${payload}`;
       out.noteHeading = this.settings.noteHeading;
       out.promptHead = String(this.settings.prompt || '').slice(0, 60);
       out.mediaDiagnostics = this.media.diagnostics();
+      try {
+        const visualJobs = this.pipeline2?.jobStore?.all
+          ? await this.pipeline2.jobStore.all()
+          : [];
+        const visualBridge = this.pipeline2?.coordinator?.visualBridge || null;
+        out.visualPipeline = {
+          settings: {
+            visualAssets: this.settings.visualAssets === true,
+            imageSearchText: this.settings.imageSearchText === true,
+            imageSearchByImage: this.settings.imageSearchByImage === true,
+          },
+          bridgeConfigured: Boolean(visualBridge),
+          bridgeEnabled: Boolean(visualBridge?.enabled),
+          lastAttempt: visualBridge?.last
+            ? visualDiagnostics.summarizeVisualAttempt(visualBridge.last, null)
+            : null,
+          jobs: visualDiagnostics.summarizeVisualJobs(visualJobs),
+        };
+      } catch (error) {
+        out.visualPipelineError = visualDiagnostics.redactDiagnosticText(error?.message ?? error, 300);
+      }
     } catch (e) {
       out.error = String(e && e.stack ? e.stack : e);
     }
