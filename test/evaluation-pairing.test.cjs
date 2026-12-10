@@ -16,6 +16,7 @@ const { buildEvidenceMessages } = require('../ai/golden-set-runner');
 const {
   loadPromptModule,
   parseArgs,
+  fetchOfficialModelMetadata,
   runPair,
   selectSamples,
   createPrivateRunDirectory,
@@ -587,4 +588,59 @@ test('paired CLI defaults to full official budget percentages and validates expl
   assert.equal(reduced.timeoutMs, 45000);
   assert.throws(() => parseArgs(['--input-budget-percent', '5']), /10–100/);
   assert.throws(() => parseArgs(['--output-budget-percent', '101']), /10–100/);
+});
+
+
+test('paired evaluation fetches official model limits and fails closed when a model or limit is missing', async () => {
+  const originalFetch = global.fetch;
+  const payload = {
+    object: 'list',
+    data: [{
+      id: 'deepseek-flash',
+      name: 'DeepSeek Flash',
+      context_window: 1048576,
+      max_output_tokens: 393216,
+      input_modalities: ['text', 'image'],
+      output_modalities: ['text'],
+      effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+    }],
+  };
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
+  };
+  try {
+    const result = await fetchOfficialModelMetadata({ key: 'test-key', model: 'deepseek-flash' });
+    assert.equal(calls[0].url, 'https://api.deepseek.com/models');
+    assert.equal(calls[0].options.headers.Authorization, 'Bearer test-key');
+    assert.equal(result.metadata.contextWindow, 1048576);
+    assert.equal(result.metadata.maxOutputTokens, 393216);
+    await assert.rejects(
+      fetchOfficialModelMetadata({ key: 'test-key', model: 'unknown-model' }),
+      /未返回所选模型/,
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('paired evaluation refuses provider metadata without total context or output ceiling', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({
+      object: 'list',
+      data: [{ id: 'deepseek-flash', input_modalities: ['text'] }],
+    }),
+  });
+  try {
+    await assert.rejects(
+      fetchOfficialModelMetadata({ key: 'test-key', model: 'deepseek-flash' }),
+      /缺少可用 context_window\/max_output_tokens/,
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
