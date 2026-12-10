@@ -847,6 +847,9 @@ function videoKey(url) {
     return `bilibili:av${av[1]}${p ? `#p${p[1]}` : ''}`;
   }
 
+  // 付费课程（pugv）：整季与单集必须有不同身份，且只接受官方 Bilibili 域名。
+  const cheese = /^\\/cheese\\/play\\/(ss|ep)(\\d+)/i.exec(cheesePath(base));
+  if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
   try {
     const u = new URL(base);
     const host = u.hostname.replace(/^www\./, '').toLowerCase();
@@ -864,6 +867,21 @@ function videoKey(url) {
   }
 }
 
+/**
+ * 只从官方 Bilibili 播放域名提取付费课程播放路径。
+ * videoKey 与播放器 URL allowlist 必须共享相同的主机/路径边界。
+ */
+function cheesePath(raw) {
+  try {
+    const url = new URL(String(raw || ''));
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
+    return url.pathname;
+  } catch (_) {
+    return '';
+  }
+}
 /**
  * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
  * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
