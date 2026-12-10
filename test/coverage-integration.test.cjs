@@ -510,8 +510,14 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
     'manual-boundary', 'manual-new',
   ]);
   assert.equal(result.bundle.audioPath, null, '不连续音频不能伪装成单条连续音频');
-  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), expectedRanges,
-    'PCM 必须分别保存为三个真实连续音频区间');
+  const expectedAudioRanges = [
+    { startMs: 10000, endMs: 14000 },
+    { startMs: 25000, endMs: 27000 },
+    { startMs: 29000, endMs: 35000 },
+    { startMs: 48000, endMs: 50000 },
+  ];
+  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), expectedAudioRanges,
+    'PCM 只保存新增区间中没有字幕或既有转写覆盖的连续样本');
 
   const before = await h.coverage.all();
   assert.equal(before.length, 2, '采集阶段不能提前认账');
@@ -536,6 +542,53 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   assert.equal(replay.status, 'covered',
     '新增时间片提交后，原始回放区间应由覆盖记录并集完整覆盖');
   assert.deepEqual(replay.uncoveredRanges, []);
+});
+
+test('partial audio subtracts only text-covered intervals and keeps adjacent speech gaps', async () => {
+  const h = makeHarness();
+  await h.coverage.append({
+    media, targetPath: NOTE, range: { startMs: 15000, endMs: 25000 }, jobId: 'covered-a',
+  });
+  h.coordinator.evidence = {
+    ...evidenceLib,
+    selectFrames: () => [],
+  };
+  const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 17));
+  const result = await h.coordinator.ingest({
+    jobId: 'job:partial-audio-gaps',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:partial-audio-gaps',
+    segmentId: 'seg:partial-audio-gaps',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 10000, endMs: 50000 },
+    samples: [],
+    subtitles: [
+      { id: 'sub-short', startMs: 12000, endMs: 13000, text: '一秒字幕' },
+      { id: 'sub-boundary', startMs: 24000, endMs: 26000, text: '跨边界字幕' },
+    ],
+    transcripts: [
+      { id: 'manual-short', startMs: 28000, endMs: 30000, text: '已有两秒转写', source: 'manual' },
+    ],
+    audio: {
+      pcmBase64: Buffer.from(new Uint8Array(pcm.buffer)).toString('base64'),
+      sampleRate: 1000, startMs: 10000, endMs: 50000,
+    },
+    nowMs: 6,
+  });
+
+  assert.deepEqual(result.bundle.incrementalRanges, [
+    { startMs: 10000, endMs: 15000 },
+    { startMs: 25000, endMs: 50000 },
+  ]);
+  assert.deepEqual(result.bundle.subtitles.map((cue) => cue.id), ['sub-short', 'sub-boundary']);
+  assert.deepEqual(result.bundle.transcripts.map((item) => item.id), ['manual-short']);
+  assert.deepEqual(result.bundle.audioSegments.map((segment) => segment.range), [
+    { startMs: 10000, endMs: 12000 },
+    { startMs: 13000, endMs: 15000 },
+    { startMs: 26000, endMs: 28000 },
+    { startMs: 30000, endMs: 50000 },
+  ], '只扣除准确覆盖的文字区间，保留新增区间中的其它音频样本');
 });
 
 test('partial audio ingest fails closed when codec is unavailable', async () => {
