@@ -21,12 +21,13 @@ test('model token budgets are separate from the historical context entry count',
   assert.match(settingsTab, /输入预算比例/);
   assert.match(settingsTab, /输出预算比例/);
   assert.match(settingsTab, /setLimits\(10, 100, 1\)/);
+  assert.doesNotMatch(settingsTab, /selectEl\.empty\(\)/);
 });
 
 test('production request estimates input, refuses silent evidence loss and sends the output cap', () => {
   assert.match(pipelineAdapter, /estimateInputTokens\(/);
   assert.match(pipelineAdapter, /超过输入预算/);
-  assert.match(pipelineAdapter, /未自动丢弃课堂证据/);
+  assert.match(pipelineAdapter, /未自动删除证据/);
   assert.match(pipelineAdapter, /max_tokens: requestConfig\.maxTokens/);
   assert.match(pipelineAdapter, /自行决定实际输出长度/);
   assert.match(pipelineAdapter, /imageInputSupported === false/);
