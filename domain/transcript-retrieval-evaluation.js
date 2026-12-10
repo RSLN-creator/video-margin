@@ -256,7 +256,14 @@ function validateDataset(dataset) {
         if (ratingsById.size !== annotation.annotatorIds.length) {
           fail(label + ' ratings must include every declared annotator');
         }
-        if (new Set(ratingsById.values()).size > 1) {
+        const rawGrades = [...ratingsById.values()];
+        const unanimousGrade = rawGrades[0];
+        const needsAdjudication = new Set(rawGrades).size > 1
+          || judgement.relevance !== unanimousGrade;
+        if (needsAdjudication) {
+          if (!annotation.adjudicated) {
+            fail(label + ' requires annotation.adjudicated=true when ratings disagree or the final grade overrides unanimous ratings');
+          }
           nonEmptyString(judgement.adjudicationNote, label + '.adjudicationNote');
         }
       }
