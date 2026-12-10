@@ -293,6 +293,24 @@ test('no-relevant pools report undefined recall/nDCG but a zero reciprocal rank'
   assert.equal(report.ndcgAtKJudgedPool, null);
 });
 
+test('macro Recall/nDCG exclude queries with no judged relevant evidence', () => {
+  const dataset = fixture();
+  const noRelevant = structuredClone(dataset.cases[0]);
+  noRelevant.id = 'no-relevant-query';
+  noRelevant.noRelevantJudgedInPool = true;
+  noRelevant.judgements.forEach((judgement) => {
+    judgement.relevance = 0;
+    delete judgement.rationale;
+  });
+  dataset.cases.push(noRelevant);
+  const report = evaluateDataset(dataset);
+  assert.equal(report.summary.meanPrecisionAtK, 0.5);
+  assert.equal(report.summary.meanRecallAtK, 1);
+  assert.equal(report.summary.meanNdcgAtK, 1);
+  assert.equal(report.summary.meanMrrAtK, 0.5);
+  assert.equal(report.summary.noRelevantJudgedPoolCaseCount, 1);
+});
+
 test('CLI validates paths, emits reproducible reports and protects private output files', () => {
   assert.deepEqual(parseArgs(['--dataset', './private.json']), {
     dataset: './private.json', out: null, force: false,
