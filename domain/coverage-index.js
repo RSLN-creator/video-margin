@@ -192,6 +192,85 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
 }
 
 /**
+ * Still-active tasks are not committed coverage, but they must prevent a second
+ * capture/generation for the same interval while the first task is in flight.
+ * BLOCKED / FAILED / CANCELLED are deliberately excluded so they remain visible
+ * and recoverable instead of being mistaken for successfully handled content.
+ */
+const IN_FLIGHT_JOB_STATUSES = Object.freeze([
+  'captured',
+  'persisted',
+  'queued',
+  'generating',
+  'generated',
+  'committing',
+]);
+
+function isInFlightJobStatus(status) {
+  return IN_FLIGHT_JOB_STATUSES.includes(status);
+}
+
+/**
+ * Find an overlapping task that is still being processed.
+ *
+ * The returned decision uses the same conservative overlap + uncovered-time
+ * thresholds as committed coverage. A partial overlap remains partial and must
+ * not discard new lesson content.
+ */
+function findInFlightCovering({
+  segment,
+  jobs = [],
+  threshold = DEFAULT_THRESHOLD,
+  maxUncoveredMs = MAX_UNCOVERED_MS,
+}) {
+  let key;
+  try {
+    key = coverageKey(segment);
+  } catch (error) {
+    return {
+      status: 'new',
+      best: null,
+      ratio: 0,
+      reason: error.message,
+      uncoveredMs: 0,
+    };
+  }
+
+  const sourceKey = String(segment?.media?.sourceKey || '');
+  const targetPath = String(segment?.targetPath || '');
+  if (!sourceKey || !targetPath) {
+    return {
+      status: 'new',
+      best: null,
+      ratio: 0,
+      reason: '缺少媒体身份或目标笔记，不能匹配处理中任务',
+      uncoveredMs: 0,
+    };
+  }
+
+  const records = (Array.isArray(jobs) ? jobs : [])
+    .filter((job) => isInFlightJobStatus(job?.status)
+      && job?.media?.sourceKey === sourceKey
+      && job?.targetPath === targetPath)
+    .map((job) => ({
+      key,
+      startMs: job?.range?.startMs,
+      endMs: job?.range?.endMs,
+      jobId: job?.jobId,
+      status: job?.status,
+      job,
+    }));
+
+  const decision = findCovering({ segment, records, threshold, maxUncoveredMs });
+  return {
+    ...decision,
+    best: decision.best
+      ? { ...decision.best, job: decision.best.job }
+      : null,
+  };
+}
+
+/**
  * 把一次提交写入覆盖记录（纯函数，返回新数组）。
  *
  * 只在**提交成功之后**调用。失败、BLOCKED、未提交一律不写——
@@ -225,6 +304,9 @@ module.exports = {
   isAdjacent,
   coverageKey,
   findCovering,
+  IN_FLIGHT_JOB_STATUSES,
+  isInFlightJobStatus,
+  findInFlightCovering,
   appendCoverage,
   coveredRanges,
 };
