@@ -706,6 +706,7 @@ function mergeCandidatePools(reports) {
       || report.dataset?.id !== first.dataset?.id
       || report.dataset?.corpusCoverage !== first.dataset?.corpusCoverage
       || report.dataset?.judgementCoverage !== first.dataset?.judgementCoverage
+      || report.dataset?.provenance !== first.dataset?.provenance
       || report.protocol?.k !== k
       || report.protocol?.maxChars !== maxChars) {
       throw new Error('candidate-pool reports must use the same dataset, evaluator and retrieval limits');
@@ -810,6 +811,8 @@ function mergeCandidatePools(reports) {
       id: first.dataset.id,
       sha256: datasetHash,
       corpusCoverage: first.dataset.corpusCoverage,
+      judgementCoverage: first.dataset.judgementCoverage,
+      provenance: first.dataset.provenance,
       schemaVersion: first.dataset.schemaVersion,
     },
     protocol: {
