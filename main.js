@@ -1492,6 +1492,19 @@ class VideoMarginPlugin extends Plugin {
       return { key: this.media.identity(meta), meta };
     };
     try {
+      // A season URL does not identify the currently playing Cheese episode.
+      // Resolve it before creating a note; last_ep_id alone is only a resume hint.
+      const initialMeta = this.media.meta(view);
+      const initialVideoKey = L.videoKey(initialMeta?.video || '');
+      if (initialVideoKey.startsWith('bilibili:cheese:ss')) {
+        const resolved = await this.media.cheeseParams(view, initialMeta, initialVideoKey);
+        if (token !== s.runToken) return;
+        if (!resolved || resolved.cheese?.guessed) {
+          return this.rejectStart(s, {
+            message: '无法确认当前播放的付费课程集数。请打开明确的 /cheese/play/ep… 单集链接后再开始跟随，避免把其他集的内容写入同一篇笔记。',
+          });
+        }
+      }
       const base = L.preflightReason({
         hasKey: Boolean(this.model.key()), model: this.settings.model,
         withImages: this.settings.withImages, hasFile: true, hasView: view.containerEl.isConnected,
