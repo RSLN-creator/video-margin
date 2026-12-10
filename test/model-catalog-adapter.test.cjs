@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { ModelAdapter } = require('../adapters/obsidian-model');
+const { ModelAdapter, combineAbortSignals } = require('../adapters/obsidian-model');
 
 test('ModelAdapter fetches the authenticated live DeepSeek model directory', async () => {
   const originalFetch = global.fetch;
@@ -71,3 +71,74 @@ test('ModelAdapter forwards external cancellation through its own controller', a
     global.fetch = originalFetch;
   }
 });
+
+test('post and ASR compose cancellation signals without AbortSignal.any', async () => {
+  const originalFetch = global.fetch;
+  const originalAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  let requestCount = 0;
+  Object.defineProperty(AbortSignal, 'any', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
+  global.fetch = async (_url, options) => {
+    requestCount += 1;
+    return new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+    });
+  };
+  try {
+    const adapter = new ModelAdapter({
+      secrets: { current: () => 'test-secret' },
+      addUsage() {},
+    });
+
+    const postController = new AbortController();
+    const postPending = adapter.post('/chat/completions', { model: 'deepseek-flash' }, 5000, postController.signal);
+    postController.abort();
+    await assert.rejects(postPending, /request aborted/);
+
+    const asrController = new AbortController();
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' });
+    const asrPending = adapter.asr(blob, asrController.signal);
+    asrController.abort();
+    await assert.rejects(asrPending, /request aborted/);
+
+    assert.equal(requestCount, 2);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalAny) Object.defineProperty(AbortSignal, 'any', originalAny);
+    else delete AbortSignal.any;
+  }
+});
+
+test('post timeout remains effective when composed with the external signal', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async (_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Error('timeout aborted')), { once: true });
+  });
+  try {
+    const adapter = new ModelAdapter({
+      secrets: { current: () => 'test-secret' },
+      addUsage() {},
+    });
+    await assert.rejects(
+      adapter.post('/chat/completions', { model: 'deepseek-flash' }, 5, new AbortController().signal),
+      /timeout aborted/,
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('combineAbortSignals immediately forwards an already-aborted source and cleans up listeners', () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const error = new Error('caller cancelled');
+  second.abort(error);
+  const combined = combineAbortSignals([first.signal, second.signal]);
+  assert.equal(combined.signal.aborted, true);
+  assert.equal(combined.signal.reason, error);
+  combined.cleanup();
+});
+
