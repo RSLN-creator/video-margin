@@ -483,7 +483,6 @@ function validateEvidenceBundle(bundle) {
   }
   if (bundle.incrementalRanges !== undefined) {
     validateRangesWithin(bundle.range, bundle.incrementalRanges, 'incrementalRanges');
-    validateRangesWithin(bundle.incrementalRanges, bundle.range, 'incrementalRanges');
   }
   return bundle;
 }
