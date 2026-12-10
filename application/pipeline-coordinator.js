@@ -341,10 +341,11 @@ class PipelineCoordinator {
     if (typeof this.coverage.appendMany === 'function') {
       return this.coverage.appendMany(entries);
     }
-    // 向后兼容轻量测试/旧适配器；真实 production store 始终提供 appendMany。
-    const results = [];
-    for (const entry of entries) results.push(await this.coverage.append(entry));
-    return results.length === 1 ? results[0] : { appended: results.some((item) => item.appended), ranges: results };
+    if (entries.length > 1) {
+      throw new Error('覆盖索引不支持 appendMany，拒绝非原子记录多个新增时间片');
+    }
+    // 单区间兼容旧的轻量测试/适配器；生产 store 提供 appendMany。
+    return this.coverage.append(entries[0]);
   }
 
   /**
