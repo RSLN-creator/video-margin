@@ -235,6 +235,47 @@ test('未购买的集标出 preview-only 与试看提示', async () => {
  * 原注释写"由 biliPlayedCid 校正"是错的：cheese 页面没有 `__INITIAL_STATE__`
  * / `videoData` / `data-cid`，`biliPlayedCid` 返回 null。
  */
+test('整季页仅在播放器时长唯一匹配时确认当前集', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  adapter.fetchJson = async () => ({
+    code: 0,
+    data: {
+      season_id: 136679049,
+      user_status: { progress: { last_ep_id: 1658773 } },
+      episodes: [
+        { id: 1658773, aid: 100, cid: 200, duration: 4168, title: 'episode 1' },
+        { id: 1658774, aid: 101, cid: 201, duration: 2300, title: 'episode 2' },
+      ],
+    },
+  });
+  const webview = { executeJavaScript: async () => 2300 };
+  const view = { containerEl: { querySelector: () => webview } };
+  const result = await adapter.cheeseParams(view, { video: 'https://www.bilibili.com/cheese/play/ss136679049' }, 'bilibili:cheese:ss136679049');
+  assert.equal(result.cheese.epId, 1658774, 'must use the active media duration, not last_ep_id');
+  assert.equal(result.cheese.guessed, false);
+});
+
+test('整季页无法唯一匹配当前集时必须标记 guessed', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  adapter.fetchJson = async () => ({
+    code: 0,
+    data: {
+      season_id: 136679049,
+      user_status: { progress: { last_ep_id: 1658773 } },
+      episodes: [
+        { id: 1658773, aid: 100, cid: 200, duration: 4168 },
+        { id: 1658774, aid: 101, cid: 201, duration: 4168 },
+      ],
+    },
+  });
+  const webview = { executeJavaScript: async () => 4168 };
+  const view = { containerEl: { querySelector: () => webview } };
+  const result = await adapter.cheeseParams(view, { video: 'https://www.bilibili.com/cheese/play/ss136679049' }, 'bilibili:cheese:ss136679049');
+  assert.equal(result.cheese.guessed, true, 'ambiguous durations must never pick an arbitrary episode');
+});
+
 test('整季 URL 退回第一集时必须标记 guessed，不能当作确定身份', async () => {
   const { adapter } = makeAdapter();
   const params = await adapter.cheeseParams(
