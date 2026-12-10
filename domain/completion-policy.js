@@ -17,8 +17,8 @@
 
 const { WATCH_STATUS, NOTE_STATUS, LEARNING_STATUS } = require('../contracts');
 
-/** 观看状态阈值。90% 为初始默认，可由设置覆盖。 */
-const DEFAULT_MAIN_CONTENT_THRESHOLD = 90;
+/** 观看状态门槛：课程完成规格要求主内容覆盖率至少 85%。 */
+const DEFAULT_MAIN_CONTENT_THRESHOLD = 85;
 
 /**
  * @param {object} input
@@ -91,4 +91,32 @@ function toFrontmatterFields(result) {
   };
 }
 
-module.exports = { evaluateCompletion, toFrontmatterFields, DEFAULT_MAIN_CONTENT_THRESHOLD };
+/** 本地日期 YYYY-MM-DD；不用 UTC，避免中国时区在晚上写成前一天。 */
+function localDateString(ms = Date.now()) {
+  // 非法时间必须落到"今天"，不能写出 NaN-NaN-NaN：这个字符串会进 frontmatter
+  // 的复习计划字段，写成 NaN 之后用户查不出是哪一步错的。
+  const safeMs = Number.isFinite(ms) ? ms : Date.now();
+  const date = new Date(safeMs);
+  if (Number.isNaN(date.getTime())) return localDateString(Date.now());
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 下次复习日期：默认一天后，后续可扩展成 1/3/7/14 天阶梯。
+ *
+ * 必须按**本地日历日**递增，不能用固定 86_400_000ms 加天数再转本地日期：
+ * 跨夏令时切换日一天只有 23 或 25 小时，"now + 86400000" 会落到前一天或
+ * 后一天，于是复习计划错一天。Date#setDate() 走的是日历运算，正午时刻
+ * 也避开 00:00 附近的 DST 缺口。
+ */
+function reviewDueFrom(nowMs = Date.now(), days = 1) {
+  const step = Number.isFinite(days) ? Math.trunc(days) : 1;
+  const date = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+  date.setDate(date.getDate() + step);
+  return localDateString(date.getTime());
+}
+
+module.exports = { evaluateCompletion, toFrontmatterFields, DEFAULT_MAIN_CONTENT_THRESHOLD, localDateString, reviewDueFrom };
