@@ -17,7 +17,7 @@ The dataset contains a complete or sampled candidate pool per query. Each case i
 
 Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevant. Duplicate rows with the same source key, media interval and normalized text are treated as one retrievable evidence item; their relevance is the maximum grade. Annotate all rows in such a duplicate group consistently where practical.
 
-A real-course Gold Set requires at least two independent human annotators and adjudicated disagreements. Sampled corpora can support ranking experiments, but their Recall is pool recall only and must not be presented as complete-course recall. Use complete only when the candidate pool contains all historical archive rows for the target course and note.
+A real-course Gold Set requires at least two independent human annotators. Store each annotator's grade per candidate under `ratings`, the final adjudicated grade under `relevance`, and an `adjudicationNote` whenever the annotators disagree. Every candidate must have one rating from every declared annotator; metadata alone is not accepted as evidence of dual annotation. Relevant final grades (1–3) must include a rationale tied to the current information need. Sampled corpora can support ranking experiments, but their Recall is pool recall only and must not be presented as complete-course recall. Use complete only when the candidate pool contains all historical archive rows for the target course and note.
 
 The adjacent JSON file is a synthetic dataset example, not a JSON Schema or a real-course quality claim.
 
@@ -47,3 +47,11 @@ A retrieval report measures ranked historical evidence selection. It does not pr
 ## Experiment provenance
 
 Each report includes the dataset SHA-256, Git commit when available, whether the checkout is dirty, and SHA-256 hashes of the retrieval and evaluator source files. Compare algorithm variants only when the dataset hash, query set, annotation rubric, corpus coverage and K are identical. A dirty working tree must be treated as a distinct implementation, even when its HEAD commit is unchanged.
+
+## References and evaluation discipline
+
+- Manning, Raghavan and Schütze, *Introduction to Information Retrieval*, Chapter 8: the definitions of Precision/Recall and ranked evaluation, including Precision@K and graded NDCG. https://nlp.stanford.edu/IR-book/pdf/08eval.pdf
+- Stanford CS276 lecture 8: relevance is judged against the underlying user information need, not merely exact word overlap with the query. This is why annotations must assess whether an archive segment helps understand the current course concept. https://web.stanford.edu/class/cs276/19handouts/lecture8-evaluation-6per.pdf
+- Pyserini experiment replication notes: use the same evaluation scripts across variants and report rounded scores consistently for reproducibility. https://github.com/castorini/pyserini/blob/master/docs/experiments-dpr.md
+
+The evaluator intentionally records raw ratings separately from adjudicated labels so future experiments can inspect assessor disagreement instead of treating the consensus score as an unexplained fact.
