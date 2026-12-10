@@ -6,7 +6,7 @@
 - `player.biliURL()` accepts only those exact playback paths; course detail pages, lookalike hosts, credentials, non-HTTPS URLs, and arbitrary ports are rejected.
 - The Obsidian Web Viewer trust gate recognizes Cheese playback pages so the follow toolbar and capture path can attach.
 - `MediaAdapter` resolves paid-course metadata via the pugv season endpoint and uses `aid+cid` for `player/v2`; it does not call the ordinary `web-interface/view` endpoint for Cheese.
-- Single-episode URLs must resolve to that exact episode. Season URLs use `user_status.progress.last_ep_id`; if the current episode cannot be proven, the first episode is marked guessed and subtitle ingestion is refused (`unknown-episode`) rather than silently attributing the wrong transcript.
+- Single-episode URLs must resolve to that exact episode. Season URLs use `user_status.progress.last_ep_id` as the server-provided progress hint. That field is not proof of the currently selected player tab; if it is absent, the first episode is marked guessed and subtitle ingestion is refused (`unknown-episode`). For deterministic attribution, use the exact `/cheese/play/ep{id}` URL and verify episode switching in the real WebView.
 - Purchase status is based on `user_status.payed`, then preview/购买 labels; `playable` is deliberately not treated as proof of purchase. `locked`, `login`, and `unknown-episode` produce different user guidance.
 - Episode duration is reused from the season response for subtitle-span verification.
 
