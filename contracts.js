@@ -83,6 +83,8 @@ const BLOCK_REASON = Object.freeze({
   DRAFT_INVALID: 'draft-invalid',
   /** 自动重试轮次耗尽：网络长期不可用，需要人确认网络/配置后再排。 */
   RETRY_EXHAUSTED: 'retry-exhausted',
+  /** 独立课程字幕/ASR 档案无法持久化。 */
+  TRANSCRIPT_ARCHIVE: 'transcript-archive',
 });
 
 /** 允许的状态迁移。未列出的迁移一律拒绝，不允许"差不多"地放行。 */
