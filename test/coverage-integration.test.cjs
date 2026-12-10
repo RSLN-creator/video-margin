@@ -142,6 +142,77 @@ test('认账成功（正文已写、账本未确认）必须补记覆盖，否�
   assert.equal(records[0].endMs, 630000);
 });
 
+test('COMMITTING 期间覆盖账本写入尚未完成时，并发 ingest 仍复用原任务', async () => {
+  const written = `${noteHead()}\\n### 已写章节\\n\\n上一轮正文已经成功写入。\\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+  const appendMany = h.coverage.appendMany.bind(h.coverage);
+  let signalStarted;
+  let release;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  h.coverage.appendMany = async (entries) => {
+    signalStarted();
+    await gate;
+    return appendMany(entries);
+  };
+
+  const processing = h.coordinator.process(jobId);
+  await started;
+  const replay = await h.coordinator.ingest({
+    jobId: 'job:commit-window-replay',
+    courseId: 'bilibili:BV1xx#p3',
+    sessionId: 'sess:commit-window-replay',
+    segmentId: 'seg:commit-window-replay',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 600000, endMs: 630000 },
+    samples: [],
+    subtitles: [],
+    transcripts: [],
+    nowMs: 2,
+  });
+
+  assert.equal(replay.inFlight, true);
+  assert.equal(replay.deduplicated, true);
+  assert.equal(replay.job.jobId, jobId);
+  assert.equal(replay.job.status, JOB_STATUS.COMMITTING,
+    '覆盖未持久化完成之前，原任务必须仍处于 in-flight 状态');
+  release();
+  const completed = await processing;
+  assert.equal(completed.status, JOB_STATUS.COMMITTED);
+  assert.equal((await h.coverage.all()).length, 1);
+});
+
+test('覆盖账本失败时保留 COMMITTING；恢复只补账本，不重新写笔记', async () => {
+  const written = `${noteHead()}\\n### 已写章节\\n\\n上一轮正文已经成功写入。\\n`;
+  const h = makeHarness({ initialNote: written });
+  const jobId = await stageCommitting(h, { written });
+  const original = h.coverage.appendMany.bind(h.coverage);
+  let failOnce = true;
+  h.coverage.appendMany = async (entries) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('temporary coverage write failure');
+    }
+    return original(entries);
+  };
+
+  const first = await h.coordinator.process(jobId);
+  assert.equal(first.status, JOB_STATUS.COMMITTING);
+  assert.equal(first.acknowledged, false);
+  assert.match(first.reason, /temporary coverage write failure/);
+  assert.equal((await h.coverage.all()).length, 0);
+  assert.equal(h.note, written);
+
+  const recovered = await h.coordinator.process(jobId);
+  assert.equal(recovered.status, JOB_STATUS.COMMITTED);
+  assert.equal(recovered.acknowledged, true);
+  assert.equal(recovered.coverageRecorded, true);
+  assert.equal((await h.coverage.all()).length, 1);
+  assert.equal(h.note, written, '恢复不能重新生成或重写 Markdown');
+});
+
 test('认账重复进入不会产生第二条覆盖记录（append 幂等）', async () => {
   const written = `${noteHead()}\n### 已写章节\n\n内容。\n`;
   const h = makeHarness({ initialNote: written });
