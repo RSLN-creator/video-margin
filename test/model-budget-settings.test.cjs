@@ -32,6 +32,8 @@ test('production request estimates input, refuses silent evidence loss and sends
 test('generation Job persists selected model, budget settings, estimate method and server usage', () => {
   for (const field of [
     'model: generated.requestParams?.model',
+    'outputBudgetTokens: generated.requestParams?.outputBudgetTokens',
+    'preferredOutputTokens: generated.requestParams?.preferredOutputTokens',
     'inputBudgetTokens: generated.requestParams?.inputBudgetTokens',
     'inputBudgetPercent: generated.requestParams?.inputBudgetPercent',
     'outputBudgetPercent: generated.requestParams?.outputBudgetPercent',
