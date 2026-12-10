@@ -101,6 +101,32 @@ test('文字截断：伸出边界的抖动在容差内放行（版面框与墨�
   assert.equal(check.ok, true);
 });
 
+test('仅有版面 textBlocks 时使用块级边界检查，并保留逐行证据缺失惩罚', () => {
+  const block = { id: 'text-1', bbox: { x: 0.45, y: 0.23, w: 0.3, h: 0.08 }, text: '', lines: 3 };
+  const clipped = checkTruncatedText(
+    candidate(REGION).region,
+    normalizeEvidence(cleanEvidence({ textLines: undefined, textBlocks: [block] })),
+    DEFAULTS,
+  );
+  assert.equal(clipped.ok, false);
+  assert.equal(clipped.fatal, true);
+  assert.equal(clipped.detail.granularity, 'block');
+  assert.match(clipped.reason, /版面文本块被边界切断/);
+
+  const complete = checkTruncatedText(
+    candidate(REGION).region,
+    normalizeEvidence(cleanEvidence({
+      textLines: undefined,
+      textBlocks: [{ id: 'text-1', bbox: { x: 0.15, y: 0.23, w: 0.3, h: 0.08 } }],
+    })),
+    DEFAULTS,
+  );
+  assert.equal(complete.ok, true);
+  assert.equal(complete.skipped, true, '块级框不能冒充逐行核验');
+  assert.equal(complete.penalty, DEFAULTS.penalties.missingTextLines);
+  assert.match(complete.reason, /没有逐行文字框/);
+});
+
 test('文字截断：完全没有 textLines 字段时标 skipped 并按缺失证据扣分', () => {
   const check = checkTruncatedText(
     candidate(REGION).region,

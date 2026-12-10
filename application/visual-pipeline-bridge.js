@@ -400,11 +400,28 @@ class VisualPipelineBridge {
         continue;
       }
       layouts[evidenceId] = analyzed.layout;
-      // 完整性判定只用到帧尺寸这一项内容证据；
-      // 文本行覆盖率等更强证据留给后续版本，这里不伪造。
+      // 把提取器真实提供的几何证据传给完整性判定：
+      // textBlocks 是合并后的版面块，不是 OCR 行或文字内容；figureBlocks 是图形区域估计。
+      // 不构造不存在的 textLines/fillRatio，缺失证据仍由 evaluator 如实扣分。
+      const layout = analyzed.layout;
       evidence[evidenceId] = {
-        frameWidth: analyzed.layout.frameWidth ?? null,
-        frameHeight: analyzed.layout.frameHeight ?? null,
+        frameWidth: layout.frameWidth ?? null,
+        frameHeight: layout.frameHeight ?? null,
+        ...(Array.isArray(layout.textBlocks) ? {
+          textBlocks: layout.textBlocks.map((block) => ({
+            id: block.id ?? null,
+            bbox: block.bbox,
+            text: block.text ?? '',
+            kind: block.kind ?? null,
+          })),
+        } : {}),
+        ...(Array.isArray(layout.figureBlocks) ? {
+          figureBlocks: layout.figureBlocks.map((block) => ({ bbox: block.bbox, kind: block.kind ?? null })),
+        } : {}),
+        ...(Array.isArray(layout.exclusions) ? {
+          exclusions: layout.exclusions.map((item) => ({ bbox: item.bbox, kind: item.kind ?? null })),
+        } : {}),
+        ...(layout.contentBox ? { contentBox: layout.contentBox } : {}),
       };
     }
 

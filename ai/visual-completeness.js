@@ -123,21 +123,20 @@ function overlapFraction(target, cover) {
 }
 
 /** 归一化文本行 → 校验过的矩形。缺 bbox 的行直接报错：没有几何就无法判断截断。 */
-function normalizeLines(lines) {
+function normalizeLines(lines, label = 'textLines') {
   if (!Array.isArray(lines)) return [];
   return lines.map((line, i) => {
-    // 允许直接传裸矩形，但必须能认出它是矩形：只有带有限 x 值才算，
-    // 否则一条 {text:'…'} 会被当成"矩形缺字段"，报出的错指向错误的原因。
+    // 允许直接传裸矩形，但必须能认出它是矩形：只有带有限 x 值才算。
     const raw = line?.bbox ?? (Number.isFinite(line?.x) ? line : null);
-    if (!raw || typeof raw !== 'object') throw new Error(`evidence.textLines[${i}] 缺少 bbox`);
+    if (!raw || typeof raw !== 'object') throw new Error(`evidence.${label}[${i}] 缺少 bbox`);
     for (const key of ['x', 'y', 'w', 'h']) {
-      if (!Number.isFinite(raw[key])) throw new Error(`evidence.textLines[${i}].bbox.${key} 必须是有限数`);
+      if (!Number.isFinite(raw[key])) throw new Error(`evidence.${label}[${i}].bbox.${key} 必须为有限数`);
     }
-    if (raw.w <= 0 || raw.h <= 0) throw new Error(`evidence.textLines[${i}].bbox 宽高必须为正数`);
+    if (raw.w <= 0 || raw.h <= 0) throw new Error(`evidence.${label}[${i}].bbox 宽高必须为正数`);
     return {
       bbox: { x: raw.x, y: raw.y, w: raw.w, h: raw.h },
       text: String(line?.text ?? ''),
-      groupId: line?.groupId ?? null,
+      groupId: line?.groupId ?? line?.id ?? null,
       kind: line?.kind ?? null,
     };
   });
@@ -161,8 +160,11 @@ function normalizeBoxes(list, label) {
  * 字段（全部可选，但缺哪项就在结论里说明哪项没核对）：
  *   frameWidth / frameHeight  原始帧像素尺寸，用于分辨率判定
  *   regionPixels              该区域裁出来后的像素尺寸 {width,height}（若上游已算过）
- *   textLines                 [{bbox, text?, groupId?, kind?}] 与 frame 同一坐标系的文本行
+ *   textLines                 [{bbox, text?, groupId?, kind?}] 与 frame 同一坐标系的逐行文字框（若有）
+ *   textBlocks                [{bbox, id?, kind?, lines?}] 合并后的版面文本块；不是 OCR 行
  *   figureBlocks              [{bbox, kind?}] 图形/公式连通块
+ *
+ * 只有 textLines 才能做逐行检查；textBlocks 仅提供较粗的块边界检查，并保留未核对惩罚。
  *   exclusions                [{bbox, kind}] 播放器 UI / 黑边 / 水印
  *   contentBox                有效内容带（去黑边后的画面），缺省整帧
  *   fillRatio                 [0,1] 区域内非背景像素占比（上游像素统计给出）
@@ -182,13 +184,15 @@ function normalizeEvidence(evidence) {
     regionPixels: hasRegionPixels
       ? { width: Number(input.regionPixels.width), height: Number(input.regionPixels.height) }
       : null,
-    textLines: normalizeLines(input.textLines),
+    textLines: normalizeLines(input.textLines, 'textLines'),
+    textBlocks: normalizeLines(input.textBlocks, 'textBlocks'),
     figureBlocks: normalizeBoxes(input.figureBlocks, 'figureBlocks'),
     exclusions: normalizeBoxes(input.exclusions, 'exclusions'),
     contentBox: input.contentBox ? normalizeBoxes([input.contentBox], 'contentBox')[0].bbox : { x: 0, y: 0, w: 1, h: 1 },
     fillRatio: Number.isFinite(input.fillRatio) ? Math.min(1, Math.max(0, input.fillRatio)) : null,
     provided: {
       textLines: Array.isArray(input.textLines),
+      textBlocks: Array.isArray(input.textBlocks),
       figureBlocks: Array.isArray(input.figureBlocks),
       // 分辨率可由帧尺寸或已算好的像素尺寸任一路径核对
       resolution: Boolean(input.frameWidth) || Boolean(input.frameHeight) || hasRegionPixels,
@@ -209,24 +213,27 @@ function normalizeEvidence(evidence) {
  * 落在候选里，未完全包含说明它伸出了边界。伸出 2% 以内算版面抖动，放过。
  */
 function checkTruncatedText(region, evidence, options) {
-  if (!evidence.provided.textLines && !evidence.textLines.length) {
+  const hasLines = evidence.provided.textLines;
+  const hasBlocks = evidence.provided.textBlocks;
+  const geometry = hasLines ? evidence.textLines : evidence.textBlocks;
+  if (!hasLines && !hasBlocks) {
     return {
       id: 'truncated-text',
       ok: true,
       skipped: true,
       penalty: options.penalties.missingTextLines,
-      reason: '没有文本行证据，文字截断未核对',
+      reason: '没有逐行文字框或版面文本块证据，文字边界未核对',
     };
   }
-  if (!evidence.textLines.length) {
-    // 上游报了空数组：画面里确实没有文字（纯图/纯板书推导），截断无从谈起。
-    return { id: 'truncated-text', ok: true, reason: '证据中无文本行' };
+  if (!geometry.length) {
+    // 显式空数组表示提取器已检查但没有检测到文字内容，不等同于字段缺失。
+    return { id: 'truncated-text', ok: true, reason: hasLines ? '证据中无文本行' : '版面提取器未检测到文本块' };
   }
   const cut = [];
-  for (const line of evidence.textLines) {
-    if (!intersectBox(region, line.bbox)) continue;
-    const inside = overlapFraction(line.bbox, region);
-    if (inside < 1 - options.truncationTolerance) cut.push({ ...line, inside });
+  for (const item of geometry) {
+    if (!intersectBox(region, item.bbox)) continue;
+    const inside = overlapFraction(item.bbox, region);
+    if (inside < 1 - options.truncationTolerance) cut.push({ ...item, inside });
   }
   if (cut.length) {
     const worst = cut.reduce((min, item) => Math.min(min, item.inside), 1);
@@ -235,8 +242,19 @@ function checkTruncatedText(region, evidence, options) {
       ok: false,
       fatal: true,
       penalty: options.penalties.truncatedText,
-      detail: { cutLines: cut.length, worstContained: round4(worst) },
-      reason: `${cut.length} 行文字被边界切断（最严重只剩 ${pct(worst)} 在区域内）`,
+      detail: { cutItems: cut.length, granularity: hasLines ? 'line' : 'block', worstContained: round4(worst) },
+      reason: hasLines
+        ? `${cut.length} 行文字被边界切断（最严重只剩 ${pct(worst)} 在区域内）`
+        : `${cut.length} 个版面文本块被边界切断（仅有块级几何证据，最严重只剩 ${pct(worst)} 在区域内）`,
+    };
+  }
+  if (!hasLines) {
+    return {
+      id: 'truncated-text',
+      ok: true,
+      skipped: true,
+      penalty: options.penalties.missingTextLines,
+      reason: '已按版面文本块边界检查，但没有逐行文字框，细粒度文字截断仍未核对',
     };
   }
   return { id: 'truncated-text', ok: true, reason: '' };
@@ -301,7 +319,9 @@ function checkAdjacentQuestion(region, evidence, options) {
       id: 'adjacent-question',
       ok: true,
       skipped: true,
-      reason: '没有文本行证据，相邻题未核对',
+      reason: evidence.provided.textBlocks
+        ? '有版面文本块框，但没有逐行分组证据，相邻题未核对'
+        : '没有文本行证据，相邻题未核对',
     };
   }
   const lines = containedLines(region, evidence);
