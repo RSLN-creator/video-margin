@@ -1298,6 +1298,7 @@ class PipelineCoordinator {
             entries: archivedRows,
             media: job.media,
             range: effectiveBundle.range,
+            currentRanges: effectiveBundle.incrementalRanges ?? [effectiveBundle.range],
             bundle: effectiveBundle,
             contextText: contextView,
             maxResults: 8,
