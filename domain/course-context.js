@@ -1045,13 +1045,16 @@ function rebuildFromMarkdown(markdown, options = {}) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const heading = /^\s{0,3}(#{2,4})\s+(.+)$/;
+  let lineStart = 0;
   for (const line of lines) {
+    const currentLineStart = lineStart;
+    lineStart += line.length + 1;
     const match = heading.exec(line);
     if (!match) continue;
     const title = match[2].trim();
     if (!title || title === '随堂笔记' || /课程基本信息|课程信息/.test(title)) continue;
     context.currentSectionTitle = title;
-    context.currentSectionPath = sectionPathAt(text, text.indexOf(line));
+    context.currentSectionPath = sectionPathAt(text, currentLineStart);
     context.currentSectionId = rebuiltSectionId(context.currentSectionPath) || null;
   }
 
