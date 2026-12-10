@@ -1,0 +1,471 @@
+'use strict';
+
+/**
+ * 成对盲评运行器。
+ *
+ * 真实模型 API 调用只在用户本地显式运行；CI 只测试纯函数/格式。
+ * 默认使用冻结的 3.5.1 baseline 与当前候选 prompt 模块。
+ *
+ * 示例：
+ *   DEEPSEEK_API_KEY=... node tools/golden-set-paired-live.cjs --limit 2 --runs 2
+ *   node tools/golden-set-paired-live.cjs --samples /private/eval/samples.json --runs 3
+ *
+ * --samples JSON 可以是数组或 { "samples": [...] }。
+ * 每个样本至少包含 key 与 subtitles/frames，并且必须显式标注 provenance。
+ * real-course / real-media 样本应仅在你有权发送给 DeepSeek 并授权给评审者阅读时使用。
+ *
+ * 输出写到操作系统临时目录（或 --out-dir），避免把真实课堂材料误提交进仓库：
+ *   *.reviewer-*.json：匿名评审包，可单独交给不同评审者
+ *   *.blind-key.json：私有映射，全部评审完成前不得分享
+ *   *.raw.json：包含 baseline/candidate 标签及模型元数据，只有协调者可读
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const { GOLDEN_SAMPLES } = require('../ai/golden-set');
+const { buildAll, requestStats } = require('../ai/golden-set-runner');
+const { evaluateNote } = require('../ai/note-quality-rubric');
+const { parseDraft } = require('../ai/response-parser');
+const { resolveModelRequestConfig } = require('../ai/model-request-config');
+const { createBlindReviewPackets } = require('../ai/evaluation-pairing');
+
+const API_BASE = 'https://api.deepseek.com';
+const DEFAULT_MODEL = 'deepseek-flash';
+const DEFAULT_BASELINE = 'ai/prompts/follow-note-baseline-3.5.1.js';
+const DEFAULT_CANDIDATE = 'ai/prompts/follow-note.js';
+
+function parseArgs(argv) {
+  const args = {
+    model: DEFAULT_MODEL,
+    baselineModule: DEFAULT_BASELINE,
+    candidateModule: DEFAULT_CANDIDATE,
+    samples: null,
+    // No --samples means a 2-sample constructed smoke run by default.
+    // A supplied dataset runs in full unless the user explicitly sets --limit.
+    limit: null,
+    confirmDeepSeekSend: false,
+    runs: 1,
+    outDir: null,
+    reviewers: ['reviewer-1', 'reviewer-2'],
+  };
+  const valueOptions = new Set([
+    '--model', '--baseline-module', '--candidate-module',
+    '--samples', '--limit', '--runs', '--out-dir', '--reviewers',
+  ]);
+  for (let i = 0; i < argv.length; i += 1) {
+    const option = argv[i];
+    if (option === '--confirm-deepseek-send') {
+      args.confirmDeepSeekSend = true;
+      continue;
+    }
+    if (!valueOptions.has(option)) throw new Error(`未知参数：${option}`);
+    const value = argv[i + 1];
+    if (!value || value.startsWith('--')) throw new Error(`${option} 缺少参数值`);
+    i += 1;
+    if (option === '--model') args.model = value;
+    else if (option === '--baseline-module') args.baselineModule = value;
+    else if (option === '--candidate-module') args.candidateModule = value;
+    else if (option === '--samples') args.samples = value;
+    else if (option === '--out-dir') args.outDir = value;
+    else if (option === '--reviewers') args.reviewers = value.split(',').map((item) => item.trim()).filter(Boolean);
+    else if (option === '--limit') {
+      args.limit = Number(value);
+      if (!Number.isInteger(args.limit) || args.limit < 0) {
+        throw new Error('--limit 必须是非负整数；0 表示全部样本');
+      }
+    } else if (option === '--runs') {
+      args.runs = Number(value);
+      if (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 10) {
+        throw new Error('--runs 必须是 1–10 的整数');
+      }
+    }
+  }
+  if (!args.model.trim()) throw new Error('--model 不能为空');
+  if (args.reviewers.length < 2 || new Set(args.reviewers).size !== args.reviewers.length) {
+    throw new Error('--reviewers 至少需要两个不同的评审者 ID');
+  }
+  return args;
+}
+
+function selectSamples(samples, args) {
+  if (!Array.isArray(samples) || samples.length === 0) throw new Error('没有可运行的样本');
+  if (args.limit === null) return args.samples ? samples : samples.slice(0, 2);
+  return args.limit === 0 ? samples : samples.slice(0, args.limit);
+}
+
+function createPrivateRunDirectory(baseDirectory, {
+  timestamp = new Date().toISOString().replace(/[:.]/g, '-'),
+  suffix = crypto.randomBytes(4).toString('hex'),
+} = {}) {
+  const parent = path.resolve(baseDirectory);
+  fs.mkdirSync(parent, { recursive: true });
+  const directory = path.join(parent, `video-margin-paired-eval-${timestamp}-${suffix}`);
+  fs.mkdirSync(directory, { recursive: false, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(directory, 0o700);
+  return directory;
+}
+
+function readKey() {
+  if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY.trim();
+  const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
+  if (!fs.existsSync(file)) return '';
+  const text = fs.readFileSync(file, 'utf8');
+  const match = /^\s*DEEPSEEK_API_KEY:\s*(\S+)\s*$/m.exec(text);
+  return match ? match[1].trim() : '';
+}
+
+function loadPromptModule(modulePath) {
+  const resolved = path.resolve(process.cwd(), modulePath);
+  // eslint-disable-next-line import/no-dynamic-require, global-require
+  const promptLib = require(resolved);
+  for (const field of ['buildSystemPrompt', 'buildUserMessage', 'preferenceHash', 'PROMPT_VERSION']) {
+    if (!promptLib || (typeof promptLib[field] !== 'function' && field !== 'PROMPT_VERSION')) {
+      throw new Error(`提示词模块缺少导出：${field} (${resolved})`);
+    }
+  }
+  if (!promptLib.PROMPT_VERSION) throw new Error(`提示词模块没有 PROMPT_VERSION：${resolved}`);
+  return { promptLib, resolved };
+}
+
+function validateSamples(samples) {
+  if (!Array.isArray(samples) || samples.length === 0) throw new Error('样本必须是非空数组');
+  const sampleKeys = new Set();
+  for (const sample of samples) {
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw new Error('样本必须是对象');
+    if (typeof sample.key !== 'string' || !sample.key.trim()) throw new Error('每个样本必须有非空 key');
+    if (sampleKeys.has(sample.key)) throw new Error(`样本 key 重复：${sample.key}`);
+    sampleKeys.add(sample.key);
+    if (!sample.provenance) throw new Error(`样本 ${sample.key} 必须显式标注 provenance`);
+    if (!['real-course', 'real-media', 'real-note', 'constructed'].includes(sample.provenance)) {
+      throw new Error(`样本 ${sample.key} 的 provenance 不受支持：${sample.provenance}`);
+    }
+    if (sample.outputLanguage && !['zh-CN', 'en', 'source'].includes(sample.outputLanguage)) {
+      throw new Error(`样本 ${sample.key} 的 outputLanguage 不受支持：${sample.outputLanguage}`);
+    }
+    if (sample.subtitles !== undefined && !Array.isArray(sample.subtitles)) {
+      throw new Error(`样本 ${sample.key} 的 subtitles 必须是数组`);
+    }
+    if (sample.frames !== undefined && !Array.isArray(sample.frames)) {
+      throw new Error(`样本 ${sample.key} 的 frames 必须是数组`);
+    }
+    const evidenceIds = new Set();
+    for (const [index, cue] of (sample.subtitles ?? []).entries()) {
+      if (!cue || typeof cue.id !== 'string' || !cue.id.trim()) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 缺少 evidence id`);
+      }
+      if (evidenceIds.has(cue.id)) throw new Error(`样本 ${sample.key} 的 evidence id 重复：${cue.id}`);
+      evidenceIds.add(cue.id);
+      if (!Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs) || cue.endMs < cue.startMs) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 时间范围无效`);
+      }
+      if (typeof cue.text !== 'string' || !cue.text.trim()) {
+        throw new Error(`样本 ${sample.key} 的 subtitles[${index}] 文本为空`);
+      }
+    }
+    for (const [index, frame] of (sample.frames ?? []).entries()) {
+      if (!frame || typeof frame.evidenceId !== 'string' || !frame.evidenceId.trim()) {
+        throw new Error(`样本 ${sample.key} 的 frames[${index}] 缺少 evidenceId`);
+      }
+      if (evidenceIds.has(frame.evidenceId)) throw new Error(`样本 ${sample.key} 的 evidence id 重复：${frame.evidenceId}`);
+      evidenceIds.add(frame.evidenceId);
+      if (!Number.isFinite(frame.atMs) || frame.atMs < 0) {
+        throw new Error(`样本 ${sample.key} 的 frames[${index}] 时间无效`);
+      }
+    }
+    if (!evidenceIds.size) throw new Error(`样本 ${sample.key} 没有字幕或画面证据`);
+    if (sample.taskInstruction !== undefined && typeof sample.taskInstruction !== 'string') {
+      throw new Error(`样本 ${sample.key} 的 taskInstruction 必须是字符串`);
+    }
+  }
+  return samples;
+}
+
+function loadSamples(filePath) {
+  if (!filePath) return validateSamples(GOLDEN_SAMPLES);
+  const raw = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+  const samples = Array.isArray(raw) ? raw : raw?.samples;
+  return validateSamples(samples);
+}
+
+async function callModel({ key, model, system, message, signal, allowedEvidenceIds }) {
+  const config = resolveModelRequestConfig({ task: 'golden' });
+  const started = Date.now();
+  const response = await fetch(`${API_BASE}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: message },
+      ],
+      max_tokens: config.maxTokens,
+      stream: false,
+      thinking: { type: 'disabled' },
+      temperature: 0.3,
+    }),
+    signal,
+  });
+  const elapsedMs = Date.now() - started;
+  const raw = await response.text();
+  if (!response.ok) {
+    return { status: 'request-failed', code: `HTTP_${response.status}`, reason: raw.slice(0, 400), elapsedMs };
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs };
+  }
+  const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
+  const finishReason = data?.choices?.[0]?.finish_reason ?? null;
+  const parsed = parseDraft(text, {
+    finishReason,
+    allowedEvidenceIds,
+  });
+  if (!parsed.ok) {
+    return {
+      status: 'parse-failed',
+      reason: parsed.reason,
+      detail: parsed.detail ?? null,
+      raw: text.slice(0, 600),
+      elapsedMs,
+      finishReason,
+      usage: data?.usage ?? null,
+      actualModel: data?.model ?? null,
+    };
+  }
+  const markdown = parsed.draft.markdown;
+  return {
+    status: 'ok',
+    markdown,
+    draft: parsed.draft,
+    evaluation: evaluateNote(markdown),
+    elapsedMs,
+    finishReason,
+    usage: data?.usage ?? null,
+    actualModel: data?.model ?? null,
+  };
+}
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+async function runPair({ key, model, sample, runIndex, baseline, candidate, invokeModel = callModel, chooseOrder = null }) {
+  const customPrompt = [
+    sample.customPrompt ?? '',
+    sample.taskInstruction ? `本次用户明确任务指令：\n${sample.taskInstruction}` : '',
+  ].filter(Boolean).join('\n\n');
+  const baselineBuilt = buildAll([sample], { promptLib: baseline.promptLib, customPrompt })[0];
+  const candidateBuilt = buildAll([sample], { promptLib: candidate.promptLib, customPrompt })[0];
+  const evidenceHash = sha256(JSON.stringify(sample));
+  const baselineInput = sha256(`${baselineBuilt.system}\n\n${baselineBuilt.message}`);
+  const candidateInput = sha256(`${candidateBuilt.system}\n\n${candidateBuilt.message}`);
+  const order = chooseOrder ? chooseOrder() : (crypto.randomInt(0, 2) === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline']);
+  if (!Array.isArray(order) || order.length !== 2 || new Set(order).size !== 2 || !order.includes('baseline') || !order.includes('candidate')) {
+    throw new Error('chooseOrder 必须返回 baseline/candidate 的完整排列');
+  }
+  const allowedEvidenceIds = new Set([
+    ...(sample.subtitles ?? []).map((cue) => cue.id),
+    ...(sample.frames ?? []).map((frame) => frame.evidenceId),
+  ].filter(Boolean));
+  const outcomes = {};
+  for (const variant of order) {
+    const built = variant === 'baseline' ? baselineBuilt : candidateBuilt;
+    try {
+      outcomes[variant] = await invokeModel({
+        key,
+        model,
+        system: built.system,
+        message: built.message,
+        signal: new AbortController().signal,
+        allowedEvidenceIds,
+      });
+    } catch (error) {
+      outcomes[variant] = {
+        status: 'request-error',
+        reason: error?.message || String(error),
+        elapsedMs: null,
+      };
+    }
+  }
+  return {
+    sampleKey: sample.key,
+    evidenceHash,
+    runIndex,
+    sample: {
+      title: sample.title ?? '',
+      categories: sample.categories ?? [],
+      provenance: sample.provenance ?? 'unspecified',
+      outputLanguage: sample.outputLanguage ?? 'zh-CN',
+      goal: sample.goal ?? 'follow-note',
+      sourceLanguage: sample.sourceLanguage ?? null,
+      transcriptLanguage: sample.transcriptLanguage ?? null,
+      taskInstruction: sample.taskInstruction ?? '',
+      subtitles: sample.subtitles ?? [],
+      contextView: sample.contextView ?? '',
+      speechGap: sample.speechGap ?? '',
+      range: sample.range ?? null,
+      frames: (sample.frames ?? []).map((frame) => ({
+        evidenceId: frame.evidenceId ?? null,
+        atMs: frame.atMs ?? null,
+        note: frame.note ?? null,
+      })),
+      evidenceLimitations: (sample.frames ?? []).length
+        ? ['当前 paired harness 的 frame 仅作为时间标记；实际图像像素没有发送给模型。']
+        : [],
+    },
+    baseline: {
+      promptVersion: baseline.promptLib.PROMPT_VERSION,
+      promptModule: path.basename(baseline.resolved),
+      requestHash: baselineInput,
+      stats: requestStats(baselineBuilt),
+      ...outcomes.baseline,
+    },
+    candidate: {
+      promptVersion: candidate.promptLib.PROMPT_VERSION,
+      promptModule: path.basename(candidate.resolved),
+      requestHash: candidateInput,
+      stats: requestStats(candidateBuilt),
+      ...outcomes.candidate,
+    },
+    executionOrder: order,
+  };
+}
+
+function summarize(pairs) {
+  const variants = ['baseline', 'candidate'];
+  return Object.fromEntries(variants.map((variant) => {
+    const rows = pairs.map((pair) => pair[variant]);
+    const successful = rows.filter((row) => row.status === 'ok');
+    const sum = (selector) => successful.reduce((total, row) => total + (Number(selector(row)) || 0), 0);
+    return [variant, {
+      successCount: successful.length,
+      failureCount: rows.length - successful.length,
+      averageLatencyMs: successful.length ? Math.round(sum((row) => row.elapsedMs) / successful.length) : null,
+      inputTokens: sum((row) => row.usage?.prompt_tokens),
+      outputTokens: sum((row) => row.usage?.completion_tokens),
+      totalTokens: sum((row) => row.usage?.total_tokens),
+    }];
+  }));
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.confirmDeepSeekSend) {
+    throw new Error('真实模型评测会把样本发送给 DeepSeek；确认授权后添加 --confirm-deepseek-send 才会继续');
+  }
+  const key = readKey();
+  if (!key) throw new Error('未找到 DEEPSEEK_API_KEY（环境变量或 ~/.dsh/.credentials.yaml）');
+
+  const baseline = loadPromptModule(args.baselineModule);
+  const candidate = loadPromptModule(args.candidateModule);
+  if (baseline.resolved === candidate.resolved) {
+    throw new Error('baseline 与 candidate 指向相同提示词模块，不能执行成对对照');
+  }
+  if (baseline.promptLib.PROMPT_VERSION === candidate.promptLib.PROMPT_VERSION) {
+    throw new Error('baseline 与 candidate 的 PROMPT_VERSION 相同；请先递增候选版本，避免无效对照');
+  }
+  const samples = selectSamples(loadSamples(args.samples), args);
+
+  const pairs = [];
+  for (const sample of samples) {
+    for (let runIndex = 1; runIndex <= args.runs; runIndex += 1) {
+      process.stdout.write(`· ${sample.key} #${runIndex}: baseline/candidate … `);
+      const pair = await runPair({ key, model: args.model, sample, runIndex, baseline, candidate });
+      pairs.push(pair);
+      const baselineStatus = pair.baseline.status;
+      const candidateStatus = pair.candidate.status;
+      process.stdout.write(`${baselineStatus} / ${candidateStatus} (order: ${pair.executionOrder.join(' → ')})\n`);
+    }
+  }
+
+  const blinded = createBlindReviewPackets(pairs, { reviewerIds: args.reviewers });
+  const generatedAt = new Date().toISOString();
+  const outDir = createPrivateRunDirectory(args.outDir || os.tmpdir());
+
+  const rawReport = {
+    schemaVersion: 1,
+    generatedAt,
+    model: args.model,
+    request: {
+      maxTokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
+      temperature: 0.3,
+      thinking: 'disabled',
+    },
+    promptVersions: {
+      baseline: baseline.promptLib.PROMPT_VERSION,
+      candidate: candidate.promptLib.PROMPT_VERSION,
+    },
+    sampleProvenance: samples.reduce((acc, sample) => {
+      const keyName = sample.provenance ?? 'unspecified';
+      acc[keyName] = (acc[keyName] ?? 0) + 1;
+      return acc;
+    }, {}),
+    runCountPerSample: args.runs,
+    pairCount: pairs.length,
+    summary: summarize(pairs),
+    pairs,
+    disclosure: [
+      '这是一项模型输出对照实验，不是人工评分结论。',
+      '真实模型调用使用同一模型名、max_tokens、temperature 和 thinking 配置；baseline/candidate 调用顺序在每个样本重复内随机化。',
+      '默认只抽取前 2 条构造样本做小规模试跑；--limit 0 才会运行完整构造集。只有显式提供并标记的真实样本才会计入 real-course / real-media。',
+      '当前 runner 不向模型发送 frame 像素；含 frames 的样本只能用于字幕/文本路径评测，不得作为视觉能力证据。',
+      '自动机器判据不能替代人工事实、逻辑、教学价值与证据归属评分。',
+      '请求及原始输出可能含个人/版权材料；只在具备发送和评审授权时执行，并限制输出目录访问。',
+    ],
+  };
+
+  const prefix = path.join(outDir, 'paired-evaluation');
+  const files = {
+    raw: `${prefix}.raw.json`,
+    blindKey: `${prefix}.blind-key.json`,
+    reviewers: blinded.packets.map((packet) => ({
+      reviewerId: packet.reviewerId,
+      file: `${prefix}.${packet.reviewerId}.json`,
+      packet,
+    })),
+  };
+  fs.writeFileSync(files.raw, JSON.stringify(rawReport, null, 2), { mode: 0o600 });
+  fs.writeFileSync(files.blindKey, JSON.stringify({
+    schemaVersion: 1,
+    generatedAt,
+    warning: '私有解盲映射：所有评审提交前不得分享或打开。',
+    mappings: blinded.privateKey,
+  }, null, 2), { mode: 0o600 });
+  for (const reviewer of files.reviewers) {
+    fs.writeFileSync(reviewer.file, JSON.stringify(reviewer.packet, null, 2), { mode: 0o600 });
+  }
+
+  const failures = pairs.filter((pair) => pair.baseline.status !== 'ok' || pair.candidate.status !== 'ok').length;
+  console.log(`\n配对完成：${pairs.length} 组，失败配对 ${failures} 组。`);
+  console.log(`模型：${args.model}；baseline：${baseline.promptLib.PROMPT_VERSION}；candidate：${candidate.promptLib.PROMPT_VERSION}`);
+  console.log(`输出目录：${outDir}`);
+  console.log('请把各 reviewer JSON 分别交给不同评审者；blind-key 与 raw JSON 不得分享给评审者。');
+  if (failures) process.exitCode = 1;
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error('成对评测失败：', error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  parseArgs,
+  loadSamples,
+  validateSamples,
+  loadPromptModule,
+  selectSamples,
+  createPrivateRunDirectory,
+  runPair,
+  summarize,
+};
