@@ -36,9 +36,9 @@ function validateEntry(entry, index, courseId) {
     throw new Error(label + '.kind is invalid');
   }
   nonEmpty(entry.label, label + '.label');
-  if (!Array.isArray(entry.sectionPath)
+  if (!Array.isArray(entry.sectionPath) || entry.sectionPath.length > 8
     || entry.sectionPath.some((part) => typeof part !== 'string' || !part.trim())) {
-    throw new Error(label + '.sectionPath must be an array of non-empty strings');
+    throw new Error(label + '.sectionPath must be an array of at most 8 non-empty strings');
   }
   mediaTime(entry.startMs, label + '.startMs');
   mediaTime(entry.endMs, label + '.endMs');
@@ -61,8 +61,10 @@ function validateEntry(entry, index, courseId) {
     anchorKeys.add(key);
   }
   if (!Array.isArray(entry.evidenceRefs) || !entry.evidenceRefs.length
-    || entry.evidenceRefs.some((ref) => typeof ref !== 'string' || !ref.trim())) {
-    throw new Error(label + '.evidenceRefs must be a non-empty string array');
+    || entry.evidenceRefs.length > 24
+    || entry.evidenceRefs.some((ref) => typeof ref !== 'string' || !ref.trim())
+    || new Set(entry.evidenceRefs).size !== entry.evidenceRefs.length) {
+    throw new Error(label + '.evidenceRefs must contain 1–24 unique non-empty strings');
   }
   nonEmpty(entry.jobId, label + '.jobId');
   nonEmpty(entry.sessionId, label + '.sessionId');
