@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 const { getRecentMarkdownFiles, getRecentCourseFiles, getDueReviewFiles, getQuickActionStates, chooseHomeLeaf, homeStatusViewModel, latestWriteViewModel, playbackResumeViewModel, formatPlaybackPosition, isMarkdownVaultChange, relativeTime } = require('../ui/home-model');
 const { PlaybackCheckpointStore } = require('../infrastructure/playback-checkpoint-store');
@@ -193,7 +195,7 @@ test('Home opens the latest committed note and does not leave a dead button when
   }
 });
 
-test('最近课程行提供生成/打开复习卡入口，并调用对应的生产方法', () => {
+test('最近课程的单一复习入口根据复习卡文件切换生成/打开方法', async () => {
   const loaded = loadSettingTab();
   try {
     const { VideoMarginHomeView } = require('../views/home-view');
@@ -203,43 +205,45 @@ test('最近课程行提供生成/打开复习卡入口，并调用对应的生�
       basename: '电磁场',
       stat: { mtime: 1_000_000 },
     };
-    const runCase = (existingCards) => {
-      const calls = [];
-      const view = Object.create(VideoMarginHomeView.prototype);
-      const cardsPath = '课程/电磁场 · 复习卡.md';
-      Object.assign(view, {
-        recentCoursesEl: makeHomeTestElement(),
-        plugin: {
-          settings: { noteBindings: { course: course.path } },
-          reviewCardsPath: () => cardsPath,
-          makeReviewCards: (file) => { calls.push(['generate', file]); },
-          openReviewCards: (file) => { calls.push(['open', file]); },
+    const calls = [];
+    let cardsExist = false;
+    const view = Object.create(VideoMarginHomeView.prototype);
+    const cardsPath = '课程/电磁场 · 复习卡.md';
+    Object.assign(view, {
+      recentCoursesEl: makeHomeTestElement(),
+      plugin: {
+        settings: { noteBindings: { course: course.path } },
+        reviewCardsPath: () => cardsPath,
+        makeReviewCards: (file) => {
+          calls.push(['generate', file]);
+          cardsExist = true;
         },
-        app: {
-          vault: {
-            getMarkdownFiles: () => [course],
-            getAbstractFileByPath: (path) => path === cardsPath && existingCards ? { path, extension: 'md' } : null,
-          },
-          metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
-          workspace: { getLeaf: () => ({ openFile() {} }) },
+        openReviewCards: (file) => calls.push(['open', file]),
+      },
+      app: {
+        vault: {
+          getMarkdownFiles: () => [course],
+          getAbstractFileByPath: (path) => path === cardsPath && cardsExist ? { path, extension: 'md' } : null,
         },
-      });
-      view.renderRecentCourses();
-      const review = findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-course-review')[0];
-      return { review, calls };
-    };
+        metadataCache: { getFileCache: () => ({ frontmatter: {} }) },
+        workspace: { getLeaf: () => ({ openFile() {} }) },
+      },
+    });
 
-    const noCards = runCase(false);
-    assert.ok(noCards.review);
-    assert.equal(noCards.review.children[0].text, '生成复习卡');
-    noCards.review.listeners.click();
-    assert.deepEqual(noCards.calls, [['generate', course]]);
+    view.renderRecentCourses();
+    let review = findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-review-selected')[0];
+    assert.ok(review);
+    assert.equal(review.textContent, '生成复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls, [['generate', course]]);
 
-    const hasCards = runCase(true);
-    assert.ok(hasCards.review);
-    assert.equal(hasCards.review.children[0].text, '打开复习卡');
-    hasCards.review.listeners.click();
-    assert.deepEqual(hasCards.calls, [['open', course]]);
+    view.renderRecentCourses();
+    review = findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-review-selected')[0];
+    assert.equal(review.textContent, '打开复习卡');
+    await review.listeners.click();
+    assert.deepEqual(calls[1], ['open', course]);
+    assert.equal(findHomeElements(view.recentCoursesEl, (item) => item.className === 'vm-home-course-review').length, 0,
+      '复习卡按钮不应在每一门课程旁重复出现');
   } finally {
     loaded.uninstall();
   }
@@ -749,7 +753,6 @@ test('Home coalesces repeated markdown vault events and clears the scheduled ref
     let courses = 0;
     let due = 0;
     Object.assign(view, {
-      contentEl: { isConnected: true },
       unsubscribePipeline: null,
       unsubscribePlaybackCheckpoint: null,
       renderRecent: () => { recent += 1; },
