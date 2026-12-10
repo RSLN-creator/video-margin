@@ -190,7 +190,7 @@ B、C 两类都要服务于"讲清楚"，不是用来把课堂没讲的东西补
 const OUTPUT_SCHEMA = `只输出一个 JSON 对象，不要任何解释文字或代码围栏：
 {
   "section": { "action": "continue" | "start", "sectionId": "sec-xxx", "title": "仅 action 为 start 时必填" },
-  "markdown": "本段课堂笔记正文（Markdown，自然段落）",
+  "markdown": "本段媒体内容的 Markdown 正文（按媒体类型、信息结构与用户目标自适应呈现）",
   "evidenceRefs": ["<证据 ID，逐字复制>"],
   "uncertainClaims": [
     {
