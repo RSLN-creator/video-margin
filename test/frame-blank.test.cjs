@@ -61,6 +61,14 @@ test('纯白画面不算 blank（白底 PPT 是常见课堂画面）', () => {
   assert.equal(isBlankCanvas(white), false);
 });
 
+test('webview-injected describeFrame receives its blank-frame helper in the isolated context', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'capture.js'), 'utf8');
+  assert.match(src, /describe:\(function\(\)\{const isBlankCanvas=\(\$\{isBlankCanvas\}\);return \(\$\{describeFrame\}\);\}\)\(\)/,
+    'the injected describeFrame must close over isBlankCanvas; the webview has no module scope');
+});
+
 test('取像素失败时按"有画面"处理，不误杀', () => {
   const broken = {
     ownerDocument: { createElement: () => ({ getContext: () => ({ drawImage: () => {}, getImageData: () => { throw new Error('tainted'); } }) }) },
