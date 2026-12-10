@@ -750,7 +750,7 @@ class VMSettingTab extends PluginSettingTab {
       if (Number.isFinite(config.modelContextWindow) && Number.isFinite(config.inputBudgetTokens)) {
         budgetHost.setText(
           `当前模型上下文 ${config.modelContextWindow.toLocaleString('en-US')} tokens；输入预算上限约 ${config.inputBudgetTokens.toLocaleString('en-US')} tokens（${config.inputBudgetPercent}%）；`
-          + `本任务实际输出 max_tokens 上限 ${config.maxTokens.toLocaleString('en-US')}（${config.outputBudgetPercent}% 设置，且受任务档位约束）。`
+          + `本任务输出 max_tokens 硬上限 ${config.maxTokens.toLocaleString('en-US')}（${config.outputBudgetPercent}%）；常规输出目标约 ${config.preferredOutputTokens.toLocaleString('en-US')} tokens，模型可按内容决定是否需要更多。`
           + '输入估算是保守启发式，不是官方 tokenizer；服务器返回的 usage 才是实际计量。',
         );
       } else {
@@ -776,7 +776,7 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('输出预算比例')
-      .setDesc('相对于模型官方单次输出上限，同时按当前任务档位缩放实际 max_tokens；可精细调节，不会一律使用模型最大值。')
+      .setDesc('相对于模型官方单次输出上限，直接调整请求 max_tokens 硬上限；任务档位只作为模型的常规篇幅参考，不会把官方预算再次锁死。')
       .addSlider((s) => s
         .setLimits(10, 100, 1)
         .setValue(this.plugin.settings.outputBudgetPercent ?? 100)
