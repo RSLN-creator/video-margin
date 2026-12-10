@@ -309,7 +309,6 @@ class PlayerCapture {
 }
 
 module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-, 'i').test(url.pathname);
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
@@ -351,7 +350,6 @@ module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, 
 }
 
 module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-, 'i').test(url.pathname);
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
@@ -393,7 +391,6 @@ module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, 
 }
 
 module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
-, 'i').test(url.pathname);
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
