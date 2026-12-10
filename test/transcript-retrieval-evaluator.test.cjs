@@ -1,0 +1,179 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const {
+  calculateRankingMetrics,
+  evaluateDataset,
+  validateDataset,
+} = require('../domain/transcript-retrieval-evaluation');
+const {
+  evaluateFile,
+  parseArgs,
+  writeReport,
+} = require('../tools/transcript-retrieval-evaluator.cjs');
+
+function entry({
+  id,
+  courseId = 'course-a',
+  targetPath = 'notes/course-a.md',
+  provider = 'bilibili',
+  videoId = 'BV1xx411c7mD',
+  pageId = 'p1',
+  sourceKey = 'bilibili:BV1xx411c7mD#p1',
+  startMs,
+  endMs,
+  text,
+}) {
+  return {
+    id, courseId, targetPath, provider, videoId, pageId, sourceKey,
+    startMs, endMs, text,
+  };
+}
+
+function fixture() {
+  const entries = [
+    entry({ id: 'relevant-a', startMs: 1_000, endMs: 2_000, text: '共射放大电路的电压增益由负载电阻决定' }),
+    entry({ id: 'relevant-b', startMs: 3_000, endMs: 4_000, text: '共射放大器中频电压放大倍数与集电极负载有关' }),
+    entry({ id: 'irrelevant', startMs: 5_000, endMs: 6_000, text: '滤波电容容抗随频率变化' }),
+    entry({
+      id: 'current-overlap', pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2',
+      startMs: 9_500, endMs: 10_500, text: '共射放大电路电压增益的当前讲解',
+    }),
+    entry({
+      id: 'future', pageId: 'p2', sourceKey: 'bilibili:BV1xx411c7mD#p2',
+      startMs: 20_000, endMs: 21_000, text: '共射放大电路增益的未来推导',
+    }),
+    entry({
+      id: 'foreign-course',
+      courseId: 'course-b',
+      targetPath: 'notes/course-b.md',
+      sourceKey: 'bilibili:BV2yy411c7mD#p1',
+      videoId: 'BV2yy411c7mD',
+      startMs: 1_000,
+      endMs: 2_000,
+      text: '共射放大电路电压增益',
+    }),
+  ];
+  return {
+    schemaVersion: 1,
+    datasetId: 'synthetic-cross-part-retrieval',
+    provenance: 'constructed',
+    corpusCoverage: 'complete',
+    k: 2,
+    maxChars: 500,
+    annotation: { method: 'expert', rubricVersion: 'v1', adjudicated: true },
+    cases: [{
+      id: 'p2-query-1',
+      courseId: 'course-a',
+      targetPath: 'notes/course-a.md',
+      media: {
+        provider: 'bilibili',
+        sourceKey: 'bilibili:BV1xx411c7mD#p2',
+        videoId: 'BV1xx411c7mD',
+        pageId: 'p2',
+      },
+      range: { startMs: 10_000, endMs: 15_000 },
+      bundle: { subtitles: [{ text: '共射放大电路电压增益如何计算' }], transcripts: [] },
+      contextText: '当前章节：放大电路',
+      entries,
+      judgements: [
+        { entryId: 'relevant-a', relevance: 3, rationale: 'Directly explains the gain and its determining factors.' },
+        { entryId: 'relevant-b', relevance: 2, rationale: 'Same concept expressed with different terminology.' },
+        { entryId: 'irrelevant', relevance: 0, rationale: 'This row discusses filter capacitor impedance.' },
+      ],
+      noRelevantEvidence: false,
+    }],
+  };
+}
+
+test('ranking metrics use fixed-K precision and graded DCG/nDCG correctly', () => {
+  const perfect = calculateRankingMetrics([3, 2], [3, 2, 0], 2);
+  assert.deepEqual(perfect, {
+    precisionAtK: 1,
+    recallAtK: 1,
+    mrr: 1,
+    ndcgAtK: 1,
+    relevantCount: 2,
+    relevantRetrievedAtK: 2,
+  });
+
+  const reversed = calculateRankingMetrics([0, 3], [3, 2, 0], 2);
+  assert.equal(reversed.precisionAtK, 0.5);
+  assert.equal(reversed.recallAtK, 0.5);
+  assert.equal(reversed.mrr, 0.5);
+  assert.ok(reversed.ndcgAtK < 1);
+});
+
+test('dataset validation requires exhaustive historical candidate judgements', () => {
+  const dataset = fixture();
+  assert.equal(validateDataset(dataset), dataset);
+  dataset.cases[0].judgements.pop();
+  assert.throws(() => validateDataset(dataset), /judge every in-scope historical candidate/);
+});
+
+test('real-course Gold Sets require dual human annotation and adjudication', () => {
+  const dataset = fixture();
+  dataset.provenance = 'real-course';
+  dataset.annotation = { method: 'human', annotatorCount: 1, adjudicated: false, rubricVersion: 'v1' };
+  assert.throws(() => validateDataset(dataset), />=2 human annotators and adjudicated/);
+});
+
+test('evaluation excludes future/current and foreign course/note rows before retrieval', () => {
+  const report = evaluateDataset(fixture(), { datasetText: '{"fixture":true}' });
+  const item = report.cases[0];
+  assert.equal(item.candidateAudit.excludedOutOfScopeRows, 1);
+  assert.equal(item.candidateAudit.futureRows, 1);
+  assert.equal(item.candidateAudit.currentOverlapRows, 1);
+  assert.equal(item.candidateAudit.selectedFutureGroupCount, 0);
+  assert.equal(item.candidateAudit.selectedCurrentOverlapGroupCount, 0);
+  assert.equal(item.candidateAudit.selectedOutOfScopeGroupCount, 0);
+  assert.equal(item.candidateAudit.selectedUnknownGroupCount, 0);
+  assert.equal(item.retrieval.selectedEntryIds.includes('foreign-course'), false);
+  assert.equal(report.dataset.sha256.length, 64);
+  assert.equal(report.protocol.noModelCalls, true);
+});
+
+test('no-relevant cases report undefined recall, MRR and nDCG rather than false zero', () => {
+  const report = calculateRankingMetrics([0, 0], [0, 0, 0], 2);
+  assert.equal(report.precisionAtK, 0);
+  assert.equal(report.recallAtK, null);
+  assert.equal(report.mrr, null);
+  assert.equal(report.ndcgAtK, null);
+});
+
+test('CLI validates paths, emits reproducible reports and protects private output files', () => {
+  assert.deepEqual(parseArgs(['--dataset', './private.json']), {
+    dataset: './private.json', out: null, force: false,
+  });
+  assert.deepEqual(parseArgs(['--dataset', './private.json', '--out', './report.json', '--force']), {
+    dataset: './private.json', out: './report.json', force: true,
+  });
+  assert.throws(() => parseArgs([]), /Usage:/);
+  assert.throws(() => parseArgs(['--dataset', './private.json', '--force']), /requires --out/);
+  assert.throws(() => parseArgs(['--dataset', './private.json', '--unknown']), /Unknown/);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-transcript-eval-'));
+  try {
+    const datasetPath = path.join(directory, 'dataset.json');
+    const outputPath = path.join(directory, 'report.json');
+    fs.writeFileSync(datasetPath, JSON.stringify(fixture()), 'utf8');
+    const report = evaluateFile(datasetPath);
+    assert.equal(report.dataset.sha256.length, 64);
+    writeReport(outputPath, report);
+    const written = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
+    assert.equal(written.dataset.sha256, report.dataset.sha256);
+    assert.throws(() => writeReport(outputPath, report), /EEXIST/);
+    writeReport(outputPath, { replaced: true }, { force: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(outputPath, 'utf8')), { replaced: true });
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(outputPath).mode & 0o777, 0o600);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
