@@ -61,6 +61,26 @@ test('纯白画面不算 blank（白底 PPT 是常见课堂画面）', () => {
   assert.equal(isBlankCanvas(white), false);
 });
 
+test('black webview frame is returned as unavailable when screenshot fallback is unavailable', async () => {
+  const { PlayerCapture } = require('../capture');
+  const webview = {
+    getURL: () => 'https://www.bilibili.com/cheese/play/ep1658776',
+    executeJavaScript: async () => ({
+      dataUrl: 'data:image/jpeg;base64,AAAA',
+      blank: true,
+      playing: true,
+      rect: { x: 0, y: 0, width: 1280, height: 720 },
+    }),
+  };
+  const view = { containerEl: { querySelector: () => webview } };
+  const capture = new PlayerCapture({});
+  const result = await capture.snapshot(view, {
+    frame: true, force: false, maxWidth: 1280, quality: 82, scene: false,
+  }, null);
+  assert.equal(result.dataUrl, null, 'must not leak a known black frame to the model');
+  assert.equal(result.captureFailed, true);
+});
+
 test('webview-injected describeFrame receives its blank-frame helper in the isolated context', () => {
   const fs = require('node:fs');
   const path = require('node:path');
