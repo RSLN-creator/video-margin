@@ -55,7 +55,7 @@ test('未知任务类型显式失败，不静默退回默认档', () => {
 test('maxTokens 不接受调用方覆盖（否则单一来源退化成默认值 + 例外）', () => {
   assert.throws(
     () => resolveModelRequestConfig({ task: 'follow', overrides: { maxTokens: 99999 } }),
-    /只能由任务档位决定/,
+    /只能由模型预算解析层决定/,
   );
 });
 
