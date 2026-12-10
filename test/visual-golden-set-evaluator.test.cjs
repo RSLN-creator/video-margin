@@ -93,7 +93,9 @@ test('report aggregates metrics and keeps missing strategies explicit', () => {
   runs.push({
     caseId: 'frame-0', strategy: 'semantic-one-shot', status: 'completed',
     predictedRegions: [{ role: 'question', bbox: [0.1, 0.1, 0.4, 0.3] }],
-    calls: 2, usage: { promptTokens: 300, completionTokens: 40, totalTokens: 340 }, elapsedMs: 900,
+    calls: 2, usage: { promptTokens: 300, completionTokens: 40, totalTokens: 340 },
+    cost: { amount: 0.003, currency: 'USD', source: 'provider price snapshot 2026-12-10', estimated: true },
+    elapsedMs: 900,
   });
   runs.push({ caseId: 'frame-0', strategy: 'grid-refine', status: 'not-implemented' });
   const report = evaluate(manifest, { schemaVersion: 1, runs });
@@ -105,9 +107,40 @@ test('report aggregates metrics and keeps missing strategies explicit', () => {
   assert.equal(get('geometry').humanReview.complete, 20);
   assert.equal(get('semantic-one-shot').missingCases, 19);
   assert.equal(get('semantic-one-shot').usage.totalTokens, 340);
+  assert.deepEqual(get('semantic-one-shot').costByCurrency, [{
+    currency: 'USD', amount: 0.003, actualRuns: 0, estimatedRuns: 1,
+    sources: ['provider price snapshot 2026-12-10'],
+  }]);
+  assert.equal(get('grid-refine').status, 'not-evaluated');
   assert.equal(get('grid-refine').notImplementedCases, 1);
   assert.equal(get('grid-refine').missingCases, 19);
   assert.equal(get('geometry-semantic-hybrid').status, 'not-evaluated');
   assert.equal(get('geometry-semantic-hybrid').missingCases, 20);
   assert.deepEqual(report.strategies.map((item) => item.strategy), STRATEGIES);
+});
+
+test('results reject null usage and null human-review objects rather than crashing later', () => {
+  const manifest = makeManifest();
+  const row = { caseId: 'frame-0', strategy: 'geometry', status: 'completed' };
+  assert.throws(() => validateResults({ schemaVersion: 1, runs: [{ ...row, usage: null }] }, manifest),
+    /usage must be an object/);
+  assert.throws(() => validateResults({ schemaVersion: 1, runs: [{ ...row, humanReview: null }] }, manifest),
+    /humanReview must be an object/);
+});
+
+test('costs preserve currency and distinguish provider actual from estimates', () => {
+  const manifest = makeManifest();
+  const runs = [
+    { caseId: 'frame-0', strategy: 'geometry', status: 'completed',
+      cost: { amount: 0.01, currency: 'USD', source: 'invoice usage', estimated: false } },
+    { caseId: 'frame-1', strategy: 'geometry', status: 'completed',
+      cost: { amount: 0.02, currency: 'USD', source: 'catalog price', estimated: true } },
+    { caseId: 'frame-2', strategy: 'geometry', status: 'completed',
+      cost: { amount: 2, currency: 'CNY', source: 'provider ledger', estimated: false } },
+  ];
+  const result = evaluate(manifest, { schemaVersion: 1, runs });
+  assert.deepEqual(result.strategies[0].costByCurrency, [
+    { currency: 'CNY', amount: 2, actualRuns: 1, estimatedRuns: 0, sources: ['provider ledger'] },
+    { currency: 'USD', amount: 0.03, actualRuns: 1, estimatedRuns: 1, sources: ['invoice usage', 'catalog price'] },
+  ]);
 });
