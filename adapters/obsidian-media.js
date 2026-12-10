@@ -40,6 +40,15 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'durationFallbacks',
 ]);
 
+function cheesePurchaseState(seasonData, episode) {
+  const payed = seasonData?.user_status?.payed;
+  if (payed === 1) return 'purchased';
+  const text = `${episode?.label || ''} ${episode?.preview_toast || ''}`;
+  if (/试看|购买/.test(text)) return 'preview-only';
+  if (payed === 0) return 'preview-only';
+  return 'unknown';
+}
+
 class MediaAdapter {
   constructor(plugin) {
     this.plugin = plugin;
@@ -321,6 +330,13 @@ class MediaAdapter {
   identity(meta) {
     const key = L.videoKey(meta.video);
     if (meta.video?.startsWith('vault:')) return meta.video;
+    if (key.startsWith('bilibili:cheese:')) {
+      if (key.startsWith('bilibili:cheese:ss')) {
+        const episode = this.cheeseEpisodeBySeason?.get(key);
+        if (episode) return `bilibili:cheese:ep${episode}`;
+      }
+      return key;
+    }
     return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
   }
 
@@ -540,6 +556,8 @@ class MediaAdapter {
   }
 
   async biliParams(view, meta = this.meta(view)) {
+    const cheeseKey = this.identity(meta);
+    if (cheeseKey.startsWith('bilibili:cheese:')) return this.cheeseParams(view, meta, cheeseKey);
     const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta.video || '')?.[1];
     if (!bvid) return null;
     const part = Number(new URL(meta.video).searchParams.get('p')) || 1;
@@ -550,6 +568,83 @@ class MediaAdapter {
     const page = info.data.pages?.find((item) => Number(item.page) === part);
     const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
     return cid ? { bvid, part, cid, wc, webview } : null;
+  }
+
+  async cheeseParams(view, meta, key) {
+    const wc = this.plugin?.capture?.webContentsFor?.(view);
+    const webview = view?.containerEl?.querySelector?.('webview');
+    const epId = /:ep(\d+)$/.exec(key)?.[1] || null;
+
+    // 当前集：单集 URL 直接可查；整季 URL 必须问播放器，不能拿 URL 猜。
+    let episode = null;
+    let seasonData = null;
+    let seasonId = /:ss(\d+)$/.exec(key)?.[1] || null;
+    if (epId) {
+      const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
+      if (byEp?.code === 0 && byEp.data) {
+        seasonData = byEp.data;
+        seasonId = String(byEp.data.season_id || seasonId || '');
+        episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
+      }
+      // 单集 URL 但该 ep 不在 season 列表里：不能悄悄退回第一集。
+      // 用户明确要这一集，给他另一集的字幕与时长，比"取不到"更糟。
+      if (!episode) return null;
+    }
+    if (!episode && seasonId) {
+      const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
+      if (bySeason?.code === 0 && bySeason.data) {
+        seasonData = bySeason.data;
+        // 整季页面上"正在播哪一集"只有播放器知道，URL 不携带集号。
+        //
+        // 先看服务端记录的续播位置（`user_status.progress.last_ep_id`）：
+        // B 站前端就是按它 `setCurrentEp` 的，用它比盲取第一集准确得多。
+        // 拿不到才退回第一集——但**必须标记 degraded**，让上层知道这一集
+        // 的身份是猜的，不能拿它去写笔记（第一集的字幕写进第 N 集的笔记，
+        // 是"归属对、内容错"的数据错乱，比取不到字幕严重得多）。
+        const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
+        const episodes = seasonData.episodes || [];
+        episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
+        if (episode && Number(episode.id) !== lastEp) episode = { ...episode, __guessed: true };
+      }
+    }
+    if (!episode) return null;
+
+    const aid = Number(episode.aid) || 0;
+    const cid = Number(episode.cid) || 0;
+    if (!cid) return null;
+    // 记住"这一集属于哪一季"，供 identity() 把集身份合成 `ep…@ss…`。
+    // 只缓存，不改变本次返回值；identity() 是同步的，只能读缓存。
+    if (episode.id && seasonId) {
+      this.cheeseSeasonByEp ||= new Map();
+      this.cheeseSeasonByEp.set(`bilibili:cheese:ep${episode.id}`, Number(seasonId) || 0);
+      this.cheeseTitleBySeason ||= new Map();
+      const seasonTitle = String(seasonData?.title || '').trim();
+      if (seasonTitle) this.cheeseTitleBySeason.set(String(seasonId), seasonTitle);
+    }
+    return {
+      bvid: episode.bvid || '',
+      aid,
+      cid,
+      part: Number(episode.page) || 1,
+      cheese: {
+        seasonId: seasonId ? Number(seasonId) : null,
+        epId: Number(episode.id) || (epId ? Number(epId) : null),
+        title: episode.title || '',
+        index: Number(episode.index) || null,
+        // 是否已购买。**不能用 playable/episode_can_view 判**：真机实测
+        // 未购买时这两项照样是 true（试看也算 "playable"），只有试看片段可看。
+        // 可靠判据是 season 的 user_status.payed，其次是 label/preview_toast
+        // 里"试看/购买"的字样。
+        purchase: cheesePurchaseState(seasonData, episode),
+        previewToast: episode.preview_toast || '',
+        // 这一集的身份是"猜"的还是"确定"的。整季 URL 且服务端没记录续播位置时
+        // 只能退回第一集，此刻 cid/字幕/时长都可能是别的集——上层必须据此
+        // 拒绝写笔记，而不是把第一集的内容记进第 N 集。
+        guessed: episode.__guessed === true,
+      },
+      wc,
+      webview,
+    };
   }
 
   /**
@@ -570,6 +665,12 @@ class MediaAdapter {
       this.recordDiagnostic('durationFallbacks', { message: error?.message || String(error) });
     }
     try {
+      const key = this.identity(meta);
+      if (key.startsWith('bilibili:cheese:')) {
+        const params = await this.cheeseParams(view, meta, key);
+        const seconds = Number(params?.cheese?.duration);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+      }
       const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
       const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
       if (!bvid) return 0;
@@ -595,12 +696,17 @@ class MediaAdapter {
     entry.promise = (async () => {
       const info = await this.biliParams(view, meta);
       if (!info) return status('error');
-      const { bvid, cid, wc, webview } = info;
-      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+      const { aid, bvid, cid, wc, webview } = info;
+      if (info.cheese?.guessed) return status('unknown-episode');
+      const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
+      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
-      if (!track?.subtitle_url) return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      if (!track?.subtitle_url) {
+        if (info.cheese?.purchase === 'preview-only') return status('locked');
+        return status(result.data?.need_login_subtitle ? 'login' : 'empty');
+      }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
       // 防串集：URL 明确带了 cid 就必须与所选分 P 一致，不一致直接拒绝。
       // B 站 AI 字幕（aisubtitle.hdslb.com）的路径与参数都不带 cid，
@@ -732,4 +838,4 @@ class MediaAdapter {
   }
 }
 
-module.exports = { MediaAdapter };
+module.exports = { MediaAdapter, cheesePurchaseState };
