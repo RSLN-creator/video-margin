@@ -186,12 +186,16 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
   //   1. 比例上像同一段（ratio >= threshold）
   //   2. 实际没有可写的新内容（gap <= maxUncoveredMs）
   // 只有 1 成立时仍然有内容会丢，必须退回 partial 走增量写作。
-  if (bestRatio >= threshold && gap <= maxUncoveredMs) {
+  // 多条已提交记录的区间并集可能完整覆盖查询，但单条记录都达不到比例阈值。
+  // gap===0 是更强的事实证明：没有任何新时间片，不应误判成 partial。
+  if (gap === 0 || (bestRatio >= threshold && gap <= maxUncoveredMs)) {
     return {
       status: 'covered',
       best,
       ratio: bestRatio,
-      reason: `与已提交片段重叠 ${(bestRatio * 100).toFixed(1)}%，未覆盖 ${gap}ms`,
+      reason: gap === 0
+        ? `已提交记录的区间并集完整覆盖本段（${sameKey.length} 条记录）`
+        : `与已提交片段重叠 ${(bestRatio * 100).toFixed(1)}%，未覆盖 ${gap}ms`,
       uncoveredMs: gap,
       uncoveredRanges: uncovered,
     };
