@@ -219,15 +219,67 @@ test('未购买的集标出 preview-only 与试看提示', async () => {
   assert.match(params.cheese.previewToast, /试看|购买/, '试看提示要能传给用户');
 });
 
-test('整季 URL 拿不到集号时退回该季第一集，由 cid 校正', async () => {
+/**
+ * 整季 URL 但服务端没有续播记录时，只能退回第一集——**必须标记为猜的**。
+ *
+ * 旧实现退回第一集后当作确定身份使用：第一集的 cid、字幕、时长会被当成
+ * 第 N 集的内容写进笔记（归属对、内容错，比取不到严重得多）。
+ * 原注释写"由 biliPlayedCid 校正"是错的：cheese 页面没有 `__INITIAL_STATE__`
+ * / `videoData` / `data-cid`，`biliPlayedCid` 返回 null。
+ */
+test('整季 URL 退回第一集时必须标记 guessed，不能当作确定身份', async () => {
   const { adapter } = makeAdapter();
   const params = await adapter.cheeseParams(
     view,
     { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: '' },
     'bilibili:cheese:ss136679049',
   );
-  assert.equal(params.cid, 29508174271, '退回第一集是已知降级路径，真实集号由 biliPlayedCid 校正');
+  assert.equal(params.cid, 29508174271, '没有续播记录时只能落到第一集');
   assert.equal(params.cheese.seasonId, 136679049);
+  assert.equal(params.cheese.guessed, true, '必须标记为猜测，上层据此拒绝取字幕/写笔记');
+});
+
+test('服务端有续播记录时按它定位当前集，不退回第一集', async () => {
+  // 真实返回形态：user_status.progress.last_ep_id 指出上次看到哪一集
+  const { adapter } = makeAdapter({
+    handler: (url) => {
+      if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
+      return {
+        code: 0,
+        data: {
+          season_id: 136679049,
+          user_status: { payed: 0, progress: { last_ep_id: 1658776 } },
+          episodes: [
+            { id: 1658773, aid: 1, cid: 111, title: '第一集', duration: 1313, index: 2, page: 1 },
+            { id: 1658776, aid: 2, cid: 222, title: '电流镜与差分放大电路', duration: 1899, index: 4, page: 1 },
+          ],
+        },
+      };
+    },
+  });
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: '' },
+    'bilibili:cheese:ss136679049',
+  );
+  assert.equal(params.cid, 222, '必须落在续播记录指出的那一集');
+  assert.equal(params.cheese.epId, 1658776);
+  assert.equal(params.cheese.guessed, false, '有续播记录时身份是确定的');
+});
+
+test('单集 URL 但该集不在 season 列表里 → 返回 null，不悄悄退回第一集', async () => {
+  const { adapter } = makeAdapter({
+    handler: () => ({
+      code: 0,
+      data: { season_id: 1, user_status: { payed: 0 }, episodes: [{ id: 1658773, aid: 1, cid: 111, title: '第一集' }] },
+    }),
+  });
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ep999999', title: '' },
+    'bilibili:cheese:ep999999',
+  );
+  assert.equal(params, null, '用户明确要这一集，给别的集比"取不到"更糟');
 });
 
 test('接口拿不到集时返回 null，不猜', async () => {

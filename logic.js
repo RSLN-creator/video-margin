@@ -838,6 +838,23 @@ function errorCode(err) {
 }
 
 /**
+ * 从 URL 里取出可匹配的 cheese 路径；主机不是 B 站时返回空串。
+ *
+ * 单独抽出来是为了让"主机白名单"只有一处判据——`videoKey` 与
+ * `player.biliURL` 都要用同一套，否则会出现"身份认它是 B 站、打开时又拒绝"。
+ */
+function cheesePath(raw) {
+  try {
+    const url = new URL(String(raw || ''));
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (!['bilibili.com', 'm.bilibili.com'].includes(host)) return '';
+    return url.pathname;
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
  * 视频的稳定标识，用于「同一个视频 → 同一篇笔记」的匹配。
  *
  * B 站保留分 P：同一 BV 号的 P1/P2 是不同内容，共用一篇会互相覆盖。
@@ -866,10 +883,12 @@ function videoKey(url) {
   }
   // 付费课程（pugv）：`/cheese/play/ss<seasonId>` 是整季，`/cheese/play/ep<epId>` 是单集。
   // 两者必须是不同的 key——整季页面每换一集 URL 会变，用季节 key 会把 9 集写进同一篇。
-  const cheeseEp = /\/cheese\/play\/ep(\d+)/i.exec(base);
-  if (cheeseEp) return `bilibili:cheese:ep${cheeseEp[1]}`;
-  const cheeseSs = /\/cheese\/play\/ss(\d+)/i.exec(base);
-  if (cheeseSs) return `bilibili:cheese:ss${cheeseSs[1]}`;
+  //
+  // 必须**锚定主机**再匹配路径：`https://evil.example/cheese/play/ep1` 不是 B 站视频。
+  // 这里与 `player.biliURL()` 口径保持一致（同一 URL 两处判定不同，会让身份
+  // 来自非 B 站主机却仍走 B 站字幕链路——等于把任意站点当可信来源）。
+  const cheese = /^\/cheese\/play\/(ss|ep)(\d+)/i.exec(cheesePath(base));
+  if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
 
   try {
     const u = new URL(base);

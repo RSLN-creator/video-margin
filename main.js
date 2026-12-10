@@ -2117,10 +2117,11 @@ class VideoMarginPlugin extends Plugin {
    *
    * 因此只用源码模式编辑器自己的滚动接口，不碰 activeLeaf：
    *   - 编辑器所在叶子不是活动叶子时，**完全不动它**（用户没在看，滚了也是白滚）；
-   *   - 活动叶子是编辑器且光标在文档末尾附近（用户没往上翻历史）才滚到底；
-   *   - 用户往上翻了（光标/滚动位置远离末尾）就**不滚**——他正在读旧内容。
-   *
-   * 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
+   *   - 判断"用户是否在上翻"要看**真实滚动位置**，不能只看光标：
+   *     插件追加内容不移动光标，用户滚到顶部读旧内容时光标仍在末尾——
+   *     只判光标会把他从顶部拽回底部；反过来，从没点过这篇笔记时光标停在
+   *     第 0 行，正文一长就永远不滚（静默失效）。
+   *   - 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
    */
   revealLatestSegment(file, signal) {
     if (signal?.aborted || this.unloading) return;
@@ -2134,9 +2135,26 @@ class VideoMarginPlugin extends Plugin {
     try {
       const lastLine = Math.max(0, editor.lineCount() - 1);
       const cursorLine = Number(editor.getCursor?.()?.line);
-      // 光标离末尾超过 20 行，说明用户在读上文，不要把他拽回底部。
-      if (Number.isFinite(cursorLine) && lastLine - cursorLine > 20) return;
-      editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, true);
+      const cursorNearEnd = !Number.isFinite(cursorLine) || lastLine - cursorLine <= 20;
+
+      // 判据以**视口**为准：用户在往上翻（视口不在底部）就不打扰。
+      // 只判光标会双向失效——插件追加内容不移动光标，用户滚到顶部读旧内容时
+      // 光标仍在末尾，会被硬拽回底部；反之从没点过这篇笔记时光标停在第 0 行，
+      // 正文一长就永远不滚（静默失效）。
+      const info = editor.getScrollInfo?.();
+      const totalHeight = editor.getDoc?.()?.height;
+      const hasScrollInfo = info && Number.isFinite(info.top) && Number.isFinite(info.height) && Number.isFinite(totalHeight);
+      if (hasScrollInfo) {
+        const atBottom = info.top + info.height >= totalHeight - 24;
+        if (!atBottom) return;
+      } else if (!cursorNearEnd) {
+        // 拿不到滚动信息时退回光标判断（较弱的判据，但好过不判）
+        return;
+      }
+      // 第二个参数是 center：传 false 只滚到"可见"，传 true 会把末行居中、
+      // 末尾多出半屏空白。它不移动光标；不影响用户焦点，是因为本方法
+      // 从头到尾没有切换活动叶子、也没有主动聚焦。
+      editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
     } catch (_) {
       // 滚动失败不影响写入结果，也不值得打扰用户
     }
@@ -2303,6 +2321,7 @@ class VideoMarginPlugin extends Plugin {
    */
   noSubtitleReason(status) {
     if (status === 'locked') return '这集还没购买，只能看到试看部分；购买后才能取到完整字幕与笔记';
+    if (status === 'unknown-episode') return '这是整季链接，但没能确定正在播哪一集；改成单集链接（/cheese/play/ep…）再跟随，避免把别的集写进这篇笔记';
     if (status === 'login') return '没读到字幕：B 站字幕接口需要登录态；MX 视频请先启用字幕轨';
     return '没读到字幕：这段视频没有可用字幕；MX 视频请先启用字幕轨';
   }

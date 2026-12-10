@@ -21,15 +21,19 @@ const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 const FILE = { path: 'Video Notes/课程.md', basename: '课程', extension: 'md' };
 
 /** 造一个带可控编辑器的插件实例。 */
-function makePlugin({ active = true, cursorLine = 100, lineCount = 101, throwOnScroll = false } = {}) {
+function makePlugin({ active = true, cursorLine = 100, lineCount = 101, throwOnScroll = false, scrollTop = null } = {}) {
   const { PluginClass } = loadSettingTab();
   const plugin = Object.create(PluginClass.prototype);
-  const calls = { scrollIntoView: 0, setActiveLeaf: 0, focus: 0 };
+  const calls = { scrollIntoView: 0, setActiveLeaf: 0, focus: 0, centerArg: null };
   const editor = {
     lineCount: () => lineCount,
     getCursor: () => ({ line: cursorLine, ch: 0 }),
-    scrollIntoView: () => {
+    // 真实 Editor 接口：getDoc().height 是文档总高，getScrollInfo() 给视口位置。
+    getDoc: () => ({ height: 5000 }),
+    getScrollInfo: () => (scrollTop === null ? undefined : { top: scrollTop, height: 800 }),
+    scrollIntoView: (_range, center) => {
       calls.scrollIntoView += 1;
+      calls.centerArg = center;
       if (throwOnScroll) throw new Error('模拟滚动失败');
     },
   };
@@ -61,9 +65,35 @@ test('编辑器不是活动叶子 → 完全不动，也不激活它', () => {
 });
 
 test('用户往上翻了（光标远离末尾）→ 不滚', () => {
-  const { plugin, calls } = makePlugin({ active: true, cursorLine: 10, lineCount: 200 });
+  // 光标在 10、正文 200 行，且视口也停在顶部（scrollTop=0，不在底部）。
+  const { plugin, calls } = makePlugin({ active: true, cursorLine: 10, lineCount: 200, scrollTop: 0 });
   plugin.revealLatestSegment(FILE, null);
-  assert.equal(calls.scrollIntoView, 0, '光标离末尾 190 行，用户正在读旧内容');
+  assert.equal(calls.scrollIntoView, 0, '光标离末尾 190 行且视口在顶部，用户正在读旧内容');
+});
+
+/**
+ * 光标位置 ≠ 滚动位置。两个方向都要守：
+ *   - 插件追加内容不移动光标：用户滚到顶部读旧内容时光标仍在末尾，
+ *     只判光标会把他从顶部拽回底部；
+ *   - 从没点过这篇笔记：光标停在第 0 行，正文一长就永远不滚（静默失效）。
+ */
+test('视口在顶部但光标在末尾 → 不滚（不能被拽回底部）', () => {
+  const { plugin, calls } = makePlugin({ active: true, cursorLine: 499, lineCount: 500, scrollTop: 0 });
+  plugin.revealLatestSegment(FILE, null);
+  assert.equal(calls.scrollIntoView, 0, '用户滚到顶部在看旧内容，光标在末尾也不该滚');
+});
+
+test('光标在第 0 行但视口已在底部 → 仍要滚（否则自动滚动静默失效）', () => {
+  const { plugin, calls } = makePlugin({ active: true, cursorLine: 0, lineCount: 200, scrollTop: 4200 });
+  plugin.revealLatestSegment(FILE, null);
+  assert.equal(calls.scrollIntoView, 1, '从没点过这篇笔记时也要能跟着滚');
+});
+
+test('视口在底部且光标在末尾 → 滚，且不把末行居中', () => {
+  const { plugin, calls } = makePlugin({ active: true, cursorLine: 199, lineCount: 200, scrollTop: 4200 });
+  plugin.revealLatestSegment(FILE, null);
+  assert.equal(calls.scrollIntoView, 1);
+  assert.equal(calls.centerArg, false, 'center=true 会在末尾留半屏空白');
 });
 
 test('滚动失败不抛出——不能影响已完成的写入', () => {

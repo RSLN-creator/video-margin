@@ -611,14 +611,25 @@ class MediaAdapter {
         seasonId = String(byEp.data.season_id || seasonId || '');
         episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
       }
+      // 单集 URL 但该 ep 不在 season 列表里：不能悄悄退回第一集。
+      // 用户明确要这一集，给他另一集的字幕与时长，比"取不到"更糟。
+      if (!episode) return null;
     }
     if (!episode && seasonId) {
       const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
       if (bySeason?.code === 0 && bySeason.data) {
         seasonData = bySeason.data;
-        // 整季页面上"正在播哪一集"只有播放器知道；这里退回第一集，
-        // 由上层用 biliPlayedCid() 得到的 cid 校正（cid 才是分集的真实身份）。
-        episode = (bySeason.data.episodes || [])[0] || null;
+        // 整季页面上"正在播哪一集"只有播放器知道，URL 不携带集号。
+        //
+        // 先看服务端记录的续播位置（`user_status.progress.last_ep_id`）：
+        // B 站前端就是按它 `setCurrentEp` 的，用它比盲取第一集准确得多。
+        // 拿不到才退回第一集——但**必须标记 degraded**，让上层知道这一集
+        // 的身份是猜的，不能拿它去写笔记（第一集的字幕写进第 N 集的笔记，
+        // 是"归属对、内容错"的数据错乱，比取不到字幕严重得多）。
+        const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
+        const episodes = seasonData.episodes || [];
+        episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
+        if (episode && Number(episode.id) !== lastEp) episode = { ...episode, __guessed: true };
       }
     }
     if (!episode) return null;
@@ -642,6 +653,10 @@ class MediaAdapter {
         // 里"试看/购买"的字样。
         purchase: cheesePurchaseState(seasonData, episode),
         previewToast: episode.preview_toast || '',
+        // 这一集的身份是"猜"的还是"确定"的。整季 URL 且服务端没记录续播位置时
+        // 只能退回第一集，此刻 cid/字幕/时长都可能是别的集——上层必须据此
+        // 拒绝写笔记，而不是把第一集的内容记进第 N 集。
+        guessed: episode.__guessed === true,
       },
       wc,
       webview,
@@ -707,6 +722,9 @@ class MediaAdapter {
       // 付费课程没有可用的 bvid（普通 view 接口对它返回 -404），只能用 aid+cid。
       // 普通视频仍走 bvid，保持既有行为不变。
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
+      // 集身份是猜的（整季 URL 且服务端没有续播记录）：此时 cid 可能是别的集，
+      // 取到的字幕会被当成这一集的内容写进笔记。宁可不取，也不串集。
+      if (info.cheese?.guessed) return status('unknown-episode');
       const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
@@ -752,7 +770,9 @@ class MediaAdapter {
         // 直接放弃会把"偶发串台"变成"永久无字幕"，用户会觉得插件坏了。
         // 但也不能无限重试——最多 4 次，之后老实报 error 让上层降级为无字幕。
         for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
-          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+          // 复用外层 query：付费课程的 bvid 是空串，拼 `bvid=&cid=` 会被接口
+          // 判为 `-400 请求错误`，四次重试全是无效请求。
+          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
           const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
             || (again?.data?.subtitle?.subtitles || [])[0];
           if (!trackAgain?.subtitle_url) continue;
