@@ -148,7 +148,7 @@ function createExternalImageCoordinator({
       pageUrl: result.pageUrl,
       attribution: result.author,
     });
-    // personalStudy：用户明确这是个人学习自用的笔记，允许"许可未知"的图进入，
+    // personalStudy：个人学习自用档，允许"许可未知"的图进入，
     // 但强制带来源与待核实标记（见 domain/image-license 的注释）。
     // 明确禁止再利用（restricted）的仍然拒绝——那不是"不知道"，是"说了不行"。
     const usable = judge.isUsableForNote(license, { personalStudy });

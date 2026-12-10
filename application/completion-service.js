@@ -34,10 +34,8 @@ function jobsForTarget(jobs, targetPath) {
 
 /**
  * @param {object} input
- * @param {string} input.targetPath
  * @param {{durationMs?:number, watched?:Array, naturallyEnded?:boolean}|null} [input.timeline]
- * @param {Array<object>} [input.jobs]
- * @param {boolean} [input.manual] 用户手动确认：只放宽 naturallyEnded
+ * @param {boolean} [input.manual] 手动确认：只放宽 naturallyEnded
  * @returns {object} evaluateCompletion 的结果 + jobs 统计 + manual 标记
  */
 function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual = false } = {}) {

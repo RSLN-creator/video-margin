@@ -179,9 +179,9 @@ class PipelineCoordinator {
     this.draining = null;
     /** 生命周期信号：dispose 时终止在途请求，任务保留在队列。 */
     this.abort = new AbortController();
-    /** 当前正在处理的任务，用于把用户取消精确投递给它。 */
+    /** 当前正在处理的任务，用于把取消请求精确投递给它。 */
     this.active = null;
-    /** 用户明确取消的 jobId；与卸载中断分开处理。 */
+    /** 收到显式取消的 jobId；与卸载中断分开处理。 */
     this.cancelRequested = new Set();
     this.stateErrors = [];
     /**
@@ -1462,7 +1462,7 @@ class PipelineCoordinator {
     }
   }
 
-  /** 用户明确取消一段任务。与 dispose（插件卸载）严格区分。 */
+  /** 显式取消一段任务。与 dispose（插件卸载）严格区分。 */
   async cancel(jobId, reason = '用户取消') {
     this.cancelRequested.add(jobId);
     if (this.active && this.active.jobId === jobId) {

@@ -56,7 +56,7 @@ function cues(lines, startMs = 0, stepMs = 6000) {
 }
 
 const GOLDEN_SAMPLES = [
-  /* ---------------- 电磁场：真实课程（来自用户本机笔记 P3） ---------------- */
+  /* ---------------- 电磁场：知识点取自本机笔记 P3（字幕为构造） ---------------- */
   {
     key: 'em-gauss-dielectric',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
@@ -142,7 +142,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['侧面通量 E·2πrL', '上下底面通量为零', '包围电荷 ρ_l L'],
   },
 
-  /* ---------------- 恒定电流：真实课程（P4） ---------------- */
+  /* ---------------- 恒定电流：知识点取自本机笔记 P4（字幕为构造） ---------------- */
   {
     key: 'em-current-density',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],

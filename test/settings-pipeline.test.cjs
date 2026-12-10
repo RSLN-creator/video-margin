@@ -243,7 +243,7 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   const buttons = nav.findAll((el) => el.tagName === 'BUTTON');
   // 主题数从"12 个零碎分区"收敛为 6 个完整主题（#21）。
   // 原来的断言按"至少 8 个"写，等于把碎片化的信息架构固化成契约；
-  // 这里改成断言"主题覆盖了用户要的全部能力"，而不是断言碎片数量。
+  // 这里改成断言"主题覆盖了全部核心能力"，而不是断言碎片数量。
   assert.ok(buttons.length >= 5 && buttons.length <= 8,
     `主题数量应在 5–8 之间（当前 ${buttons.length}），既不碎成十几页，也不把不相关内容硬塞进一页`);
   assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
@@ -258,7 +258,7 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
     return own + kids;
   };
   const labels = buttons.map((button) => textOf(button).trim());
-  // 用户明确要能直接找到的能力，必须各有一个主题入口。
+  // 用户必须能直接找到的能力，各有一个主题入口。
   for (const required of ['概览', 'AI 服务', '学习笔记', '视觉素材', '播放与采集', '高级']) {
     assert.ok(labels.includes(required), `缺少主题入口：${required}（当前：${labels.join('、')}）`);
   }

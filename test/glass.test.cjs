@@ -49,9 +49,10 @@ test('invalid pixel buffers are rejected without allocating a malformed output',
 /*
  * 本地 <video> 的折射路径（#22）。
  *
- * 用户明确区分过"真实折射"与"普通半透明模糊"：早期实现只给 webview 做折射，
- * 库内本地视频没有 webview，于是玻璃层只剩 CSS backdrop-filter blur——
- * 那就是毛玻璃。这条路径是用真实 DOM 形状驱动 paintVideoEdges 验证的。
+ * 真实折射与普通半透明模糊必须区分：前者有边缘像素位移，后者只是模糊。
+ * 早期实现只给 webview 做折射，库内本地视频没有 webview，
+ * 于是玻璃层只剩 CSS backdrop-filter blur——那仍是毛玻璃。
+ * 这条路径是用真实 DOM 形状驱动 paintVideoEdges 验证的。
  */
 
 /** 造一个足够真实的假 warp / video 组合。 */

@@ -324,21 +324,6 @@ function isBlockedHost(hostname) {
 }
 
 /**
- * 解析主机名得到真实 IP，再逐个按 IP 规则判一次。
- *
- * 为什么纯字符串判定不够（这是一次真实修复，不是补强）：
- *   像 `127.0.0.1.nip.io`、`localtest.me`、`169.254.169.254.nip.io` 这类域名，
- *   字符串上完全看不出内网，但它们就是靠公共 DNS 把内网 IP 解析出来的。
- *   只查字面等于把"解析权"交给了攻击者的 DNS。
- *
- * 注意 IPv6 的 NAT64 变体（`64:ff9b:1::/48`，RFC 8215）：
- *   末 32 位嵌着 IPv4，必须掏出来再判，否则可绕过。
- *
- * @param {string} hostname
- * @param {(host:string) => Promise<Array<{address:string, family:number}>>} lookup 注入的 DNS 解析
- * @returns {Promise<{ok:true, addresses:string[]} | {ok:false, code:string, reason:string}>}
- */
-/**
  * 私有哨兵：区分"调用方没传 dnsLookup"与"调用方明确传 null"。
  * 用 Symbol 保证任何真实函数或 null 都不会与它相等。
  */
@@ -360,6 +345,21 @@ function defaultDnsLookup() {
   }
 }
 
+/**
+ * 解析主机名得到真实 IP，再逐个按 IP 规则判一次。
+ *
+ * 为什么纯字符串判定不够（这是一次真实修复，不是补强）：
+ *   像 `127.0.0.1.nip.io`、`localtest.me`、`169.254.169.254.nip.io` 这类域名，
+ *   字符串上完全看不出内网，但它们就是靠公共 DNS 把内网 IP 解析出来的。
+ *   只查字面等于把"解析权"交给了攻击者的 DNS。
+ *
+ * 注意 IPv6 的 NAT64 变体（`64:ff9b:1::/48`，RFC 8215）：
+ *   末 32 位嵌着 IPv4，必须掏出来再判，否则可绕过。
+ *
+ * @param {string} hostname
+ * @param {(host:string) => Promise<Array<{address:string, family:number}>>} lookup 注入的 DNS 解析
+ * @returns {Promise<{ok:true, addresses:string[]} | {ok:false, code:string, reason:string}>}
+ */
 async function resolveAndCheck(hostname, lookup) {
   const host = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
   if (!host) {

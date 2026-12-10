@@ -102,7 +102,7 @@ const EMBED_PATTERNS = [
  * @param {string} target 引用目标
  * @param {object} ctx
  * @param {string} [ctx.assetPrefix] 允许的前缀（库内相对路径）
- * @param {(path:string)=>Promise<boolean>} [ctx.exists]
+ * @param {(path:string)=>Promise<boolean>} [ctx.exists] 只有它明确返回 false 才判"不存在"
  * @returns {Promise<{ok:true, path:string} | {ok:false, reason:string}>}
  */
 async function checkEmbedTarget(target, { assetPrefix = '', exists = null } = {}) {
@@ -169,7 +169,6 @@ async function checkEmbedTarget(target, { assetPrefix = '', exists = null } = {}
  * 判据由 EMBED_PATTERNS 统一推导，不另写一份正则：
  * 两处各写一份必然漂移，而漂移的后果是"新加的形态不触发过滤"。
  *
- * @param {string} markdown
  * @returns {boolean}
  */
 function hasEmbedSyntax(markdown) {
@@ -201,7 +200,6 @@ function hasEmbedSyntax(markdown) {
  * 不保留任何引用——包括合法资产引用。故障路径上无法区分合法与非法，
  * 少一张图是可补的，越权引用是不可逆的。
  *
- * @param {string} markdown
  * @returns {{markdown:string, removed:Array<{target:string, reason:string}>}}
  */
 function stripEmbeds(markdown) {
@@ -231,10 +229,9 @@ function stripEmbeds(markdown) {
 /**
  * 清洗正文里的图片引用。
  *
- * @param {string} markdown
  * @param {object} [options]
- * @param {string} [options.assetPrefix]
- * @param {(path:string)=>Promise<boolean>} [options.exists]
+ * @param {string} [options.assetPrefix] 允许的资产目录前缀（库内相对路径）
+ * @param {(path:string)=>Promise<boolean>} [options.exists] 只有它明确返回 false 才判"不存在"
  * @returns {Promise<{markdown:string, removed:Array<{target:string, reason:string}>, kept:string[]}>}
  */
 async function sanitizeEmbeds(markdown, { assetPrefix = '', exists = null } = {}) {

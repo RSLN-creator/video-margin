@@ -4,8 +4,7 @@
  * 玻璃折射的连续验证（不清理、不关标签，便于观察持久性）。
  *
  * 关键判据：**鼠标不在工具栏上时**，折射层是否仍然存在。
- * 这是用户说的"把普通模糊叫 Liquid Glass"的核心：
- * 若只有 hover 才折射，用户平时看到的就只是 CSS blur。
+ * 若只有 hover 才折射，平时看到的就是 CSS blur 而不是折射。
  */
 
 const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');

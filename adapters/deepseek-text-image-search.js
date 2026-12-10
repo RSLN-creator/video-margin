@@ -87,7 +87,6 @@ function looksLikeJunkImage(url) {
  * 让真正的失败原因（许可未知 / 下载失败）被垃圾协议噪声淹没。
  * 自测发现过这一点：`![x](javascript:alert(1))` 被原样提取出来。
  *
- * @param {string} markdown
  * @returns {Array<{alt:string, url:string}>}
  */
 function extractImagesFromMarkdown(markdown) {

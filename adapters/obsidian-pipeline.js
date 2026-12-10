@@ -151,7 +151,7 @@ function createVisualBridge({
     // 版面提取器交给桥：它负责"先取版面、再规划"这一顺序，
     // 协调器只吃纯数据（见 VisualAssetCoordinator.plan 的 layouts 参数）。
     layoutExtractor,
-    // 配置上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
+    // 配置上限：一个知识点试 N 次拿不到就转文字讲解（产品要求：反复重试无收益且空耗配额）。
     maxAttemptsPerTopic: Number(settings?.visualMaxAttempts ?? 3),
     // 外部来源。这一行曾经缺失（S6-A 修复）：调用方传了、函数签名没接、
     // 于是 new VisualPipelineBridge 拿到的永远是 null，
@@ -441,7 +441,8 @@ function speechAdapter(getModel, readBytes) {
     /**
      * @param {object} input
      * @param {Buffer} input.buffer 已落盘的音频字节
-     * @param {{startMs:number,endMs:number}} input.range 音频覆盖的播放区间
+     * @param {{startMs:number,endMs:number}} input.range 音频覆盖的播放区间（**毫秒**）
+     * @param {AbortSignal} [input.signal] 取消信号；用户停止跟随时中止转写
      * @returns {Promise<{text:string,startMs:number,endMs:number}>}
      */
     transcribe: async ({ buffer, range, signal }) => {

@@ -178,7 +178,7 @@ async function paintGuestEdges(warp, guest, contents, isCurrent) {
  * 为什么必须有这条路径：`paintGuestEdges` 依赖 webview 的 webContents，
  * 而库内本地视频根本没有 webview。于是本地播放时玻璃层只剩 CSS 的
  * `backdrop-filter: blur()`——那是普通毛玻璃，不是折射。
- * 用户明确说过"不能把普通半透明模糊称作 Liquid Glass"，指的就是这个场景。
+ * 二者不可混称：毛玻璃没有边缘位移，把它标成折射即等于宣称一个不存在的效果。
  *
  * 取像素用 drawImage(video)：同源 `<video>` 允许绘制，且不打断播放。
  * 若视频跨域或浏览器拒绝绘制，getImageData 会抛 SecurityError，
