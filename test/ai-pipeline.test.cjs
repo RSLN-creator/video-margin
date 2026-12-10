@@ -389,6 +389,10 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /不要逐片段重复人物发型/);
   assert.match(system, /不能每个 chunk 都重新写/);
   assert.match(system, /相同的待核实事项应合并/);
+  assert.match(system, /Markdown 字段可以按需使用标准 Markdown/);
+  assert.match(system, /可验证的媒体时间/);
+  assert.match(system, /不得按固定时间间隔机械切分/);
+  assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
   assert.match(PROMPT_VERSION, /^3\.7\.0$/, '媒体类型与输出语言必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
