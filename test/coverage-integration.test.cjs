@@ -392,6 +392,9 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
   await h.coordinator.recordCoverage(result.job);
   const after = await h.coverage.all();
   assert.equal(after.length, 5, '只登记三个真正新增的时间片');
+  await h.coordinator.recordCoverage(result.job);
+  assert.equal((await h.coverage.all()).length, 5,
+    '提交认账恢复重复进入时，每个增量时间片必须独立幂等');
   assert.deepEqual(after.slice(2).map((record) => ({
     startMs: record.startMs, endMs: record.endMs, parentJobId: record.parentJobId,
   })), expectedRanges.map((range) => ({
