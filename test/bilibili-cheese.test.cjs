@@ -249,3 +249,30 @@ test('biliParams 对付费课程不再请求会返回 -404 的普通 view 接口
     '普通 view 接口对付费课程返回 -404，绝不能请求它',
   );
 });
+
+/* ------------------------------------------------------------------ */
+/* 打开入口：付费课程链接必须在「打开视频」里被接受                      */
+/* ------------------------------------------------------------------ */
+
+test('biliURL 接受付费课程链接，否则连播放都进不去', () => {
+  const { installObsidianStub, purgeRepoModules } = require('./helpers/obsidian-stub.cjs');
+  installObsidianStub();
+  purgeRepoModules();
+  const { biliURL } = require('../player');
+
+  assert.equal(
+    biliURL('https://www.bilibili.com/cheese/play/ss136679049?query_from=0&search_id=1'),
+    'https://www.bilibili.com/cheese/play/ss136679049',
+    '整季链接去掉追踪参数后必须放行',
+  );
+  assert.equal(
+    biliURL('https://www.bilibili.com/cheese/play/ep1658773'),
+    'https://www.bilibili.com/cheese/play/ep1658773',
+  );
+  // 普通视频行为不变
+  assert.equal(biliURL('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3'),
+    'https://www.bilibili.com/video/BV15d6EYSEKa/?p=3');
+  // 不是播放页的 cheese 路径不放行，避免把课程详情页当成视频
+  assert.equal(biliURL('https://www.bilibili.com/cheese/detail/ss136679049'), '');
+  assert.equal(biliURL('https://www.bilibili.com/cheese/play/ss'), '');
+});
