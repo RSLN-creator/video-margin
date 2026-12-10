@@ -155,6 +155,38 @@ test('identical subtitle and ASR rows are merged with both source labels', () =>
   assert.match(result.text, /字幕\+ASR:whisper/);
 });
 
+test('partial replay retrieval uses uncovered ranges and keeps previously covered gaps as history', () => {
+  const media = {
+    provider: 'bilibili',
+    sourceKey: 'bilibili:BV1xx411c7mD#p2',
+    videoId: 'BV1xx411c7mD',
+    pageId: 'p2',
+  };
+  const entries = [
+    row({ pageId: 'p2', sourceKey: media.sourceKey, startMs: 10_000, endMs: 20_000 }),
+    row({ pageId: 'p2', sourceKey: media.sourceKey, startMs: 55_000, endMs: 60_000 }),
+    row({ pageId: 'p2', sourceKey: media.sourceKey, startMs: 42_000, endMs: 48_000 }),
+    row({ pageId: 'p2', sourceKey: media.sourceKey, startMs: 85_000, endMs: 88_000 }),
+    row({ pageId: 'p2', sourceKey: media.sourceKey, startMs: 91_000, endMs: 95_000 }),
+  ];
+  const result = retrieveRelevantTranscriptEvidence({
+    entries,
+    media,
+    range: { startMs: 20_000, endMs: 100_000 },
+    currentRanges: [
+      { startMs: 40_000, endMs: 50_000 },
+      { startMs: 80_000, endMs: 90_000 },
+    ],
+    bundle: currentBundle,
+  });
+
+  assert.equal(result.candidates, 2);
+  assert.equal(result.selected, 2);
+  assert.match(result.text, /P2 00:10–00:20/);
+  assert.match(result.text, /P2 00:55–01:00/);
+  assert.doesNotMatch(result.text, /00:42–00:48|01:25–01:28|01:31–01:35/);
+});
+
 test('local media history is isolated by exact source key and playback time', () => {
   const media = {
     provider: 'vault',
