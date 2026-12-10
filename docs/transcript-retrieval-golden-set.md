@@ -13,7 +13,7 @@ The output file is created with owner-only permissions and is not overwritten un
 
 ## Dataset contract (schema version 1)
 
-The dataset contains a complete or sampled candidate pool per query. Each case includes the current media identity and time range, the current subtitle/ASR query bundle, all archive candidates (including deliberate out-of-scope contamination sentinels), and one relevance judgement for every historical in-scope candidate.
+The dataset contains a complete or sampled candidate pool per query. Each case includes the current media identity and time range, the current subtitle/ASR query bundle, all archive candidates (including deliberate out-of-scope contamination sentinels; every row must carry the persisted archive fields id, courseId, targetPath, sourceKey, provider, evidenceType, source, startMs, endMs and text), and one relevance judgement for every historical in-scope candidate.
 
 Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevant. Duplicate rows with the same source key, media interval and normalized text are treated as one retrievable evidence item; their relevance is the maximum grade. Annotate all rows in such a duplicate group consistently where practical.
 
