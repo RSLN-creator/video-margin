@@ -59,7 +59,7 @@ const { createHash } = require('node:crypto');
 
 const JOB_STORE_FILE = 'job-store.json';
 const COVERAGE_FILE = 'coverage.json';
-const COURSE_TRANSCRIPT_FILE = 'course-transcripts.json';
+const COURSE_TRANSCRIPT_DIR = 'course-transcripts';
 const ASSET_DIR = 'Video Notes/_assets';
 
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
@@ -320,12 +320,22 @@ function obsidianCoverageStore(app, dir) {
 }
 
 /** 独立于 JobStore/coverage 的课程字幕与 ASR 历史档案。 */
+function courseTranscriptArchivePath(dir, courseId) {
+  return path.posix.join(dir, COURSE_TRANSCRIPT_DIR, `${sha256(courseId)}.json`);
+}
+
 function obsidianCourseTranscriptStore(app, dir) {
   const adapter = app.vault.adapter;
-  const file = path.posix.join(dir, COURSE_TRANSCRIPT_FILE);
   return createCourseTranscriptStore({
-    read: async () => (await adapter.exists(file) ? adapter.read(file) : null),
-    write: async (text) => { await ensureDir(adapter, dir); await adapter.write(file, text); },
+    read: async (courseId) => {
+      const file = courseTranscriptArchivePath(dir, courseId);
+      return (await adapter.exists(file)) ? adapter.read(file) : null;
+    },
+    write: async (courseId, text) => {
+      const file = courseTranscriptArchivePath(dir, courseId);
+      await ensureDir(adapter, path.posix.dirname(file));
+      await adapter.write(file, text);
+    },
   });
 }
 
@@ -902,7 +912,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     jobStore,
     assetStore,
     notes,
-    paths: { stateDir, jobStore: path.posix.join(stateDir, JOB_STORE_FILE), coverage: path.posix.join(stateDir, COVERAGE_FILE), transcripts: path.posix.join(stateDir, COURSE_TRANSCRIPT_FILE), assets: ASSET_DIR },
+    paths: { stateDir, jobStore: path.posix.join(stateDir, JOB_STORE_FILE), coverage: path.posix.join(stateDir, COVERAGE_FILE), transcripts: path.posix.join(stateDir, COURSE_TRANSCRIPT_DIR), assets: ASSET_DIR },
     /** 插件加载时整理中断状态；不隐式发请求。 */
     resume: () => coordinator.resume(),
     /** 由调用方决定何时排空，避免插件启动即烧 API。 */
@@ -920,6 +930,7 @@ module.exports = {
   obsidianJobStore,
   obsidianAssetStore,
   obsidianCourseTranscriptStore,
+  courseTranscriptArchivePath,
   speechAdapter,
   obsidianReadBytes,
   JOB_STORE_FILE,
