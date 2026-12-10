@@ -83,6 +83,8 @@ const BLOCK_REASON = Object.freeze({
   DRAFT_INVALID: 'draft-invalid',
   /** 自动重试轮次耗尽：网络长期不可用，需要人确认网络/配置后再排。 */
   RETRY_EXHAUSTED: 'retry-exhausted',
+  /** 独立课程字幕/ASR 档案无法持久化。 */
+  TRANSCRIPT_ARCHIVE: 'transcript-archive',
 });
 
 /** 允许的状态迁移。未列出的迁移一律拒绝，不允许"差不多"地放行。 */
@@ -351,6 +353,13 @@ function createEvidenceBundle({
     requireNonEmptyString(cue.id, `subtitles[${i}].id`);
     requireMediaMs(cue.startMs, `subtitles[${i}].startMs`);
     requireMediaMs(cue.endMs, `subtitles[${i}].endMs`);
+    if (cue.sourceStartMs !== undefined || cue.sourceEndMs !== undefined) {
+      requireMediaMs(cue.sourceStartMs, `subtitles[${i}].sourceStartMs`);
+      requireMediaMs(cue.sourceEndMs, `subtitles[${i}].sourceEndMs`);
+      if (cue.sourceEndMs <= cue.sourceStartMs) {
+        fail(`subtitles[${i}].sourceEndMs`, '原始字幕结束时间必须晚于开始时间');
+      }
+    }
     requireNonEmptyString(cue.text, `subtitles[${i}].text`);
     if (cue.endMs < cue.startMs) fail(`subtitles[${i}].endMs`, '字幕结束时间不得早于开始时间');
     return { id: cue.id, startMs: cue.startMs, endMs: cue.endMs, text: cue.text };

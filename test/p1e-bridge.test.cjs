@@ -169,7 +169,9 @@ test('字幕只取与窗口重叠的部分，且边界被夹到窗口内', () =>
     assert.ok(cue.endMs <= 45000, `${cue.text}: endMs 不得超出窗口`);
   }
   const crossing = out.find((c) => c.text === '跨窗口结尾');
-  assert.equal(crossing.endMs, 45000, '超出部分必须夹到窗口边界');
+  assert.equal(crossing.endMs, 45000, '当前任务证据仍必须夹到窗口边界');
+  assert.equal(crossing.sourceStartMs, 40000, '长期档案必须保留字幕原始开始时间');
+  assert.equal(crossing.sourceEndMs, 60000, '长期档案必须保留字幕原始结束时间');
 });
 
 test('空文本字幕被剔除，不生成空证据', () => {
@@ -324,4 +326,22 @@ test('旧形状的 chunks 也能转成可落盘的 PCM（区间取 chunk 自带�
   assert.equal(out.endMs, 13000);
   // 6 个 float32 = 24 字节
   assert.equal(Buffer.from(out.pcmBase64, 'base64').length, 24);
+});
+
+
+test('Bilibili 分P 共享课程身份，但保留各自媒体身份和时间轴', async () => {
+  const partOne = await toSegment(makeJob({
+    binding: { key: 'bilibili:BV1xx411c7mD#p1' },
+  }));
+  const partTwo = await toSegment(makeJob({
+    binding: { key: 'bilibili:BV1xx411c7mD#p2' },
+  }));
+
+  assert.equal(partOne.courseId, 'bilibili:BV1xx411c7mD');
+  assert.equal(partTwo.courseId, partOne.courseId);
+  assert.equal(partOne.media.sourceKey, 'bilibili:BV1xx411c7mD#p1');
+  assert.equal(partTwo.media.sourceKey, 'bilibili:BV1xx411c7mD#p2');
+  assert.equal(partOne.media.pageId, 'p1');
+  assert.equal(partTwo.media.pageId, 'p2');
+  assert.notEqual(partOne.jobId, partTwo.jobId);
 });
