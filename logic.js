@@ -831,6 +831,20 @@ function errorCode(err) {
  * （早期版本把 p 抹掉，导致合集视频的每一 P 都写进同一篇。）
  * 其它平台保留能区分内容的查询参数，丢掉纯追踪参数。
  */
+/**
+ * Extract only official HTTPS Bilibili Cheese playback paths.
+ */
+function cheesePath(raw) {
+  try {
+    const url = new URL(String(raw || ''));
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
+    return url.pathname;
+  } catch (_) {
+    return '';
+  }
+}
 function videoKey(url) {
   const raw = String(url || '').trim();
   if (!raw) return '';
@@ -846,8 +860,6 @@ function videoKey(url) {
     const p = /[?&]p=(\d+)/.exec(base);
     return `bilibili:av${av[1]}${p ? `#p${p[1]}` : ''}`;
   }
-
-  // 付费课程（pugv）：整季与单集必须有不同身份，且只接受官方 Bilibili 域名。
   const cheesePathValue = cheesePath(base);
   const cheese = new RegExp('^/cheese/play/(ss|ep)([0-9]+)', 'i').exec(cheesePathValue);
   if (cheese && (cheese[0] === cheesePathValue || cheese[0] + '/' === cheesePathValue)) {
@@ -871,288 +883,6 @@ function videoKey(url) {
   }
 }
 
-/**
- * 只从官方 Bilibili 播放域名提取付费课程播放路径。
- * videoKey 与播放器 URL allowlist 必须共享相同的主机/路径边界。
- */
-function cheesePath(raw) {
-  try {
-    const url = new URL(String(raw || ''));
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
-    return url.pathname;
-  } catch (_) {
-    return '';
-  }
-}
-/**
- * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
- * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
- */
-function videoKeyLoose(url) {
-  return videoKey(url).replace(/#p\d+$/, '');
-}
-
-module.exports = {
-  videoKey,
-  videoKeyLoose,
-  resolveKey,
-  maskKey,
-  preflightReason,
-  tweenScale,
-  errorCode,
-  formatTime,
-  parseTime,
-  scanBlocks,
-  indentBody,
-  spliceEntry,
-  upsertEntry,
-  upsertManagedEntry,
-  withoutPreviewTimeline,
-  ensureManagedSection,
-  removeBlocks,
-  splitBlockText,
-  fenceMask,
-  sliceSubtitle,
-  dedupeCues,
-  keepLast,
-  sanitizeModelText,
-  buildNoteEvidenceText,
-  normalizeNoteMath,
-  encodeWavPcm16,
-  cleanSourceUrl,
-  timestampUrl,
-  timestampHead,
-  noteFolderPath,
-  NOTE_GROUPING,
-  NOTE_NAME_PLACEHOLDERS,
-  safeFileName,
-  courseGroupKey,
-  partNumberFromKey,
-  noteNameFor,
-  notePathFor,
-  disambiguatePartName,
-  addDailyNoteLink,
-  upsertFullTranscript,
-  DEFAULT_TIMESTAMP_TEMPLATE,
-  VM_MARK,
-  legacyNoteMarkers,
-  NOTE_HEADING,
-  RE_HEAD_BOLD,
-  RE_HEAD_MX,
-};
-  if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
-  try {
-    const u = new URL(base);
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    let path = u.pathname.replace(/\/+$/, '');
-    if (!path) path = '/';
-    const keep = ['v', 'id', 'list', 'vid', 'bvid', 'aid'];
-    const bits = [];
-    for (const k of keep) {
-      const val = u.searchParams.get(k);
-      if (val) bits.push(`${k}=${val}`);
-    }
-    return `${host}${path}${bits.length ? `?${bits.join('&')}` : ''}`.toLowerCase();
-  } catch (_) {
-    return base.toLowerCase();
-  }
-}
-
-/**
- * 只从官方 Bilibili 播放域名提取付费课程播放路径。
- * videoKey 与播放器 URL allowlist 必须共享相同的主机/路径边界。
- */
-function cheesePath(raw) {
-  try {
-    const url = new URL(String(raw || ''));
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
-    return url.pathname;
-  } catch (_) {
-    return '';
-  }
-}
-/**
- * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
- * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
- */
-function videoKeyLoose(url) {
-  return videoKey(url).replace(/#p\d+$/, '');
-}
-
-module.exports = {
-  videoKey,
-  videoKeyLoose,
-  resolveKey,
-  maskKey,
-  preflightReason,
-  tweenScale,
-  errorCode,
-  formatTime,
-  parseTime,
-  scanBlocks,
-  indentBody,
-  spliceEntry,
-  upsertEntry,
-  upsertManagedEntry,
-  withoutPreviewTimeline,
-  ensureManagedSection,
-  removeBlocks,
-  splitBlockText,
-  fenceMask,
-  sliceSubtitle,
-  dedupeCues,
-  keepLast,
-  sanitizeModelText,
-  buildNoteEvidenceText,
-  normalizeNoteMath,
-  encodeWavPcm16,
-  cleanSourceUrl,
-  timestampUrl,
-  timestampHead,
-  noteFolderPath,
-  NOTE_GROUPING,
-  NOTE_NAME_PLACEHOLDERS,
-  safeFileName,
-  courseGroupKey,
-  partNumberFromKey,
-  noteNameFor,
-  notePathFor,
-  disambiguatePartName,
-  addDailyNoteLink,
-  upsertFullTranscript,
-  DEFAULT_TIMESTAMP_TEMPLATE,
-  VM_MARK,
-  legacyNoteMarkers,
-  NOTE_HEADING,
-  RE_HEAD_BOLD,
-  RE_HEAD_MX,
-};
-  if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
-  try {
-    const u = new URL(base);
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    let path = u.pathname.replace(/\/+$/, '');
-    if (!path) path = '/';
-    const keep = ['v', 'id', 'list', 'vid', 'bvid', 'aid'];
-    const bits = [];
-    for (const k of keep) {
-      const val = u.searchParams.get(k);
-      if (val) bits.push(`${k}=${val}`);
-    }
-    return `${host}${path}${bits.length ? `?${bits.join('&')}` : ''}`.toLowerCase();
-  } catch (_) {
-    return base.toLowerCase();
-  }
-}
-
-/**
- * 只从官方 Bilibili 播放域名提取付费课程播放路径。
- * videoKey 与播放器 URL allowlist 必须共享相同的主机/路径边界。
- */
-function cheesePath(raw) {
-  try {
-    const url = new URL(String(raw || ''));
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
-    return url.pathname;
-  } catch (_) {
-    return '';
-  }
-}
-/**
- * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
- * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
- */
-function videoKeyLoose(url) {
-  return videoKey(url).replace(/#p\d+$/, '');
-}
-
-module.exports = {
-  videoKey,
-  videoKeyLoose,
-  resolveKey,
-  maskKey,
-  preflightReason,
-  tweenScale,
-  errorCode,
-  formatTime,
-  parseTime,
-  scanBlocks,
-  indentBody,
-  spliceEntry,
-  upsertEntry,
-  upsertManagedEntry,
-  withoutPreviewTimeline,
-  ensureManagedSection,
-  removeBlocks,
-  splitBlockText,
-  fenceMask,
-  sliceSubtitle,
-  dedupeCues,
-  keepLast,
-  sanitizeModelText,
-  buildNoteEvidenceText,
-  normalizeNoteMath,
-  encodeWavPcm16,
-  cleanSourceUrl,
-  timestampUrl,
-  timestampHead,
-  noteFolderPath,
-  NOTE_GROUPING,
-  NOTE_NAME_PLACEHOLDERS,
-  safeFileName,
-  courseGroupKey,
-  partNumberFromKey,
-  noteNameFor,
-  notePathFor,
-  disambiguatePartName,
-  addDailyNoteLink,
-  upsertFullTranscript,
-  DEFAULT_TIMESTAMP_TEMPLATE,
-  VM_MARK,
-  legacyNoteMarkers,
-  NOTE_HEADING,
-  RE_HEAD_BOLD,
-  RE_HEAD_MX,
-};
-  if (cheese) return `bilibili:cheese:${cheese[1].toLowerCase()}${cheese[2]}`;
-  try {
-    const u = new URL(base);
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    let path = u.pathname.replace(/\/+$/, '');
-    if (!path) path = '/';
-    const keep = ['v', 'id', 'list', 'vid', 'bvid', 'aid'];
-    const bits = [];
-    for (const k of keep) {
-      const val = u.searchParams.get(k);
-      if (val) bits.push(`${k}=${val}`);
-    }
-    return `${host}${path}${bits.length ? `?${bits.join('&')}` : ''}`.toLowerCase();
-  } catch (_) {
-    return base.toLowerCase();
-  }
-}
-
-/**
- * 只从官方 Bilibili 播放域名提取付费课程播放路径。
- * videoKey 与播放器 URL allowlist 必须共享相同的主机/路径边界。
- */
-function cheesePath(raw) {
-  try {
-    const url = new URL(String(raw || ''));
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(host)) return '';
-    return url.pathname;
-  } catch (_) {
-    return '';
-  }
-}
 /**
  * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
  * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
