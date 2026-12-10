@@ -381,7 +381,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         );
       }
       const budgetDirective = requestConfig.inputBudgetTokens
-        ? `\n\n本次模型预算（估算值，不是精确 tokenizer）：输入上限约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens}；输出 max_tokens 上限 ${requestConfig.maxTokens}。请根据材料本身选择必要的解释深度与呈现结构，优先保留证据、推理步骤和知识联系，不要为满足预算而硬套固定模板或无声省略信息。`
+        ? `\n\n本次模型预算（输入为启发式估算，不是精确 tokenizer）：输入上限约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens}；输出 max_tokens 硬上限 ${requestConfig.maxTokens}，本任务常规目标约 ${requestConfig.preferredOutputTokens} tokens。请按材料难度与用户目标动态决定实际篇幅，只有内容确实需要时才接近硬上限；不要为了用满预算而扩写，也不要静默省略证据、推理步骤或知识联系。`
         : '';
       const body = {
         model: modelId,
@@ -421,6 +421,8 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         requestParams: {
           model: body.model,
           maxTokens: body.max_tokens,
+          outputBudgetTokens: requestConfig.outputBudgetTokens,
+          preferredOutputTokens: requestConfig.preferredOutputTokens,
           inputBudgetTokens: requestConfig.inputBudgetTokens,
           inputBudgetPercent: requestConfig.inputBudgetPercent,
           outputBudgetPercent: requestConfig.outputBudgetPercent,
