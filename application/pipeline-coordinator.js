@@ -1021,6 +1021,8 @@ class PipelineCoordinator {
       preferenceHash: this.prompt.preferenceHash ? this.prompt.preferenceHash(generated.preference) : null,
       model: generated.requestParams?.model || this.model.name || null,
       maxTokens: generated.requestParams?.maxTokens ?? null,
+      outputBudgetTokens: generated.requestParams?.outputBudgetTokens ?? null,
+      preferredOutputTokens: generated.requestParams?.preferredOutputTokens ?? null,
       thinking: generated.requestParams?.thinking ?? null,
       imageDetail: generated.requestParams?.imageDetail ?? null,
       inputBudgetTokens: generated.requestParams?.inputBudgetTokens ?? null,
