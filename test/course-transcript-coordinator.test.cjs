@@ -162,6 +162,8 @@ test('generateAndCommit durably archives evidence before the model generation ca
   coordinator.notes = { read: async () => '# 课程笔记\n' };
   coordinator.jobStore = { patch: async () => {} };
   coordinator.stateErrors = [];
+  coordinator.cancelRequested = new Set();
+  coordinator.abort = new AbortController();
   coordinator.generating = 0;
   coordinator.emit = () => {};
   coordinator.transitionOrThrow = async (_jobId, _status, patch) => ({ ...job, ...patch });
