@@ -29,7 +29,13 @@ const { GOLDEN_SAMPLES } = require('../ai/golden-set');
 const { buildAll, requestStats } = require('../ai/golden-set-runner');
 const { evaluateNote } = require('../ai/note-quality-rubric');
 const { parseDraft } = require('../ai/response-parser');
-const { resolveModelRequestConfig } = require('../ai/model-request-config');
+const {
+  normalizeModelCatalogResponse,
+  findModelMetadata,
+  calculateModelBudgets,
+  estimateInputTokens,
+} = require('../ai/model-capabilities');
+const { modelCost } = require('../pricing');
 const { createBlindReviewPackets } = require('../ai/evaluation-pairing');
 
 const API_BASE = 'https://api.deepseek.com';
@@ -190,70 +196,80 @@ function loadSamples(filePath) {
   return validateSamples(samples);
 }
 
-async function callModel({ key, model, system, message, signal, allowedEvidenceIds }) {
-  const config = resolveModelRequestConfig({ task: 'golden' });
+async function callModel({
+  key, model, system, message, signal, allowedEvidenceIds, maxTokens, timeoutMs = 90000,
+}) {
+  if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) throw new Error('缺少有效的官方输出预算 max_tokens');
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) forwardAbort();
+  else signal?.addEventListener('abort', forwardAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error(`模型请求超过 ${timeoutMs}ms`)), timeoutMs);
   const started = Date.now();
-  const response = await fetch(`${API_BASE}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: message },
-      ],
-      max_tokens: config.maxTokens,
-      stream: false,
-      thinking: { type: 'disabled' },
-      temperature: 0.3,
-    }),
-    signal,
-  });
-  const elapsedMs = Date.now() - started;
-  const raw = await response.text();
-  if (!response.ok) {
-    return { status: 'request-failed', code: `HTTP_${response.status}`, reason: raw.slice(0, 400), elapsedMs };
-  }
-  let data;
   try {
-    data = JSON.parse(raw);
-  } catch {
-    return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs };
-  }
-  const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
-  const finishReason = data?.choices?.[0]?.finish_reason ?? null;
-  const parsed = parseDraft(text, {
-    finishReason,
-    allowedEvidenceIds,
-  });
-  if (!parsed.ok) {
+    const response = await fetch(`${API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: message },
+        ],
+        max_tokens: maxTokens,
+        stream: false,
+        thinking: { type: 'disabled' },
+        temperature: 0.3,
+      }),
+      signal: controller.signal,
+    });
+    const elapsedMs = Date.now() - started;
+    const raw = await response.text();
+    if (!response.ok) {
+      return { status: 'request-failed', code: `HTTP_${response.status}`, reason: raw.slice(0, 400), elapsedMs };
+    }
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { return { status: 'bad-response-json', reason: raw.slice(0, 400), elapsedMs }; }
+    const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
+    const finishReason = data?.choices?.[0]?.finish_reason ?? null;
+    const actualModel = data?.model ?? model;
+    const usage = data?.usage ?? null;
+    const cost = modelCost(actualModel, usage);
+    const parsed = parseDraft(text, { finishReason, allowedEvidenceIds });
+    if (!parsed.ok) {
+      return {
+        status: 'parse-failed',
+        reason: parsed.reason,
+        detail: parsed.detail ?? null,
+        raw: text.slice(0, 600),
+        elapsedMs,
+        finishReason,
+        usage,
+        actualModel,
+        cost,
+      };
+    }
+    const markdown = parsed.draft.markdown;
     return {
-      status: 'parse-failed',
-      reason: parsed.reason,
-      detail: parsed.detail ?? null,
-      raw: text.slice(0, 600),
+      status: 'ok',
+      markdown,
+      draft: parsed.draft,
+      evaluation: evaluateNote(markdown),
       elapsedMs,
       finishReason,
-      usage: data?.usage ?? null,
-      actualModel: data?.model ?? null,
+      usage,
+      actualModel,
+      cost,
     };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', forwardAbort);
   }
-  const markdown = parsed.draft.markdown;
-  return {
-    status: 'ok',
-    markdown,
-    draft: parsed.draft,
-    evaluation: evaluateNote(markdown),
-    elapsedMs,
-    finishReason,
-    usage: data?.usage ?? null,
-    actualModel: data?.model ?? null,
-  };
 }
-
 function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
