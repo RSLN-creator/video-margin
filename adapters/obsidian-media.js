@@ -572,7 +572,7 @@ class MediaAdapter {
 
   /**
    * Resolve Cheese episode metadata through the pugv season endpoint.
-   * For a season URL, last_ep_id is authoritative; if absent, the first episode is
+   * For a season URL, last_ep_id is a server-side progress hint; if absent, the first episode is
    * marked guessed and subtitle ingestion is refused rather than misattributed.
    */
   async cheeseParams(view, meta, key) {
