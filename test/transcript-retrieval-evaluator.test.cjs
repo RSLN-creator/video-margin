@@ -134,6 +134,13 @@ test('evaluation excludes future/current and foreign course/note rows before ret
   assert.equal(item.candidateAudit.selectedOutOfScopeGroupCount, 0);
   assert.equal(item.candidateAudit.selectedUnknownGroupCount, 0);
   assert.equal(item.retrieval.selectedEntryIds.includes('foreign-course'), false);
+  assert.equal(item.metrics.precisionAtK, 1);
+  assert.equal(item.metrics.recallAtK, 1);
+  assert.equal(item.metrics.mrrAtK, 1);
+  assert.equal(item.metrics.ndcgAtK, 1);
+  assert.ok(item.retrieval.selectedEntryIds.includes('relevant-a'));
+  assert.ok(item.retrieval.selectedEntryIds.includes('relevant-b'));
+  assert.equal(item.retrieval.selectedEntryIds.includes('irrelevant'), false);
   assert.equal(report.dataset.sha256.length, 64);
   assert.equal(report.protocol.noModelCalls, true);
 });
