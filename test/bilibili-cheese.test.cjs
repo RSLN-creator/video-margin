@@ -93,11 +93,19 @@ test('付费课程不追加 #p1——整季页切集时 URL 不变', () => {
   assert.equal(identityOf('https://www.bilibili.com/video/BV15d6EYSEKa/'), 'bilibili:BV15d6EYSEKa#p1');
 });
 
-test('源码里 cheese 的例外确实存在，不是只在测试里成立', () => {
-  assert.match(
-    mediaSrc,
-    /if \(key\.startsWith\('bilibili:cheese:'\)\) return key;/,
-    'identity() 必须有 cheese 例外，否则整季每集写进同一篇',
+test('identity() 对 cheese 不补 #p1', () => {
+  // 直接 requirer 真实适配器，用最小的 plugin 桩，考验的是行为而非源码文本。
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  assert.equal(
+    adapter.identity({ video: 'https://www.bilibili.com/cheese/play/ep1658776' }),
+    'bilibili:cheese:ep1658776',
+    '补 #p1 会把整季每一集写进同一篇',
+  );
+  // 普通视频仍然补 #p1（既有行为不变）
+  assert.equal(
+    adapter.identity({ video: 'https://www.bilibili.com/video/BV15d6EYSEKa/' }),
+    'bilibili:BV15d6EYSEKa#p1',
   );
 });
 
@@ -378,4 +386,35 @@ test('用户界面把 locked 与 login 说成不同的话', () => {
   assert.match(src, /noSubtitleReason\(status\)/, '必须有统一的措辞入口');
   assert.match(src, /status === 'locked'[\s\S]{0,160}还没购买/, 'locked 要说"还没购买"，不能说"需要登录"');
   assert.match(src, /status === 'login'[\s\S]{0,160}需要登录态/, 'login 才说需要登录');
+});
+
+/* ------------------------------------------------------------------ */
+/* 最外层那道门：付费课程页面必须被信任，否则悬浮栏根本不挂载            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 真机反馈：「这个页面都没有悬浮栏啊！我怎么开启跟随？」
+ *
+ * 根因不在跟随逻辑，而在 `trustedGuest()`——它只认 `/video/(BV|av)`，
+ * 付费课程 `/cheese/play/ep…` 被判为不可信 → `isMediaView()` 返回 false
+ * → 悬浮栏不挂载、采样不执行。这是比身份解析更早的一道门，
+ * 门不过后面全是死代码。
+ */
+test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () => {
+  const { PlayerCapture } = require('../capture');
+  const capture = new PlayerCapture({});
+  const guest = (url) => ({ getURL: () => url });
+
+  assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/cheese/play/ep1658776')), true,
+    '单集付费课程页必须可信，否则用户点不到"开始跟随"');
+  assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/cheese/play/ss136679049')), true,
+    '整季付费课程页同样要放行');
+  assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3')), true,
+    '普通视频行为不变');
+  // 不是播放页的 cheese 路径不放行
+  assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/cheese/detail/ss136679049')), false);
+  // 非 B 站域名一律不放行
+  assert.equal(capture.trustedGuest(guest('https://evil.example/cheese/play/ep1658776')), false);
+  assert.equal(capture.trustedGuest(guest('http://www.bilibili.com/cheese/play/ep1658776')), false,
+    '非 https 不放行');
 });

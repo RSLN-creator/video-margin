@@ -345,7 +345,15 @@ class MediaAdapter {
     // 付费课程不用 #pN：整季页 `/cheese/play/ss<id>` 换集时 URL 不变，补 #p1
     // 会把每一集都压成同一篇，第二集起直接续写到第一集正文里。
     // 单集页 `/cheese/play/ep<id>` 的 epId 本身就是分集身份，同样不需要 #pN。
-    if (key.startsWith('bilibili:cheese:')) return key;
+    //
+    // 若已经从接口知道这一集属于哪一季，把季号带上（`ep…@ss…`）：
+    // `courseGroupKey` 靠它把 9 集归到「一门课」下，从而建同一个课程文件夹。
+    // 缓存在 cheeseSeasonByEp，由 cheeseParams 写入；拿不到就保持原样，
+    // 此时 per-course 会退化成每集一篇（可接受降级，不会写错内容）。
+    if (key.startsWith('bilibili:cheese:')) {
+      const season = this.cheeseSeasonByEp?.get(key);
+      return season ? L.withSeason(key, season) : key;
+    }
     return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
   }
 
@@ -448,7 +456,31 @@ class MediaAdapter {
     // 而 noteNameFor 判断"这是不是多分P课程的一个分P"恰好需要那个 `#pN`。
     // 传 noteKey 会让 per-course 分支永远不执行，两种归属算出同一个文件名。
     // 绑定仍用 noteKey，只有命名看视频身份——两者职责不同，不能混用。
-    return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
+    return L.notePathFor({
+      folder,
+      key: this.identity(meta),
+      title: meta.title,
+      // 课程文件夹名：付费课程用季标题，多分P用视频标题；单集视频靠它判不出多集，
+      // notePathFor 会自己落到"不建子文件夹"。
+      courseTitle: this.courseTitleFor(meta),
+    }, this.noteNameOptions());
+  }
+
+  /**
+   * 课程（文件夹）标题。
+   *
+   * 付费课程优先用 season 的标题——那是真正的课程名，而 `meta.title` 是浏览器
+   * 标题，各集之间会跟着当前集变（用它会每集一个新文件夹）。
+   *
+   * 多分P 普通视频**不传** `meta.title`：那是**分P 标题**，P3/P4 常常同名
+   * （实测"第三章 恒定电流"），拿它当文件夹名会把不同的集合到一起。
+   * 交给 `notePathFor` 用 BV 号兜底——BV 才是"这门课"的稳定身份。
+   */
+  courseTitleFor(meta) {
+    const key = this.identity(meta);
+    if (!key.startsWith('bilibili:cheese:')) return '';
+    const season = this.cheeseTitleBySeason?.get(String(L.seasonFromKey(key) || ''));
+    return season || '';
   }
 
   /**
@@ -637,6 +669,15 @@ class MediaAdapter {
     const aid = Number(episode.aid) || 0;
     const cid = Number(episode.cid) || 0;
     if (!cid) return null;
+    // 记住"这一集属于哪一季"，供 identity() 把集身份合成 `ep…@ss…`。
+    // 只缓存，不改变本次返回值；identity() 是同步的，只能读缓存。
+    if (episode.id && seasonId) {
+      this.cheeseSeasonByEp ||= new Map();
+      this.cheeseSeasonByEp.set(`bilibili:cheese:ep${episode.id}`, Number(seasonId) || 0);
+      this.cheeseTitleBySeason ||= new Map();
+      const seasonTitle = String(seasonData?.title || '').trim();
+      if (seasonTitle) this.cheeseTitleBySeason.set(String(seasonId), seasonTitle);
+    }
     return {
       bvid: episode.bvid || '',
       aid,

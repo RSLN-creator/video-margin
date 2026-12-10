@@ -25,10 +25,13 @@ const {
 const BV = 'bilibili:BV1xx411c7mD';
 const TITLE = '3. 高斯定理与电通量';
 
-test('默认规则：每集一篇，文件名就是视频标题', () => {
+test('默认规则：多分P 每集一篇，落在同一课程文件夹里', () => {
+  // 组织方式：一门课一个文件夹，一集一篇。
+  // 文件夹名取课程级身份（BV 号），文件名取本集标题——
+  // 用分P 标题当文件夹名会把 P3/P4 这种同名集分到两个目录里。
   assert.equal(
     notePathFor({ folder: 'Video Notes', key: `${BV}#p3`, title: TITLE }, { grouping: NOTE_GROUPING.PER_PART }),
-    `Video Notes/${TITLE}`,
+    `Video Notes/BV1xx411c7mD/${TITLE}`,
   );
 });
 
@@ -37,7 +40,7 @@ test('整门课一篇：文件名带课程号，且同一 BV 的各集算出同�
   const a = notePathFor({ folder: 'Video Notes', key: `${BV}#p1`, title: TITLE }, options);
   const b = notePathFor({ folder: 'Video Notes', key: `${BV}#p3`, title: TITLE }, options);
   assert.equal(a, b, '同一课程的不同分P必须落到同一个路径，否则"整门课一篇"在第二集就失效');
-  assert.match(a, /BV1xx411c7mD$/, '课程号要进文件名，用户才能从文件认出是哪门课');
+  assert.match(a, /BV1xx411c7mD/, '课程号要能认出来，用户才能从路径认出是哪门课');
 });
 
 test('库内视频没有分 P 概念，命名不受归属策略影响', () => {

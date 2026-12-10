@@ -587,16 +587,45 @@ function safeFileName(value, { max = 80 } = {}) {
 }
 
 /**
- * 视频身份 → 课程（可跨分P）身份。
+ * 视频身份 → 课程（可跨分P/跨集）身份。
  *
  * `bilibili:BV1xx#p3` 的课程身份是 `bilibili:BV1xx`；
  * 库内视频没有分P概念，原样返回。
+ *
+ * 付费课程（cheese）的集身份是 `bilibili:cheese:ep<epId>`，但它属于一整季
+ * `ss<seasonId>`——这才是"一门课"。单集身份查不到季号时无从归属，
+ * 只好退回自身（此时 per-course 会退化，这是可接受的降级）。
  */
 function courseGroupKey(key) {
   const value = String(key || '');
   if (!value) return '';
   if (value.startsWith('vault:')) return value;
+  // 集 → 季：`bilibili:cheese:ep1658776@ss136679049` 这类带季号的形态优先。
+  const cheeseSeason = /^bilibili:cheese:(?:ep\d+|ss\d+)@ss(\d+)$/.exec(value);
+  if (cheeseSeason) return `bilibili:cheese:ss${cheeseSeason[1]}`;
+  if (/^bilibili:cheese:ss\d+$/.test(value)) return value;
   return value.replace(/#p\d+$/, '');
+}
+
+/**
+ * 给 cheese 的集身份补上季号，产出 `bilibili:cheese:ep1658776@ss136679049`。
+ *
+ * 为什么不在 `videoKey` 里直接生成：`videoKey` 是纯函数、只吃 URL，
+ * 而季号要问接口。这里做的是"拿到季号之后"的合成，由适配器调用。
+ * 有了季号，`courseGroupKey` 才能把 9 集归到同一门课下。
+ */
+function withSeason(key, seasonId) {
+  const value = String(key || '');
+  const season = Number(seasonId) || 0;
+  if (!season) return value;
+  if (!/^bilibili:cheese:ep\d+$/.test(value)) return value;
+  return `${value}@ss${season}`;
+}
+
+/** 从 `...@ss<id>` 里取季号；没有返回 0。 */
+function seasonFromKey(key) {
+  const m = /@ss(\d+)$/.exec(String(key || ''));
+  return m ? Number(m[1]) : 0;
 }
 
 /** 从身份里取分P号；没有分P返回 0。 */
@@ -677,13 +706,43 @@ function disambiguatePartName(base, key, exists) {
 /**
  * 完整的库内路径（不含扩展名）。目录由调用方先用 noteFolderPath 校验。
  *
- * @param {{folder?:string, key:string, title:string}} input
- * @param {{template?:string, grouping?:string}} [options]
+ * 组织方式是「一门课一个文件夹，一集一篇笔记」：
+ *   有课程身份（多分P 或付费课程整季）时，笔记落到 `<folder>/<课程名>/<集名>`；
+ *   单集独立视频仍直接放 `<folder>/<名字>`，不为它单开文件夹。
+ *
+ * @param {{folder?:string, key:string, title:string, courseTitle?:string}} input
+ * @param {{template?:string, grouping?:string, folderPerCourse?:boolean}} [options]
  */
-function notePathFor({ folder = '', key = '', title = '' }, options = {}) {
+function notePathFor({ folder = '', key = '', title = '', courseTitle = '' }, options = {}) {
   const dir = String(folder || '');
   const name = noteNameFor({ key, title }, options);
-  return dir ? `${dir}/${name}` : name;
+  if (options.folderPerCourse === false) return dir ? `${dir}/${name}` : name;
+  // 课程名优先用调用方给的（视频标题 / 课程标题），拿不到才用身份里的短码。
+  const course = safeFileName(courseTitle, { max: 60 }) || courseNameForKey(key);
+  // 建不建课程子文件夹，取决于"这是不是一门多集的课"：
+  //   - 有季号 → 付费课程，必是多集；
+  //   - 有课程标题 → 调用方知道这是某门课的一集（多分P 的视频标题就挂在课程上）。
+  // 单集独立视频（无课程标题、无季号）不建文件夹，避免每集一个空文件夹。
+  const isPartOfCourse = Boolean(course) && (seasonFromKey(key) > 0
+    || Boolean(safeFileName(courseTitle, { max: 60 }))
+    || courseGroupKey(key) !== String(key || ''));
+  if (!isPartOfCourse) return dir ? `${dir}/${name}` : name;
+  return [dir, course, name].filter(Boolean).join('/');
+}
+
+/**
+ * 课程文件夹名：身份里能提出的可读名。
+ *
+ * 优先 `@ss` 后的季号（付费课程）、其次 BV/av 号（多分P）；
+ * 都提不出来就返回空串，让调用方退回"不建子文件夹"。
+ */
+function courseNameForKey(key) {
+  const value = String(key || '');
+  const season = /^bilibili:cheese:ss(\d+)$/.exec(courseGroupKey(value));
+  if (season) return `付费课程 ${season[1]}`;
+  const bv = /^bilibili:(BV[0-9A-Za-z]{10}|av\d+)$/.exec(courseGroupKey(value));
+  if (bv) return bv[1];
+  return '';
 }
 
 function upsertFullTranscript(raw, cues) {
@@ -950,6 +1009,9 @@ module.exports = {
   NOTE_NAME_PLACEHOLDERS,
   safeFileName,
   courseGroupKey,
+  withSeason,
+  seasonFromKey,
+  courseNameForKey,
   partNumberFromKey,
   noteNameFor,
   notePathFor,

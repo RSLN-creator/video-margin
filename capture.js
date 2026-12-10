@@ -214,11 +214,21 @@ function audioCapability() {
 class PlayerCapture {
   webview(view) { return view.containerEl.querySelector('webview'); }
 
+  /**
+   * 这个 webview 里的页面是不是"我们敢往里注入脚本"的视频页。
+   *
+   * 判据是**B 站域名 + 已知播放路径**。付费课程（`/cheese/play/ep<id>` 单集、
+   * `/cheese/play/ss<id>` 整季）也是视频播放页，必须放行——否则
+   * `isMediaView()` 返回 false，悬浮栏根本不会挂载，用户连"开始跟随"都点不到。
+   * 这是付费课程最外层的一道门：比身份解析更早，门不过后面全是死代码。
+   */
   trustedGuest(webview) {
     try {
       const url = new URL(webview.getURL());
-      return url.protocol === 'https:' && /(^|\.)bilibili\.com$/.test(url.hostname)
-        && /^\/video\/(?:BV[0-9a-z]{10}|av\d+)(?:\/|$)/i.test(url.pathname);
+      if (url.protocol !== 'https:') return false;
+      if (!/(^|\.)bilibili\.com$/.test(url.hostname)) return false;
+      if (/^\/video\/(?:BV[0-9a-z]{10}|av\d+)(?:\/|$)/i.test(url.pathname)) return true;
+      return /^\/cheese\/play\/(?:ep|ss)\d+(?:\/|$)/i.test(url.pathname);
     } catch (_) { return false; }
   }
 

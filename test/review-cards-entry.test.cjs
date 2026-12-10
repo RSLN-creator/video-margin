@@ -387,26 +387,39 @@ function realMediaAdapter({ notes = {} } = {}) {
 }
 
 test('分集标题相同不算"撞名"（否则每切一集都弹窗）', () => {
-  // 真机实测：B 站同一门课 P3、P4 标题都是"第三章 恒定电流"，
-  // 于是 P4 的目标路径必然被 P3 占着。若把它当撞名，用户切一集被问一次。
+  // 真机实测：B 站同一门课 P3、P4 标题都是"第三章 恒定电流"。
+  // 现在多分P 落在同一课程文件夹下（BV 号作目录名），所以 P3/P4 的目标路径
+  // 天然相同——这**正是期望行为**（一门课一个文件夹、一集一篇），不算撞名。
   // 真正该问的是"这个名字属于另一门课"——那才会写坏别人的笔记。
   const media = realMediaAdapter({
     notes: {
-      'Video Notes/第三章 恒定电流.md': '---\nvideo: "https://www.bilibili.com/video/BV1xx411c7mD/?p=3"\n---\n',
+      'Video Notes/BV1xx411c7mD/第三章 恒定电流.md': '---\nvideo: "https://www.bilibili.com/video/BV1xx411c7mD/?p=3"\n---\n',
     },
   });
   const sameCourse = { video: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=4', title: '第三章 恒定电流', duration: 0 };
   assert.equal(media.notePathCollision(sameCourse), false,
     '同一课程的另一分P 占着这个名字，不算撞名');
 
-  const otherCourse = { video: 'https://www.bilibili.com/video/BV9zz999z9z9/?p=1', title: '第三章 恒定电流', duration: 0 };
-  assert.equal(media.notePathCollision(otherCourse), true,
-    '别的课程占着这个名字才是真撞名，必须问用户');
+  // 别的课程：新结构下不同课程落在不同文件夹，路径天然不冲突——
+  // 这本身是收益（两门课不可能互相覆盖）。但"目标路径被别的课程占着"
+  // 仍是必须问用户的情形，用同一路径构造来守它。
+  const mediaOther = realMediaAdapter({
+    notes: {
+      'Video Notes/BV1xx411c7mD/第三章 恒定电流.md': '---\nvideo: "https://www.bilibili.com/video/BV9zz999z9z9/?p=1"\n---\n',
+    },
+  });
+  const otherCourse = { video: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=4', title: '第三章 恒定电流', duration: 0 };
+  assert.equal(mediaOther.notePathCollision(otherCourse), true,
+    '同一路径被别的课程占着才是真撞名，必须问用户');
+  // 不同课程本来就落不同目录，不该误报
+  assert.equal(media.notePathCollision(otherCourse), false,
+    '不同课程落在不同文件夹，路径不冲突就不该打扰用户');
 });
 
 test('占用文件身份未知时保守地算撞名', () => {
+  // 手写笔记没有 frontmatter，身份不明——按新结构它落在课程文件夹下的同名位置。
   const media = realMediaAdapter({
-    notes: { 'Video Notes/某课.md': '# 手写的，没有 frontmatter\n' },
+    notes: { 'Video Notes/BV1xx411c7mD/某课.md': '# 手写的，没有 frontmatter\n' },
   });
   const meta = { video: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=1', title: '某课', duration: 0 };
   assert.equal(media.notePathCollision(meta), true,
