@@ -287,8 +287,11 @@ test('整季页无法唯一匹配当前集时必须标记 guessed', async () => 
   });
   const webview = { executeJavaScript: async () => 4168 };
   const view = { containerEl: { querySelector: () => webview } };
-  const result = await adapter.cheeseParams(view, { video: 'https://www.bilibili.com/cheese/play/ss136679049' }, 'bilibili:cheese:ss136679049');
+  const meta = { video: 'https://www.bilibili.com/cheese/play/ss136679049' };
+  adapter.cheeseEpisodeBySeason = new Map([['bilibili:cheese:ss136679049', 1658773]]);
+  const result = await adapter.cheeseParams(view, meta, 'bilibili:cheese:ss136679049');
   assert.equal(result.cheese.guessed, true, 'ambiguous durations must never pick an arbitrary episode');
+  assert.equal(adapter.identity(meta), '', 'an ambiguous new episode must invalidate the old cached identity');
 });
 
 test('整季 URL 退回第一集时必须标记 guessed，不能当作确定身份', async () => {
