@@ -28,9 +28,9 @@ function normalizeModelMetadata(raw) {
     ownedBy: typeof raw.owned_by === 'string' ? raw.owned_by : null,
     contextWindow: positiveInteger(raw.context_window),
     maxOutputTokens: positiveInteger(raw.max_output_tokens),
-    inputModalities: stringArray(raw.input_modalities),
-    outputModalities: stringArray(raw.output_modalities),
-    supportedEffortLevels: stringArray(effort.supported_levels),
+    inputModalities: Array.isArray(raw.input_modalities) ? stringArray(raw.input_modalities) : null,
+    outputModalities: Array.isArray(raw.output_modalities) ? stringArray(raw.output_modalities) : null,
+    supportedEffortLevels: Array.isArray(effort.supported_levels) ? stringArray(effort.supported_levels) : null,
     defaultEffortLevel: typeof effort.default_level === 'string' ? effort.default_level : null,
     apiCapabilities: raw.api_capabilities && typeof raw.api_capabilities === 'object' ? raw.api_capabilities : null,
   };
@@ -53,7 +53,8 @@ function findModelMetadata(catalog, modelId) {
 /**
  * Input capacity is conservatively derived while reserving the provider's full
  * single-response output ceiling. Percentages scale the official input/output
- * allowances; the task profile remains a soft target, never a second hard cap.
+ * allowances. When live metadata is complete, the model chooses response length
+ * within those limits; the task profile is used only as an offline fallback.
  */
 function calculateModelBudgets({
   metadata,
