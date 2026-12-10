@@ -217,6 +217,7 @@ test('cheeseParams 从单集 URL 解析出 aid/cid/标题', async () => {
   assert.equal(params.cheese.seasonId, 136679049);
   assert.equal(params.cheese.epId, 1658773);
   assert.equal(params.cheese.title, '引言与电路基础知识复习');
+  assert.equal(params.cheese.duration, 4168);
   assert.equal(params.cheese.purchase, 'preview-only', '未购买（payed=0 + 试看字样）必须判出来');
   assert.ok(requests.some((u) => u.includes('/pugv/view/web/season?ep_id=1658773')));
 });
