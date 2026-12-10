@@ -67,6 +67,24 @@ function timedEvidenceInRanges(items, ranges) {
     intersectsRanges(Number(item?.startMs), Number(item?.endMs), ranges));
 }
 
+/** 持久化树不允许共享对象引用；为每个字段建立独立的纯数据快照。 */
+function copyMediaRanges(ranges) {
+  return (Array.isArray(ranges) ? ranges : []).map((range) => ({
+    startMs: range.startMs,
+    endMs: range.endMs,
+  }));
+}
+
+function copyAudioSegments(segments) {
+  return (Array.isArray(segments) ? segments : []).map((segment) => ({
+    audioPath: segment.audioPath,
+    range: {
+      startMs: segment.range.startMs,
+      endMs: segment.range.endMs,
+    },
+  }));
+}
+
 
 
 const DEFAULT_RETRY_BACKOFF_MS = 800;
@@ -579,8 +597,8 @@ class PipelineCoordinator {
       })).sort((a, b) => a.atMs - b.atMs),
       transcripts: normalized,
       audioPath,
-      audioSegments,
-      incrementalRanges,
+      audioSegments: copyAudioSegments(audioSegments),
+      incrementalRanges: copyMediaRanges(incrementalRanges),
       sourceFingerprint: media.sourceKey,
     };
     validateEvidenceBundle(bundle);
@@ -604,11 +622,11 @@ class PipelineCoordinator {
         framePaths: bundle.frames.map((f) => f.path),
         // 音频区间必须单独入账：转写要用它标注覆盖范围，
         // 而 bundle.range 是片段区间，两者不是一回事。
-        audioRange,
-        audioSegments,
-        coverageRanges: incrementalRanges,
+        audioRange: audioRange ? { startMs: audioRange.startMs, endMs: audioRange.endMs } : null,
+        audioSegments: copyAudioSegments(audioSegments),
+        coverageRanges: copyMediaRanges(incrementalRanges),
       },
-      coverageRanges: incrementalRanges,
+      coverageRanges: copyMediaRanges(incrementalRanges),
       status: JOB_STATUS.CAPTURED,
       attempts: 0,
       createdAtMs: nowMs,
