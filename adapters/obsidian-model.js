@@ -8,7 +8,7 @@
  *
  * 不可违反的约束：
  *   - 预算与思考开关一律取自 ai/model-request-config 的档位，本文件不出现数字字面量；
- *   - 超时与外部 signal 通过 AbortSignal.any 合并，任一触发都要真的中断；
+ *   - 超时与外部 signal 由同一个 AbortController 合并，避免依赖较新的 AbortSignal.any；
  *   - 错误消息只带状态码与响应片段，绝不回显密钥。
  */
 
@@ -38,11 +38,14 @@ class ModelAdapter {
     this.requireKey();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const forwardAbort = () => ctrl.abort(signal?.reason);
+    if (signal?.aborted) forwardAbort();
+    else signal?.addEventListener('abort', forwardAbort, { once: true });
     try {
       const res = await fetch(`${API_BASE}/models`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${this.key()}` },
-        signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal,
+        signal: ctrl.signal,
       });
       const raw = await res.text();
       if (!res.ok) throw new Error(`GET /models HTTP ${res.status} ${raw.slice(0, 160)}`);
@@ -56,6 +59,7 @@ class ModelAdapter {
       };
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', forwardAbort);
     }
   }
 
