@@ -1,6 +1,7 @@
 'use strict';
 const L = require('./logic');
 const { changedArea } = require('./scene');
+const { MediaTimeline } = require('./domain/media-timeline');
 
 const MIN_ADAPTIVE_SECONDS = 5;
 // The sampled slide change covers 9 of 144 cells. Require a sharp onset to reject gradual board changes.
@@ -44,7 +45,7 @@ function makeSessionId() {
 }
 
 class FollowSession {
-  constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, maxPending = DEFAULT_MAX_PENDING }) {
+  constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, onEnded = null, maxPending = DEFAULT_MAX_PENDING }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, report, speechEnabled, intervalSeconds, adaptive });
     // persist：把片段变成**已落盘任务**（证据先持久化），不做模型请求。
     // generate：旧形态（采集即生成）。有 persist 时 generate 不再由本类调用——
@@ -56,6 +57,12 @@ class FollowSession {
     // 采样前钩子：用于刷新"当前真实播放的是哪一集"这类异步信息。
     // 必须在 identify() 之前跑完，否则本次采样拿到的仍是上一集的身份。
     this.onBeforeSample = typeof onBeforeSample === 'function' ? onBeforeSample : null;
+    this.timeline = new MediaTimeline();
+    this.onEnded = typeof onEnded === 'function' ? onEnded : null;
+    this.endedNotified = false;
+    this.idleWaiters = [];
+    this.stallError = null;
+    this.disposed = false;
     this.window = null;
     this.sceneOrdinal = 0;
     this.jobs = [];
@@ -69,6 +76,59 @@ class FollowSession {
   /** 采集侧是否已经压到水位：是则暂停取新帧，但时钟继续走。 */
   get backpressured() {
     return this.jobs.length >= this.maxPending;
+  }
+
+
+  recordTimeline(frame) {
+    if (!frame || !Number.isFinite(frame.t)) return null;
+    if (this.binding?.key && this.timeline.fingerprint !== this.binding.key) {
+      this.timeline.setFingerprint(this.binding.key);
+      // 新分P/新视频是另一门课，上一段已经通知过结束，不能把标志带过去。
+      this.endedNotified = false;
+    }
+    if (Number.isFinite(frame.duration) && frame.duration > 0) {
+      this.timeline.durationMs = Math.round(frame.duration * 1000);
+    }
+    const step = this.timeline.push({
+      tMs: Math.max(0, Math.round(frame.t * 1000)),
+      playing: Boolean(frame.playing),
+      seeking: Boolean(frame.seeking),
+      ended: Boolean(frame.ended),
+      rate: frame.rate,
+      wallClockMs: Number.isFinite(frame.wallClockMs) ? frame.wallClockMs : Date.now(),
+    });
+    if (step.ended && this.timeline.naturallyEnded && !this.endedNotified) {
+      this.endedNotified = true;
+      // 等最后一个片段**真正落盘**后再通知宿主。
+      //
+      // 这里曾经是 queueMicrotask：它只保证排在当前 sample() 的同步部分之后，
+      // 而最后一段的 settle('ended') 只是把它放进内存队列；随后 drain() 里
+      // 的 onBeforeSettle 与 persist(job) 还是异步的，微任务跑完时磁盘上什么都没有。
+      // 宿主 handleFollowEnded() 立刻读 JobStore，于是可能提前判定完成，
+      // 或看到 pending === 0 直接退出、最后一段随后才提交也不再触发。
+      //
+      // 改为等 whenIdle()：它同时等 drain 结束与内存队列清空。落盘失败不是
+      // "完成"，此时把 stallError 一起交出去，让宿主说"还有段没保存"。
+      //
+      // 必须再让出一拍才问屏障：recordTimeline() 早于同一拍 sample() 里的
+      // settle('ended')，此刻队列还是空的，直接调 whenIdle() 会立刻返回
+      // "已经空闲"，屏障等于没等。让出到微任务后 settle 已入队、drain 已在跑。
+      queueMicrotask(() => {
+        void this.whenIdle().then((outcome) => {
+          try {
+            this.onEnded?.(this.completionSnapshot(), outcome);
+          } catch (_) {
+            // 完成回调失败不能反向影响采集；宿主会把自己的异常写进诊断。
+          }
+        });
+      });
+    }
+    return step;
+  }
+
+  /** 当前观看会话的快照，供完成判定使用。 */
+  completionSnapshot() {
+    return this.timeline.snapshot();
   }
 
 
@@ -117,6 +177,7 @@ class FollowSession {
         return;
       }
       this.report({ position: frame.t, duration: frame.duration, playing: frame.playing });
+      this.recordTimeline(frame);
       const previous = this.previous;
       this.previous = { t: frame.t, src: frame.src, wall: performance.now() };
       const elapsed = previous ? (this.previous.wall - previous.wall) / 1000 : 0;
@@ -278,6 +339,7 @@ class FollowSession {
           if (this.abort.signal.aborted) break;
           // 落盘路径的失败是可重试的：不弹出队列，等一下再试，并把积压量告诉用户。
           if (this.persist) {
+            this.stallError = error;
             this.report({ error, backpressure: this.jobs.length });
             break;
           }
@@ -287,8 +349,46 @@ class FollowSession {
       }
     } finally {
       this.draining = false;
+      if (this.jobs.length === 0) this.stallError = null;
       this.report({ generating: this.jobs.length > 0 });
+      this.settleIdleWaiters();
     }
+  }
+
+  whenIdle() {
+    if (this.disposed) return Promise.resolve(this.disposedOutcome());
+    if (!this.draining && this.jobs.length === 0) {
+      return Promise.resolve({ idle: true, stalled: false, pending: 0, error: null });
+    }
+    if (!this.draining && this.stallError) return Promise.resolve(this.stalledOutcome());
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  stalledOutcome() {
+    return {
+      idle: true,
+      stalled: true,
+      pending: this.jobs.length,
+      error: this.stallError ? { message: this.stallError.message || String(this.stallError) } : null,
+    };
+  }
+
+  disposedOutcome() {
+    return { idle: true, stalled: true, cancelled: true, pending: 0, error: { message: 'Follow session disposed' } };
+  }
+
+  settleIdleWaiters() {
+    const waiters = this.idleWaiters;
+    if (waiters.length === 0) return;
+    if (this.draining && !this.disposed) return;
+    if (!this.disposed && this.jobs.length > 0 && !this.stallError) return;
+    const outcome = this.disposed
+      ? this.disposedOutcome()
+      : this.jobs.length === 0
+        ? { idle: true, stalled: false, pending: 0, error: null }
+        : this.stalledOutcome();
+    this.idleWaiters = [];
+    for (const resolve of waiters) resolve(outcome);
   }
 
   stop() {
@@ -299,10 +399,13 @@ class FollowSession {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stopped = true;
     this.abort.abort();
     this.jobs.length = 0;
     this.window = null;
+    this.settleIdleWaiters();
     void this.resetAudio();
   }
 }
