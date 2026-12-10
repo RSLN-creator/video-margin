@@ -115,7 +115,7 @@ function resolveModelRequestConfig({ task, settings = null, overrides = null, mo
     task,
     maxTokens,
     inputBudgetTokens: budgets.maxInputTokens,
-    outputBudgetTokens: budgets.maxOutputTokens,
+    outputBudgetTokens: maxTokens,
     preferredOutputTokens: budgets.preferredOutputTokens,
     modelContextWindow: budgets.contextWindow,
     modelBudgetSource: budgets.source,
