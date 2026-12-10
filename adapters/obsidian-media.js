@@ -774,7 +774,12 @@ class MediaAdapter {
     // Generic tracks cannot prove which Bilibili episode supplied the cues.
     const key = this.identity(meta);
     const bili = await this.biliSubtitle(view, meta);
-    if (key !== this.identity(this.meta(view))) return Object.assign([], { status: 'empty' });
+    const currentMeta = this.meta(view);
+    // A season URL may resolve to a verified episode while the request is in flight.
+    // Compare the underlying URL to detect a real media switch, not that cache enrichment.
+    if (L.videoKey(meta?.video || '') !== L.videoKey(currentMeta?.video || '')) {
+      return Object.assign([], { status: 'empty' });
+    }
     if (key.startsWith('bilibili:') || bili.length) return bili;
 
     if (root) {
