@@ -233,6 +233,7 @@ test('real-course Gold Sets require per-item dual ratings and adjudicated disagr
   assert.throws(() => validateDataset(missingAdjudication), /adjudicationNote must be a non-empty string/);
 
   const missingDatasetAdjudication = structuredClone(dataset);
+  missingDatasetAdjudication.provenance = 'real-media';
   missingDatasetAdjudication.annotation.adjudicated = false;
   assert.throws(() => validateDataset(missingDatasetAdjudication), /annotation.adjudicated=true/);
 
