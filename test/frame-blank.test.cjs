@@ -102,3 +102,24 @@ test('serialized describeFrame accepts its detector as an explicit argument', ()
   assert.match(describeFrame.toString(), /blankDetector/,
     'the injected function must not depend on a module-scope closure unavailable in WebView');
 });
+
+
+test('tainted canvas without capturePage is a capture failure, not mislabeled as a black frame', async () => {
+  const { PlayerCapture } = require('../capture');
+  const webview = {
+    getURL: () => 'https://www.bilibili.com/video/BV15d6EYSEKa/',
+    executeJavaScript: async () => ({
+      playing: true,
+      rect: { x: 10, y: 10, width: 640, height: 360 },
+    }),
+  };
+  const result = await new PlayerCapture().snapshot(
+    { containerEl: { querySelector: () => webview } },
+    { frame: true, force: false, quality: 80, scene: false, maxWidth: 1280 },
+    null,
+  );
+  assert.equal(result.dataUrl, null);
+  assert.equal(result.captureFailed, true);
+  assert.equal(result.blank, undefined);
+  assert.equal(result.captureFailureReason, 'canvas-capture-unavailable');
+});
