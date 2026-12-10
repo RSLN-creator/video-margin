@@ -60,6 +60,43 @@ function fakeCoordinator({ planResult = { planned: [{ frameEvidenceId: 'evidence
   };
 }
 
+test('extractLayouts 把版面提取器已有的几何证据传给完整性判定输入', async () => {
+  const frameBytes = Buffer.from('frame-bytes');
+  const layout = {
+    coordSpace: 'normalized',
+    frameWidth: 1280,
+    frameHeight: 720,
+    contentBox: { x: 0.02, y: 0.03, w: 0.96, h: 0.94 },
+    textBlocks: [{ id: 'text-0', bbox: { x: 0.1, y: 0.2, w: 0.5, h: 0.1 }, text: '', kind: null, lines: 3 }],
+    figureBlocks: [{ id: 'figure-0', bbox: { x: 0.55, y: 0.35, w: 0.25, h: 0.2 }, kind: null, textDensity: 0 }],
+    exclusions: [{ bbox: { x: 0, y: 0, w: 1, h: 0.04 }, kind: 'player-ui' }],
+  };
+  const bridge = new VisualPipelineBridge({
+    embedder,
+    assetStore: { readBytes: async (path) => path === 'frame.png' ? frameBytes : null },
+    layoutExtractor: async ({ buffer, evidenceId, atMs }) => {
+      assert.equal(buffer, frameBytes);
+      assert.equal(evidenceId, 'frame-a');
+      assert.equal(atMs, 1000);
+      return { ok: true, layout };
+    },
+  });
+  const result = await bridge.extractLayouts({
+    frames: [{ evidenceId: 'frame-a', atMs: 1000, path: 'frame.png' }],
+  });
+  assert.equal(result.layouts['frame-a'], layout);
+  assert.deepEqual(result.evidence['frame-a'], {
+    frameWidth: 1280,
+    frameHeight: 720,
+    textBlocks: [{ id: 'text-0', bbox: layout.textBlocks[0].bbox, text: '', kind: null }],
+    figureBlocks: [{ bbox: layout.figureBlocks[0].bbox, kind: null }],
+    exclusions: [{ bbox: layout.exclusions[0].bbox, kind: 'player-ui' }],
+    contentBox: layout.contentBox,
+  });
+  assert.equal('textLines' in result.evidence['frame-a'], false, '不能把合并文本块冒充逐行文字证据');
+  assert.equal('fillRatio' in result.evidence['frame-a'], false, '没有计算像素填充率就不能伪造');
+});
+
 /* ---------------- 零成本路径 ---------------- */
 
 test('没有视觉需求时不调用协调器，正文一字不改', async () => {
