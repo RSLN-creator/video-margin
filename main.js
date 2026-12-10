@@ -27,6 +27,7 @@ const { PlaybackCheckpointStore } = require('./infrastructure/playback-checkpoin
 const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const visualDiagnostics = require('./application/visual-diagnostics');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
+const { compactErrorDetail, formatErrorNotice } = require('./ui/message-policy');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
 const { chooseHomeLeaf } = require('./ui/home-model');
@@ -182,7 +183,7 @@ class VideoMarginPlugin extends Plugin {
       this.playbackCheckpointError = error;
       this.playbackCheckpointStoreUnavailable = true;
       console.error('[video-margin] 最近播放记录不可用，原文件未覆盖', error);
-      new Notice(`最近播放记录无法读取，原文件已保留：${error.message}`, 9000);
+      this.notifyError('读取播放记录', error, '原文件已保留', 9000);
     }
     this.secrets = new Secrets(this);
     await this.migrateKey();
@@ -224,7 +225,7 @@ class VideoMarginPlugin extends Plugin {
         bindings[key] = null;
         changed = true;
       }
-      if (changed) void this.saveData(this.settings).catch(() => new Notice('无法保存失效的笔记绑定'));
+      if (changed) void this.saveData(this.settings).catch((error) => this.notifyError('保存绑定', error, '检查设置'));
     }));
     this.media = new MediaAdapter(this);
     this.model = new ModelAdapter(this);
@@ -340,7 +341,7 @@ class VideoMarginPlugin extends Plugin {
       console.error('[video-margin] 2.0 装配失败', error);
       // 唯一链路装配失败时用户必须当场知道：否则他会以为插件在正常工作，
       // 直到发现一整节课都没写进笔记。
-      new Notice(`Video Margin 启动失败：${error.message}。跟随将无法写入笔记。`);
+      this.notifyError('插件启动', error, '检查授权与设置', 9000);
     }
   }
 
@@ -418,7 +419,7 @@ class VideoMarginPlugin extends Plugin {
     const now = Date.now();
     if (!this.lastPlaybackCheckpointNoticeAt || now - this.lastPlaybackCheckpointNoticeAt > 60000) {
       this.lastPlaybackCheckpointNoticeAt = now;
-      new Notice(`最近播放进度保存失败：${this.playbackCheckpointError.message}`, 9000);
+      this.notifyError('保存进度', this.playbackCheckpointError, '检查库权限', 9000);
     }
   }
 
@@ -2017,19 +2018,19 @@ class VideoMarginPlugin extends Plugin {
 
       if (this.settings.linkDailyNotes) {
         void this.linkToDailyNote(file, signal).catch((error) => {
-          if (!signal?.aborted && !this.unloading) new Notice(`每日笔记关联失败：${error.message}`);
+          if (!signal?.aborted && !this.unloading) this.notifyError('关联日记', error, '检查日记插件');
         });
       }
       if (this.settings.ttsEnabled) {
         void this.app.vault.cachedRead(file)
           .then((raw) => this.speak(raw))
           .catch((error) => {
-            if (!this.unloading) new Notice(`朗读失败：${error.message}`);
+            if (!this.unloading) this.notifyError('朗读', error, '检查语音设置');
           });
       }
     }).catch((error) => {
       // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
-      if (!this.unloading) new Notice(`落笔后收尾失败：${error.message}`);
+      if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
   }
 
@@ -2079,9 +2080,12 @@ class VideoMarginPlugin extends Plugin {
     );
   }
 
-  short(e) {
-    const m = e instanceof Error ? e.message : String(e);
-    return m.length > 40 ? `${m.slice(0, 40)}…` : m;
+  short(error) {
+    return compactErrorDetail(error);
+  }
+
+  notifyError(action, error, nextStep = '', duration = 7000) {
+    new Notice(formatErrorNotice(action, error, nextStep), duration);
   }
 
   editorViewFor(file) {
@@ -2139,7 +2143,7 @@ class VideoMarginPlugin extends Plugin {
       if (!file) { new Notice('请先绑定随堂笔记'); return; }
       const added = await this.linkToDailyNote(file);
       new Notice(added ? '已添加到今天的每日笔记' : '今天的每日笔记已有该链接');
-    } catch (error) { new Notice(error.message); }
+    } catch (error) { this.notifyError('创建日记链接', error, '检查目标笔记'); }
   }
 
   async readNote(file) {
