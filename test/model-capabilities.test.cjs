@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const {
   normalizeModelCatalogResponse,
   findModelMetadata,
+  resolveReasoningEffort,
   calculateModelBudgets,
   estimateInputTokens,
 } = require('../ai/model-capabilities');
@@ -50,6 +51,48 @@ test('official model list normalizes input/output capability metadata without gu
 test('model list schema failures are explicit rather than replaced with guessed defaults', () => {
   assert.throws(() => normalizeModelCatalogResponse({ data: [] }), /结构无效/);
   assert.throws(() => normalizeModelCatalogResponse({ object: 'list', data: [] }), /未返回可用模型/);
+});
+
+test('reasoning choices are limited to the selected model official levels with none always available', () => {
+  const metadata = findModelMetadata(catalog, 'deepseek-flash');
+  const current = resolveReasoningEffort(metadata, 'max');
+  assert.equal(current.known, true);
+  assert.equal(current.value, 'max');
+  assert.deepEqual(current.options.map((option) => option.id), ['none', 'low', 'high', 'max']);
+  assert.equal(current.options[0].label, 'none — 关闭思考');
+});
+
+test('unsupported saved reasoning falls back to official default, then first supported, then none', () => {
+  const metadata = {
+    supportedEffortLevels: ['low', 'high'],
+    defaultEffortLevel: 'high',
+  };
+  const fallbackToDefault = resolveReasoningEffort(metadata, 'max');
+  assert.equal(fallbackToDefault.value, 'high');
+  assert.equal(fallbackToDefault.corrected, true);
+
+  const noValidDefault = resolveReasoningEffort({
+    supportedEffortLevels: ['low', 'high'],
+    defaultEffortLevel: 'max',
+  }, 'max');
+  assert.equal(noValidDefault.value, 'low');
+
+  const noSupportedLevels = resolveReasoningEffort({
+    supportedEffortLevels: [],
+    defaultEffortLevel: null,
+  }, 'high');
+  assert.equal(noSupportedLevels.value, 'none');
+  assert.deepEqual(noSupportedLevels.options.map((option) => option.id), ['none']);
+});
+
+test('missing effort metadata preserves the saved choice as unverified without guessing other levels', () => {
+  const metadata = findModelMetadata(catalog, 'deepseek-v4-pro');
+  const state = resolveReasoningEffort(metadata, 'max');
+  assert.equal(state.known, false);
+  assert.equal(state.value, 'max');
+  assert.equal(state.corrected, false);
+  assert.deepEqual(state.options.map((option) => option.id), ['none', 'max']);
+  assert.match(state.options[1].label, /未验证/);
 });
 
 test('100 percent input/output budgets stay within the advertised total context and provider output ceiling', () => {
