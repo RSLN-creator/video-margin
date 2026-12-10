@@ -22,6 +22,7 @@ test('ModelAdapter fetches the authenticated live DeepSeek model directory', asy
           input_modalities: ['text', 'image'],
           output_modalities: ['text'],
           effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+          api_capabilities: { anthropic_messages: { system_prompt_update: 'in-history' } },
         }],
       }),
     };
@@ -35,6 +36,7 @@ test('ModelAdapter fetches the authenticated live DeepSeek model directory', asy
     assert.equal(calls[0].options.headers.Authorization, 'Bearer test-secret');
     assert.equal(result.models[0].contextWindow, 1048576);
     assert.equal(result.models[0].maxOutputTokens, 393216);
+    assert.equal(result.models[0].apiCapabilities.anthropic_messages.system_prompt_update, 'in-history');
     assert.equal(typeof result.fetchedAt, 'string');
   } finally {
     global.fetch = originalFetch;
@@ -49,6 +51,22 @@ test('ModelAdapter does not call the network when no API key is configured', asy
     const adapter = new ModelAdapter({ secrets: { current: () => '' } });
     await assert.rejects(adapter.fetchModelCatalog(), /未配置 API Key/);
     assert.equal(called, false);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('ModelAdapter forwards external cancellation through its own controller', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async (_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+  });
+  try {
+    const adapter = new ModelAdapter({ secrets: { current: () => 'test-secret' } });
+    const controller = new AbortController();
+    const pending = adapter.fetchModelCatalog({ signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, /request aborted/);
   } finally {
     global.fetch = originalFetch;
   }
