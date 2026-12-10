@@ -73,29 +73,18 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     cache = next;
   }
 
-  return {
-    threshold,
-
-    /** 查是否已被覆盖。 */
-    async find({ segment }) {
-      const data = await load();
-      return findCovering({ segment, records: data.records, threshold });
+  async function appendMany(entries = []) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new Error('appendMany 需要至少一个覆盖区间');
+    }
+    const data = await load();
+        /** 一次记录单个成功提交。同一 jobId 重复调用是幂等的。 */
+    async append(args) {
+      return appendMany([args]);
     },
 
-    /** 一次记录单个成功提交。同一 jobId 重复调用是幂等的。 */
-    async append({ media, targetPath, range, jobId, parentJobId = null, committedAtMs = Date.now() }) {
-      return this.appendMany([{
-        media, targetPath, range, jobId, parentJobId, committedAtMs,
-      }]);
-    },
-
-    /**
-     * 原子记录一个任务产生的全部覆盖区间。
-     *
-     * 先在内存副本上应用并校验整个批次，再只执行一次 persist；
-     * 多区间任务不会出现“前两段已写、第三段失败”的半份覆盖账本。
-     */
-    async appendMany(entries = []) {
+    /** 原子记录一个任务的全部新增时间片。 */
+    appendMany,]) {
       if (!Array.isArray(entries) || entries.length === 0) {
         throw new Error('appendMany 需要至少一个覆盖区间');
       }
