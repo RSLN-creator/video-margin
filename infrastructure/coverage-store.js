@@ -83,9 +83,9 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     },
 
     /** 记录一次成功提交。同一 jobId 重复调用是幂等的。 */
-    async append({ media, targetPath, range, jobId, committedAtMs = Date.now() }) {
+    async append({ media, targetPath, range, jobId, parentJobId = null, committedAtMs = Date.now() }) {
       const data = await load();
-      const next = appendCoverage(data.records, { media, targetPath, range, jobId, committedAtMs });
+      const next = appendCoverage(data.records, { media, targetPath, range, jobId, parentJobId, committedAtMs });
       if (next.length === data.records.length) {
         // 已记过，不必重写文件
         return { appended: false, total: data.records.length };
