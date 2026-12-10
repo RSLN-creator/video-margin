@@ -1018,19 +1018,6 @@ class PipelineCoordinator {
   }
 
   /**
-   * 语音转写阶段：把已落盘的音频变成带区间的文本证据。
-   *
-   * 为什么独立成一步而不是在 ingest 里做：
-   *   ingest 是"采集"，必须快且必然成功（否则丢课堂内容）；转写是"增强"，
-   *   会网络失败、会超时、会没配密钥。两者失败后果完全不同，混在一起会让
-   *   音频已经落盘却因为转写失败而整段被判失败——那等于把可靠部分一起扔掉。
-   *
-   * 返回三种结果，调用方必须区分：
-   *   { ok: true,  transcript }   成功，带上覆盖区间
-   *   { ok: false, reason, skipped: true }  不该转（对应音频片段已有字幕 / 无音频 / 关闭）
-   *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
-   */
-  /**
    * 将本段已经获得的字幕与 ASR 结果写入独立课程档案。
    * 档案记录来源证据，不是 Markdown 提交成功标记；写入具备内容幂等性，
    * 因此任务重试不会重复追加，也不依赖 JobStore 保留期。
@@ -1081,6 +1068,18 @@ class PipelineCoordinator {
     }
   }
 
+  /**
+   * 语音转写阶段：把已落盘的音频变成带区间的文本证据。
+   *
+   * 为什么独立成一步而不是在 ingest 里做：
+   *   ingest 是“采集”，必须快且必然成功（否则丢课堂内容）；转写是“增强”，
+   *   会网络失败、会超时、会没配密钥。两者失败后果完全不同。
+   *
+   * 返回三种结果，调用方必须区分：
+   *   { ok: true, transcript }   成功，带上覆盖区间
+   *   { ok: false, reason, skipped: true }  不该转（音频已有字幕 / 无音频 / 关闭）
+   *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
+   */
   async transcribe(bundle, job, { signal = null } = {}) {
     const already = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
     const configured = this.transcriber && typeof this.transcriber.transcribe === 'function';
