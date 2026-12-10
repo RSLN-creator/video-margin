@@ -254,7 +254,7 @@ class PlayerCapture {
     const webview = this.webview(view);
     if (webview && !this.trustedGuest(webview)) return null;
     const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),startAudio:(${startAudio})})`)
+      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(function(){const isBlankCanvas=(${isBlankCanvas});return (${describeFrame});})(),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
     if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
     const { x, y, width, height } = data.rect;
