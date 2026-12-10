@@ -122,7 +122,7 @@ class ModelAdapter {
     const d = await this.post(
       '/chat/completions',
       {
-        model: 'deepseek-flash',
+        model: this.plugin.settings?.model || 'deepseek-flash',
         messages: [{ role: 'user', content: 'ping' }],
         max_tokens: config.maxTokens,
         thinking: config.thinking,
@@ -143,7 +143,7 @@ class ModelAdapter {
       await this.post(
         '/chat/completions',
         {
-          model: 'deepseek-flash',
+          model: this.plugin.settings?.model || 'deepseek-flash',
           messages: [{ role: 'user', content: 'ping' }],
           // 探针与 ping 共用同一档位：两者的区别只在超时，不在预算。
           max_tokens: config.maxTokens,
