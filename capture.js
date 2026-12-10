@@ -256,15 +256,18 @@ class PlayerCapture {
     const data = webview
       ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(function(){const isBlankCanvas=(${isBlankCanvas});return (${describeFrame});})(),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
-    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
+    if (!data) return data;
+    const captureFailed = () => Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    if (data.blank && (!options.frame || (!data.playing && !options.force) || !contents)) return captureFailed();
+    if (!data.blank && (data.dataUrl || !options.frame || (!data.playing && !options.force) || !contents)) return data;
     const { x, y, width, height } = data.rect;
     const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
       : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
     const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
     const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
+    if (captureWidth < 2 || captureHeight < 2) return data.blank ? captureFailed() : data;
     const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
+    if (image.isEmpty()) return data.blank ? captureFailed() : data;
     const size = image.getSize();
     const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
     const decoded = new Image();
@@ -275,7 +278,7 @@ class PlayerCapture {
     canvas.height = decoded.naturalHeight;
     canvas.getContext('2d').drawImage(decoded, 0, 0);
     const described = describeFrame(canvas, options.quality, options.scene);
-    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    if (described.blank) return captureFailed();
     return Object.assign(data, described);
   }
 
