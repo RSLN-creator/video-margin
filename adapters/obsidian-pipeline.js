@@ -51,6 +51,7 @@ const frameLayoutLib = require('../adapters/frame-layout');
 const frameCropperLib = require('../adapters/frame-cropper');
 const { courseAssetKey } = require('../domain/asset-key');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
+const { findModelMetadata, estimateInputTokens } = require('../ai/model-capabilities');
 const { ERROR_KIND } = require('../contracts');
 const { createHash } = require('node:crypto');
 
@@ -365,11 +366,27 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       //   2. 即使关闭思考，一段 12–13 条字幕的课程内容 + JSON 外壳也会超过 1200。
       // 后者在真机复现过（effort=none 仍然 BLOCKED/truncated）。
       // 截断识别与 BLOCKED 保护保留不变——预算给足不等于认为截断不会发生。
-      const requestConfig = resolveModelRequestConfig({ task: 'follow', settings });
+      const modelId = settings.model || 'deepseek-flash';
+      const modelMetadata = findModelMetadata(settings.modelCatalogCache?.models, modelId);
+      const requestConfig = resolveModelRequestConfig({ task: 'follow', settings, modelMetadata });
+      const estimate = estimateInputTokens({
+        text: `${system || ''}\n${message || ''}`,
+        imageCount: content.filter((part) => part.type === 'image_url').length,
+      });
+      if (Number.isFinite(requestConfig.inputBudgetTokens)
+        && estimate.estimatedTotalTokens > requestConfig.inputBudgetTokens) {
+        throw errorWithKind(
+          `本次输入估算约 ${estimate.estimatedTotalTokens} tokens，超过输入预算 ${requestConfig.inputBudgetTokens}。未自动丢弃课堂证据；请提高输入预算、减少非必要图像，或拆分任务后重试。`,
+          ERROR_KIND.BAD_REQUEST,
+        );
+      }
+      const budgetDirective = requestConfig.inputBudgetTokens
+        ? `\n\n本次模型预算（输入为启发式估算，不是精确 tokenizer）：输入上限约 ${requestConfig.inputBudgetTokens} tokens，当前输入估算约 ${estimate.estimatedTotalTokens}；输出 max_tokens 硬上限 ${requestConfig.maxTokens}，本任务常规目标约 ${requestConfig.preferredOutputTokens} tokens。请按材料难度与用户目标动态决定实际篇幅，只有内容确实需要时才接近硬上限；不要为了用满预算而扩写，也不要静默省略证据、推理步骤或知识联系。`
+        : '';
       const body = {
-        model: settings.model || 'deepseek-flash',
+        model: modelId,
         messages: [
-          { role: 'system', content: system || '' },
+          { role: 'system', content: `${system || ''}${budgetDirective}` },
           { role: 'user', content },
         ],
         max_tokens: requestConfig.maxTokens,
@@ -402,7 +419,20 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
          *   null              两个分支都没走到（settings.effort 为空）
          */
         requestParams: {
+          model: body.model,
           maxTokens: body.max_tokens,
+          outputBudgetTokens: requestConfig.outputBudgetTokens,
+          preferredOutputTokens: requestConfig.preferredOutputTokens,
+          inputBudgetTokens: requestConfig.inputBudgetTokens,
+          inputBudgetPercent: requestConfig.inputBudgetPercent,
+          outputBudgetPercent: requestConfig.outputBudgetPercent,
+          estimatedInputTokens: estimate.estimatedTotalTokens,
+          inputEstimateMethod: estimate.method,
+          actualUsage: data?.usage ? {
+            promptTokens: Number(data.usage.prompt_tokens) || null,
+            completionTokens: Number(data.usage.completion_tokens) || null,
+            totalTokens: Number(data.usage.total_tokens) || null,
+          } : null,
           thinking: body.thinking
             ? (body.thinking.type === 'enabled' ? `enabled:${body.reasoning_effort ?? ''}` : 'disabled')
             : null,
