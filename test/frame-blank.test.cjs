@@ -69,6 +69,28 @@ test('取像素失败时按"有画面"处理，不误杀', () => {
 });
 
 
+test('a black WebView frame is never returned as model evidence when capturePage is unavailable', async () => {
+  const { PlayerCapture } = require('../capture');
+  const webview = {
+    getURL: () => 'https://www.bilibili.com/cheese/play/ep1658776',
+    executeJavaScript: async () => ({
+      dataUrl: 'data:image/jpeg;base64,BLACK',
+      blank: true,
+      playing: true,
+      rect: { x: 10, y: 10, width: 640, height: 360 },
+    }),
+  };
+  const capture = new PlayerCapture();
+  const result = await capture.snapshot(
+    { containerEl: { querySelector: () => webview } },
+    { frame: true, force: false, quality: 80, scene: false, maxWidth: 1280 },
+    null,
+  );
+  assert.equal(result.dataUrl, null);
+  assert.equal(result.captureFailed, true);
+  assert.equal(result.blank, true);
+});
+
 test('serialized describeFrame accepts its detector as an explicit argument', () => {
   const { describeFrame } = require('../capture');
   const canvas = {
