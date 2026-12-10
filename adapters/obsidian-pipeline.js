@@ -780,6 +780,8 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
      *   当成用户偏好注入——又是一个"少传一个 key,行为悄悄变了"的接缝。
      */
     getPreferences: typeof getPreferences === 'function' ? getPreferences : (() => ''),
+    // 输出语言与写作偏好分离，每段生成读取当前明确配置。
+    getOutputLanguage: () => settings?.outputLanguage ?? 'zh-CN',
     // 引用白名单：模型正文里任何无法证明合法的 ![[...]] 都会被移除。
     // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
     embedSanitizer,
