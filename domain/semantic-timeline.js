@@ -122,7 +122,8 @@ function buildSemanticTimelineEntries({ job, draft, recordedAtMs = null } = {}) 
 
   for (const row of rows) {
     const refs = [...new Set(row.item.evidenceRefs.filter((ref) => typeof ref === 'string' && ref.trim()))];
-    if (!refs.length || refs.some((ref) => !evidenceById.has(ref))) {
+    if (!refs.length || refs.length > MAX_ANCHORS_PER_ITEM
+      || refs.some((ref) => !evidenceById.has(ref))) {
       rejected += 1;
       continue;
     }
