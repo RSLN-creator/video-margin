@@ -138,6 +138,14 @@ class MediaAdapter {
   async refreshPlayedPart(view) {
     const webview = view?.containerEl?.querySelector?.('webview');
     if (!webview) return null;
+    const meta = this.meta(view);
+    const sourceKey = L.videoKey(meta?.video || '');
+    if (sourceKey.startsWith('bilibili:cheese:ss')) {
+      const resolved = await this.cheeseParams(view, meta, sourceKey);
+      return resolved && !resolved.cheese?.guessed
+        ? { episodeId: resolved.cheese.epId, seasonId: resolved.cheese.seasonId, duration: resolved.cheese.duration }
+        : null;
+    }
     this.biliPlayedCidCache ||= new WeakMap();
 
     let info = await this.biliPlayedCid(view);
