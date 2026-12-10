@@ -279,13 +279,13 @@ test('incremental ranges may not escape the original segment range', () => {
 });
 
 test('Job 持久化的 coverageRanges 必须为排序、不重叠的整数毫秒区间', () => {
-  const job = bareJob({
-    targetPath: '课程/x.md',
+  const job = {
+    ...bareJob({ targetPath: '课程/x.md' }),
     coverageRanges: [
       { startMs: 0, endMs: 1000 },
       { startMs: 2000, endMs: 3000 },
     ],
-  });
+  };
   assert.doesNotThrow(() => C.validateJob(job));
   assert.throws(() => C.validateJob({
     ...job,
