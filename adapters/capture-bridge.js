@@ -111,8 +111,11 @@ function subtitlesInRange(cues, fromMs, toMsValue) {
     out.push({
       // 稳定 ID：同一段重试时必须得到同一个 ID，否则提交幂等会失效
       id: `sub-${String(i).padStart(3, '0')}-${startMs}`,
+      // 当前片段使用裁剪后的时间；课程档案另存原字幕时间，避免跨段重复时漂移。
       startMs: Math.max(startMs, fromMs),
       endMs: Math.min(endMs, toMsValue),
+      sourceStartMs: startMs,
+      sourceEndMs: endMs,
       text: String(cue.text ?? '').trim(),
     });
   }
