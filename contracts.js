@@ -381,6 +381,9 @@ function createEvidenceBundle({
   const speech = normalizeTranscripts(transcripts);
   if (incrementalRanges !== null) validateRangesWithin(range, incrementalRanges, 'incrementalRanges');
   validateAudioSegments(audioSegments, 'audioSegments');
+  if (audioSegments.length) {
+    validateRangesWithin(range, audioSegments.map((segment) => segment.range), 'audioSegments.ranges');
+  }
   return Object.freeze({
     segmentId,
     range,
