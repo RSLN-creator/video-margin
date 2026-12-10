@@ -601,10 +601,25 @@ class MediaAdapter {
         // 拿不到才退回第一集——但**必须标记 degraded**，让上层知道这一集
         // 的身份是猜的，不能拿它去写笔记（第一集的字幕写进第 N 集的笔记，
         // 是"归属对、内容错"的数据错乱，比取不到字幕严重得多）。
-        const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
         const episodes = seasonData.episodes || [];
-        episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
-        if (episode && Number(episode.id) !== lastEp) episode = { ...episode, __guessed: true };
+        let playingDuration = 0;
+        try {
+          // Use the actual playing media duration to identify the current episode.
+          // A season's last_ep_id is only a resume hint; it is not proof of what is playing now.
+          const rawDuration = await webview?.executeJavaScript?.('Number(document.querySelector("video")?.duration || 0)');
+          playingDuration = Number(rawDuration) || 0;
+        } catch (_) {
+          playingDuration = 0;
+        }
+        const durationMatches = playingDuration > 0
+          ? episodes.filter((item) => Number(item.duration) > 0 && Math.abs(Number(item.duration) - playingDuration) <= 2)
+          : [];
+        episode = durationMatches.length === 1 ? durationMatches[0] : null;
+        if (!episode) {
+          const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
+          episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
+          if (episode) episode = { ...episode, __guessed: true };
+        }
       }
     }
     if (!episode) return null;
