@@ -62,6 +62,19 @@ test('archives effective subtitle and ASR evidence with stable course and part i
   assert.ok(Number.isSafeInteger(received.capturedAtMs));
 });
 
+test('normalizes legacy queued per-part course IDs from the stable Bilibili media identity', async () => {
+  let received;
+  const coordinator = makeCoordinator({
+    appendMany: async (input) => {
+      received = input;
+      return { appended: 2, total: 2 };
+    },
+  });
+  const job = makeJob({ courseId: 'bilibili:BV1xx411c7mD#p1' });
+  await coordinator.persistCourseTranscriptArchive(job, bundle);
+  assert.equal(received.courseId, 'bilibili:BV1xx411c7mD');
+});
+
 test('archive write failure blocks generation instead of discarding historical evidence', async () => {
   const blocked = [];
   const coordinator = makeCoordinator({
