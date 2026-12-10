@@ -86,8 +86,10 @@ function makeEntry({
   courseId, targetPath, media, jobId, sessionId, segmentId, capturedAtMs,
   evidenceType, source, cue,
 }) {
-  const startMs = mediaTime(cue?.startMs, evidenceType + '.startMs');
-  const endMs = mediaTime(cue?.endMs, evidenceType + '.endMs');
+  // Transcript archive timestamps are source media times, not the task-clipped
+  // evidence window. Legacy rows without source bounds fall back to their stored times.
+  const startMs = mediaTime(cue?.sourceStartMs ?? cue?.startMs, evidenceType + '.startMs');
+  const endMs = mediaTime(cue?.sourceEndMs ?? cue?.endMs, evidenceType + '.endMs');
   if (endMs <= startMs) throw new Error(evidenceType + '.endMs must be after startMs');
   const text = nonEmpty(cue?.text, evidenceType + '.text');
   const sourceKey = nonEmpty(media?.sourceKey, 'media.sourceKey');
