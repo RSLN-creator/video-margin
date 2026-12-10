@@ -56,10 +56,14 @@ function parseArgs(argv) {
     runs: 1,
     outDir: null,
     reviewers: ['reviewer-1', 'reviewer-2'],
+    inputBudgetPercent: 100,
+    outputBudgetPercent: 100,
+    timeoutMs: 90000,
   };
   const valueOptions = new Set([
     '--model', '--baseline-module', '--candidate-module',
     '--samples', '--limit', '--runs', '--out-dir', '--reviewers',
+    '--input-budget-percent', '--output-budget-percent', '--timeout-ms',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const option = argv[i];
@@ -77,6 +81,9 @@ function parseArgs(argv) {
     else if (option === '--samples') args.samples = value;
     else if (option === '--out-dir') args.outDir = value;
     else if (option === '--reviewers') args.reviewers = value.split(',').map((item) => item.trim()).filter(Boolean);
+    else if (option === '--input-budget-percent') args.inputBudgetPercent = Number(value);
+    else if (option === '--output-budget-percent') args.outputBudgetPercent = Number(value);
+    else if (option === '--timeout-ms') args.timeoutMs = Number(value);
     else if (option === '--limit') {
       args.limit = Number(value);
       if (!Number.isInteger(args.limit) || args.limit < 0) {
@@ -90,6 +97,17 @@ function parseArgs(argv) {
     }
   }
   if (!args.model.trim()) throw new Error('--model 不能为空');
+  for (const [name, value] of [
+    ['--input-budget-percent', args.inputBudgetPercent],
+    ['--output-budget-percent', args.outputBudgetPercent],
+  ]) {
+    if (!Number.isInteger(value) || value < 10 || value > 100) {
+      throw new Error(`${name} 必须是 10–100 的整数百分比`);
+    }
+  }
+  if (!Number.isInteger(args.timeoutMs) || args.timeoutMs < 5000 || args.timeoutMs > 300000) {
+    throw new Error('--timeout-ms 必须是 5000–300000 毫秒');
+  }
   if (args.reviewers.length < 2 || new Set(args.reviewers).size !== args.reviewers.length) {
     throw new Error('--reviewers 至少需要两个不同的评审者 ID');
   }
@@ -123,6 +141,39 @@ function readKey() {
   return match ? match[1].trim() : '';
 }
 
+async function fetchOfficialModelMetadata({ key, model, timeoutMs = 15000 } = {}) {
+  if (typeof key !== 'string' || !key.trim()) throw new Error('读取官方模型能力需要 API Key');
+  if (typeof model !== 'string' || !model.trim()) throw new Error('读取官方模型能力需要模型 ID');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('GET /models 超时')), timeoutMs);
+  try {
+    const response = await fetch(`${API_BASE}/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key.trim()}` },
+      signal: controller.signal,
+    });
+    const raw = await response.text();
+    if (!response.ok) throw new Error(`GET /models HTTP ${response.status}: ${raw.slice(0, 240)}`);
+    let payload;
+    try { payload = JSON.parse(raw); }
+    catch { throw new Error('DeepSeek /models 返回的不是有效 JSON'); }
+    const models = normalizeModelCatalogResponse(payload);
+    const metadata = findModelMetadata(models, model);
+    if (!metadata) throw new Error(`DeepSeek /models 未返回所选模型：${model}`);
+    if (!Number.isSafeInteger(metadata.contextWindow) || metadata.contextWindow <= 0
+      || !Number.isSafeInteger(metadata.maxOutputTokens) || metadata.maxOutputTokens <= 0) {
+      throw new Error(`模型 ${model} 缺少可用 context_window/max_output_tokens，不能建立可靠预算`);
+    }
+    return {
+      source: `${API_BASE}/models`,
+      fetchedAt: new Date().toISOString(),
+      metadata,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function loadPromptModule(modulePath) {
   const resolved = path.resolve(process.cwd(), modulePath);
   // eslint-disable-next-line import/no-dynamic-require, global-require
@@ -133,7 +184,7 @@ function loadPromptModule(modulePath) {
     }
   }
   if (!promptLib.PROMPT_VERSION) throw new Error(`提示词模块没有 PROMPT_VERSION：${resolved}`);
-  return { promptLib, resolved };
+  return { promptLib, resolved, sha256: sha256(fs.readFileSync(resolved)) };
 }
 
 function validateSamples(samples) {
