@@ -547,6 +547,7 @@ class VMSettingTab extends PluginSettingTab {
     const renderVisualStatus = () => {
       const bits = [];
       bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
+      bits.push(this.plugin.settings.visualSemanticSelection ? '语义选框：已开启' : '语义选框：未开启');
       const searchConfigured = this.plugin.settings.imageSearchText === true || this.plugin.settings.imageSearchByImage === true;
       bits.push(searchConfigured
         ? '外部搜图配置：已打开（真实 Provider 网络可用性未验证）'
@@ -568,6 +569,18 @@ class VMSettingTab extends PluginSettingTab {
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
         // 视觉桥在 Pipeline 装配时创建；开启和关闭都要重载才能替换已装配的依赖。
+        notifyVisualRuntimeReload();
+      }));
+
+    new Setting(sectionContainer)
+      .setName('语义选框（实验）')
+      .setDesc('开启后，所选视觉模型会读取原始课堂截图，并结合当前主题参与候选区域选择；每段最多额外调用 6 次模型。'
+        + '会产生模型费用，需同时开启「保存视频板书与例题截图」。模型失败或裁剪完整性检查不通过时，仍回退到原几何方案。'
+        + '尚未通过真实课程 Golden Set 对照评测，默认关闭；启用或关闭后需重载插件。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualSemanticSelection === true).onChange(async (value) => {
+        this.plugin.settings.visualSemanticSelection = value;
+        await this.plugin.saveData(this.plugin.settings);
+        renderVisualStatus();
         notifyVisualRuntimeReload();
       }));
 
