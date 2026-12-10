@@ -52,6 +52,7 @@ class VisualPipelineBridge {
   constructor({
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
     budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null, externalImages = null,
+    semanticSelectionEnabled = false,
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -72,6 +73,7 @@ class VisualPipelineBridge {
      *   这正是上一版"视觉链路逻辑就绪但一帧也裁不出图"的真因。
      */
     this.layoutExtractor = typeof layoutExtractor === 'function' ? layoutExtractor : null;
+    this.semanticSelectionEnabled = semanticSelectionEnabled === true;
     /**
      * 外部图片协调器（Q3）。给了就在"视频裁切拿不到图"时补一张外部图；
      * 不给就只走视频裁切，行为与未接入 Q3 前一致。
@@ -210,7 +212,27 @@ class VisualPipelineBridge {
         const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
         layoutAnalyzedCount = Object.keys(layouts).length;
         layoutNotes = notes;
-        planInfo = await this.visualCoordinator.plan(job, bundle, { signal, layouts, evidence });
+        const semanticTarget = requests
+          .map((request) => [request?.relatedTopic, request?.alt, request?.purpose]
+            .map((value) => String(value || '').trim())
+            .filter(Boolean)
+            .join('；'))
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 1200);
+        const semanticSubtitles = [
+          ...(Array.isArray(bundle?.subtitles) ? bundle.subtitles : []),
+          ...(Array.isArray(bundle?.transcripts) ? bundle.transcripts : []),
+        ];
+        planInfo = await this.visualCoordinator.plan(job, bundle, {
+          signal,
+          layouts,
+          evidence,
+          semanticEnabled: this.semanticSelectionEnabled,
+          semanticTarget,
+          semanticSubtitles,
+          maxSemanticCalls: 6,
+        });
         planInfo.layoutNotes = notes;
         const materialized = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
         assets = materialized.assets;
@@ -236,6 +258,15 @@ class VisualPipelineBridge {
       candidateCount: planFrames.reduce((sum, frame) => sum + (Array.isArray(frame?.candidates) ? frame.candidates.length : 0), 0),
       planSkipped: Array.isArray(planInfo?.skipped) ? planInfo.skipped.slice(0, 12) : [],
       planReasons: Array.isArray(planInfo?.reasons) ? planInfo.reasons.slice(0, 12) : [],
+      semanticSummary: planInfo?.semanticSummary ?? null,
+      semanticFrames: planFrames
+        .filter((frame) => frame?.semanticTrace)
+        .slice(0, 12)
+        .map((frame) => ({
+          evidenceId: frame.frameEvidenceId,
+          selectionMethod: frame.selectionMethod || 'geometry',
+          ...frame.semanticTrace,
+        })),
       materializeFailures,
       assetRecords: assets.slice(0, 12).map((asset) => ({
         path: asset.path, assetId: asset.assetId, source: asset.source, kind: asset.kind,
