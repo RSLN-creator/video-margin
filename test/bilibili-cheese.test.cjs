@@ -235,6 +235,16 @@ test('未购买的集标出 preview-only 与试看提示', async () => {
  * 原注释写"由 biliPlayedCid 校正"是错的：cheese 页面没有 `__INITIAL_STATE__`
  * / `videoData` / `data-cid`，`biliPlayedCid` 返回 null。
  */
+test('paid-course start requires confirmed purchase state before note binding', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(src, /resolved\.cheese\.purchase !== 'purchased'/,
+    'preview-only and unknown purchase states must not be treated as full course access');
+  assert.match(src, /B 站确认这集仅可试看/, 'preview-only needs a clear explanation');
+  assert.match(src, /B 站暂未确认这集已购买/, 'unknown purchase state must not be silently accepted');
+});
+
 test('整季页每次采样前刷新当前集身份，切集后不沿用旧 episode id', async () => {
   const { MediaAdapter } = require('../adapters/obsidian-media');
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
