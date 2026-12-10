@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { buildOutputPatternReference } = require('./output-pattern-catalog');
 
 /**
  * 跟随笔记提示词。
@@ -41,7 +42,7 @@ const { createHash } = require('node:crypto');
  *   完整笔记用于跨章节理解、去重、指代和纠错，当前片段证据仍独立标注；
  *   历史正文不得冒充当前片段新证据。prompt/version 与 Job 记录同步递增。
  */
-const PROMPT_VERSION = '3.4.0';
+const PROMPT_VERSION = '3.5.0';
 
 const SYSTEM = `你是一名专业的学科教师、教材编写者和学习内容组织者。你要依据本段真实的课堂证据，把它写成一段逻辑完整、解释充分、脱离视频也能独立读懂的中文教材正文。
 
@@ -151,7 +152,8 @@ B、C 两类都要服务于"讲清楚"，不是用来把课堂没讲的东西补
 - 禁止无意义的重复总结、大量没有信息价值的过渡语。
 - 禁止把一段完整解释拆成大量碎片列表。
 - 禁止重写或复述已经写入的历史正文。
-- 禁止输出时间戳、代码围栏或 JSON 之外的任何内容。`;
+- 不得编造媒体时间。不要把时间戳当作普通标题或独立清单；只有证据中包含可验证的来源时间、且应用已提供可用跳转链接时，才可把它用于语义时间轴节点。
+- 必须只输出一个 JSON 对象，不得在 JSON 之外输出解释或代码围栏。JSON 的 markdown 字段可以在确有帮助时使用标准 Markdown 代码块（例如 Mermaid）；关系不清楚或图不比文字更清楚时不要使用。`;
 
 const OUTPUT_SCHEMA = `只输出一个 JSON 对象，不要任何解释文字或代码围栏：
 {
@@ -317,9 +319,10 @@ function buildUserMessage({
   if (speechGap) {
     parts.push(`## 本段语音证据缺失\n${speechGap}\n本段只有截图与板书可依。凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
+  parts.push(buildOutputPatternReference());
   const preference = buildPreferenceSection(customPrompt);
   if (preference) parts.push(preference);
-  parts.push('依据以上证据，按输出格式返回 JSON。');
+  parts.push('依据以上证据返回 JSON。表达方式由本段知识结构和用户目标决定；可以自然段、标题、公式、表格、列表、Mermaid、时间轴或原图组合，也可以不使用任何额外结构。不得把参考目录变成固定模板。');
   return parts.join('\n\n');
 }
 
