@@ -1,5 +1,7 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
+
 /**
  * 证据构建：把字幕与截图组织成共享同一时间轴的交错序列。
  *
@@ -30,6 +32,70 @@ function scoreFrame(prev, frame) {
 }
 
 /**
+ * Hash the actual bytes represented by a data URL. AssetStore uses SHA-256 on
+ * the saved bytes too, so this identity matches the persisted frame identity.
+ * Invalid/non-base64 input is hashed as text rather than collapsed to empty bytes.
+ */
+function frameContentHash(dataUrl) {
+  const value = String(dataUrl || '');
+  const match = /^data:[^,]*;base64,([\\s\\S]*)$/i.exec(value);
+  let bytes;
+  if (match) {
+    const payload = match[1].replace(/\\s/g, '');
+    const valid = payload.length > 0
+      && /^[a-z0-9+/]*={0,2}$/i.test(payload)
+      && payload.length % 4 !== 1;
+    bytes = valid ? Buffer.from(payload, 'base64') : Buffer.from(value, 'utf8');
+    if (!bytes.length) bytes = Buffer.from(value, 'utf8');
+  } else {
+    bytes = Buffer.from(value, 'utf8');
+  }
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
+ * Group byte-identical frames before they are persisted or sent for analysis.
+ * A single representative carries every original timestamp; it is not a
+ * license to erase distinct capture moments from the evidence timeline.
+ */
+function dedupeSamplesByContent(samples) {
+  const groups = new Map();
+  for (const sample of samples) {
+    const sha256 = frameContentHash(sample.dataUrl);
+    const times = [
+      ...(Array.isArray(sample.sourceTimes) ? sample.sourceTimes : []),
+      sample.t,
+    ].filter((time) => Number.isSafeInteger(time) && time >= 0);
+
+    const existing = groups.get(sha256);
+    if (existing) {
+      existing.sourceTimes = [...new Set([...existing.sourceTimes, ...times])].sort((a, b) => a - b);
+      existing.t = existing.sourceTimes[0];
+      continue;
+    }
+
+    const sourceTimes = [...new Set(times)].sort((a, b) => a - b);
+    groups.set(sha256, {
+      ...sample,
+      t: sourceTimes[0] ?? sample.t,
+      sha256,
+      sourceTimes: sourceTimes.length ? sourceTimes : [sample.t],
+    });
+  }
+  return [...groups.values()].sort((a, b) => a.t - b.t);
+}
+
+function selectedFrame(frame, role) {
+  return {
+    t: frame.t,
+    dataUrl: frame.dataUrl,
+    sha256: frame.sha256,
+    sourceTimes: frame.sourceTimes.slice(),
+    role,
+  };
+}
+
+/**
  * 挑选要送进模型的帧。
  *
  * @param {Array<{t:number,dataUrl?:string,feature?:number[]}>} samples 窗口内全部采样
@@ -41,13 +107,13 @@ function scoreFrame(prev, frame) {
 function selectFrames(samples, options = {}) {
   const maxFrames = Math.min(MAX_FRAMES, Math.max(2, options.maxFrames ?? MAX_FRAMES));
   const minChange = Number.isFinite(options.minChange) ? options.minChange : 1.5;
-  const usable = (samples || []).filter((s) => s && Number.isFinite(s.t) && s.dataUrl);
+  const usable = dedupeSamplesByContent((samples || []).filter((s) => s && Number.isFinite(s.t) && s.dataUrl));
   if (!usable.length) return [];
-  if (usable.length === 1) return [{ t: usable[0].t, dataUrl: usable[0].dataUrl, role: 'start' }];
+  if (usable.length === 1) return [selectedFrame(usable[0], 'start')];
 
   const first = usable[0];
   const last = usable[usable.length - 1];
-  const selected = [{ t: first.t, dataUrl: first.dataUrl, role: 'start' }];
+  const selected = [selectedFrame(first, 'start')];
 
   if (usable.length > 2 && maxFrames > 2) {
     // 累计变化：把窗口起点作为参照，识别"缓慢但已显著改变"的板书
@@ -63,11 +129,11 @@ function selectFrames(samples, options = {}) {
       .slice(0, maxFrames - 2)
       .sort((a, b) => a.frame.t - b.frame.t);
     for (const item of picked) {
-      selected.push({ t: item.frame.t, dataUrl: item.frame.dataUrl, role: 'change' });
+      selected.push(selectedFrame(item.frame, 'change'));
     }
   }
 
-  if (last.t !== first.t) selected.push({ t: last.t, dataUrl: last.dataUrl, role: 'end' });
+  if (last.t !== first.t) selected.push(selectedFrame(last, 'end'));
   return selected;
 }
 
@@ -96,7 +162,10 @@ function buildSequence({ subtitles = [], frames = [], transcripts = [], range })
     ...frames.map((frame) => ({
       kind: 'FRAME',
       atMs: frame.atMs,
-      // 证据 ID 按时间点，不是资产哈希——同一画面在不同时刻是两次证据
+      sourceTimes: Array.isArray(frame.sourceTimes) && frame.sourceTimes.length
+        ? [...new Set(frame.sourceTimes.filter((time) => Number.isSafeInteger(time) && time >= 0))].sort((a, b) => a - b)
+        : [frame.atMs],
+      // 证据 ID 按代表时间点，不是资产哈希；其他出现时间保留在 sourceTimes。
       id: frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}`,
       label: `截图 ${frame.evidenceId ?? frame.id ?? frame.atMs}`,
     })),
@@ -110,7 +179,11 @@ function buildSequence({ subtitles = [], frames = [], transcripts = [], range })
     } else if (item.kind === 'TRANSCRIPT') {
       lines.push(`语音转写（${item.id}，覆盖 ${stamp(item.atMs)} – ${stamp(item.endMs)}）：${item.text}`);
     } else {
-      lines.push(`[${stamp(item.atMs)}] 画面（${item.id}）：见紧随其后的图片`);
+      const repeatedAt = item.sourceTimes.filter((time) => time !== item.atMs);
+      const repeatedNote = repeatedAt.length
+        ? `；同一画面还在 ${repeatedAt.map(stamp).join('、')} 出现（图片仅提供一次）`
+        : '';
+      lines.push(`[${stamp(item.atMs)}] 画面（${item.id}）：见紧随其后的图片${repeatedNote}`);
     }
   }
   return lines.join('\n');
