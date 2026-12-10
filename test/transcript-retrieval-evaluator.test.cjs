@@ -369,9 +369,11 @@ test('pool-only mode exports ranked evidence without relevance labels or quality
   assert.equal(report.mode, 'transcript-retrieval-candidate-pool');
   assert.equal(report.protocol.noQualityMetrics, true);
   assert.equal(report.protocol.noModelCalls, true);
-  assert.equal(Object.hasOwn(report, 'summary.metrics'), false);
+  assert.equal(Object.hasOwn(report, 'summary'), true);
+  assert.equal(Object.hasOwn(report.summary, 'meanPrecisionAtK'), false);
   assert.deepEqual(report.cases[0].candidates.map((item) => item.rank), [1, 2]);
   assert.ok(report.cases[0].candidates.every((item) => item.rows.every((row) => row.text)));
+  assert.equal(report.cases[0].candidates.flatMap((item) => item.entryIds).includes('foreign-course'), false);
   assert.ok(report.cases[0].candidates.flatMap((item) => item.entryIds).every((id) => (
     ['relevant-a', 'relevant-b'].includes(id)
   )));
