@@ -60,15 +60,16 @@ function playerSnapshot(root, options) {
   const context = canvas.getContext('2d');
   try {
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    Object.assign(result, options.describe(canvas, options.quality, options.scene));
+    Object.assign(result, options.describe(canvas, options.quality, options.scene, options.isBlankCanvas));
   } catch (_) {
     // A cross-origin video can taint canvas. The host may capture its visible region.
   }
   return result;
 }
 
-function describeFrame(canvas, quality, scene) {
+function describeFrame(canvas, quality, scene, blankDetector = null) {
   const result = { dataUrl: canvas.toDataURL('image/jpeg', quality / 100) };
+  result.blank = typeof blankDetector === 'function' ? blankDetector(canvas) : false;
   if (scene) {
     const sample = canvas.ownerDocument.createElement('canvas');
     sample.width = 16;
@@ -80,6 +81,34 @@ function describeFrame(canvas, quality, scene) {
       (pixels[i * 4] * 77 + pixels[i * 4 + 1] * 150 + pixels[i * 4 + 2] * 29) >> 8);
   }
   return result;
+}
+
+/**
+ * Detect a near-uniform black frame. Sampling failure is treated as non-blank
+ * so a canvas read error cannot discard a potentially valid frame.
+ */
+function isBlankCanvas(canvas) {
+  try {
+    const n = 24;
+    const probe = canvas.ownerDocument.createElement('canvas');
+    probe.width = n;
+    probe.height = n;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, n, n);
+    const data = ctx.getImageData(0, 0, n, n).data;
+    let sum = 0;
+    let min = 255;
+    let max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const luminance = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      sum += luminance;
+      if (luminance < min) min = luminance;
+      if (luminance > max) max = luminance;
+    }
+    return sum / (data.length / 4) < 12 && max - min < 10;
+  } catch (_) {
+    return false;
+  }
 }
 
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
@@ -217,18 +246,18 @@ class PlayerCapture {
   trustedGuest(webview) {
     try {
       const url = new URL(webview.getURL());
-      return url.protocol === 'https:' && /(^|\.)bilibili\.com$/.test(url.hostname)
-        && /^\/video\/(?:BV[0-9a-z]{10}|av\d+)(?:\/|$)/i.test(url.pathname);
+      if (url.protocol !== 'https:' || !/(^|\\.)bilibili\\.com$/.test(url.hostname)) return false;
+      if (/^\\/video\\/(?:BV[0-9a-z]{10}|av\\d+)(?:\\/|$)/i.test(url.pathname)) return true;
+      return /^\\/cheese\\/play\\/(?:ep|ss)\\d+(?:\\/|$)/i.test(url.pathname);
     } catch (_) { return false; }
   }
-
   async snapshot(view, options, contents) {
     const webview = this.webview(view);
     if (webview && !this.trustedGuest(webview)) return null;
     const data = webview
-      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),startAudio:(${startAudio})})`)
-      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
-    if (!data || data.dataUrl || !options.frame || (!data.playing && !options.force) || !contents) return data;
+      ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
+      : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
+    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
     const { x, y, width, height } = data.rect;
     const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
       : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
@@ -246,7 +275,9 @@ class PlayerCapture {
     canvas.width = decoded.naturalWidth;
     canvas.height = decoded.naturalHeight;
     canvas.getContext('2d').drawImage(decoded, 0, 0);
-    return Object.assign(data, describeFrame(canvas, options.quality, options.scene));
+    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
+    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    return Object.assign(data, described);
   }
 
   audio(view, from, end, reset = false) {
@@ -258,4 +289,4 @@ class PlayerCapture {
   }
 }
 
-module.exports = { PlayerCapture, playerSnapshot, describeFrame, audioCapability, AUDIO_BUFFER_SECONDS };
+module.exports = { PlayerCapture, playerSnapshot, describeFrame, isBlankCanvas, audioCapability, AUDIO_BUFFER_SECONDS };
