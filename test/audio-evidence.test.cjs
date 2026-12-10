@@ -21,7 +21,7 @@ const { test } = require('node:test');
 const audioEvidence = require('../domain/audio-evidence');
 const { toSegment, audioFromJob } = require('../adapters/capture-bridge');
 const { createEvidenceBundle, validateEvidenceBundle, normalizeTranscripts, evidenceIds } = require('../contracts');
-const { buildSequence, frameOrderInSequence } = require('../ai/evidence-builder');
+const { buildSequence, frameOrderInSequence, selectFrames } = require('../ai/evidence-builder');
 const { buildUserMessage } = require('../ai/prompts/follow-note');
 
 /* ------------------------------------------------------------------ */
@@ -202,6 +202,53 @@ test('转写参与时间排序，图片顺序不受影响', () => {
     ],
   });
   assert.deepEqual(order, ['f1', 'f2']);
+});
+
+test('相同图像字节只进入一次帧选择，但所有课堂时间锚点都保留', () => {
+  const repeatedImage = 'data:image/png;base64,AA==';
+  const laterImage = 'data:image/png;base64,AQ==';
+  const selected = selectFrames([
+    { t: 0, dataUrl: repeatedImage, feature: [0, 0] },
+    { t: 15000, dataUrl: 'data:application/octet-stream;base64,AA==', feature: [0, 0] },
+    { t: 30000, dataUrl: laterImage, feature: [8, 8] },
+  ]);
+
+  assert.equal(selected.length, 2, '相同字节的首/中帧不应重复进入后续链路');
+  assert.deepEqual(selected[0].sourceTimes, [0, 15000]);
+  assert.match(selected[0].sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(selected[1].sourceTimes, [30000]);
+
+  const sequence = buildSequence({
+    frames: [{
+      atMs: selected[0].t,
+      sourceTimes: selected[0].sourceTimes,
+      evidenceId: 'evidence-frame-0',
+    }],
+  });
+  assert.match(sequence, /00:15\.0/, '第二次出现的课堂时间必须保留在证据时间线上');
+  assert.match(sequence, /图片仅提供一次/, '提示词应说明图片去重而不是时间证据丢失');
+});
+
+test('证据包持久化去重帧的全部时间锚点', () => {
+  const bundle = createEvidenceBundle({
+    segmentId: 'seg:frames:0-30000',
+    range: { startMs: 0, endMs: 30000 },
+    subtitles: [],
+    frames: [{
+      atMs: 0,
+      sourceTimes: [0, 15000],
+      path: 'Video Notes/_assets/course/frame.png',
+      sha256: 'a'.repeat(64),
+    }],
+    sourceFingerprint: 'bilibili:BV1xx',
+  });
+
+  assert.deepEqual(bundle.frames[0].sourceTimes, [0, 15000]);
+  assert.doesNotThrow(() => validateEvidenceBundle(bundle));
+  assert.throws(() => validateEvidenceBundle({
+    ...bundle,
+    frames: [{ ...bundle.frames[0], sourceTimes: [15000] }],
+  }), /必须包含代表帧/);
 });
 
 test('语音缺失原因必须进提示词，否则模型会拿截图编结论', () => {
