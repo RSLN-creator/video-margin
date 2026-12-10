@@ -23,6 +23,33 @@ const COVERAGE_SCHEMA_VERSION = 1;
 const COVERAGE_MAX_SUPPORTED = COVERAGE_SCHEMA_VERSION;
 const EMPTY = () => ({ schemaVersion: COVERAGE_SCHEMA_VERSION, records: [] });
 
+function validatePersistedRecords(records) {
+  if (!Array.isArray(records)) {
+    throw new Error('coverage.json 的 records 必须是数组；拒绝把损坏账本当成空索引');
+  }
+  for (const [index, record] of records.entries()) {
+    const field = `coverage.json.records[${index}]`;
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      throw new Error(`${field} 必须是对象`);
+    }
+    if (typeof record.key !== 'string' || !record.key.trim()) {
+      throw new Error(`${field}.key 缺失；拒绝丢弃覆盖身份`);
+    }
+    if (!Number.isSafeInteger(record.startMs) || record.startMs < 0
+      || !Number.isSafeInteger(record.endMs) || record.endMs <= record.startMs) {
+      throw new Error(`${field} 时间范围非法；拒绝忽略覆盖记录`);
+    }
+    if (typeof record.jobId !== 'string' || !record.jobId.trim()) {
+      throw new Error(`${field}.jobId 缺失；拒绝忽略幂等身份`);
+    }
+    if (record.parentJobId !== undefined && record.parentJobId !== null
+      && (typeof record.parentJobId !== 'string' || !record.parentJobId.trim())) {
+      throw new Error(`${field}.parentJobId 非法`);
+    }
+  }
+  return records;
+}
+
 function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
   if (typeof read !== 'function' || typeof write !== 'function') {
     throw new Error('createCoverageStore 需要 read 与 write');
@@ -55,7 +82,7 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
             + '拒绝载入。请升级插件，不要用旧版覆盖新格式。',
           );
         }
-        const records = Array.isArray(parsed?.records) ? parsed.records : [];
+        const records = validatePersistedRecords(parsed?.records);
         cache = { schemaVersion: COVERAGE_SCHEMA_VERSION, records };
         return cache;
       })();
