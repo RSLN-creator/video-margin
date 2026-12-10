@@ -25,14 +25,14 @@ The adjacent JSON file is a synthetic schema example, not a real-course quality 
 
 - Precision@K: relevant retrieved groups divided by configured K (fixed denominator).
 - Recall@K: relevant retrieved groups divided by all judged relevant historical groups.
-- MRR@K@K: reciprocal rank of the first relevant result.
+- MRR@K: reciprocal rank of the first relevant result.
 - nDCG@K: graded ranking quality using gain 2^relevance - 1.
 - Future leakage: selected future groups; must remain zero.
 - Current overlap: evidence overlapping current incremental ranges; must remain zero.
 - Out of scope: foreign course or target-note rows; these are excluded before retrieval and must never be selected.
 - Character usage and selected archive IDs support prompt-budget and evidence-level audits.
 
-No-relevant cases use null for Recall/MRR@K@K/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
+No-relevant cases use null for Recall/MRR@K/nDCG and are excluded from those macro averages; Precision@K remains measurable. Reported averages are macro averages across cases, not pooled per-row scores.
 
 ## Annotation protocol
 
@@ -43,3 +43,7 @@ High-value cases should include same concept across chapters, paraphrase/synonym
 ## Interpretation limits
 
 A retrieval report measures ranked historical evidence selection. It does not prove the downstream model uses evidence correctly or that generated notes are good. Pair it with blinded end-to-end note evaluation and real Obsidian/Vault playback tests. Do not change tokenizer, BM25 weights, candidate budgets or query expansion until a representative, adjudicated real-course set establishes a repeatable failure mode.
+
+## Experiment provenance
+
+Each report includes the dataset SHA-256, Git commit when available, whether the checkout is dirty, and SHA-256 hashes of the retrieval and evaluator source files. Compare algorithm variants only when the dataset hash, query set, annotation rubric, corpus coverage and K are identical. A dirty working tree must be treated as a distinct implementation, even when its HEAD commit is unchanged.
