@@ -2126,6 +2126,13 @@ button.vm-settings-nav-link:focus-visible {
   font-size: var(--font-smaller);
   white-space: nowrap;
 }
+.vm-home-course-select:hover { background: var(--background-modifier-hover) !important; }
+.vm-home-due-item:focus-visible,
+.vm-home-review-selected:focus-visible,
+.vm-home-course-select:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
 .vm-home-course-select[aria-pressed="true"] {
   color: var(--text-accent) !important;
   font-weight: 650;
