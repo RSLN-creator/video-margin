@@ -240,6 +240,17 @@ test('EvidenceBundle validates exact incremental ranges and disjoint audio segme
     ...base,
     audioSegments: [{ audioPath: 'bad.wav', range: { startMs: 1000, endMs: 1000 } }],
   }), /必须具有正时长/);
+  assert.throws(() => C.validateEvidenceBundle({
+    ...bundle,
+    incrementalRanges: [{ startMs: 80000, endMs: 95000 }],
+  }), /完全位于所属媒体片段范围内/);
+  assert.throws(() => C.validateEvidenceBundle({
+    ...bundle,
+    audioSegments: [
+      { audioPath: 'late.wav', range: { startMs: 30000, endMs: 45000 } },
+      { audioPath: 'early.wav', range: { startMs: 0, endMs: 15000 } },
+    ],
+  }), /必须按时间排序/);
 });
 
 test('Job 持久化的 coverageRanges 必须为排序、不重叠的整数毫秒区间', () => {
