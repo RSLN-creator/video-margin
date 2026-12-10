@@ -374,3 +374,80 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
   // 传 undefined / 空对象等价于无参，不得因为解构默认值漏写而抛错
   assert.equal(buildSystemPrompt({}).length, buildSystemPrompt().length);
 });
+
+
+test('媒体类型自适应：非学科视频不再被强制写成课堂知识流水账', () => {
+  const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION } = require('../ai/prompts/follow-note');
+  const system = buildSystemPrompt();
+  assert.match(system, /多媒体学习与内容整理助手/);
+  // 具体措辞随媒体类型契约调整过：判据是"只有学科内容才写学科知识"这条规则
+  // 仍在系统提示里，而不是保留某一句原文。
+  assert.match(system, /只有确实出现了学科内容时，才写学科知识/, '学科边界必须仍然显式');
+  assert.match(system, /音乐\/歌曲\/翻唱\/现场演出/);
+  assert.match(system, /播客\/访谈\/讨论/);
+  assert.match(system, /产品评测\/横向比较/);
+  assert.match(system, /不要逐片段重复人物发型/);
+  assert.match(system, /不能每个 chunk 都重新写/);
+  assert.match(system, /相同的待核实事项应合并/);
+  assert.match(PROMPT_VERSION, /^3\.7\.0$/, '媒体类型与输出语言必须收敛成同一个生产提示词版本');
+
+  const message = buildUserMessage({
+    title: '又到了白色相簿的季节——翻唱「届かない恋」',
+    rangeText: '00:17–00:33',
+    contextView: '前一段已确认是同一首歌的演唱画面。',
+    sequence: '[字幕] 気づけば いつのまにか',
+  });
+  assert.match(message, /视频\/课程标题：又到了白色相簿/);
+  assert.match(message, /本段媒体时间区间：00:17–00:33/);
+  assert.match(message, /已有相关上下文（用于连续性、指代与去重/);
+  assert.doesNotMatch(message, /课程：又到了白色相簿/);
+});
+
+/**
+ * 媒体类型 × 输出语言的组合验证。
+ *
+ * 这两个能力原先在平行分支上分别改同一份 follow-note.js：#109 引入媒体类型
+ * 适配但系统提示写着"中文笔记"，#113 引入输出语言契约却仍带"中文教材正文"。
+ * 各自 CI 通过不代表合起来自洽。这里的判据是**结构约束与语言约束互不覆盖**：
+ * 系统提示必须始终给出媒体分类规则，而任何硬编码语种都不得再出现，
+ * 语言只能由消息里的契约决定。
+ */
+test('媒体类型 × 输出语言：分类规则保留，语种只由契约决定', () => {
+  const { buildSystemPrompt, buildUserMessage } = require('../ai/prompts/follow-note');
+  const system = buildSystemPrompt();
+
+  // 1. 系统提示里不能再有任何"输出就是这个语言"的硬约束。
+  assert.doesNotMatch(system, /中文教材正文/, '不得硬编码输出语种');
+  assert.doesNotMatch(system, /写成[^。]{0,12}中文笔记/, '不得让系统提示指定笔记语种');
+  assert.match(system, /输出语言契约/, '系统提示必须声明语言来自契约');
+
+  // 2. 四类媒体 × 三种语言：分类规则不随语言变化，语言契约不随媒体变化。
+  const matrix = [
+    { media: '音乐/演出', title: '现场演出 Live', language: 'en' },
+    { media: '访谈/播客', title: 'Podcast 访谈', language: 'source' },
+    { media: '学科课程', title: '电磁场 第三章', language: 'zh-CN' },
+    { media: '产品评测', title: '相机横向比较', language: 'en' },
+  ];
+  for (const { media, title, language } of matrix) {
+    const message = buildUserMessage({ title, rangeText: '00:00–01:00', sequence: '[字幕] 证据', outputLanguage: language });
+    // 结构：媒体分类规则来自恒定的系统提示，不因语言变化
+    assert.match(system, /先判断媒体类型/, `${media}：系统提示必须保留分类规则`);
+    // 语言：契约段落出现且只有一份
+    const contracts = message.match(/输出语言契约（本次任务的明确要求）/g) || [];
+    assert.equal(contracts.length, 1, `${media}+${language}：语言契约必须恰好出现一次`);
+    // 语言契约必须排在写作偏好之后、动作指令之前，否则会被长证据冲淡
+    const contractAt = message.indexOf('## 输出语言契约');
+    const actionAt = message.indexOf('依据以上证据');
+    assert.ok(contractAt > 0 && contractAt < actionAt, `${media}+${language}：契约必须位于动作指令之前`);
+    // 标题字段不因语言契约改变格式（语言只管自然语言，不管结构标签）
+    assert.ok(message.includes('视频/课程标题：'), `${media}+${language}：结构标签不随语言翻译`);
+  }
+
+  // 3. 默认语言仍是简体中文，旧调用方不传 outputLanguage 时行为不变。
+  const legacy = buildUserMessage({ title: 't', rangeText: '0–1', sequence: '[字幕] 证据' });
+  assert.match(legacy, /输出语言模式：简体中文/, '缺省输出语言必须保持简体中文');
+  // 4. 非法值收敛到默认，不把垃圾字符串写进提示词
+  const bogus = buildUserMessage({ sequence: 'x', outputLanguage: 'klingon' });
+  assert.match(bogus, /输出语言模式：简体中文/, '非法语言值必须收敛为默认');
+  assert.doesNotMatch(bogus, /klingon/);
+});
