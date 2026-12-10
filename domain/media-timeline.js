@@ -119,6 +119,9 @@ class MediaTimeline {
 
     let watched = false;
     const deltaMs = prev ? Math.max(0, tMs - prev.tMs) : 0;
+    if (sample.playing && this.startedWallClockMs == null && Number.isFinite(sample.wallClockMs)) {
+      this.startedWallClockMs = sample.wallClockMs;
+    }
     if (prev && sample.playing && !prev.seeking && deltaMs > 0) {
       this.watched = mergeRange(this.watched, prev.tMs, tMs);
       watched = true;
@@ -147,6 +150,7 @@ class MediaTimeline {
       watched: this.watched.map((r) => ({ startMs: r.startMs, endMs: r.endMs })),
       naturallyEnded: this.naturallyEnded,
       fingerprint: this.fingerprint,
+      startedWallClockMs: this.startedWallClockMs,
     };
   }
 
@@ -161,6 +165,7 @@ class MediaTimeline {
       : [];
     this.naturallyEnded = Boolean(state.naturallyEnded);
     this.fingerprint = typeof state.fingerprint === 'string' ? state.fingerprint : null;
+    this.startedWallClockMs = Number.isFinite(state.startedWallClockMs) ? state.startedWallClockMs : null;
     this.lastSample = null;
   }
 }
