@@ -482,7 +482,9 @@ function validateEvidenceBundle(bundle) {
   }
   if (bundle.audioSegments !== undefined) {
     validateAudioSegments(bundle.audioSegments, 'audioSegments');
-    validateRangesWithin(bundle.range, bundle.audioSegments.map((segment) => segment.range), 'audioSegments.ranges');
+    if (bundle.audioSegments.length) {
+      validateRangesWithin(bundle.range, bundle.audioSegments.map((segment) => segment.range), 'audioSegments.ranges');
+    }
   }
   if (bundle.incrementalRanges !== undefined) {
     validateRangesWithin(bundle.range, bundle.incrementalRanges, 'incrementalRanges');
