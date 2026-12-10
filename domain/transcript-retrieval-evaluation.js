@@ -126,6 +126,9 @@ function validateDataset(dataset) {
   if (!['complete', 'sampled'].includes(dataset.corpusCoverage)) {
     fail('corpusCoverage must be complete or sampled');
   }
+  if (!['exhaustive', 'pooled'].includes(dataset.judgementCoverage)) {
+    fail('judgementCoverage must be exhaustive or pooled');
+  }
   if (!Number.isInteger(dataset.k) || dataset.k < 1 || dataset.k > 20) {
     fail('k must be an integer from 1 to 20');
   }
@@ -205,7 +208,8 @@ function validateDataset(dataset) {
     const scoped = testCase.entries.filter((entry) => (
       entry.courseId === testCase.courseId && entry.targetPath === testCase.targetPath
     ));
-    const historicalIds = new Set(historicalEntriesFor(testCase, scoped).map((entry) => entry.id));
+    const historicalEntries = historicalEntriesFor(testCase, scoped);
+    const historicalIds = new Set(historicalEntries.map((entry) => entry.id));
     if (!Array.isArray(testCase.judgements)) fail(label + '.judgements must be an array');
     const judgedIds = new Set();
     for (const [judgementIndex, judgement] of testCase.judgements.entries()) {
@@ -244,14 +248,35 @@ function validateDataset(dataset) {
       }
       judgedIds.add(judgement.entryId);
     }
-    if (judgedIds.size !== historicalIds.size
-      || [...historicalIds].some((id) => !judgedIds.has(id))) {
-      fail(label + ' must judge every in-scope historical candidate exactly once');
+    if (dataset.judgementCoverage === 'exhaustive'
+      && (judgedIds.size !== historicalIds.size
+        || [...historicalIds].some((id) => !judgedIds.has(id)))) {
+      fail(label + ' must judge every in-scope historical candidate exactly once for exhaustive coverage');
     }
+    if (dataset.judgementCoverage === 'pooled' && historicalIds.size > 0 && judgedIds.size === 0) {
+      fail(label + ' pooled coverage requires at least one judged historical candidate');
+    }
+
+    // A duplicate subtitle/ASR evidence group is one retrieval unit; judge all of
+    // its archive rows or none so the group can never become partly "unknown".
+    const duplicateGroups = new Map();
+    for (const entry of historicalEntries) {
+      const key = evidenceKey(entry);
+      const ids = duplicateGroups.get(key) ?? [];
+      ids.push(entry.id);
+      duplicateGroups.set(key, ids);
+    }
+    for (const ids of duplicateGroups.values()) {
+      const judgedCount = ids.filter((id) => judgedIds.has(id)).length;
+      if (judgedCount !== 0 && judgedCount !== ids.length) {
+        fail(label + ' must judge duplicate subtitle/ASR rows as one evidence group');
+      }
+    }
+
     const hasRelevant = testCase.judgements.some((judgement) => judgement.relevance > 0);
-    if (typeof testCase.noRelevantEvidence !== 'boolean'
-      || testCase.noRelevantEvidence === hasRelevant) {
-      fail(label + '.noRelevantEvidence does not match its relevance judgements');
+    if (typeof testCase.noRelevantJudgedInPool !== 'boolean'
+      || testCase.noRelevantJudgedInPool === hasRelevant) {
+      fail(label + '.noRelevantJudgedInPool does not match its relevance judgements');
     }
   }
   return dataset;
@@ -279,18 +304,20 @@ function dcg(grades, k) {
   ), 0);
 }
 
-function calculateRankingMetrics(rankedRelevance, allRelevance, k) {
+function calculateRankingMetrics(rankedRelevance, judgedRelevance, k) {
   const retrieved = rankedRelevance.slice(0, k);
-  const relevantCount = allRelevance.filter((grade) => grade > 0).length;
+  const relevantCount = judgedRelevance.filter((grade) => grade > 0).length;
   const hits = retrieved.filter((grade) => grade > 0).length;
   const firstRelevant = retrieved.findIndex((grade) => grade > 0);
-  const idealDcg = dcg([...allRelevance].sort((a, b) => b - a), k);
+  const idealDcg = dcg([...judgedRelevance].sort((a, b) => b - a), k);
   const actualDcg = dcg(retrieved, k);
   return {
     precisionAtK: hits / k,
-    recallAtK: relevantCount ? hits / relevantCount : null,
-    mrrAtK: relevantCount ? (firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0) : null,
-    ndcgAtK: idealDcg > 0 ? actualDcg / idealDcg : null,
+    recallAtKJudgedPool: relevantCount ? hits / relevantCount : null,
+    // MRR@K depends only on whether a relevant item appears in the judged top K.
+    // A query with no relevant result in that window has reciprocal rank zero.
+    mrrAtK: firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0,
+    ndcgAtKJudgedPool: idealDcg > 0 ? actualDcg / idealDcg : null,
     relevantCount,
     relevantRetrievedAtK: hits,
   };
@@ -307,6 +334,7 @@ function evaluateCase(testCase, dataset) {
   const ranges = rangesFor(testCase);
   const historical = historicalEntriesFor(testCase, scopedEntries);
   const historicalIds = new Set(historical.map((entry) => entry.id));
+  const judgedIds = new Set(testCase.judgements.map((judgement) => judgement.entryId));
   const futureIds = new Set(scopedEntries
     .filter((entry) => isFutureEntry(entry, testCase.media, ranges))
     .map((entry) => entry.id));
@@ -317,6 +345,8 @@ function evaluateCase(testCase, dataset) {
     .filter((entry) => entry.courseId !== testCase.courseId || entry.targetPath !== testCase.targetPath)
     .map((entry) => entry.id));
 
+  // Preserve the production candidate corpus for BM25 document-frequency and
+  // length statistics. Judgement pooling must never shrink the retrieval corpus.
   const retrieval = retrieveRelevantTranscriptEvidence({
     entries: scopedEntries,
     media: testCase.media,
@@ -328,12 +358,14 @@ function evaluateCase(testCase, dataset) {
     maxChars: dataset.maxChars ?? 1800,
   });
 
-  const historicalGroups = buildGroups(historical, testCase.judgements);
-  const allGroups = buildGroups(scopedEntries, testCase.judgements);
-  const historicalGroupById = new Map();
+  const allHistoricalGroups = buildGroups(historical);
+  const judgedHistorical = historical.filter((entry) => judgedIds.has(entry.id));
+  const judgedGroups = buildGroups(judgedHistorical, testCase.judgements);
+  const allGroups = buildGroups(scopedEntries);
+  const judgedGroupById = new Map();
   const allGroupById = new Map();
-  for (const group of historicalGroups.values()) {
-    for (const id of group.entryIds) historicalGroupById.set(id, group);
+  for (const group of judgedGroups.values()) {
+    for (const id of group.entryIds) judgedGroupById.set(id, group);
   }
   for (const group of allGroups.values()) {
     for (const id of group.entryIds) allGroupById.set(id, group);
@@ -341,6 +373,7 @@ function evaluateCase(testCase, dataset) {
 
   const selectedGroups = [];
   const selectedKeys = new Set();
+  const unjudgedSelectedIds = new Set();
   let selectedFutureGroupCount = 0;
   let selectedOverlapGroupCount = 0;
   let selectedOutOfScopeGroupCount = 0;
@@ -348,9 +381,18 @@ function evaluateCase(testCase, dataset) {
   for (const selected of retrieval.selectedEvidence ?? []) {
     const ids = selected.entryIds ?? [];
     const group = ids.map((id) => allGroupById.get(id)).find(Boolean);
+    const historicalGroupIds = ids.filter((id) => historicalIds.has(id));
+    const judgedHistoricalGroupIds = ids.filter((id) => judgedIds.has(id));
+    if (historicalGroupIds.length
+      && judgedHistoricalGroupIds.length !== historicalGroupIds.length) {
+      for (const id of historicalGroupIds) {
+        if (!judgedIds.has(id)) unjudgedSelectedIds.add(id);
+      }
+    }
+
     if (group && !selectedKeys.has(group.key)) {
       selectedKeys.add(group.key);
-      const judgedGroup = ids.map((id) => historicalGroupById.get(id)).find(Boolean);
+      const judgedGroup = ids.map((id) => judgedGroupById.get(id)).find(Boolean);
       selectedGroups.push({ ...group, relevance: judgedGroup?.relevance ?? 0 });
     } else if (!group) {
       selectedUnknownGroupCount += 1;
@@ -361,15 +403,39 @@ function evaluateCase(testCase, dataset) {
     if (ids.some((id) => outOfScopeIds.has(id))) selectedOutOfScopeGroupCount += 1;
   }
 
-  const allGrades = [...historicalGroups.values()].map((group) => group.relevance);
+  if (unjudgedSelectedIds.size) {
+    const ids = [...unjudgedSelectedIds].slice(0, 8).join(', ');
+    throw new Error(
+      'transcript retrieval evaluation case ' + testCase.id
+      + ' selected unjudged historical evidence in top-K: ' + ids
+      + '; add relevance judgements before reporting exact top-K metrics'
+    );
+  }
+
+  const allJudgedGrades = [...judgedGroups.values()].map((group) => group.relevance);
   const rankedGrades = selectedGroups.map((group) => group.relevance);
-  const metrics = calculateRankingMetrics(rankedGrades, allGrades, dataset.k);
+  const baseMetrics = calculateRankingMetrics(rankedGrades, allJudgedGrades, dataset.k);
+  const fullCorpusJudged = dataset.corpusCoverage === 'complete'
+    && dataset.judgementCoverage === 'exhaustive';
+  const metrics = {
+    precisionAtK: baseMetrics.precisionAtK,
+    recallAtK: fullCorpusJudged ? baseMetrics.recallAtKJudgedPool : null,
+    recallAtKJudgedPool: baseMetrics.recallAtKJudgedPool,
+    mrrAtK: baseMetrics.mrrAtK,
+    ndcgAtK: fullCorpusJudged ? baseMetrics.ndcgAtKJudgedPool : null,
+    ndcgAtKJudgedPool: baseMetrics.ndcgAtKJudgedPool,
+    relevantCount: baseMetrics.relevantCount,
+    relevantRetrievedAtK: baseMetrics.relevantRetrievedAtK,
+  };
   const selectedGroupCount = selectedGroups.length;
   const denominator = Math.max(1, selectedGroupCount);
+  const judgedHistoricalRows = judgedHistorical.length;
+  const judgedHistoricalGroupCount = judgedGroups.size;
 
   return {
     id: testCase.id,
-    noRelevantEvidence: testCase.noRelevantEvidence,
+    noRelevantJudgedInPool: testCase.noRelevantJudgedInPool,
+    evaluationScope: fullCorpusJudged ? 'full-corpus' : 'judged-pool',
     metrics: Object.fromEntries(Object.entries(metrics).map(([key, value]) => [
       key, typeof value === 'number' ? roundMetric(value) : value,
     ])),
@@ -378,7 +444,11 @@ function evaluateCase(testCase, dataset) {
       scopedRows: scopedEntries.length,
       excludedOutOfScopeRows: outOfScopeIds.size,
       historicalRows: historical.length,
-      historicalGroups: historicalGroups.size,
+      historicalGroups: allHistoricalGroups.size,
+      historicalJudgedRows: judgedHistoricalRows,
+      historicalUnjudgedRows: historical.length - judgedHistoricalRows,
+      historicalJudgedGroups: judgedHistoricalGroupCount,
+      historicalUnjudgedGroups: allHistoricalGroups.size - judgedHistoricalGroupCount,
       futureRows: futureIds.size,
       currentOverlapRows: overlapIds.size,
       selectedGroups: selectedGroupCount,
@@ -407,7 +477,8 @@ function mean(values) {
 function evaluateDataset(dataset, { datasetText = null, implementation = null } = {}) {
   validateDataset(dataset);
   const cases = dataset.cases.map((testCase) => evaluateCase(testCase, dataset));
-  const relevantCases = cases.filter((item) => item.metrics.recallAtK !== null);
+  const judgedCases = cases.filter((item) => item.metrics.recallAtKJudgedPool !== null);
+  const fullCorpusCases = cases.filter((item) => item.evaluationScope === 'full-corpus');
   const metrics = cases.map((item) => item.metrics);
   const totalSelected = cases.reduce((sum, item) => sum + item.candidateAudit.selectedGroups, 0);
   const sumAudit = (field) => cases.reduce((sum, item) => sum + item.candidateAudit[field], 0);
@@ -415,6 +486,8 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
   const overlapGroups = sumAudit('selectedCurrentOverlapGroupCount');
   const foreignGroups = sumAudit('selectedOutOfScopeGroupCount');
   const unknownGroups = sumAudit('selectedUnknownGroupCount');
+  const fullCoverage = dataset.corpusCoverage === 'complete'
+    && dataset.judgementCoverage === 'exhaustive';
   return {
     evaluator: { name: 'video-margin-transcript-retrieval', version: EVALUATOR_VERSION },
     implementation: implementation ?? {
@@ -427,6 +500,7 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       id: dataset.datasetId,
       provenance: dataset.provenance,
       corpusCoverage: dataset.corpusCoverage,
+      judgementCoverage: dataset.judgementCoverage,
       schemaVersion: dataset.schemaVersion,
       sha256: datasetText === null ? null : crypto.createHash('sha256').update(datasetText, 'utf8').digest('hex'),
       annotation: {
@@ -441,16 +515,26 @@ function evaluateDataset(dataset, { datasetText = null, implementation = null } 
       maxChars: dataset.maxChars ?? 1800,
       relevanceScale: '0=irrelevant, 1=weak, 2=relevant, 3=highly relevant',
       duplicateGrouping: 'same sourceKey + media interval + normalized text; relevance=max grade',
-      aggregation: 'macro average across cases; no-relevant cases excluded from recall/MRR@K/nDCG',
+      rankingCorpus: dataset.corpusCoverage,
+      judgementCoverage: dataset.judgementCoverage,
+      exactRecallAndNdcgAvailable: fullCoverage,
+      topKRequiresJudgements: true,
       noModelCalls: true,
+      metricScope: fullCoverage ? 'complete corpus' : 'judged pool',
     },
     summary: {
       caseCount: cases.length,
-      noRelevantEvidenceCaseCount: cases.length - relevantCases.length,
+      noRelevantJudgedPoolCaseCount: cases.length - judgedCases.length,
       meanPrecisionAtK: roundMetric(mean(metrics.map((item) => item.precisionAtK))),
-      meanRecallAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.recallAtK))),
-      meanMrrAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.mrrAtK))),
-      meanNdcgAtK: roundMetric(mean(relevantCases.map((item) => item.metrics.ndcgAtK))),
+      meanRecallAtK: fullCoverage
+        ? roundMetric(mean(fullCorpusCases.map((item) => item.metrics.recallAtK)))
+        : null,
+      meanRecallAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.recallAtKJudgedPool))),
+      meanMrrAtK: roundMetric(mean(metrics.map((item) => item.mrrAtK))),
+      meanNdcgAtK: fullCoverage
+        ? roundMetric(mean(fullCorpusCases.map((item) => item.metrics.ndcgAtK)))
+        : null,
+      meanNdcgAtKJudgedPool: roundMetric(mean(judgedCases.map((item) => item.metrics.ndcgAtKJudgedPool))),
       meanSelectedGroups: roundMetric(mean(cases.map((item) => item.candidateAudit.selectedGroups))),
       futureLeakageGroups: futureGroups,
       currentOverlapGroups: overlapGroups,
