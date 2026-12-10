@@ -85,6 +85,8 @@ test('隔离库直接放行，且数据落在插件目录而不是库根', () =>
   assert.equal(result.enabled, true);
   assert.equal(result.scope, 'isolated');
   assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
+  assert.match(result.paths.semanticTimeline, /^\.obsidian\/plugins\/video-margin\/pipeline2\/course-semantic-timeline$/);
+  assert.ok(result.semanticTimelineStore, '语义时间轴存储必须由生产装配层暴露给 UI');
   // 不能把任务账本写到库根或课程目录
   assert.ok(!result.paths.jobStore.startsWith('课程/'));
   result.dispose();
@@ -118,9 +120,14 @@ test('装配出的 coordinator 具备完整依赖，且能读空账本', async (
   assert.equal(typeof result.coordinator.ingest, 'function');
   assert.equal(typeof result.coordinator.process, 'function');
   assert.equal(typeof result.coordinator.resume, 'function');
+  assert.equal(typeof result.coordinator.recordSemanticTimeline, 'function');
+  assert.equal(typeof result.coordinator.backfillSemanticTimeline, 'function');
+  assert.ok(result.semanticTimelineStore, '语义时间轴存储必须实际装配');
+  assert.equal(result.coordinator.semanticTimelineStore, result.semanticTimelineStore);
   // 空账本：不存在的文件按"没有任务"处理，而不是抛错
   const jobs = await result.jobStore.all();
   assert.deepEqual(jobs, []);
+  assert.deepEqual(await result.semanticTimelineStore.all({ courseId: 'vault:test.mp4' }), []);
   result.dispose();
 });
 
