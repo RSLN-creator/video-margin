@@ -971,10 +971,11 @@ class PipelineCoordinator {
     const preference = this.readPreferences();
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
-      contextView: this.context.buildContextView(view, {
-        recentBody: previousBody(rawSnapshot),
-        sections,
-      }),
+      contextView: this.context.buildContextView(view, { sections }),
+      // 每次生成都提供当前目标笔记的完整快照，不再只送最近 1,200 字。
+      // rawSnapshot 同时作为提交 CAS 基线；生成完成后若笔记被改动，照旧拒绝提交。
+      // 完整笔记只作跨章节理解/去重上下文，本段事实仍由 sequence 中的直接证据支持。
+      courseNoteContext: rawSnapshot || '',
       title: courseTitle,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
