@@ -253,6 +253,27 @@ test('EvidenceBundle validates exact incremental ranges and disjoint audio segme
   }), /必须按时间排序/);
 });
 
+test('incremental ranges may not escape the original segment range', () => {
+  const base = {
+    segmentId: 'seg:incremental:0-90000',
+    range: { startMs: 10000, endMs: 90000 },
+    subtitles: [],
+    frames: [],
+    transcripts: [],
+    sourceFingerprint: 'bilibili:BV1xx#p3',
+  };
+  assert.throws(() => C.createEvidenceBundle({
+    ...base,
+    incrementalRanges: [{ startMs: 0, endMs: 20000 }],
+  }), /必须位于原始片段范围内/);
+
+  const job = bareJob({
+    targetPath: '课程/x.md',
+    coverageRanges: [{ startMs: 0, endMs: 50000 }],
+  });
+  assert.throws(() => C.validateJob(job), /必须位于原始片段范围内/);
+});
+
 test('Job 持久化的 coverageRanges 必须为排序、不重叠的整数毫秒区间', () => {
   const job = bareJob({
     targetPath: '课程/x.md',
