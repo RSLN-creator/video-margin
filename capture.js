@@ -246,9 +246,9 @@ class PlayerCapture {
   trustedGuest(webview) {
     try {
       const url = new URL(webview.getURL());
-      if (url.protocol !== 'https:' || !/(^|\\.)bilibili\\.com$/.test(url.hostname)) return false;
-      if (/^\\/video\\/(?:BV[0-9a-z]{10}|av\\d+)(?:\\/|$)/i.test(url.pathname)) return true;
-      return /^\\/cheese\\/play\\/(?:ep|ss)\\d+(?:\\/|$)/i.test(url.pathname);
+      if (url.protocol !== 'https:' || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return false;
+      if (new RegExp('^/video/(?:BV[0-9a-z]{10}|av[0-9]+)(?:/|$)', 'i').test(url.pathname)) return true;
+      return new RegExp('^/cheese/play/(?:ep|ss)[0-9]+(?:/|$)', 'i').test(url.pathname);
     } catch (_) { return false; }
   }
   async snapshot(view, options, contents) {
