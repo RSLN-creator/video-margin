@@ -9,7 +9,7 @@
 ```
 原始帧（已有 evidence-frame-NNN）
    │
-   ├─ 版面线索提取  ← adapters/ 未实现（OCR 框 / 连通域 / UI 遮挡区）
+   ├─ 版面线索提取  adapters/frame-layout.js#extractLayout（canvas 解码由 obsidian adapter 注入；文本/图形块与 UI 遮挡分析）
    │
    ├─ 候选规划      ai/visual-region-planner.js
    │     文本块合并 → 图形块 → 四尺度扩边 → 排除区 → NMS → 可解释评分
@@ -17,7 +17,7 @@
    ├─ 完整性判定    ai/visual-completeness.js
    │     7 项检查 → 取舍 → 不达标则整帧回退
    │
-   ├─ 裁剪执行      ← adapters/ 未实现（canvas）
+   ├─ 裁剪执行      adapters/frame-cropper.js（canvas 解码/编码由 obsidian adapter 注入）
    │
    ├─ 格式嗅探      infrastructure/asset-store.js  sniffImageMime
    │     只看魔数，不信裁剪器自报的 mime
@@ -96,14 +96,22 @@
   后者按当前文件相对位置算，笔记挪目录就全断。
 - 嵌入发生在 `normalizeSection` **之前**，因此继续受"只追加"与组装校验约束。
 
-## 7. 未实现的部分
+## 7. 当前未完成的部分（按 2026-12-10 main 核对）
 
 | 缺口 | 影响 |
 | --- | --- |
-| 版面线索提取器 | 规划层拿不到真实输入，无法在真实链路工作 |
-| canvas 裁剪器 | 产不出真实图片 |
-| 视觉 Golden Set | 无法评估"裁得准不准" |
-| 人工抽检 | 自动采纳的图一张都没人看过 |
-| 跨帧去重 | 同一板书在多帧会各产一张资产记录 |
+| 真实视觉 Golden Set | 当前报告的 24 帧中 `figureBlocksTotal=0`、`pairScaleFired=0`，不能证明题干+图形配对或复杂图完整性 |
+| 几何/纯语义/网格细化/混合对照 | 当前已有几何基线与 opt-in 语义混合生产路径；网格/边界细化尚无独立生产算法 |
+| 人工盲评 | 尚无跨策略隐藏身份的完整性、相邻内容误含、语义归属和可读性统计 |
+| 跨帧去重 | 同一板书在多帧可能各自产生资产记录，仍需评估和治理 |
+| 真实 Vault 验收 | 自动测试和隔离探针不能替代用户实际课程中的长期体验 |
 
-前两项是"未接线"的直接原因。后三项是"已验收"做不到的直接原因。
+## 8. 语义选框（实验，默认关闭）
+
+PR #141 已将 provider-independent selector 接入生产：`settings.visualSemanticSelection` 必须显式为 true，且 `settings.visualAssets` 也必须开启。适配层复用模型图片输入检查、预算、取消和实际 usage；每个任务最多 6 次语义调用。模型给出的区域只有通过同一 `visual-completeness` 检查才会替换几何候选，失败时保留几何基线或整帧回退。
+
+这条路径仍不等于质量验收。真实 Golden Set、同帧策略对照和人工盲评尚未完成，因此不得默认打开或宣称语义选框已经优于几何算法。详见 `docs/issue-125-semantic-selector-contracts.md`。
+
+## 9. 评分器
+
+`tools/visual-golden-set-evaluator.cjs` 对人工标注 manifest 与各策略探针输出做一对一 IoU 评分，并汇总区域 precision/recall、语义角色、fallback、模型 usage/latency 与人工盲评。它不读取图像、不调用模型；缺少策略会明确标为未评测。命令与 JSON 契约见 `docs/issue-125-semantic-selector-contracts.md`。
