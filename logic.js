@@ -830,6 +830,11 @@ function errorCode(err) {
  * B 站保留分 P：同一 BV 号的 P1/P2 是不同内容，共用一篇会互相覆盖。
  * （早期版本把 p 抹掉，导致合集视频的每一 P 都写进同一篇。）
  * 其它平台保留能区分内容的查询参数，丢掉纯追踪参数。
+ *
+ * 前缀 `bilibili:` 是**功能开关**，不是装饰：下游用它区分本地库内视频
+ * （`vault:`）与 B 站视频，并决定是否走字幕链路。付费课程曾因未命中 BV
+ * 分支而落到通用分支，产出不带前缀的 `bilibili.com/cheese/...`，
+ * 于是被当成本地文件、`biliSubtitle` 直接返回空——表现为"这门课没有字幕"。
  */
 function videoKey(url) {
   const raw = String(url || '').trim();
@@ -846,6 +851,12 @@ function videoKey(url) {
     const p = /[?&]p=(\d+)/.exec(base);
     return `bilibili:av${av[1]}${p ? `#p${p[1]}` : ''}`;
   }
+  // 付费课程（pugv）：`/cheese/play/ss<seasonId>` 是整季，`/cheese/play/ep<epId>` 是单集。
+  // 两者必须是不同的 key——整季页面每换一集 URL 会变，用季节 key 会把 9 集写进同一篇。
+  const cheeseEp = /\/cheese\/play\/ep(\d+)/i.exec(base);
+  if (cheeseEp) return `bilibili:cheese:ep${cheeseEp[1]}`;
+  const cheeseSs = /\/cheese\/play\/ss(\d+)/i.exec(base);
+  if (cheeseSs) return `bilibili:cheese:ss${cheeseSs[1]}`;
 
   try {
     const u = new URL(base);

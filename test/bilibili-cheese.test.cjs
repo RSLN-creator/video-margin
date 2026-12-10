@@ -1,0 +1,251 @@
+'use strict';
+
+/**
+ * B 站付费课程（cheese / pugv）身份与接口的回归测试。
+ *
+ * 缺陷形态：`videoKey()` 只认 BV 号与 av 号，付费课程 URL 落到通用分支，
+ * 产出 `bilibili.com/cheese/play/ss136679049`——**不带 `bilibili:` 前缀**。
+ * 而 `biliSubtitle()` 用 `key.startsWith('bilibili:')` 决定是否走字幕链路，
+ * 于是付费课程被判成"非 B 站视频"，直接返回空字幕：
+ * 用户看到的是"这门课没有字幕"，而不是任何错误。
+ *
+ * 另一处必须守住：`identity()` 对不带 `#p` 的 bilibili key 补 `#p1`。
+ * 整季页 `/cheese/play/ss<id>` 切集时 URL 不变，补 `#p1` 会让每一集
+ * 都写成同一篇笔记，第二集起直接续写到第一集正文里。
+ *
+ * 实测依据见 `docs/bilibili-cheese-support.md`。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { videoKey } = require('../logic');
+
+const ROOT = path.resolve(__dirname, '..');
+const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
+
+/* ------------------------------------------------------------------ */
+/* videoKey：付费课程必须带 bilibili: 前缀                              */
+/* ------------------------------------------------------------------ */
+
+test('付费课程 URL 解析出带 bilibili: 前缀的身份', () => {
+  assert.equal(
+    videoKey('https://www.bilibili.com/cheese/play/ss136679049'),
+    'bilibili:cheese:ss136679049',
+    '整季身份缺前缀会被下游当成本地文件，字幕链路整条不走',
+  );
+  assert.equal(
+    videoKey('https://www.bilibili.com/cheese/play/ep1658773'),
+    'bilibili:cheese:ep1658773',
+  );
+});
+
+test('付费课程的追踪参数不影响身份', () => {
+  // 用户给的链接实际带这串查询参数
+  assert.equal(
+    videoKey('https://www.bilibili.com/cheese/play/ss136679049?query_from=0&search_id=6207114758922576996'),
+    'bilibili:cheese:ss136679049',
+  );
+});
+
+test('整季与单集是不同身份——否则 9 集写进同一篇', () => {
+  const season = videoKey('https://www.bilibili.com/cheese/play/ss136679049');
+  const ep = videoKey('https://www.bilibili.com/cheese/play/ep1658773');
+  assert.notEqual(season, ep);
+});
+
+test('普通视频与付费课程的身份互不干扰', () => {
+  assert.equal(videoKey('https://www.bilibili.com/video/BV15d6EYSEKa/'), 'bilibili:BV15d6EYSEKa');
+  assert.equal(videoKey('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3'), 'bilibili:BV15d6EYSEKa#p3');
+  // 付费课程不能被误判成普通视频
+  assert.ok(!videoKey('https://www.bilibili.com/cheese/play/ss136679049').includes('BV'));
+});
+
+test('非 B 站 URL 仍走通用分支，不受 cheese 分支影响', () => {
+  const key = videoKey('https://example.com/watch?v=abc123');
+  assert.equal(key, 'example.com/watch?v=abc123');
+});
+
+/* ------------------------------------------------------------------ */
+/* identity()：付费课程不补 #p1                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 复现 adapters/obsidian-media.js 的 identity()。
+ *
+ * 之所以在测试里复现而不是 require：`identity` 是类方法，构造整个
+ * ObsidianMedia 适配器需要宿主桩。这里守的是**规则本身**是否被写进源码，
+ * 外加用同一条规则算出预期值。
+ */
+function identityOf(video) {
+  const key = videoKey(video);
+  if (video?.startsWith('vault:')) return video;
+  if (key.startsWith('bilibili:cheese:')) return key;
+  return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
+}
+
+test('付费课程不追加 #p1——整季页切集时 URL 不变', () => {
+  assert.equal(identityOf('https://www.bilibili.com/cheese/play/ss136679049'), 'bilibili:cheese:ss136679049');
+  assert.equal(identityOf('https://www.bilibili.com/cheese/play/ep1658773'), 'bilibili:cheese:ep1658773');
+  // 普通视频仍然补 #p1（既有行为不变）
+  assert.equal(identityOf('https://www.bilibili.com/video/BV15d6EYSEKa/'), 'bilibili:BV15d6EYSEKa#p1');
+});
+
+test('源码里 cheese 的例外确实存在，不是只在测试里成立', () => {
+  assert.match(
+    mediaSrc,
+    /if \(key\.startsWith\('bilibili:cheese:'\)\) return key;/,
+    'identity() 必须有 cheese 例外，否则整季每集写进同一篇',
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* 接口选择：付费课程不能走普通 view 接口                               */
+/* ------------------------------------------------------------------ */
+
+test('biliParams 对付费课程走 cheese 专属分支', () => {
+  assert.match(mediaSrc, /cheeseKey\.startsWith\('bilibili:cheese:'\)\) return this\.cheeseParams/,
+    '付费课程必须先分流，否则会去请求对它们返回 -404 的普通接口');
+});
+
+test('cheeseParams 使用 pugv season 接口，且区分 ep/ss 两种入口', () => {
+  assert.match(mediaSrc, /pugv\/view\/web\/season\?ep_id=/, '单集入口按 ep_id 反查整季');
+  assert.match(mediaSrc, /pugv\/view\/web\/season\?season_id=/, '整季入口按 season_id 取集');
+});
+
+test('字幕请求对付费课程改用 aid+cid', () => {
+  assert.match(mediaSrc, /const query = aid \? `aid=\$\{aid\}` : `bvid=\$\{bvid\}`;/,
+    '付费课程的 bvid 在普通接口里查不到，必须用 aid');
+});
+
+test('未购买必须可判定，不能只看 code===0', () => {
+  // 未购买时 season 接口仍返回 code:0，只是 playable/preview_toast 有值。
+  assert.match(mediaSrc, /payable/, '必须解析 playable / episode_can_view');
+  assert.match(mediaSrc, /previewToast/, '必须保留 preview_toast，否则无法告诉用户"这是试看"');
+});
+
+/* ------------------------------------------------------------------ */
+/* 时长：字幕校验需要同基准的秒数                                       */
+/* ------------------------------------------------------------------ */
+
+test('付费课程时长从 season 的 episode.duration 取', () => {
+  assert.match(mediaSrc, /found\?\.duration/, '时长缺失会让字幕校验退化为"无法核对"而放行错字幕');
+});
+
+/* ------------------------------------------------------------------ */
+/* 真实行为：用假 fetch 跑 cheeseParams                                 */
+/* ------------------------------------------------------------------ */
+
+const { MediaAdapter } = require('../adapters/obsidian-media');
+
+/**
+ * 造一个能记录请求的适配器。
+ *
+ * 响应形状照抄 2026-12-09 对 ss136679049 的真实返回（见
+ * `docs/bilibili-cheese-support.md`），只保留断言要用的字段：
+ * season API 不给 bvid、给 aid/cid、未购买时 playable=false 且带 preview_toast。
+ */
+function makeAdapter(overrides = {}) {
+  const requests = [];
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  adapter.fetchJson = async (_wc, url) => {
+    requests.push(url);
+    if (overrides.handler) return overrides.handler(url);
+    if (url.includes('/pugv/view/web/season')) {
+      return {
+        code: 0,
+        data: {
+          season_id: 136679049,
+          title: '【模电/模拟电子技术基础】零基础 期末速成 全集',
+          episodes: [
+            {
+              id: 1658773, aid: 114365936175920, cid: 29508174271, bvid: '',
+              title: '引言与电路基础知识复习', duration: 4168, index: 2, page: 1,
+              playable: true, episode_can_view: true,
+            },
+            {
+              id: 1658774, aid: 114365936173104, cid: 29508174198, bvid: '',
+              title: '半导体器件知识', duration: 4168, index: 3, page: 2,
+              playable: false, episode_can_view: false,
+              preview_toast: '试看5分钟，购买后观看完整视频',
+            },
+          ],
+        },
+      };
+    }
+    if (url.includes('/x/player/v2')) {
+      // 未登录时 subtitles 为空，但 need_login_subtitle 为 true。
+      return { code: 0, data: { aid: 114365936175920, cid: 29508174271, need_login_subtitle: true, subtitle: { subtitles: [] } } };
+    }
+    throw new Error(`未预期的请求：${url}`);
+  };
+  return { adapter, requests };
+}
+
+const view = { containerEl: { querySelector: () => null } };
+
+test('cheeseParams 从单集 URL 解析出 aid/cid/标题', async () => {
+  const { adapter, requests } = makeAdapter();
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ep1658773', title: '' },
+    'bilibili:cheese:ep1658773',
+  );
+
+  assert.equal(params.aid, 114365936175920, 'aid 是字幕接口的唯一可靠入参');
+  assert.equal(params.cid, 29508174271);
+  assert.equal(params.cheese.seasonId, 136679049);
+  assert.equal(params.cheese.epId, 1658773);
+  assert.equal(params.cheese.title, '引言与电路基础知识复习');
+  assert.equal(params.cheese.payable, true);
+  assert.ok(requests.some((u) => u.includes('/pugv/view/web/season?ep_id=1658773')));
+});
+
+test('未购买的集如实标出 payable=false 与试看提示', async () => {
+  const { adapter } = makeAdapter();
+  // 用整季入口进，season 接口返回的第一集可看；这里直接测第二集的判定路径。
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ep1658774', title: '' },
+    'bilibili:cheese:ep1658774',
+  );
+  assert.equal(params.cheese.payable, false, '未购买必须能判定，否则会把试看当完整视频');
+  assert.match(params.cheese.previewToast, /试看|购买/, '试看提示要能传给用户');
+});
+
+test('整季 URL 拿不到集号时退回该季第一集，由 cid 校正', async () => {
+  const { adapter } = makeAdapter();
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: '' },
+    'bilibili:cheese:ss136679049',
+  );
+  assert.equal(params.cid, 29508174271, '退回第一集是已知降级路径，真实集号由 biliPlayedCid 校正');
+  assert.equal(params.cheese.seasonId, 136679049);
+});
+
+test('接口拿不到集时返回 null，不猜', async () => {
+  const { adapter } = makeAdapter({ handler: () => ({ code: -404, message: '啥都木有' }) });
+  const params = await adapter.cheeseParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ep999', title: '' },
+    'bilibili:cheese:ep999',
+  );
+  assert.equal(params, null, '取不到就返回 null，调用方按"无法核对"处理');
+});
+
+test('biliParams 对付费课程不再请求会返回 -404 的普通 view 接口', async () => {
+  const { adapter, requests } = makeAdapter();
+  const params = await adapter.biliParams(
+    view,
+    { video: 'https://www.bilibili.com/cheese/play/ep1658773', title: '' },
+  );
+  assert.ok(params?.cheese, '必须走 cheese 分支');
+  assert.equal(
+    requests.some((u) => u.includes('/x/web-interface/view')),
+    false,
+    '普通 view 接口对付费课程返回 -404，绝不能请求它',
+  );
+});

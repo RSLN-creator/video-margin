@@ -321,6 +321,10 @@ class MediaAdapter {
   identity(meta) {
     const key = L.videoKey(meta.video);
     if (meta.video?.startsWith('vault:')) return meta.video;
+    // 付费课程不用 #pN：整季页 `/cheese/play/ss<id>` 换集时 URL 不变，补 #p1
+    // 会把每一集都压成同一篇，第二集起直接续写到第一集正文里。
+    // 单集页 `/cheese/play/ep<id>` 的 epId 本身就是分集身份，同样不需要 #pN。
+    if (key.startsWith('bilibili:cheese:')) return key;
     return key.startsWith('bilibili:') && !key.includes('#p') ? `${key}#p1` : key;
   }
 
@@ -540,6 +544,10 @@ class MediaAdapter {
   }
 
   async biliParams(view, meta = this.meta(view)) {
+    // 付费课程（pugv）走专属接口：它的 bvid 在普通 view 接口里返回 -404。
+    const cheeseKey = L.videoKey(meta?.video || '');
+    if (cheeseKey.startsWith('bilibili:cheese:')) return this.cheeseParams(view, meta, cheeseKey);
+
     const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta.video || '')?.[1];
     if (!bvid) return null;
     const part = Number(new URL(meta.video).searchParams.get('p')) || 1;
@@ -550,6 +558,68 @@ class MediaAdapter {
     const page = info.data.pages?.find((item) => Number(item.page) === part);
     const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
     return cid ? { bvid, part, cid, wc, webview } : null;
+  }
+
+  /**
+   * 付费课程（cheese / pugv）的播放入参。
+   *
+   * 与普通视频的差别，三条都是实测出来的：
+   *   1. **没有普通 view 接口**：`web-interface/view?bvid=` 对付费课程的 bvid
+   *      返回 `-404 啥都木有`。必须用 `pugv/view/web/season` 取 `aid`/`cid`。
+   *   2. **season API 不给 bvid**（字段是空串），但它给 `aid`+`cid`，
+   *      而 `player/v2?aid=&cid=` 能正常工作——字幕链路只需要这一对。
+   *   3. **单集 URL 带 epId**，能用 `season?ep_id=` 反查整季；
+   *      整季 URL 则要从播放器状态拿当前集，URL 本身不携带集号。
+   *
+   * 未购买时接口仍返回 `code:0`，只是 `playable`/`episode_can_view` 为 false、
+   * 带 `preview_toast`。**不能只看 code**，否则会把"试看"当成完整视频。
+   */
+  async cheeseParams(view, meta, key) {
+    const wc = this.plugin?.capture?.webContentsFor?.(view);
+    const webview = view?.containerEl?.querySelector?.('webview');
+    const epId = /:ep(\d+)$/.exec(key)?.[1] || null;
+
+    // 当前集：单集 URL 直接可查；整季 URL 必须问播放器，不能拿 URL 猜。
+    let episode = null;
+    let seasonId = /:ss(\d+)$/.exec(key)?.[1] || null;
+    if (epId) {
+      const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
+      if (byEp?.code === 0 && byEp.data) {
+        seasonId = String(byEp.data.season_id || seasonId || '');
+        episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
+      }
+    }
+    if (!episode && seasonId) {
+      const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
+      if (bySeason?.code === 0 && bySeason.data) {
+        // 整季页面上"正在播哪一集"只有播放器知道；这里退回第一集，
+        // 由上层用 biliPlayedCid() 得到的 cid 校正（cid 才是分集的真实身份）。
+        episode = (bySeason.data.episodes || [])[0] || null;
+      }
+    }
+    if (!episode) return null;
+
+    const aid = Number(episode.aid) || 0;
+    const cid = Number(episode.cid) || 0;
+    if (!cid) return null;
+    // 未购买/不可播放：明确交出去，让上层报"需要购买"，而不是静默当无字幕。
+    const payable = episode.playable !== false && episode.episode_can_view !== false;
+    return {
+      bvid: episode.bvid || '',
+      aid,
+      cid,
+      part: Number(episode.page) || 1,
+      cheese: {
+        seasonId: seasonId ? Number(seasonId) : null,
+        epId: Number(episode.id) || (epId ? Number(epId) : null),
+        title: episode.title || '',
+        index: Number(episode.index) || null,
+        payable,
+        previewToast: episode.preview_toast || '',
+      },
+      wc,
+      webview,
+    };
   }
 
   /**
@@ -570,11 +640,23 @@ class MediaAdapter {
       this.recordDiagnostic('durationFallbacks', { message: error?.message || String(error) });
     }
     try {
+      const key = L.videoKey(meta?.video || '');
+      const wc = this.plugin?.capture?.webContentsFor?.(view);
+      const webview = view?.containerEl?.querySelector?.('webview');
+      // 付费课程：season 接口的 episode.duration 就是该集时长（秒），
+      // 与 <video>.duration 同基准，可直接用于字幕跨度核对。
+      if (key.startsWith('bilibili:cheese:')) {
+        const params = await this.cheeseParams(view, meta, key);
+        const epId = params?.cheese?.epId;
+        if (!epId) return 0;
+        const body = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
+        const found = (body?.data?.episodes || []).find((item) => Number(item.id) === Number(epId));
+        const seconds = Number(found?.duration);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+      }
       const part = Number(new URL(meta?.video || '').searchParams.get('p')) || 1;
       const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
       if (!bvid) return 0;
-      const wc = this.plugin?.capture?.webContentsFor?.(view);
-      const webview = view?.containerEl?.querySelector?.('webview');
       const info = await this.fetchJson(wc, `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, webview);
       const page = info?.data?.pages?.find((x) => Number(x.page) === part);
       const d = Number(page?.duration);
@@ -595,8 +677,11 @@ class MediaAdapter {
     entry.promise = (async () => {
       const info = await this.biliParams(view, meta);
       if (!info) return status('error');
-      const { bvid, cid, wc, webview } = info;
-      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+      const { aid, bvid, cid, wc, webview } = info;
+      // 付费课程没有可用的 bvid（普通 view 接口对它返回 -404），只能用 aid+cid。
+      // 普通视频仍走 bvid，保持既有行为不变。
+      const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
+      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
