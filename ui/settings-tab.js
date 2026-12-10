@@ -547,7 +547,10 @@ class VMSettingTab extends PluginSettingTab {
     const renderVisualStatus = () => {
       const bits = [];
       bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
-      bits.push(this.plugin.settings.visualSemanticSelection ? '语义选框：已开启' : '语义选框：未开启');
+      const semanticConfigured = this.plugin.settings.visualSemanticSelection === true;
+      bits.push(semanticConfigured
+        ? (this.plugin.settings.visualAssets ? '语义选框：已开启' : '语义选框：已配置，但本地裁图未开启')
+        : '语义选框：未开启');
       const searchConfigured = this.plugin.settings.imageSearchText === true || this.plugin.settings.imageSearchByImage === true;
       bits.push(searchConfigured
         ? '外部搜图配置：已打开（真实 Provider 网络可用性未验证）'
