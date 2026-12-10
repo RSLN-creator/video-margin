@@ -26,6 +26,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const visualDiagnostics = require('./visual-diagnostics');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
@@ -130,6 +131,13 @@ function evidenceIdsOf(bundle) {
  * 这里的目标是"让模型知道自己在整理哪个视频的哪一集"，
  * 不是拿到人类可读的完整标题（那需要网络，不能放在提交路径上）。
  */
+function transcriptArchiveCourseId(job) {
+  if (job?.media?.provider === 'bilibili' && job?.media?.videoId) {
+    return 'bilibili:' + job.media.videoId;
+  }
+  return job?.courseId;
+}
+
 function titleFromMedia(media) {
   if (!media) return '';
   const sourceKey = String(media.sourceKey || '');
@@ -1035,9 +1043,7 @@ class PipelineCoordinator {
     }
     // 旧 JobStore 任务可能仍保留分P级 courseId；优先从稳定媒体身份归一化，
     // 确保升级前排队、升级后才执行的任务也进入同一 BV 课程档案。
-    const courseId = job?.media?.provider === 'bilibili' && job?.media?.videoId
-      ? `bilibili:${job.media.videoId}`
-      : job?.courseId;
+    const courseId = transcriptArchiveCourseId(job);
     const targetPath = job?.targetPath ?? job?.evidence?.targetPath ?? null;
     if (typeof courseId !== 'string' || !courseId.trim()
       || typeof targetPath !== 'string' || !targetPath.trim()
@@ -1276,6 +1282,50 @@ class PipelineCoordinator {
     // "把已写入正文交给模型"这条改进在真机上从未生效——docs/p2-course-regression.md
     // 观察到的"第二段仍新建近似标题"，根因就在这里。
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
+    // 结构化课程索引是紧凑的章节/概念目录；不要把整篇 Markdown 正文再次注入模型。
+    const contextView = this.context.buildContextView(view, { sections });
+    let historicalEvidence = '';
+    if (this.transcriptStore && typeof this.transcriptStore.all === 'function') {
+      const archiveCourseId = transcriptArchiveCourseId(job);
+      if (archiveCourseId && targetPath) {
+        try {
+          const archivedRows = await this.transcriptStore.all({
+            courseId: archiveCourseId,
+            targetPath,
+          });
+          const retrieval = retrieveRelevantTranscriptEvidence({
+            entries: archivedRows,
+            media: job.media,
+            range: effectiveBundle.range,
+            bundle: effectiveBundle,
+            contextText: contextView,
+            maxResults: 8,
+            maxChars: 1800,
+          });
+          historicalEvidence = retrieval.text;
+          this.lastTranscriptRetrieval = {
+            jobId,
+            courseId: archiveCourseId,
+            candidates: retrieval.candidates,
+            selected: retrieval.selected,
+            usedChars: retrieval.usedChars,
+            queryTerms: retrieval.queryTerms,
+            atMs: Date.now(),
+          };
+        } catch (error) {
+          // 历史检索失败不能伪装成成功，也不应吞掉当前片段直接证据。
+          this.lastTranscriptRetrieval = {
+            jobId,
+            courseId: archiveCourseId,
+            unavailable: true,
+            atMs: Date.now(),
+          };
+          this.stateErrors.push(error);
+          if (this.stateErrors.length > 20) this.stateErrors.shift();
+          historicalEvidence = '历史字幕/ASR 档案本次无法读取；本次生成只依据下方当前片段直接证据和结构化课程索引，不得假设已检索到历史记录。';
+        }
+      }
+    }
     // 用户写作偏好：每次生成现读一次，改完设置重新跟随就生效。
     //
     // 这一段曾经是空的（F-02）：这里调的是 buildSystemPrompt({})，
@@ -1285,11 +1335,9 @@ class PipelineCoordinator {
     const outputLanguage = this.readOutputLanguage();
     const message = this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
-      contextView: this.context.buildContextView(view, { sections }),
-      // 每次生成都提供当前目标笔记的完整快照，不再只送最近 1,200 字。
-      // rawSnapshot 同时作为提交 CAS 基线；生成完成后若笔记被改动，照旧拒绝提交。
-      // 完整笔记只作跨章节理解/去重上下文，本段事实仍由 sequence 中的直接证据支持。
-      courseNoteContext: rawSnapshot || '',
+      contextView,
+      historicalEvidence,
+      // rawSnapshot 仅作为提交 CAS 基线与 Markdown 组装输入；不再把整篇笔记默认注入模型。
       title: courseTitle,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       incrementalRanges: effectiveBundle.incrementalRanges ?? null,
