@@ -128,6 +128,11 @@ test('多条已提交时间片的并集完整覆盖目标区间时判 covered', 
   assert.equal(decision.status, 'covered');
   assert.equal(decision.uncoveredMs, 0);
   assert.deepEqual(decision.uncoveredRanges, []);
+
+  const exactPartition = findCovering({ segment: seg(0, 60000), records });
+  assert.equal(exactPartition.status, 'covered',
+    '两条首尾相接的记录共同覆盖整段时，不得被当作新片段');
+  assert.deepEqual(exactPartition.uncoveredRanges, []);
 });
 
 test('非法或零长度区间不产生增量时间片', () => {
