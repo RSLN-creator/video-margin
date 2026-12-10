@@ -1496,7 +1496,7 @@ class VideoMarginPlugin extends Plugin {
       // Resolve it before creating a note; last_ep_id alone is only a resume hint.
       const initialMeta = this.media.meta(view);
       const initialVideoKey = L.videoKey(initialMeta?.video || '');
-      if (initialVideoKey.startsWith('bilibili:cheese:ss')) {
+      if (initialVideoKey.startsWith('bilibili:cheese:')) {
         const resolved = await this.media.cheeseParams(view, initialMeta, initialVideoKey);
         if (token !== s.runToken) return;
         if (!resolved || resolved.cheese?.guessed) {
