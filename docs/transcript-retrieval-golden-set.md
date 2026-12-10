@@ -22,7 +22,7 @@ A pooled dataset is the practical default for a large course archive. Build the 
 
 Relevance grades are ordinal: 0 irrelevant, 1 weak, 2 relevant, 3 highly relevant. Duplicate rows with the same source key, media interval and normalized text are treated as one retrievable evidence item; their relevance is the maximum grade.
 
-A real-course Gold Set requires at least two independent human annotators for every judged candidate. Store each annotator's grade under `ratings`, the final adjudicated grade under `relevance`, and an `adjudicationNote` whenever annotators disagree. Every judged candidate must have one rating from every declared annotator. Relevant final grades (1–3) must include an information-need rationale.
+A real-course Gold Set requires at least two independent human annotators for every judged candidate. Store each annotator's grade under `ratings`, the final adjudicated grade under `relevance`, and an `adjudicationNote` whenever annotators disagree or the final grade overrides their unanimous grade; the dataset-level `adjudicated` flag must be true in either case. Every judged candidate must have one rating from every declared annotator. Relevant final grades (1–3) must include an information-need rationale.
 
 The CLI output includes full-corpus Recall@K and nDCG@K only when both `corpusCoverage=complete` and `judgementCoverage=exhaustive`. Otherwise it exposes `recallAtKJudgedPool` and `ndcgAtKJudgedPool`, explicitly scoped to the judged pool. Precision@K and MRR@K remain exact because the evaluator requires the retrieved historical top-K items to be judged. `noRelevantJudgedInPool` describes only the judged pool, not necessarily the whole course, unless the coverage is exhaustive.
 
