@@ -614,12 +614,9 @@ class MediaAdapter {
     if (!cid) return null;
     // 记住"这一集属于哪一季"，供 identity() 把集身份合成 `ep…@ss…`。
     // 只缓存，不改变本次返回值；identity() 是同步的，只能读缓存。
-    if (episode.id && seasonId) {
-      this.cheeseSeasonByEp ||= new Map();
-      this.cheeseSeasonByEp.set(`bilibili:cheese:ep${episode.id}`, Number(seasonId) || 0);
-      this.cheeseTitleBySeason ||= new Map();
-      const seasonTitle = String(seasonData?.title || '').trim();
-      if (seasonTitle) this.cheeseTitleBySeason.set(String(seasonId), seasonTitle);
+    if (episode.id && seasonId && !episode.__guessed) {
+      this.cheeseEpisodeBySeason ||= new Map();
+      this.cheeseEpisodeBySeason.set(`bilibili:cheese:ss${seasonId}`, Number(episode.id));
     }
     return {
       bvid: episode.bvid || '',
@@ -630,6 +627,7 @@ class MediaAdapter {
         seasonId: seasonId ? Number(seasonId) : null,
         epId: Number(episode.id) || (epId ? Number(epId) : null),
         title: episode.title || '',
+        duration: Number(episode.duration) || 0,
         index: Number(episode.index) || null,
         // 是否已购买。**不能用 playable/episode_can_view 判**：真机实测
         // 未购买时这两项照样是 true（试看也算 "playable"），只有试看片段可看。
