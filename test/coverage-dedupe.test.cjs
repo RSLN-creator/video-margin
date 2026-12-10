@@ -122,6 +122,14 @@ test('未覆盖区间按覆盖记录并集合并，返回精确连续时间片',
   assert.equal(uncoveredMs(range, records), 45000);
 });
 
+test('多条已提交时间片的并集完整覆盖目标区间时判 covered', () => {
+  const records = [rec(0, 30000), rec(30000, 60000)];
+  const decision = findCovering({ segment: seg(10000, 50000), records });
+  assert.equal(decision.status, 'covered');
+  assert.equal(decision.uncoveredMs, 0);
+  assert.deepEqual(decision.uncoveredRanges, []);
+});
+
 test('非法或零长度区间不产生增量时间片', () => {
   assert.deepEqual(uncoveredRanges(null, [rec(0, 100)]), []);
   assert.deepEqual(uncoveredRanges({ startMs: 10, endMs: 10 }, [rec(0, 20)]), []);
