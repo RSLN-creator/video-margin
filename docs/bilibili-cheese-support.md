@@ -13,7 +13,7 @@ The identity parser and Web Viewer trust check only accept HTTPS playback URLs o
 
 Paid-course season metadata comes from `pugv/view/web/season`, not the ordinary `x/web-interface/view?bvid=` endpoint. Subtitle lookup uses the episode's numeric `aid` + `cid`; it must not send an empty `bvid`.
 
-An explicit episode URL is authoritative. A season URL is only resolved when the API exposes `user_status.progress.last_ep_id`; if the current episode cannot be identified, subtitle lookup returns `unknown-episode` rather than silently using another episode's subtitles. A guessed fallback episode is never accepted for subtitle output.
+An explicit episode URL is authoritative. A season URL is resolved against the active HTML video duration and the season episode list. Only one unique duration match is accepted; the `last_ep_id` resume field is not treated as proof of current playback. The current episode is rechecked before each sample. If no unique match exists, follow is blocked with a clear instruction to open an explicit `/cheese/play/ep…` URL; subtitle lookup also returns `unknown-episode` rather than silently using another episode's subtitles.
 
 Purchase state is derived from `user_status.payed` first, then explicit preview/purchase labels. `playable` and `episode_can_view` are not purchase signals: a preview can be playable. Preview-only episodes are marked `locked` before subtitle retrieval. Unknown purchase state is not silently labelled as purchased.
 
