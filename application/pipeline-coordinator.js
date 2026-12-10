@@ -502,6 +502,10 @@ class PipelineCoordinator {
     if (input.audio && typeof input.audio.pcmBase64 === 'string' && input.audio.pcmBase64) {
       if (!this.audio || typeof this.audio.wavFromPcmBase64 !== 'function') {
         const error = new Error('未注入音频编解码模块，本段音频无法落盘');
+        if (partialOverlap) {
+          // partial capture 必须拒绝静默丢弃不可重采的语音；调用方可以明确提示并重新采集。
+          throw error;
+        }
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
       } else {
