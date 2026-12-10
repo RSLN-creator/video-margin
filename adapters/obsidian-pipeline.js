@@ -355,6 +355,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       const content = [{ type: 'text', text: message }];
       const imageDetail = settings.detail || 'high';
       let omittedImageCount = 0;
+      let unavailableImageCount = 0;
       if (imageInputSupported === false) {
         // 不向 text-only 模型发送图片；明确记录并告知模型它没有看到画面。
         omittedImageCount = images.length;
@@ -366,6 +367,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
             ? image
             : (readImageAsDataUrl ? await readImageAsDataUrl(image).catch(() => null) : null);
           if (url) content.push({ type: 'image_url', image_url: { url, detail: imageDetail } });
+          else unavailableImageCount += 1;
         }
       }
 
@@ -393,6 +395,11 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
       if (omittedImageCount > 0) {
         budgetGuidance.push(
           `当前模型官方声明不接受图片输入。本段有 ${omittedImageCount} 张截图未发送；你没有看到这些画面，不得依据截图推断板书、公式、图表或题目内容，只能使用实际收到的文字证据。`,
+        );
+      }
+      if (unavailableImageCount > 0) {
+        budgetGuidance.push(
+          `另有 ${unavailableImageCount} 张截图文件未能读取并发送；你没有看到这些画面，不能对其中的板书、符号、图表或题目内容作视觉判断。`,
         );
       }
       const budgetDirective = `\n\n${budgetGuidance.join(' ')}`;
@@ -448,6 +455,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           outputBudgetTokens: requestConfig.outputBudgetTokens,
           preferredOutputTokens: requestConfig.preferredOutputTokens,
           omittedImageCount,
+          unavailableImageCount,
           imageInputSupported,
           inputBudgetTokens: requestConfig.inputBudgetTokens,
           inputBudgetPercent: requestConfig.inputBudgetPercent,
