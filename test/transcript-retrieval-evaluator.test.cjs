@@ -232,6 +232,18 @@ test('real-course Gold Sets require per-item dual ratings and adjudicated disagr
   delete missingAdjudication.cases[0].judgements[0].adjudicationNote;
   assert.throws(() => validateDataset(missingAdjudication), /adjudicationNote must be a non-empty string/);
 
+  const missingDatasetAdjudication = structuredClone(dataset);
+  missingDatasetAdjudication.annotation.adjudicated = false;
+  assert.throws(() => validateDataset(missingDatasetAdjudication), /annotation.adjudicated=true/);
+
+  const unexplainedOverride = structuredClone(dataset);
+  unexplainedOverride.cases[0].judgements[0].ratings = [
+    { annotatorId: 'reviewer-a', relevance: 2 },
+    { annotatorId: 'reviewer-b', relevance: 2 },
+  ];
+  delete unexplainedOverride.cases[0].judgements[0].adjudicationNote;
+  assert.throws(() => validateDataset(unexplainedOverride), /adjudicationNote must be a non-empty string/);
+
   const invalidMetadata = structuredClone(dataset);
   invalidMetadata.annotation.annotatorIds = ['reviewer-a', 'reviewer-a'];
   assert.throws(() => validateDataset(invalidMetadata), /unique annotatorIds list/);
