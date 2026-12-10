@@ -124,7 +124,11 @@ class MediaTimeline {
     if (sample.playing && this.startedWallClockMs == null && Number.isFinite(sample.wallClockMs)) {
       this.startedWallClockMs = sample.wallClockMs;
     }
-    if (prev && sample.playing && !prev.seeking && deltaMs > 0) {
+    // HTMLMediaElement 播放到结尾时 ended=true 且 playing=false。
+    // 最后一次正常播放采样到 ended 帧之间仍是实际播放区间，不能漏算；
+    // 但 seekPending 时的 ended 帧不能把拖动跨越区间伪装成观看。
+    const endedAfterContinuousPlayback = sample.ended && !this.seekPending;
+    if (prev && (sample.playing || endedAfterContinuousPlayback) && !prev.seeking && deltaMs > 0) {
       this.watched = mergeRange(this.watched, prev.tMs, tMs);
       watched = true;
     }
