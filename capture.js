@@ -259,27 +259,42 @@ class PlayerCapture {
     const data = webview
       ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(${describeFrame}),isBlankCanvas:(${isBlankCanvas}),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, isBlankCanvas, startAudio });
-    if (!data || (data.dataUrl && !data.blank) || !options.frame || (!data.playing && !options.force) || !contents) return data;
-    const { x, y, width, height } = data.rect;
-    const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
-      : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
-    const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
-    const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
-    if (captureWidth < 2 || captureHeight < 2) return data;
-    const image = await contents.capturePage({ x: Math.max(0, Math.floor(x)), y: Math.max(0, Math.floor(y)), width: captureWidth, height: captureHeight });
-    if (image.isEmpty()) return data;
-    const size = image.getSize();
-    const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
-    const decoded = new Image();
-    decoded.src = scaled.toDataURL();
-    await decoded.decode();
-    const canvas = view.containerEl.ownerDocument.createElement('canvas');
-    canvas.width = decoded.naturalWidth;
-    canvas.height = decoded.naturalHeight;
-    canvas.getContext('2d').drawImage(decoded, 0, 0);
-    const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
-    if (described.blank) return Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
-    return Object.assign(data, described);
+    if (!data) return data;
+
+    const shouldFallback = Boolean(data.blank) || !data.dataUrl;
+    if (!shouldFallback) return data;
+    const failed = () => Object.assign(data, { dataUrl: null, blank: true, captureFailed: true });
+    if (!options.frame || (!data.playing && !options.force) || !contents) return failed();
+
+    try {
+      const { x, y, width, height } = data.rect || {};
+      const extent = webview ? { width: webview.clientWidth, height: webview.clientHeight }
+        : { width: view.containerEl.ownerDocument.defaultView.innerWidth, height: view.containerEl.ownerDocument.defaultView.innerHeight };
+      const captureWidth = Math.floor(Math.min(width + Math.min(x, 0), extent.width - Math.max(0, x)));
+      const captureHeight = Math.floor(Math.min(height + Math.min(y, 0), extent.height - Math.max(0, y)));
+      if (!Number.isFinite(captureWidth) || !Number.isFinite(captureHeight) || captureWidth < 2 || captureHeight < 2) return failed();
+      const image = await contents.capturePage({
+        x: Math.max(0, Math.floor(x)),
+        y: Math.max(0, Math.floor(y)),
+        width: captureWidth,
+        height: captureHeight,
+      });
+      if (!image || image.isEmpty()) return failed();
+      const size = image.getSize();
+      const scaled = size.width > options.maxWidth ? image.resize({ width: options.maxWidth }) : image;
+      const decoded = new Image();
+      decoded.src = scaled.toDataURL();
+      await decoded.decode();
+      const canvas = view.containerEl.ownerDocument.createElement('canvas');
+      canvas.width = decoded.naturalWidth;
+      canvas.height = decoded.naturalHeight;
+      canvas.getContext('2d').drawImage(decoded, 0, 0);
+      const described = describeFrame(canvas, options.quality, options.scene, isBlankCanvas);
+      if (described.blank || !described.dataUrl) return failed();
+      return Object.assign(data, described, { captureFailed: false });
+    } catch (_) {
+      return failed();
+    }
   }
 
   audio(view, from, end, reset = false) {
