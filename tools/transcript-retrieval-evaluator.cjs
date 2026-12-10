@@ -159,15 +159,17 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
     return report;
   }
 
-  assertDistinctInputAndOutput(args.dataset, args.out);
+  if (args.poolOnly) assertDistinctInputAndOutput(args.dataset, args.out);
   const report = args.poolOnly
     ? buildCandidatePoolFile(args.dataset)
     : evaluateFile(args.dataset);
+  if (!args.out) {
+    stdout.write(JSON.stringify(report, null, 2) + '\n');
+    return report;
+  }
+  if (!args.poolOnly) assertDistinctInputAndOutput(args.dataset, args.out);
   const output = writeReport(args.out, report, { force: args.force });
-  stdout.write(
-    (args.poolOnly ? 'Transcript candidate pool written: ' : 'Transcript retrieval report written: ')
-    + output + '\n'
-  );
+  stdout.write('Transcript retrieval report written: ' + output + '\n');
   return report;
 }
 
