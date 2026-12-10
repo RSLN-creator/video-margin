@@ -128,7 +128,7 @@ function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
       const due = raw instanceof Date
         ? (Number.isFinite(raw.getTime()) ? localDateString(raw.getTime()) : '')
         : String(raw).trim().slice(0, 10);
-      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(due)) return null;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return null;
 
       const [year, month, day] = due.split('-').map(Number);
       const calendarDate = new Date(Date.UTC(year, month - 1, day));
