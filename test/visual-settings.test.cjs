@@ -61,7 +61,7 @@ test('语义选框是明确标价、默认关闭且可单独启停的实验设�
   assert.match(record.desc, /费用|计费/);
   assert.match(record.desc, /回退/);
   assert.match(record.desc, /Golden Set/);
-  assert.equal(toggleControl(record).value, false, '默认不应自动增加视觉模型请求');
+  assert.equal(view.plugin.settings.visualSemanticSelection, false, '默认不应自动增加视觉模型请求');
   await toggleControl(record).onChange(true);
   assert.equal(view.plugin.settings.visualSemanticSelection, true);
   assert.ok(view.saved.length > 0, '语义选框开关必须写回设置');
