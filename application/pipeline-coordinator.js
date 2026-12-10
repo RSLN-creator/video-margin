@@ -1,27 +1,10 @@
 'use strict';
 
 /**
- * 片段管道协调器：一段课堂内容从证据到写入的完整流程。
- *
- * 这个模块是什么：把 EvidenceBuilder → AssetStore → JobStore → AI → Assembler
- * → NoteCommit 串成一次可恢复的事务。它是 application 层的核心。
- *
- * 关键数据流：
- *   ingest(segment)  采集证据，图片落盘，证据包与目标路径入账，任务入队（queued）
- *   drain()          单并发取出到期的 queued 任务，逐个 process
- *   process(job)     恢复证据 → 生成 → 校验 → 持久化草稿 → 组装 → 提交 → committed
- *   resume()         插件启动时整理中断状态；只恢复状态，不隐式发请求
- *
- * 不可违反的约束：
- *   - 全部依赖通过构造参数注入（adapter 模式），本模块不 require obsidian。
- *   - 模型调用成功不等于写入成功，两者分别确认。
- *   - 任何阶段失败都保留任务，状态可恢复，绝不静默删除。
- *   - 一段任务最多提交一次；重复 process 相同 jobId 直接跳过（幂等）。
- *   - 任务状态迁移成功不等于任务成功：只有"证据完整 + 草稿已校验 + 目标笔记未被并发改动
- *     + 提交已确认"四件事同时成立，才算 committed。
- *   - 需要人处理的问题进 BLOCKED 并停在那里；自动调度器绝不重试 BLOCKED，
- *     否则模型持续截断会无限消耗额度。
- *   - 截断不做自动二分：宁可整段保留待人工处理，也不提交半段却报告成功。
+ * @role Coordinate durable segment processing from evidence capture to note commit.
+ * @flow EvidenceBuilder→AssetStore→JobStore→AI→Assembler→NoteCommit.
+ * @invariant Model success is not commit; failed tasks remain recoverable; jobId processing is idempotent.
+ * @safety Resume repairs state only; BLOCKED is manual-only; truncated output is never auto-split or partially committed.
  */
 
 const { createHash } = require('node:crypto');
@@ -154,10 +137,8 @@ function titleFromMedia(media) {
 }
 
 /**
- * 从笔记全文取出"随堂笔记"里已写入的正文，交给模型当"别重写这些"的参照。
- *
- * 为什么不用整份文件：frontmatter、用户手写的其他小节与本文无关，
- * 占预算还会误导模型去评论它们。只取随堂笔记这一节。
+ * @role Return existing body from the "随堂笔记" section as no-rewrite context.
+ * @scope Exclude frontmatter and unrelated user-authored sections from the prompt budget.
  */
 function previousBody(markdown) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -205,22 +186,14 @@ class PipelineCoordinator {
       if (!deps || !deps[key]) throw new Error(`PipelineCoordinator 缺少依赖：${key}`);
     }
     /**
-     * 引用白名单过滤器是**必需依赖**，与上面九个同级。
-     *
-     * 为什么不能可选（S6-C 修复）：上一版缺它时 sanitizeDraftEmbeds 直接返回原草稿，
-     * 于是"没注入过滤器"等价于"嵌入完全不校验"，而且是静默的——
-     * 生产装配碰巧总会传入，这个放行分支就永远不会暴露，直到某次重构漏传。
-     * 安全闸门不允许有"依赖缺失时默认放行"的降级路径。
-     *
-     * 校验放在构造函数而不是首次提交：装配错误要在插件加载时立刻炸出来，
-     * 而不是等到用户点了跟随、模型答完、才在提交路径上悄悄放行一次。
+     * @invariant Sanitizer and stripEmbeds are required; absence must never pass unverified embeds through.
+     * @failure Validate wiring at construction, before capture or commit.
      */
     if (!deps.embedSanitizer || typeof deps.embedSanitizer.sanitizeEmbeds !== 'function') {
       throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer（引用白名单过滤，不可省略）');
     }
     if (typeof deps.embedSanitizer.stripEmbeds !== 'function') {
-      // stripEmbeds 是过滤异常时的兜底剥离能力。缺它时"过滤器抛错"就只剩
-      // "原样放行"或"丢弃正文"两个坏结局，所以同样按缺依赖处理。
+      // Fallback must strip unverified embeds while preserving note text.
       throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer.stripEmbeds（过滤异常时的兜底剥离）');
     }
     Object.assign(this, deps);
@@ -467,30 +440,11 @@ class PipelineCoordinator {
   }
 
   /**
-   * 采集一段内容：图片先落盘，证据包与目标笔记路径入账，任务再入队。
-   *
-   * 落盘失败时任务不进队列并抛出，调用方据此提示用户；
-   * 不允许插入指向不存在文件的图片链接，也不允许提交到未知路径。
-   *
-   * 目标路径的两种合法形态（与 contracts.TARGET_REQUIRED_STATUSES 一致）：
-   *   - 已知目标 → captured → persisted → queued，立即可处理；
-   *   - 未绑定目标 → 只到 persisted，停在"已采集待绑定"，由 bindTarget() 补路径后入队。
-   *     不会为缺失路径猜默认目录，也不会把证据写进其他课程的笔记。
-   *
-   * @param {object} input
-   * @param {string} input.jobId
-   * @param {string} input.courseId
-   * @param {string} input.sessionId
-   * @param {string} input.segmentId
-   * @param {object} input.media 媒体指纹
-   * @param {string|null} [input.targetPath] 目标笔记路径；缺省时任务停在 persisted 等待绑定
-   * @param {{startMs:number,endMs:number}} input.range
-   * @param {Array} input.samples 窗口内采样（含 dataUrl 与 feature）
-   * @param {Array} input.subtitles 字幕区间
-   * @param {{pcmBase64:string,sampleRate:number,startMs:number,endMs:number,seconds:number}|null} [input.audio]
-   *   播放器采集到的音频。给了就**立即落盘**——音频是最贵的证据（拿不回来），
-   *   必须比"转写成功"更早持久化；转写失败也能重来。
-   * @param {number} [input.nowMs]
+   * @role Persist captured evidence and enqueue only after target binding is known.
+   * @states Bound: captured→persisted→queued; unbound: captured→persisted until bindTarget().
+   * @failure Evidence-write failure aborts ingest; never queue missing assets or guess a target path.
+   * @invariant Persist supplied raw audio before ASR so transcription failure remains recoverable.
+   * @input Job/course/session/segment IDs, media/range, samples, subtitles and optional PCM audio.
    */
   ingest(input) {
     const task = this.ingestTail.then(() => this.ingestUnlocked(input));
@@ -960,18 +914,10 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
 
   /**
-   * 处理一个任务。
-   *
-   * 状态推进：queued → generating → generated → committing → committed
-   * 已有合法草稿的 generated 任务直接从 generated → committing，不重新请求模型。
-   *
-   * @param {string} jobId
-   * @param {object} [options]
-   * @param {object} [options.bundle] 同一次流程手里已有的证据包；缺省时从任务记录重建
-   * @param {string} [options.title]
-   * @param {object} [options.courseContext]
-   * @param {AbortSignal} [options.signal] 单任务取消信号（与生命周期信号合并）
-   * @returns {Promise<{ok:boolean, status:string, reason?:string}>}
+   * @role Process or resume one durable job through generation and commit.
+   * @states QUEUED→GENERATING→GENERATED→COMMITTING→COMMITTED; valid GENERATED drafts skip model calls.
+   * @input Job ID, optional evidence bundle/title/course context and abort signal.
+   * @output {ok, status, reason?}.
    */
   async process(jobId, { bundle = null, title = '', courseContext = null, signal = null } = {}) {
     const job = await this.jobStore.get(jobId);
@@ -1172,16 +1118,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * 语音转写阶段：把已落盘的音频变成带区间的文本证据。
-   *
-   * 为什么独立成一步而不是在 ingest 里做：
-   *   ingest 是“采集”，必须快且必然成功（否则丢课堂内容）；转写是“增强”，
-   *   会网络失败、会超时、会没配密钥。两者失败后果完全不同。
-   *
-   * 返回三种结果，调用方必须区分：
-   *   { ok: true, transcript }   成功，带上覆盖区间
-   *   { ok: false, reason, skipped: true }  不该转（音频已有字幕 / 无音频 / 关闭）
-   *   { ok: false, reason }       该转但失败了——要在界面与提示词里如实说明
+   * @role Convert persisted audio segments into timestamped transcript evidence.
+   * @result ok=true is success; skipped=true is intentional; other failures are surfaced to UI/prompt.
+   * @invariant ASR is enhancement and never a prerequisite for persisting raw classroom evidence.
    */
   async transcribe(bundle, job, { signal = null } = {}) {
     const already = Array.isArray(bundle?.transcripts) ? bundle.transcripts : [];
@@ -1528,35 +1467,19 @@ class PipelineCoordinator {
   }
 
   /**
-   * 引用白名单过滤：模型正文里任何无法证明合法的嵌入都会被移除。
-   *
-   * 三条边界：
-   *   - 只放行**资产目录下、真实存在、可渲染位图**，其余一律移除；
-   *   - 移除必须留痕（进 embedViolations 供诊断），不能悄悄吞掉；
-   *   - 过滤本身出错时**保留正文、剥离嵌入**，而不是让整段提交失败，
-   *     也不是原样放行（见下方 catch 分支的取舍）。
-   *
-   * 为什么不再按 `![` 决定是否过滤（这是一次真实修复）：
-   *   上一版在这里写了 `if (!markdown.includes('![')) return draft`，
-   *   而过滤器同时负责清理 HTML `<img>`/`<iframe>`/`<object>` 与内联 SVG。
-   *   于是一份**只含 HTML 图片、不含 Markdown 图片语法**的草稿会整段跳过过滤，
-   *   过滤器里的 HTML 规则永远不执行——写了闸门却不装上。
-   *   现在改为按"是否存在任何嵌入语法"判定（`hasEmbedSyntax`），
-   *   判据由过滤器自己的 EMBED_PATTERNS 推导，两处不会漂移。
-   *
-   * @param {object} draft
-   * @returns {Promise<object>}
+   * @role Apply the embed allowlist before note commit.
+   * @allow Only existing renderable raster assets under the configured asset prefix; log each removal.
+   * @detect Delegate syntax detection to sanitizer.hasEmbedSyntax when available.
+   * @failure Preserve prose and strip all embeds if sanitization throws; never pass unverified markup.
    */
   async sanitizeDraftEmbeds(draft) {
     const sanitizer = this.embedSanitizer;
-    // 走到这里说明依赖在构造时校验过、但运行时被换掉了。
-    // 抛错而不是返回 draft：放行未校验的嵌入比中止这一段更危险，
-    // 而调用方的 catch 会把本条任务判成可重试失败，正文不会写坏。
+    // Revalidate the required security gate at use time; missing/replaced sanitizer must fail closed.
     if (!sanitizer || typeof sanitizer.sanitizeEmbeds !== 'function' || typeof sanitizer.stripEmbeds !== 'function') {
       throw new Error('引用白名单过滤器不可用（embedSanitizer/stripEmbeds 缺失），拒绝提交未校验的嵌入');
     }
     const markdown = String(draft?.markdown ?? '');
-    // 过滤器若提供了统一判据就用它的，避免本文件另写一份正则而漂移
+    // Use the sanitizer's shared syntax predicate to prevent detector drift.
     const hasEmbeds = typeof sanitizer.hasEmbedSyntax === 'function'
       ? sanitizer.hasEmbedSyntax(markdown)
       : markdown.includes('![');
@@ -1576,9 +1499,7 @@ class PipelineCoordinator {
       }
       return { ...draft, markdown: result.markdown };
     } catch (error) {
-      // 过滤器自身出错：正文保留，嵌入剥离。理由见函数头注释：
-      // 原样放行等于把未经校验的越界引用写进用户笔记，整段丢弃则让知识不可逆消失，
-      // 两者都不能选，所以退到"宁可少一张图，也必须留下正文"这一档，并明确留痕。
+      // Fail closed for embeds but preserve note text; record the sanitizer failure.
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       const stripped = sanitizer.stripEmbeds(markdown);
@@ -1591,27 +1512,16 @@ class PipelineCoordinator {
   }
 
   /**
-   * 视觉素材增强：把草稿里的 visualRequests 换成真实图片引用。
-   *
-   * 未装配 `visualBridge` 时**原样返回**，行为与未引入本能力时完全一致——
-   * 这是"新能力默认不改变既有链路"的保证，也让关闭视觉能力成为可行选项。
-   *
-   * 这里只做"转发 + 兜底"，不做任何几何、格式或落盘判断：
-   * 那些在 visual-asset-coordinator（顺序与失败语义）与 visual-embedder（插入规则）里。
-   *
-   * @param {object} job
-   * @param {object} draft
-   * @param {object} [options]
-   * @returns {Promise<object>} 恒为草稿对象；失败时是原草稿或带缺图说明的草稿
+   * @role Delegate visual request enrichment to visualBridge.
+   * @fallback Without a bridge or on failure, return the original draft.
+   * @scope Geometry, source validation and asset persistence belong to visual coordinators.
    */
   async enrichVisuals(job, draft, { bundle = null, signal = null } = {}) {
     if (!this.visualBridge) return draft;
     try {
       const result = await this.visualBridge.enrich(job, draft, {
         bundle,
-        // 用任务上已定好的资产身份，不用原始 courseId：
-        // 原始值是 `bilibili:BV1xx#p3`，直接当目录名会产生多层目录
-        // 或与整帧截图落进不同目录（第一轮审查 P1 之问题 C）。
+        // Use the stable asset key; raw Bilibili source keys can create nested or mismatched folders.
         courseKey: job.courseAssetKey || courseAssetKey(job.courseId),
         signal,
       });
@@ -1630,8 +1540,7 @@ class PipelineCoordinator {
       }
       return result?.draft ?? draft;
     } catch (error) {
-      // bridge 自己的契约是永不抛错，这里是第二道防线：
-      // 万一它还是抛了，也不能让整段知识因为插图失败而丢掉。
+      // Visual enrichment is best-effort; an image failure must not discard note text.
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       return draft;
@@ -1678,10 +1587,8 @@ class PipelineCoordinator {
   }
 
   /**
-   * 提交阶段：校验并发编辑 → 组装 → 校验 → 写入 → 标记完成。
-   *
-   * rawSnapshot 为同一次流程里的正文快照；从 RESTORE 路径进入时为 null，
-   * 此时用持久化的 noteBaseDigest 判断正文是否被改过。
+   * @role Validate and commit one draft without overwriting concurrent user edits.
+   * @recovery RESTORE paths reread the note and compare noteBaseDigest when no raw snapshot exists.
    */
   async commitDraft(job, draft, { rawSnapshot = null, courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
@@ -1708,26 +1615,11 @@ class PipelineCoordinator {
 
     if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
 
-    // 视觉素材增强（Q4 接线）：在章节判定**之前**把图片插进正文。
-    //
-    // 为什么放在 normalizeSection 之前：图片是正文的一部分，不是外挂附件。
-    // 若放到组装之后再往成品里塞，就必须绕开 assembleBlock 的段落处理，
-    // 等于在"只追加"通道旁边开第二个写入口——那正是规范 §5.3 禁止的。
-    //
-    // 为什么它不改变失败语义：enrich 的契约是**永不抛错**，图片拿不到就原样返回正文
-    // 并在末尾标"待补充图示"。视觉失败绝不能导致知识写不进去
-    // （规范 §1.3：课堂证据完整 > 图片真实完整）。
+    // Enrich before section assembly so images use the same append and validation path as prose.
+    // The bridge is best-effort; visual failure must never block supported note text.
     const enriched = await this.enrichVisuals(job, draft, { bundle: job.evidence?.bundle ?? null, signal });
 
-    // 引用白名单过滤：真实越权的兜底闸门。
-    //
-    // 为什么必须有，而且必须在提交路径上：
-    //   提示词已经写明"AI 不输出文件路径"，但模型仍可照写。
-    //   实测 `![[../../Secret/凭据笔记]]` 与 `![[.../不存在.png]]` 都能穿过
-    //   validateAssembly 进入成品（那个校验只看历史行有没有被改，
-    //   不看新增内容里有没有越界引用）。
-    //   后果：模型可诱导用户把库内任意文件嵌进笔记，也可制造坏链接。
-    //   规范 §5.3 要求"图片资产实际存在""资源引用合法"，这一层就是它的执行点。
+    // Revalidate every new embed at commit time; prompt instructions are not a security boundary.
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
     await this.recordPostSanitizationVisualDiagnostics(jobId, sanitized.markdown);
 
@@ -2212,19 +2104,14 @@ class PipelineCoordinator {
   }
 
   /**
-   * 选出下一个可执行任务。
-   *
-   * 除 QUEUED 外还要把 GENERATED 纳入：它有已校验的草稿，直接提交即可，
-   * 若只认 QUEUED，重启后带草稿的任务将永远无人推进（既不再请求模型，也不提交）。
-   * BLOCKED / CANCELLED / FAILED / COMMITTED 一律不取。
-   *
-   * 缺 targetPath 的不取：取出只会推成 BLOCKED(target-missing)，而 requeue 回
-   * queued 又要求路径，用户就再也救不回来。让它留在队列里等 bindTarget() 补路径。
+   * @role Select the oldest due job that can resume safely.
+   * @accept QUEUED, GENERATED and COMMITTING jobs with targetPath and due retry time.
+   * @reject BLOCKED, CANCELLED, FAILED, COMMITTED and unbound jobs; bindTarget owns unbound resumption.
    */
   async nextQueued(nowMs = Date.now()) {
     const jobs = await this.jobStore.all();
     const ready = jobs.filter((job) => {
-      // COMMITTING 也要取：它可能已经写成功只是没确认，直接认账比重新生成安全得多。
+      // COMMITTING may already have written; resume/confirm rather than regenerate.
       const runnable = job.status === JOB_STATUS.QUEUED
         || job.status === JOB_STATUS.GENERATED
         || job.status === JOB_STATUS.COMMITTING;
