@@ -153,6 +153,36 @@ test('backfill only processes committed jobs for the exact course and target not
   assert.deepEqual(patched.map((row) => row.jobId), ['committed-match']);
 });
 
+test('COMMITTING recovery replays semantic timeline append before confirming COMMITTED', async () => {
+  const { digest } = require('../application/pipeline-coordinator');
+  const order = [];
+  const coordinator = Object.create(PipelineCoordinator.prototype);
+  coordinator.notes = { read: async () => '# note already committed' };
+  coordinator.recordSemanticTimeline = async (job, draft) => {
+    order.push('semantic-timeline');
+    assert.equal(draft.contextDelta.concepts[0].name, '共射极放大电路');
+    return { appended: 0 };
+  };
+  coordinator.recordCoverage = async () => { order.push('coverage'); };
+  coordinator.transitionOrThrow = async (_jobId, status) => {
+    order.push('status:' + status);
+    return { status };
+  };
+  coordinator.emit = () => {};
+  coordinator.stateErrors = [];
+
+  const current = makeJob({
+    status: 'committing',
+    expectedNoteDigest: digest('# note already committed'),
+  });
+  const result = await coordinator.acknowledgeCommitted(current);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'committed');
+  assert.ok(order.indexOf('semantic-timeline') < order.indexOf('coverage'));
+  assert.ok(order.indexOf('coverage') < order.indexOf('status:committed'));
+});
+
 function commitHarness({ failTimeline = false } = {}) {
   const order = [];
   const coordinator = Object.create(PipelineCoordinator.prototype);
