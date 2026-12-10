@@ -55,6 +55,9 @@ function biliURL(input) {
     }
 
     if (!['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return '';
+    // 只放行真实播放页；课程详情页不能被当作视频播放器打开。
+    const cheese = /^\\/cheese\\/play\\/(ss|ep)(\\d+)\\/?$/i.exec(url.pathname);
+    if (cheese) return `https://www.bilibili.com/cheese/play/${cheese[1].toLowerCase()}${cheese[2]}`;
     const bvid = /^\/video\/(BV[a-z0-9]{10})\/?$/i.exec(url.pathname)?.[1];
     if (!bvid) return '';
     const canonical = new URL(`https://www.bilibili.com/video/${bvid}/`);
@@ -249,10 +252,10 @@ class PlayerPicker extends Modal {
       this.openPlayer(source).catch((error) => new Notice(`无法打开播放器：${error?.message || error}`, 9000));
     };
     new Setting(this.contentEl).setName('B 站视频链接')
-      .addText((text) => text.setPlaceholder('https://www.bilibili.com/video/BV…').onChange((value) => { link = value.trim(); }))
+      .addText((text) => text.setPlaceholder('https://www.bilibili.com/video/BV… 或 /cheese/play/ss…').onChange((value) => { link = value.trim(); }))
       .addButton((button) => button.setButtonText('打开').onClick(() => {
         const url = biliURL(link);
-        if (!url) return new Notice('请输入 www.bilibili.com 的 BV 视频链接');
+        if (!url) return new Notice('请输入 B 站视频链接（/video/BV… 或付费课程 /cheese/play/ss…）');
         launch({ kind: 'bilibili', url });
       }));
     new Setting(this.contentEl).setName('库内视频')
