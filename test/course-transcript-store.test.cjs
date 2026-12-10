@@ -69,7 +69,7 @@ test('archives subtitle and ASR rows with course, P-page, source and media-time 
   assert.equal(entries[0].startMs, 0);
   assert.equal(entries[0].endMs, 1_000);
   assert.equal(entries[1].source, 'whisper');
-  assert.equal(memory.store.revision, 1);
+  assert.equal(memory.store.revisionFor('bilibili:BV1xx411c7mD'), 1);
   const serialized = JSON.parse(memory.raw);
   assert.equal(serialized.schemaVersion, COURSE_TRANSCRIPT_SCHEMA_VERSION);
   assert.equal(serialized.entries.length, 2);
@@ -88,7 +88,7 @@ test('dedupes replayed evidence within a P-page but preserves same-time evidence
   const entries = await memory.store.all({ courseId: 'bilibili:BV1xx411c7mD' });
   assert.equal(entries.length, 4);
   assert.deepEqual(new Set(entries.map((entry) => entry.pageId)), new Set(['p1', 'p2']));
-  assert.equal((await memory.store.all({ targetPath: '课程/另一门课.md' })).length, 0);
+  assert.equal((await memory.store.all({ courseId: 'bilibili:BV1xx411c7mD', targetPath: '课程/另一门课.md' })).length, 0);
   assert.equal((await memory.store.all({
     courseId: 'bilibili:BV1xx411c7mD',
     targetPath: '课程/模拟电子技术.md',
@@ -103,7 +103,7 @@ test('serializes concurrent appendMany calls without losing records', async () =
   }))));
   const entries = await memory.store.all({ courseId: 'bilibili:BV1xx411c7mD' });
   assert.equal(entries.length, 36);
-  assert.equal(JSON.parse(memory.raw).revision, 18);
+  assert.equal(memory.store.revisionFor('bilibili:BV1xx411c7mD'), 18);
 });
 
 test('single-flight initial read is shared by concurrent readers', async () => {
@@ -125,9 +125,9 @@ test('single-flight initial read is shared by concurrent readers', async () => {
 
 test('corrupt and future-schema archives fail closed instead of becoming empty', async () => {
   const corrupt = memoryStore({ raw: '{not-json' });
-  await assert.rejects(corrupt.store.all(), /JSON is corrupt/);
+  await assert.rejects(corrupt.store.all({ courseId: 'bilibili:BV1xx411c7mD' }), /JSON is corrupt/);
   const future = memoryStore({ raw: JSON.stringify({ schemaVersion: 2, revision: 0, entries: [] }) });
-  await assert.rejects(future.store.all(), /unsupported.*schemaVersion/);
+  await assert.rejects(future.store.all({ courseId: 'bilibili:BV1xx411c7mD' }), /unsupported.*schemaVersion/);
 });
 
 test('failed writes do not publish the new in-memory snapshot and can be retried', async () => {
@@ -141,7 +141,7 @@ test('failed writes do not publish the new in-memory snapshot and can be retried
     },
   });
   await assert.rejects(store.appendMany(batch()), /disk full/);
-  assert.equal((await store.all()).length, 0);
+  assert.equal((await store.all({ courseId: 'bilibili:BV1xx411c7mD' })).length, 0);
   failWrite = false;
   const result = await store.appendMany(batch());
   assert.equal(result.appended, 2);
@@ -157,4 +157,44 @@ test('rejects invalid timestamps, blank evidence and malformed identities', asyn
   const missingIdentity = batch();
   missingIdentity.media.sourceKey = '';
   await assert.rejects(memory.store.appendMany(missingIdentity), /media.sourceKey/);
+});
+
+test('requires course-scoped reads and rejects a shard containing another course', async () => {
+  const memory = memoryStore();
+  await memory.store.appendMany(batch());
+  await assert.rejects(memory.store.all(), /courseId/);
+
+  const mixed = JSON.stringify({
+    schemaVersion: COURSE_TRANSCRIPT_SCHEMA_VERSION,
+    revision: 1,
+    entries: JSON.parse(memory.raw).entries.map((entry) => ({
+      ...entry,
+      courseId: 'bilibili:BVOTHER12345',
+    })),
+  });
+  memory.raw = mixed;
+  const other = createCourseTranscriptStore({
+    read: async () => mixed,
+    write: async () => {},
+  });
+  await assert.rejects(other.all({ courseId: 'bilibili:BV1xx411c7mD' }), /different courseId/);
+});
+
+test('separate course shards do not share revisions or rewrite each other', async () => {
+  const written = new Map();
+  const store = createCourseTranscriptStore({
+    read: async (courseId) => written.get(courseId) ?? null,
+    write: async (courseId, text) => { written.set(courseId, text); },
+  });
+  await store.appendMany(batch({ courseId: 'course-a', sourceKey: 'vault:a.mp4' }));
+  await store.appendMany(batch({
+    courseId: 'course-b',
+    sourceKey: 'vault:b.mp4',
+    pageId: 'local',
+  }));
+  assert.equal(written.size, 2);
+  assert.equal(store.revisionFor('course-a'), 1);
+  assert.equal(store.revisionFor('course-b'), 1);
+  assert.equal((await store.all({ courseId: 'course-a' })).length, 2);
+  assert.equal((await store.all({ courseId: 'course-b' })).length, 2);
 });
