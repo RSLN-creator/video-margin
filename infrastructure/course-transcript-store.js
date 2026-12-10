@@ -48,7 +48,7 @@ function validateStoredEntry(entry, index) {
   mediaTime(entry.capturedAtMs, label + '.capturedAtMs');
 }
 
-function parseState(raw) {
+function parseState(raw, expectedCourseId = null) {
   if (raw === null || raw === undefined) return emptyState();
   if (typeof raw !== 'string') throw new Error('course transcript archive must be UTF-8 JSON text');
   let state;
@@ -69,6 +69,9 @@ function parseState(raw) {
   const seen = new Set();
   for (const [index, entry] of state.entries.entries()) {
     validateStoredEntry(entry, index);
+    if (expectedCourseId !== null && entry.courseId !== expectedCourseId) {
+      throw new Error('course transcript archive contains an entry for a different courseId');
+    }
     if (seen.has(entry.id)) throw new Error('duplicate course transcript archive entry id: ' + entry.id);
     seen.add(entry.id);
   }
@@ -130,36 +133,42 @@ function createCourseTranscriptStore({ read, write, now = Date.now }) {
   }
   if (typeof now !== 'function') throw new TypeError('now must be a function');
 
-  let state = null;
-  let loading = null;
-  let mutationTail = Promise.resolve();
+  // Each course has an independent file, snapshot, initial-read promise and mutation queue.
+  // A large archive for one course must not make every other course rewrite the same JSON.
+  const states = new Map();
+  const loading = new Map();
+  const mutationTails = new Map();
 
-  async function loadState() {
-    if (state) return state;
-    if (loading) return loading;
-    loading = (async () => parseState(await read()))();
+  async function loadState(courseId) {
+    if (states.has(courseId)) return states.get(courseId);
+    let pending = loading.get(courseId);
+    if (!pending) {
+      pending = (async () => parseState(await read(courseId), courseId))();
+      loading.set(courseId, pending);
+    }
     try {
-      state = await loading;
-      return state;
+      const loaded = await pending;
+      states.set(courseId, loaded);
+      return loaded;
     } finally {
-      loading = null;
+      if (loading.get(courseId) === pending) loading.delete(courseId);
     }
   }
 
-  function serializeMutation(operation) {
-    const task = mutationTail.then(operation, operation);
-    mutationTail = task.then(() => undefined, () => undefined);
+  function serializeMutation(courseId, operation) {
+    const tail = mutationTails.get(courseId) || Promise.resolve();
+    const task = tail.then(operation, operation);
+    mutationTails.set(courseId, task.then(() => undefined, () => undefined));
     return task;
   }
 
-  async function all({ courseId = null, targetPath = null } = {}) {
-    if (courseId !== null) nonEmpty(courseId, 'courseId');
+  async function all({ courseId, targetPath = null } = {}) {
+    courseId = nonEmpty(courseId, 'courseId');
     if (targetPath !== null) nonEmpty(targetPath, 'targetPath');
-    return serializeMutation(async () => {
-      const current = await loadState();
+    return serializeMutation(courseId, async () => {
+      const current = await loadState(courseId);
       return cloneEntries(current.entries.filter((entry) => (
-        (courseId === null || entry.courseId === courseId)
-        && (targetPath === null || entry.targetPath === targetPath)
+        targetPath === null || entry.targetPath === targetPath
       )));
     });
   }
@@ -192,8 +201,8 @@ function createCourseTranscriptStore({ read, write, now = Date.now }) {
       })),
     ];
 
-    return serializeMutation(async () => {
-      const current = await loadState();
+    return serializeMutation(courseId, async () => {
+      const current = await loadState(courseId);
       const known = new Set(current.entries.map((entry) => entry.id));
       const added = [];
       for (const entry of incoming) {
@@ -210,8 +219,8 @@ function createCourseTranscriptStore({ read, write, now = Date.now }) {
         revision: current.revision + 1,
         entries: [...current.entries, ...added],
       };
-      await write(JSON.stringify(next, null, 2));
-      state = next;
+      await write(courseId, JSON.stringify(next, null, 2));
+      states.set(courseId, next);
       return { appended: added.length, total: next.entries.length, entries: cloneEntries(added) };
     });
   }
@@ -219,10 +228,11 @@ function createCourseTranscriptStore({ read, write, now = Date.now }) {
   return Object.freeze({
     all,
     appendMany,
-    get revision() { return state?.revision ?? null; },
+    revisionFor(courseId) {
+      return states.get(courseId)?.revision ?? null;
+    },
   });
 }
-
 module.exports = {
   COURSE_TRANSCRIPT_SCHEMA_VERSION,
   createCourseTranscriptStore,
