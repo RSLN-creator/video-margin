@@ -1829,6 +1829,22 @@ class VideoMarginPlugin extends Plugin {
       return '已覆盖 · 未重复写入';
     }
 
+    // A drifted replay may match an already queued/generating task rather than
+    // a committed coverage record. Do not enqueue or spend model quota again.
+    if (ingested.inFlight) {
+      const activeStatus = ingested.job?.status || 'processing';
+      new Notice(`这一段已有任务正在处理中（${activeStatus}），本次不重复采集或生成`);
+      return '处理中 · 未重复入队';
+    }
+
+    // Exact job IDs can still resolve to terminal tasks. Surface their real state:
+    // BLOCKED/FAILED need recovery; CANCELLED is not successful coverage.
+    if (ingested.needsAttention) {
+      const status = ingested.job?.status || 'unknown';
+      new Notice(`这一段已有任务处于 ${status}，没有当作已完成；请在任务队列中恢复或检查`);
+      return `需要处理 · ${status}`;
+    }
+
     // 目标笔记缺失时不猜路径：留在 persisted，由用户绑定
     if (queued?.status === JOB_STATUS.PERSISTED) {
       new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');

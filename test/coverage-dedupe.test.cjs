@@ -14,7 +14,7 @@ const { test } = require('node:test');
 
 const {
   overlapRatio, isAdjacent, findCovering, appendCoverage, coveredRanges, DEFAULT_THRESHOLD,
-  uncoveredMs, MAX_UNCOVERED_MS,
+  uncoveredMs, MAX_UNCOVERED_MS, IN_FLIGHT_JOB_STATUSES, findInFlightCovering,
 } = require('../domain/coverage-index');
 
 const MEDIA = { sourceKey: 'bilibili:BV1Jc6TYoEzQ#p3' };
@@ -225,4 +225,75 @@ test('三条已提交段拼成的连续区间：重播整段仍判 covered', () 
   const d = findCovering({ segment: seg(200, 89700), records });
   assert.equal(d.status, 'covered', '对齐到已覆盖并集内，未覆盖量应为 0');
   assert.equal(d.uncoveredMs, 0);
+});
+
+
+test('漂移后的回放命中 queued/generating 任务，不再次创建任务', () => {
+  for (const status of IN_FLIGHT_JOB_STATUSES) {
+    const job = {
+      jobId: `active-${status}`,
+      status,
+      media: MEDIA,
+      targetPath: NOTE,
+      range: { startMs: 300000, endMs: 330000 },
+    };
+    const decision = findInFlightCovering({
+      segment: seg(300400, 330400),
+      jobs: [job],
+    });
+    assert.equal(decision.status, 'covered', `${status} 状态下的回放应复用在途任务`);
+    assert.equal(decision.best.jobId, job.jobId);
+    assert.equal(decision.best.job, job);
+  }
+});
+
+test('BLOCKED / FAILED / CANCELLED 不算处理中，必须允许恢复或重新处理', () => {
+  for (const status of ['blocked', 'failed', 'cancelled']) {
+    const job = {
+      jobId: `terminal-${status}`,
+      status,
+      media: MEDIA,
+      targetPath: NOTE,
+      range: { startMs: 300000, endMs: 330000 },
+    };
+    const decision = findInFlightCovering({
+      segment: seg(300400, 330400),
+      jobs: [job],
+    });
+    assert.equal(decision.status, 'new', `${status} 不得被当成已完成或正在处理`);
+  }
+});
+
+test('处理中任务的部分重叠仍是 partial，不能吞掉新增课堂内容', () => {
+  const job = {
+    jobId: 'active-partial',
+    status: 'queued',
+    media: MEDIA,
+    targetPath: NOTE,
+    range: { startMs: 300000, endMs: 330000 },
+  };
+  const decision = findInFlightCovering({
+    segment: seg(300000, 334000),
+    jobs: [job],
+  });
+  assert.equal(decision.status, 'partial');
+  assert.ok(decision.uncoveredMs > MAX_UNCOVERED_MS);
+});
+
+test('处理中去重仍然隔离不同视频和不同目标笔记', () => {
+  const job = {
+    jobId: 'active-scope',
+    status: 'queued',
+    media: MEDIA,
+    targetPath: NOTE,
+    range: { startMs: 300000, endMs: 330000 },
+  };
+  assert.equal(findInFlightCovering({
+    segment: seg(300400, 330400, { media: { sourceKey: 'bilibili:BV-other#p3' } }),
+    jobs: [job],
+  }).status, 'new');
+  assert.equal(findInFlightCovering({
+    segment: seg(300400, 330400, { targetPath: 'Video Notes/其他课程.md' }),
+    jobs: [job],
+  }).status, 'new');
 });
