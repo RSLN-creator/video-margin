@@ -244,3 +244,32 @@ test('localDateString 与 reviewDueFrom 对非法输入不产出 NaN 日期', ()
   assert.match(reviewDueFrom(Number.NaN, 1), /^\d{4}-\d{2}-\d{2}$/);
   assert.match(reviewDueFrom(Date.now(), Number.NaN), /^\d{4}-\d{2}-\d{2}$/, 'days 非法时退回 1 天');
 });
+
+
+test('reviewDueFrom 在固定 America/New_York 时区真实跨越 DST 仍按日历日递增', () => {
+  const { spawnSync } = require('node:child_process');
+  const policyPath = require.resolve('../domain/completion-policy');
+  const script = [
+    `const { reviewDueFrom } = require(${JSON.stringify(policyPath)});`,
+    'const start = (y, m, d, h, min) => new Date(y, m - 1, d, h, min).getTime();',
+    'const results = [',
+    '  reviewDueFrom(start(2026, 3, 7, 23, 30), 1),',
+    '  reviewDueFrom(start(2026, 11, 1, 0, 30), 1),',
+    '  ...[1, 3, 7, 14].map((days) => reviewDueFrom(start(2026, 3, 7, 23, 30), days)),',
+    '];',
+    'process.stdout.write(JSON.stringify(results));',
+  ].join('\\n');
+  const child = spawnSync(process.execPath, ['-e', script], {
+    encoding: 'utf8',
+    env: { ...process.env, TZ: 'America/New_York' },
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), [
+    '2026-03-08',
+    '2026-11-02',
+    '2026-03-08',
+    '2026-03-10',
+    '2026-03-14',
+    '2026-03-21',
+  ]);
+});
