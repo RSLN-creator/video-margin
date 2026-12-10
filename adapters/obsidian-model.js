@@ -17,6 +17,46 @@ const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const { modelCost, speechCost } = require('../pricing');
 const { normalizeModelCatalogResponse } = require('../ai/model-capabilities');
 
+/**
+ * Compose cancellation sources without relying on AbortSignal.any(), which is
+ * not present in every Electron/Chromium runtime supported by desktop hosts.
+ * The caller owns cleanup and must call it in finally after fetch settles.
+ */
+function combineAbortSignals(signals = []) {
+  const active = signals.filter((signal) => signal
+    && typeof signal.addEventListener === 'function'
+    && typeof signal.removeEventListener === 'function');
+  if (active.length === 0) return { signal: undefined, cleanup() {} };
+  if (active.length === 1) return { signal: active[0], cleanup() {} };
+
+  const controller = new AbortController();
+  const listeners = [];
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    for (const [signal, listener] of listeners) {
+      signal.removeEventListener('abort', listener);
+    }
+    controller.signal.removeEventListener('abort', cleanup);
+  };
+
+  for (const source of active) {
+    if (source.aborted) {
+      controller.abort(source.reason);
+      break;
+    }
+    const listener = () => {
+      if (!controller.signal.aborted) controller.abort(source.reason);
+    };
+    listeners.push([source, listener]);
+    source.addEventListener('abort', listener, { once: true });
+  }
+  controller.signal.addEventListener('abort', cleanup, { once: true });
+  if (controller.signal.aborted) cleanup();
+  return { signal: controller.signal, cleanup };
+}
+
 const API_BASE = 'https://api.deepseek.com';
 
 class ModelAdapter {
@@ -66,12 +106,13 @@ class ModelAdapter {
   async post(path, body, timeoutMs = 90000, signal) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const combined = combineAbortSignals([ctrl.signal, signal]);
     try {
       const res = await fetch(`${API_BASE}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.key()}` },
         body: JSON.stringify(body),
-        signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal,
+        signal: combined.signal || ctrl.signal,
       });
       const raw = await res.text();
       if (!res.ok) throw new Error(`HTTP ${res.status} ${raw.slice(0, 160)}`);
@@ -80,6 +121,7 @@ class ModelAdapter {
       return data;
     } finally {
       clearTimeout(timer);
+      combined.cleanup();
     }
   }
 
@@ -89,12 +131,13 @@ class ModelAdapter {
     fd.append('file', wavBlob, 'seg.wav');
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
+    const combined = combineAbortSignals([ctrl.signal, signal]);
     try {
       const res = await fetch(`${API_BASE}/v1/tools/asr`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.key()}` },
         body: fd,
-        signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal,
+        signal: combined.signal || ctrl.signal,
       });
       const raw = await res.text();
       if (!res.ok) throw new Error(`ASR ${res.status} ${raw.slice(0, 120)}`);
@@ -103,6 +146,7 @@ class ModelAdapter {
       return data.text || '';
     } finally {
       clearTimeout(timer);
+      combined.cleanup();
     }
   }
 
@@ -175,4 +219,4 @@ class ModelAdapter {
   }
 }
 
-module.exports = { ModelAdapter };
+module.exports = { ModelAdapter, combineAbortSignals };
