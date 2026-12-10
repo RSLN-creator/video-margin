@@ -40,6 +40,27 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'durationFallbacks',
 ]);
 
+/**
+ * 付费课程是否已购买。
+ *
+ * 为什么不能用 `playable` / `episode_can_view`：真机实测（2026-12-10，
+ * ss136679049 全部 9 集）在**未购买**的匿名请求下，这两项仍然都是 `true`——
+ * 试看片段也算 "playable"。按它们判断等于永远认为已购，`locked` 永不触发。
+ *
+ * 可靠顺序：
+ *   1. `season.user_status.payed === 1` → 已购（最硬，服务端给的）；
+ *   2. 该集 `label` / `preview_toast` 含"试看/购买" → 未购；
+ *   3. 都没有明确信号 → 'unknown'，不猜（宁可不说，也不误导用户去退款）。
+ */
+function cheesePurchaseState(seasonData, episode) {
+  const payed = seasonData?.user_status?.payed;
+  if (payed === 1) return 'purchased';
+  const text = `${episode?.label || ''} ${episode?.preview_toast || ''}`;
+  if (/试看|购买/.test(text)) return 'preview-only';
+  if (payed === 0) return 'preview-only';
+  return 'unknown';
+}
+
 class MediaAdapter {
   constructor(plugin) {
     this.plugin = plugin;
@@ -581,10 +602,12 @@ class MediaAdapter {
 
     // 当前集：单集 URL 直接可查；整季 URL 必须问播放器，不能拿 URL 猜。
     let episode = null;
+    let seasonData = null;
     let seasonId = /:ss(\d+)$/.exec(key)?.[1] || null;
     if (epId) {
       const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
       if (byEp?.code === 0 && byEp.data) {
+        seasonData = byEp.data;
         seasonId = String(byEp.data.season_id || seasonId || '');
         episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
       }
@@ -592,6 +615,7 @@ class MediaAdapter {
     if (!episode && seasonId) {
       const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
       if (bySeason?.code === 0 && bySeason.data) {
+        seasonData = bySeason.data;
         // 整季页面上"正在播哪一集"只有播放器知道；这里退回第一集，
         // 由上层用 biliPlayedCid() 得到的 cid 校正（cid 才是分集的真实身份）。
         episode = (bySeason.data.episodes || [])[0] || null;
@@ -602,8 +626,6 @@ class MediaAdapter {
     const aid = Number(episode.aid) || 0;
     const cid = Number(episode.cid) || 0;
     if (!cid) return null;
-    // 未购买/不可播放：明确交出去，让上层报"需要购买"，而不是静默当无字幕。
-    const payable = episode.playable !== false && episode.episode_can_view !== false;
     return {
       bvid: episode.bvid || '',
       aid,
@@ -614,7 +636,11 @@ class MediaAdapter {
         epId: Number(episode.id) || (epId ? Number(epId) : null),
         title: episode.title || '',
         index: Number(episode.index) || null,
-        payable,
+        // 是否已购买。**不能用 playable/episode_can_view 判**：真机实测
+        // 未购买时这两项照样是 true（试看也算 "playable"），只有试看片段可看。
+        // 可靠判据是 season 的 user_status.payed，其次是 label/preview_toast
+        // 里"试看/购买"的字样。
+        purchase: cheesePurchaseState(seasonData, episode),
         previewToast: episode.preview_toast || '',
       },
       wc,
@@ -688,7 +714,9 @@ class MediaAdapter {
       if (!track?.subtitle_url) {
         // 付费课程未购买：接口照样返回 code:0，只是没有字幕。
         // 必须与"登录即可"分开报，否则用户会去反复登录，而真正原因是没买。
-        if (info.cheese && info.cheese.payable === false) return status('locked');
+        // 注意判据是 purchase（见 cheesePurchaseState），不是 playable——
+        // 后者在未购买时也是 true。
+        if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
         return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
@@ -822,4 +850,4 @@ class MediaAdapter {
   }
 }
 
-module.exports = { MediaAdapter };
+module.exports = { MediaAdapter, cheesePurchaseState };

@@ -121,8 +121,8 @@ test('字幕请求对付费课程改用 aid+cid', () => {
 });
 
 test('未购买必须可判定，不能只看 code===0', () => {
-  // 未购买时 season 接口仍返回 code:0，只是 playable/preview_toast 有值。
-  assert.match(mediaSrc, /payable/, '必须解析 playable / episode_can_view');
+  // 未购买时 season 接口仍返回 code:0，且 playable 居然是 true。
+  assert.match(mediaSrc, /cheesePurchaseState/, '必须有购买状态推导（playable 不可靠）');
   assert.match(mediaSrc, /previewToast/, '必须保留 preview_toast，否则无法告诉用户"这是试看"');
 });
 
@@ -159,16 +159,20 @@ function makeAdapter(overrides = {}) {
         data: {
           season_id: 136679049,
           title: '【模电/模拟电子技术基础】零基础 期末速成 全集',
+          // 照抄 2026-12-10 真实返回：**未购买**（payed=0）时
+          // playable 与 episode_can_view 仍然是 true，靠 label/preview_toast 才能看出来。
+          user_status: { payed: 0 },
           episodes: [
             {
               id: 1658773, aid: 114365936175920, cid: 29508174271, bvid: '',
               title: '引言与电路基础知识复习', duration: 4168, index: 2, page: 1,
-              playable: true, episode_can_view: true,
+              playable: true, episode_can_view: true, label: '全集试看',
+              preview_toast: '试看中，购买即可观看完整内容',
             },
             {
               id: 1658774, aid: 114365936173104, cid: 29508174198, bvid: '',
               title: '半导体器件知识', duration: 4168, index: 3, page: 2,
-              playable: false, episode_can_view: false,
+              playable: true, episode_can_view: true, label: '部分试看',
               preview_toast: '试看5分钟，购买后观看完整视频',
             },
           ],
@@ -199,11 +203,11 @@ test('cheeseParams 从单集 URL 解析出 aid/cid/标题', async () => {
   assert.equal(params.cheese.seasonId, 136679049);
   assert.equal(params.cheese.epId, 1658773);
   assert.equal(params.cheese.title, '引言与电路基础知识复习');
-  assert.equal(params.cheese.payable, true);
+  assert.equal(params.cheese.purchase, 'preview-only', '未购买（payed=0 + 试看字样）必须判出来');
   assert.ok(requests.some((u) => u.includes('/pugv/view/web/season?ep_id=1658773')));
 });
 
-test('未购买的集如实标出 payable=false 与试看提示', async () => {
+test('未购买的集标出 preview-only 与试看提示', async () => {
   const { adapter } = makeAdapter();
   // 用整季入口进，season 接口返回的第一集可看；这里直接测第二集的判定路径。
   const params = await adapter.cheeseParams(
@@ -211,7 +215,7 @@ test('未购买的集如实标出 payable=false 与试看提示', async () => {
     { video: 'https://www.bilibili.com/cheese/play/ep1658774', title: '' },
     'bilibili:cheese:ep1658774',
   );
-  assert.equal(params.cheese.payable, false, '未购买必须能判定，否则会把试看当完整视频');
+  assert.equal(params.cheese.purchase, 'preview-only', '未购买必须能判定，否则会把试看当完整视频');
   assert.match(params.cheese.previewToast, /试看|购买/, '试看提示要能传给用户');
 });
 
@@ -284,17 +288,35 @@ test('biliURL 接受付费课程链接，否则连播放都进不去', () => {
 /**
  * 未购买的集，player/v2 照样返回 code:0，只是没有字幕。
  * 若只按 need_login_subtitle 报 `login`，用户会反复去登录——
- * 而真正原因是没买。这条区分是产品性的，不是措辞问题。
+ * 而真正原因是没买。
+ *
+ * **判据不能用 playable**：真机实测（2026-12-10，ss136679049 全部 9 集）
+ * 未购买的匿名请求下 playable 与 episode_can_view 都是 true。
  */
-test('未购买的集报 locked，而不是 login', () => {
+test('未购买判据不能用 playable——真实数据里它恒为 true', () => {
   const src = mediaSrc;
-  // 解析 payable=false 后必须先于 need_login_subtitle 判断返回 locked
-  assert.match(src, /info\.cheese && info\.cheese\.payable === false\) return status\('locked'\)/,
-    '未购买必须先判为 locked，否则用户会被引去反复登录');
-  // 顺序必须是 locked 在 login 之前
-  const lockedAt = src.indexOf("return status('locked')");
-  const loginAt = src.indexOf("status(result.data?.need_login_subtitle ? 'login' : 'empty')");
-  assert.ok(lockedAt > 0 && loginAt > 0 && lockedAt < loginAt, 'locked 的判断必须早于 login');
+  // 必须存在独立的购买状态推导
+  assert.match(src, /function cheesePurchaseState/, '必须有独立的购买状态推导函数');
+  assert.match(src, /user_status\?\.payed/, '优先用服务端的 payed');
+  assert.match(src, /试看\|购买/, 'label/preview_toast 里的试看字样是次优判据');
+  // 绝不能再把 playable 当购买判据
+  assert.doesNotMatch(src, /const payable = episode\.playable/, 'playable 不能作为购买判据');
+  assert.match(src, /info\.cheese\.purchase === 'preview-only'/, 'locked 必须由 purchase 状态驱动');
+});
+
+test('cheesePurchaseState 对真实返回形态给出正确结论', () => {
+  const { cheesePurchaseState } = require('../adapters/obsidian-media');
+  // 真实数据：未购买，payed=0，label='部分试看'
+  const notBought = { user_status: { payed: 0 } };
+  const previewEp = { label: '部分试看', preview_toast: '试看5分钟，购买后观看完整视频', playable: true, episode_can_view: true };
+  assert.equal(cheesePurchaseState(notBought, previewEp), 'preview-only',
+    'playable 为 true 也不代表买了');
+
+  // 已购买：payed=1
+  assert.equal(cheesePurchaseState({ user_status: { payed: 1 } }, { label: '', playable: true }), 'purchased');
+
+  // 完全无信号：不猜
+  assert.equal(cheesePurchaseState(null, { playable: true }), 'unknown', '没信号时不能断言未购买');
 });
 
 test('用户界面把 locked 与 login 说成不同的话', () => {
