@@ -350,10 +350,19 @@ class PipelineCoordinator {
       || typeof this.semanticTimelineStore.appendMany !== 'function') {
       return { appended: 0, skipped: true };
     }
+    if (!draft || typeof draft !== 'object') {
+      throw new Error('semantic timeline cannot be reconstructed because the committed job has no saved draft');
+    }
     const built = buildSemanticTimelineEntries({ job, draft, recordedAtMs: Date.now() });
     const courseId = transcriptArchiveCourseId(job);
-    if (typeof courseId !== 'string' || !courseId.trim()) {
-      throw new Error('semantic timeline is missing a stable course identity');
+    if (typeof courseId !== 'string' || !courseId.trim()
+      || typeof (job?.targetPath ?? job?.evidence?.targetPath) !== 'string') {
+      throw new Error('semantic timeline is missing a stable course or target-note identity');
+    }
+    const hasSemanticUnits = ['concepts', 'formulas', 'examples']
+      .some((key) => Array.isArray(draft.contextDelta?.[key]) && draft.contextDelta[key].length > 0);
+    if (built.reason && hasSemanticUnits) {
+      throw new Error('semantic timeline cannot resolve committed direct evidence: ' + built.reason);
     }
     const result = await this.semanticTimelineStore.appendMany({
       courseId,
@@ -975,22 +984,28 @@ class PipelineCoordinator {
         }
         let coverage = null;
         if (!job.coverageRecordedAtMs) coverage = await this.recordCoverage(job);
-        return {
+        const result = {
           ok: true,
           status: job.status,
           coverageRecorded: Boolean(job.coverageRecordedAtMs || coverage),
-          semanticTimelineRecorded: Boolean(job.semanticTimelineRecordedAtMs || timeline),
         };
+        if (this.semanticTimelineStore) {
+          result.semanticTimelineRecorded = Boolean(job.semanticTimelineRecordedAtMs || timeline);
+        }
+        return result;
       } catch (error) {
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
-        return {
+        const warning = {
           ok: true,
           status: job.status,
           coverageRecorded: Boolean(job.coverageRecordedAtMs),
-          semanticTimelineRecorded: Boolean(job.semanticTimelineRecordedAtMs),
           warning: `笔记已提交，但课程时间轴/覆盖账本尚未确认：${error.message}`,
         };
+        if (this.semanticTimelineStore) {
+          warning.semanticTimelineRecorded = Boolean(job.semanticTimelineRecordedAtMs);
+        }
+        return warning;
       }
     }
     if (job.status === JOB_STATUS.CANCELLED) return { ok: false, status: job.status, reason: '任务已取消，不再自动执行' };
