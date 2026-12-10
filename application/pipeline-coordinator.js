@@ -27,6 +27,7 @@
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
+const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
@@ -337,6 +338,74 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
   /* 采集                                                                */
   /* ------------------------------------------------------------------ */
+
+  /**
+   * Persist semantic-to-media anchors only after the Markdown note is committed.
+   *
+   * The model provides evidence references, never timestamps. The builder resolves
+   * every reference against this job's own evidence bundle and derives source times.
+   */
+  async recordSemanticTimeline(job, draft = job?.draft) {
+    if (!this.semanticTimelineStore
+      || typeof this.semanticTimelineStore.appendMany !== 'function') {
+      return { appended: 0, skipped: true };
+    }
+    const built = buildSemanticTimelineEntries({ job, draft, recordedAtMs: Date.now() });
+    const courseId = transcriptArchiveCourseId(job);
+    if (typeof courseId !== 'string' || !courseId.trim()) {
+      throw new Error('semantic timeline is missing a stable course identity');
+    }
+    const result = await this.semanticTimelineStore.appendMany({
+      courseId,
+      entries: built.entries,
+    });
+    // Marker is written after the shard. If this patch fails, COMMITTING recovery
+    // safely retries the same deterministic entries and then writes the marker.
+    if (typeof this.jobStore?.patch === 'function' && job?.jobId) {
+      await this.jobStore.patch(job.jobId, {
+        semanticTimelineRecordedAtMs: Date.now(),
+        semanticTimelineRejectedCount: built.rejected,
+      });
+    }
+    return { ...result, rejected: built.rejected };
+  }
+
+  /**
+   * Backfill timeline events from retained committed jobs without rerunning models.
+   * JobStore retention bounds what can be backfilled; new events are archived permanently.
+   */
+  async backfillSemanticTimeline({ courseId, targetPath } = {}) {
+    if (!this.semanticTimelineStore || typeof this.semanticTimelineStore.appendMany !== 'function') {
+      return { scanned: 0, appended: 0, skipped: true, errors: [] };
+    }
+    if (typeof courseId !== 'string' || !courseId.trim()
+      || typeof targetPath !== 'string' || !targetPath.trim()) {
+      throw new Error('backfillSemanticTimeline requires courseId and targetPath');
+    }
+    if (typeof this.jobStore?.all !== 'function') {
+      throw new Error('JobStore does not support committed timeline backfill');
+    }
+    const jobs = await this.jobStore.all();
+    let scanned = 0;
+    let appended = 0;
+    let rejected = 0;
+    const errors = [];
+    for (const job of jobs) {
+      if (job?.status !== JOB_STATUS.COMMITTED
+        || (job.targetPath ?? job.evidence?.targetPath) !== targetPath
+        || transcriptArchiveCourseId(job) !== courseId
+        || job.semanticTimelineRecordedAtMs) continue;
+      scanned += 1;
+      try {
+        const result = await this.recordSemanticTimeline(job, job.draft);
+        appended += result.appended || 0;
+        rejected += result.rejected || 0;
+      } catch (error) {
+        errors.push({ jobId: job.jobId, message: error?.message || String(error) });
+      }
+    }
+    return { scanned, appended, rejected, errors };
+  }
 
   /**
    * 把已经成功写入 Markdown 的任务区间写进课程覆盖索引。
@@ -899,18 +968,28 @@ class PipelineCoordinator {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
     if (job.status === JOB_STATUS.COMMITTED) {
-      if (job.coverageRecordedAtMs) return { ok: true, status: job.status, coverageRecorded: true };
       try {
-        const coverage = await this.recordCoverage(job);
-        return { ok: true, status: job.status, coverageRecorded: Boolean(coverage) };
+        let timeline = null;
+        if (this.semanticTimelineStore && !job.semanticTimelineRecordedAtMs) {
+          timeline = await this.recordSemanticTimeline(job, job.draft);
+        }
+        let coverage = null;
+        if (!job.coverageRecordedAtMs) coverage = await this.recordCoverage(job);
+        return {
+          ok: true,
+          status: job.status,
+          coverageRecorded: Boolean(job.coverageRecordedAtMs || coverage),
+          semanticTimelineRecorded: Boolean(job.semanticTimelineRecordedAtMs || timeline),
+        };
       } catch (error) {
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
         return {
           ok: true,
           status: job.status,
-          coverageRecorded: false,
-          warning: `笔记已提交，但覆盖账本尚未确认：${error.message}`,
+          coverageRecorded: Boolean(job.coverageRecordedAtMs),
+          semanticTimelineRecorded: Boolean(job.semanticTimelineRecordedAtMs),
+          warning: `笔记已提交，但课程时间轴/覆盖账本尚未确认：${error.message}`,
         };
       }
     }
@@ -1002,6 +1081,7 @@ class PipelineCoordinator {
       // 覆盖必须在 COMMITTING 期间完整持久化，之后才允许转 COMMITTED。
       // 否则另一个 ingest 可能同时看不到覆盖记录、也看不到 in-flight 任务，
       // 在极短窗口内重新排队同一段课程内容。
+      await this.recordSemanticTimeline(job, job.draft);
       await this.recordCoverage(job);
       await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
         expectedNoteDigest: null,
@@ -1022,7 +1102,7 @@ class PipelineCoordinator {
         status: JOB_STATUS.COMMITTING,
         acknowledged: false,
         recoverable: true,
-        reason: `笔记已写入，但覆盖账本尚未确认：${error.message}`,
+        reason: `笔记已写入，但语义时间轴/覆盖账本尚未确认：${error.message}`,
       };
     }
   }
@@ -1260,11 +1340,16 @@ class PipelineCoordinator {
     // 整行消失——模型失去"这是哪门课、哪个分P"的唯一线索，
     // 写出来的标题就只能靠字幕内容猜。
     const courseTitle = title || job.title || titleFromMedia(job.media) || '';
+    const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
+    const contextSectionPath = Array.isArray(view?.currentSectionPath)
+      ? view.currentSectionPath.filter((part) => typeof part === 'string' && part.trim()).slice(0, 8)
+      : [];
     const generating = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATING, {
       attempts: job.attempts + 1,
       targetPath,
       noteBaseDigest,
       ...(courseTitle ? { title: courseTitle } : {}),
+      contextSectionPath,
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
     });
@@ -1281,7 +1366,6 @@ class PipelineCoordinator {
     // 这里曾经直接依赖调用方传入：生产链路从不传，于是 contextView 恒为空串，
     // "把已写入正文交给模型"这条改进在真机上从未生效——docs/p2-course-regression.md
     // 观察到的"第二段仍新建近似标题"，根因就在这里。
-    const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
     // 结构化课程索引是紧凑的章节/概念目录；不要把整篇 Markdown 正文再次注入模型。
     const contextView = this.context.buildContextView(view, { sections });
     let historicalEvidence = '';
@@ -1666,6 +1750,23 @@ class PipelineCoordinator {
     }
     // notes.commit 已成功返回；与视觉桥草稿、sanitizer 后草稿分开记录。
     await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
+
+    // 时间轴只记录真实提交的语义单元；写入失败时任务仍留在 COMMITTING，
+    // 恢复会从已持久化 draft 重建同一组确定性 ID，不会重跑模型。
+    try {
+      await this.recordSemanticTimeline(job, normalized);
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      this.emit();
+      return {
+        ok: false,
+        status: JOB_STATUS.COMMITTING,
+        recoverable: true,
+        noteCommitted: true,
+        reason: `笔记已写入，但语义时间轴账本尚未确认：${error.message}`,
+      };
+    }
 
     // Markdown 已成功写入，但任务仍保持 COMMITTING，直到覆盖账本完整持久化。
     // 这样其它并发 ingest 始终能通过 in-flight 索引复用这个任务，不会从
