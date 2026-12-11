@@ -28,7 +28,10 @@ const OUT = path.join(ROOT, 'dist.main.js');
 function currentCommit() {
   try {
     const hash = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-    const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    // 只看已跟踪文件的改动：仓库根目录长期存在 _diag/ _work/ 之类的排查产物，
+    // 用默认的 --porcelain 会把每次构建都标成 -dirty，反而让"这份产物对应哪个提交"
+    // 失去意义。未跟踪文件不影响构建内容，不该参与溯源标记。
+    const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: ROOT, encoding: 'utf8' }).trim();
     return dirty ? `${hash}-dirty` : hash;
   } catch (_) {
     return 'unknown';
