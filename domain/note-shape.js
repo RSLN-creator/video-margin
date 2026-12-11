@@ -20,6 +20,7 @@
  */
 
 const SHAPES = Object.freeze({
+  RECORD: 'record',
   PHRASE_TABLE: 'phrase-table',
   DEFINITION_FORMULA: 'definition-formula',
   ARGUMENT: 'argument',
@@ -78,15 +79,31 @@ function scoreDomain(text, words) {
  * @param {string} [input.sequence] 本段字幕样本（原文即可，不要求时间戳）
  * @param {string} [input.contextView] 已有的章节树或最近正文
  * @param {string[]} [input.partTitles] 分集标题（可选，整季页面能拿到）
- * @returns {{shape:string, length:'short'|'long', domain:string, confidence:number, reasons:string[]}}
+ * @param {string} [input.partition] B 站分区名（如「知识」「音乐」「游戏」）
+ * @returns {{shape:string, noteType:'knowledge'|'record', length:'short'|'long', domain:string, confidence:number, reasons:string[]}}
  */
-function decideNoteShape({ title = '', sequence = '', contextView = '', partTitles = [] } = {}) {
+function decideNoteShape({ title = '', sequence = '', contextView = '', partTitles = [], partition = '' } = {}) {
   const parts = Array.isArray(partTitles) ? partTitles.filter((item) => typeof item === 'string') : [];
   // 标题权重最高：字幕样本可能只覆盖一小段；分集标题能反映整门课的组织方式。
   const titleText = normalize(title);
   const partsText = normalize(parts.join(' '));
   const sequenceText = normalize(sequence);
   const contextText = normalize(contextView);
+
+  // 分区是平台自己给的内容归属：音乐/游戏/生活等分区先按"记录"处理，
+  // 不要因为字幕里没有公式就写成"暂无学科知识"。
+  const RECORD_PARTITIONS = ['音乐', '游戏', '生活', '影视', '动画', '鬼畜', '舞蹈', '美食', '运动', '动物圈'];
+  const partitionText = String(partition || '').trim();
+  if (partitionText && RECORD_PARTITIONS.some((name) => partitionText.includes(name))) {
+    return {
+      shape: SHAPES.RECORD,
+      noteType: 'record',
+      length: 'short',
+      domain: 'record',
+      confidence: 0.9,
+      reasons: [`分区为「${partitionText}」，按记录型组织`],
+    };
+  }
 
   const scores = {};
   const reasons = [];
@@ -134,7 +151,8 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
   if (longHit.length) reasons.push(`出现完整讲解线索「${longHit.slice(0, 2).join('、')}」`);
 
   const confidence = topScore === 0 ? 0 : Math.min(1, Number(((topScore - secondScore + 1) / (topScore + 2)).toFixed(2)));
-  return { shape, length, domain, confidence, reasons };
+  const noteType = shape === SHAPES.GENERAL ? 'record' : 'knowledge';
+  return { shape, noteType, length, domain, confidence, reasons };
 }
 
 /** 给模型看的一句话建议。没有信号时明确说"按通用形态"，不假装有结论。 */
@@ -143,12 +161,13 @@ function shapeSuggestion(result) {
     return '本段没有足够的领域信号：按通用形态组织，宁短不长，不要套用任何固定模板。';
   }
   const shapeLabel = {
+    [SHAPES.RECORD]: '记录（发生了什么、谁说的、版本/时间线/关键片段）',
     [SHAPES.PHRASE_TABLE]: '短语表（中文触发词 | 英文表达 | 真题篇数/频次 | 记忆点）',
     [SHAPES.DEFINITION_FORMULA]: '定义 / 公式与条件 / 推导步骤 / 例题',
     [SHAPES.ARGUMENT]: '论点 / 论据 / 成立条件',
     [SHAPES.STEPS]: '编号步骤 + 每步判据与易错点',
   }[result.shape] || result.shape;
-  const lengthLabel = result.length === 'long' ? '允许展开（仍受密度上限约束）' : '短笔记，每个知识点一两行';
+  const lengthLabel = result.length === 'long' ? '允许展开' : '宁短不长，一段只讲一个新点';
   const why = result.reasons.length ? `依据：${result.reasons.slice(0, 3).join('；')}。` : '';
   return `本门课更像「${shapeLabel}」；篇幅建议：${lengthLabel}。${why}如有相反证据可以改用更合适的形态，但不要套模板凑格式。`;
 }

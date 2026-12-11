@@ -660,6 +660,29 @@ class MediaAdapter {
     return null;
   }
 
+  /**
+   * 视频元信息：分区、UP 主、简介。
+   *
+   * 这三项决定笔记该按哪种架构组织：知识区/科技区走知识笔记，
+   * 音乐/游戏/生活/影视走记录（时间线、版本、事件、观点）。
+   * 取不到时返回 null，不阻塞跟随——只是少了这层判断依据。
+   */
+  async videoMeta(view, meta = this.meta(view)) {
+    try {
+      const params = await this.biliParams(view, meta);
+      if (!params) return null;
+      return {
+        partition: params.partition || '',
+        uploader: params.uploader || '',
+        description: params.description || '',
+        partTitle: params.partTitle || '',
+      };
+    } catch (error) {
+      this.recordDiagnostic('metaWarnings', { field: 'video-meta', error });
+      return null;
+    }
+  }
+
   async biliParams(view, meta = this.meta(view)) {
     const cheeseKey = this.identity(meta);
     if (cheeseKey.startsWith('bilibili:cheese:')) return this.cheeseParams(view, meta, cheeseKey);
@@ -679,6 +702,11 @@ class MediaAdapter {
       title: String(info.data.title || ''),
       partTitle: String(page?.part || ''),
       durationSeconds: Number(page?.duration || info.data.duration) || 0,
+      // 分区、UP 主与简介决定"这篇该按知识笔记还是记录笔记来组织"。
+      // 音乐区视频不会因为字幕里没有公式就该被写成"暂无学科知识"。
+      partition: String(info.data.tname || ''),
+      uploader: String(info.data.owner?.name || ''),
+      description: String(info.data.desc || '').slice(0, 400),
       wc,
       webview,
     } : null;

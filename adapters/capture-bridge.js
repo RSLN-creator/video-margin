@@ -227,6 +227,11 @@ async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts 
   if (endMs <= startMs) throw new Error(`片段区间非法：${startMs} → ${endMs}`);
 
   const media = mediaFromBinding(binding, { durationMs });
+  // 分区/UP/简介：决定笔记按知识架构还是记录架构组织。取不到就是 null，
+  // 不能因为一次接口失败让整段失去证据。
+  if (binding.videoMeta) {
+    media.videoMeta = await Promise.resolve(binding.videoMeta).catch(() => null);
+  }
   const segmentId = segmentIdFor(sourceKey, startMs, endMs);
   const subtitles = subtitlesInRange(binding.cues, startMs, endMs);
   const samples = samplesFromPage(job.page, { startMs, endMs });

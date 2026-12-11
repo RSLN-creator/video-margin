@@ -1851,6 +1851,8 @@ class VideoMarginPlugin extends Plugin {
   async bindSource(view, { key, meta }, choose) {
     const file = await this.media.noteFileFor(view, { choose, meta });
     if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
+    // 分区/UP/简介是"该写成知识笔记还是记录笔记"的依据，取不到不影响跟随。
+    binding.videoMeta = this.media.videoMeta ? this.media.videoMeta(view, meta) : Promise.resolve(null);
     binding.subtitles = (this.settings.useSubtitles ? this.media.cues(view, meta) : Promise.resolve([]))
       .then((cues) => {
         binding.cues = L.dedupeCues(cues);

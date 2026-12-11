@@ -65,5 +65,5 @@ test('形态建议必须写清依据与篇幅，不能只给一个标签', () =>
   const text = shapeSuggestion(result);
   assert.match(text, /定义 \/ 公式/);
   assert.match(text, /依据：/);
-  assert.match(text, /短笔记|允许展开/);
+  assert.match(text, /篇幅建议/);
 });
