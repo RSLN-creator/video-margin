@@ -20,6 +20,30 @@ const subtitleVerify = require('../domain/subtitle-verify');
 const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
 
 /**
+ * Resolve the Obsidian picker base from the host module. FuzzySuggestModal is not
+ * a global; lazy loading keeps this adapter testable outside Obsidian.
+ */
+function suggestModalBase() {
+  let failure = null;
+  try {
+    const obsidian = require('obsidian');
+    if (typeof obsidian.FuzzySuggestModal === 'function') return obsidian.FuzzySuggestModal;
+    if (typeof obsidian.Modal === 'function') return obsidian.Modal;
+    failure = new Error('obsidian 模块未导出 FuzzySuggestModal 或 Modal');
+  } catch (error) {
+    failure = error;
+  }
+  suggestModalBase.lastError = failure;
+  return class FallbackModal {
+    constructor(app) { this.app = app; }
+    setPlaceholder() { return this; }
+    open() { return this; }
+    close() { return this; }
+    onClose() {}
+  };
+}
+
+/**
  * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。
  *
  * 实测跳集窗口约 1.5 秒（视频先换、页面状态后跟）。采样间隔 500ms，
@@ -41,7 +65,8 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
 ]);
 
 function cheesePurchaseState(seasonData, episode) {
-  const payed = seasonData?.user_status?.payed;
+  const rawPayed = seasonData?.user_status?.payed;
+  const payed = rawPayed === undefined || rawPayed === null ? null : Number(rawPayed);
   if (payed === 1) return 'purchased';
   const text = `${episode?.label || ''} ${episode?.preview_toast || ''}`;
   if (/试看|购买/.test(text)) return 'preview-only';
@@ -482,7 +507,8 @@ class MediaAdapter {
     const app = this.plugin.app;
     return new Promise((resolve) => {
       let settled = false;
-      class NotePicker extends FuzzySuggestModal {
+      const Base = suggestModalBase();
+      class NotePicker extends Base {
         getItems() { return [null, ...files]; }
         getItemText(file) { return file?.path || '新建随堂笔记'; }
         onChooseItem(file) { settled = true; resolve(file); }
@@ -537,7 +563,26 @@ class MediaAdapter {
    * 走 webview 的 session.fetch，cookie 与用户实际登录态一致；未登录时接口返回空，
    * 这时只能如实说“未取到”，不能冒充“没有字幕”。
    */
-  async fetchJson(wc, url, webview) {
+  async fetchJson(wc, url, webview, { preferWebview = false } = {}) {
+    const fetchFromWebview = async () => {
+      if (!webview) return null;
+      try {
+        return await webview.executeJavaScript(
+          `fetch(${JSON.stringify(url)},{credentials:'include',signal:AbortSignal.timeout(5000)}).then(r=>r.ok?r.json():null)`,
+        );
+      } catch (error) {
+        this.recordDiagnostic('fetchErrors', { path: 'webview', url, message: error?.message || String(error) });
+        return null;
+      }
+    };
+
+    // Purchase status and player/v2 subtitles belong to the signed-in page session.
+    // A successful anonymous response from another Electron session must not mask it.
+    if (preferWebview) {
+      const pageData = await fetchFromWebview();
+      if (pageData) return pageData;
+    }
+
     if (wc?.session?.fetch) {
       try {
         let timer;
@@ -547,18 +592,13 @@ class MediaAdapter {
           if (data) return data;
         } finally { clearTimeout(timer); }
       } catch (error) {
-        // 会话内 fetch 失败（未登录、跨域、接口临时错误）不是终局：
-        // 记下原因后继续用 webview 内的 fetch 兜底。吞掉它会让"取不到字幕"
-        // 完全无从排查，而字幕缺失在界面上只表现为"今天没字幕"。
         this.recordDiagnostic('fetchErrors', { path: 'session', url, message: error?.message || String(error) });
       }
     }
-    try {
-      if (webview) return await webview.executeJavaScript(
-        `fetch(${JSON.stringify(url)},{credentials:'include',signal:AbortSignal.timeout(5000)}).then(r=>r.ok?r.json():null)`,
-      );
-    } catch (error) {
-      this.recordDiagnostic('fetchErrors', { path: 'webview', url, message: error?.message || String(error) });
+
+    if (!preferWebview) {
+      const pageData = await fetchFromWebview();
+      if (pageData) return pageData;
     }
     return null;
   }
@@ -575,7 +615,16 @@ class MediaAdapter {
     if (info?.code !== 0 || info.data?.bvid !== bvid) return null;
     const page = info.data.pages?.find((item) => Number(item.page) === part);
     const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
-    return cid ? { bvid, part, cid, wc, webview } : null;
+    return cid ? {
+      bvid,
+      part,
+      cid,
+      title: String(info.data.title || ''),
+      partTitle: String(page?.part || ''),
+      durationSeconds: Number(page?.duration || info.data.duration) || 0,
+      wc,
+      webview,
+    } : null;
   }
 
   async cheeseParams(view, meta, key) {
@@ -588,7 +637,7 @@ class MediaAdapter {
     let seasonData = null;
     let seasonId = /:ss(\d+)$/.exec(key)?.[1] || null;
     if (epId) {
-      const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview);
+      const byEp = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?ep_id=${epId}`, webview, { preferWebview: true });
       if (byEp?.code === 0 && byEp.data) {
         seasonData = byEp.data;
         seasonId = String(byEp.data.season_id || seasonId || '');
@@ -599,7 +648,7 @@ class MediaAdapter {
       if (!episode) return null;
     }
     if (!episode && seasonId) {
-      const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview);
+      const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview, { preferWebview: true });
       if (bySeason?.code === 0 && bySeason.data) {
         seasonData = bySeason.data;
         // 整季页面上"正在播哪一集"只有播放器知道，URL 不携带集号。
@@ -651,6 +700,7 @@ class MediaAdapter {
         seasonId: seasonId ? Number(seasonId) : null,
         epId: Number(episode.id) || (epId ? Number(epId) : null),
         title: episode.title || '',
+        seasonTitle: seasonData?.title || '',
         duration: Number(episode.duration) || 0,
         index: Number(episode.index) || null,
         // 是否已购买。**不能用 playable/episode_can_view 判**：真机实测
@@ -722,7 +772,7 @@ class MediaAdapter {
       if (info.cheese?.guessed) return status('unknown-episode');
       if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
-      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview);
+      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
       if (result?.code !== 0) return status('error');
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
@@ -738,7 +788,7 @@ class MediaAdapter {
       const trackCid = Number(url.searchParams.get('cid'));
       if (trackCid && trackCid !== cid) return status('error');
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
-      const body = await this.fetchJson(wc, url.href, webview);
+      const body = await this.fetchJson(wc, url.href, webview, { preferWebview: true });
       if (!Array.isArray(body?.body)) return status('error');
       const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
         .filter((cue) => Number.isFinite(cue.start) && cue.text);
@@ -750,12 +800,24 @@ class MediaAdapter {
       // 但可以按时长 + 标题共现两个维度拦住。宁可判为无字幕，
       // 也不能把别人的话写进用户的课程笔记。
       // 取不到标题/时长时属于"无法核对"，放行而不是误杀。
-      const durationSeconds = await this.videoDurationSeconds(view, meta);
+      const titleCandidates = [
+        info.partTitle,
+        info.cheese?.title,
+        info.title,
+        info.cheese?.seasonTitle,
+        meta?.title,
+      ].filter((value) => typeof value === 'string' && value.trim());
+      const durationSeconds = Number(info.cheese?.duration || info.durationSeconds)
+        || await this.videoDurationSeconds(view, meta);
       const verifyCues = (list) => subtitleVerify.subtitleBelongsToVideo(list, {
-        title: meta?.title || '',
+        titles: titleCandidates,
         durationSeconds,
       });
       let verdict = verifyCues(cues);
+      if (!verdict.ok && verdict.reason.includes('缺少可信的视频标题')) {
+        // Without a verifiable source title, matching duration alone is not proof.
+        return status('error');
+      }
       if (!verdict.ok) {
         // 错取或无 URL 都要重取：真机 8 次采样里只有 1 次拿到正确字幕
         // （2 次是别人视频的内容、5 次根本没给 URL），只试一次等于永远拿不到。
@@ -763,11 +825,11 @@ class MediaAdapter {
         // 直接放弃会把"偶发串台"变成"永久无字幕"，用户会觉得插件坏了。
         // 但也不能无限重试——最多 4 次，之后老实报 error 让上层降级为无字幕。
         for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
-          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`, webview);
+          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
           const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
             || (again?.data?.subtitle?.subtitles || [])[0];
           if (!trackAgain?.subtitle_url) continue;
-          const retryBody = await this.fetchJson(wc, new URL(trackAgain.subtitle_url, 'https://www.bilibili.com').href, webview);
+          const retryBody = await this.fetchJson(wc, new URL(trackAgain.subtitle_url, 'https://www.bilibili.com').href, webview, { preferWebview: true });
           const retryCues = (retryBody?.body || [])
             .map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
             .filter((cue) => Number.isFinite(cue.start) && cue.text);

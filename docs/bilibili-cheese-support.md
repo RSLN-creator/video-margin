@@ -26,3 +26,11 @@ DRM-protected video may produce a uniform black frame through canvas capture. Su
 Automated tests cover URL identity, paid-course API contracts, purchase-state distinctions, preview blocking, subtitle request parameters, trusted-host boundaries, and black-frame handling.
 
 These tests do not prove that the current episode can always be resolved from a season page in a real signed-in Obsidian Web Viewer, nor that Electron `capturePage` succeeds for every DRM surface. Keep real Vault acceptance open until an actual paid course is played and the resulting episode identity, subtitle cues, and saved image assets are inspected.
+
+
+## 登录态与字幕核验补充（2026-12-11）
+
+- 获取购买状态与 `player/v2` 时优先在正在播放的 WebViewer 内执行带 `credentials: include` 的请求；Electron session fetch 仅作为失败回退。避免另一个 session 的匿名 `payed=0` 或空字幕提前结束请求。
+- 普通 BV 视频保留官方 view API 返回的视频标题、分P标题与时长；Cheese 保留当前集标题和课程标题。字幕至少要与一个可信媒体标题达到主题共现阈值。
+- 缺少可信媒体标题不再视为“仅按时长验证成功”。时长吻合不能证明字幕内容归属；无法验证时拒绝字幕，进入语音补充/错误提示路径。
+- Cheese 的字幕重试必须复用初次请求的 `aid+cid`，不能退回空 `bvid`。

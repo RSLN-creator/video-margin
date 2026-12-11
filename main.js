@@ -2272,7 +2272,7 @@ class VideoMarginPlugin extends Plugin {
     if (status === 'locked') return '这集还没购买，只能看到试看内容；购买后才能获取完整字幕与笔记';
     if (status === 'login') return 'B 站字幕接口需要登录态，请确认当前 Web Viewer 已登录';
     if (status === 'unknown-episode') return '当前课程页无法确认正在播放的集数；请打开明确的单集链接后再跟随，避免字幕串集';
-    if (status === 'error') return '字幕获取或内容核验失败；未写入未经核实的字幕，请检查登录状态后重试';
+    if (status === 'error') return '字幕获取或归属核验失败；未写入无法确认属于当前视频的字幕。可稍后重试，或启用语音补充。'
     return '没读到可用字幕：B 站可能没有字幕，或当前播放器未提供字幕轨';
   }
 
