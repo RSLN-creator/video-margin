@@ -2084,14 +2084,17 @@ class VideoMarginPlugin extends Plugin {
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;
-    // 两项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
+    // 三项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
     // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
-    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled) return;
+    const wantsFollowScrolled = this.settings.followScroll !== false;
+    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled) return;
     void this.pipeline2.jobStore.get(jobId).then((record) => {
       const targetPath = record?.targetPath ?? null;
       if (!targetPath) return;
       const file = this.app.vault.getAbstractFileByPath(targetPath);
       if (!file) return;
+
+      if (wantsFollowScrolled) this.revealLatestSegment(file, signal);
 
       if (this.settings.linkDailyNotes) {
         void this.linkToDailyNote(file, signal).catch((error) => {
@@ -2109,6 +2112,55 @@ class VideoMarginPlugin extends Plugin {
       // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
       if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
+  }
+
+  /**
+   * 把刚写入的一段滚进视野，**但不抢焦点**。
+   *
+   * 为什么是硬约束而不是偏好：跟随期间用户很可能正在视频里操作（拖进度、
+   * 选集），或正在另一个分栏里读别的东西。任何 setActiveLeaf / focus()
+   * 都会把光标从用户手上夺走——打字打到一半跳走，比"没自动滚"糟得多。
+   *
+   * 因此只用源码模式编辑器自己的滚动接口，不碰 activeLeaf：
+   *   - 编辑器所在叶子不是活动叶子时，**完全不动它**（用户没在看，滚了也是白滚）；
+   *   - 判断"用户是否在上翻"要看**真实滚动位置**，不能只看光标：
+   *     插件追加内容不移动光标，用户滚到顶部读旧内容时光标仍在末尾——
+   *     只判光标会把他从顶部拽回底部；反过来，从没点过这篇笔记时光标停在
+   *     第 0 行，正文一长就永远不滚（静默失效）。
+   *   - 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
+   */
+  revealLatestSegment(file, signal) {
+    if (signal?.aborted || this.unloading) return;
+    const leaf = this.app.workspace.getLeavesOfType('markdown')
+      .find((item) => item.view?.file?.path === file.path);
+    if (!leaf) return;
+    // 用户没在这个叶子工作：不激活它，也就无从"滚给他看"。
+    if (this.app.workspace.activeLeaf !== leaf) return;
+    const editor = leaf.view?.editor;
+    if (!editor) return;
+    try {
+      const lastLine = Math.max(0, editor.lineCount() - 1);
+      const cursorLine = Number(editor.getCursor?.()?.line);
+      const cursorNearEnd = !Number.isFinite(cursorLine) || lastLine - cursorLine <= 20;
+
+      // 判据以**视口**为准：用户在往上翻（视口不在底部）就不打扰。
+      const info = editor.getScrollInfo?.();
+      const totalHeight = editor.getDoc?.()?.height;
+      const hasScrollInfo = info && Number.isFinite(info.top) && Number.isFinite(info.height) && Number.isFinite(totalHeight);
+      if (hasScrollInfo) {
+        const atBottom = info.top + info.height >= totalHeight - 24;
+        if (!atBottom) return;
+      } else if (!cursorNearEnd) {
+        // 拿不到滚动信息时退回光标判断（较弱的判据，但好过不判）
+        return;
+      }
+      // 第二个参数是 center：传 false 只滚到"可见"，传 true 会把末行居中、
+      // 末尾多出半屏空白。它不移动光标；不影响用户焦点，是因为本方法
+      // 从头到尾没有切换活动叶子、也没有主动聚焦。
+      editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
+    } catch (_) {
+      // 滚动失败不影响写入结果，也不值得打扰用户
+    }
   }
 
   /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */

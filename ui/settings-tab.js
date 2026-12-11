@@ -363,6 +363,13 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.linkDailyNotes = value;
         await this.plugin.saveData(this.plugin.settings);
       }));
+    // 跟随自动滚动：只把新写入的末段滚进视野，不切换活动叶子、不抢焦点。
+    new Setting(sectionContainer).setName('跟随自动滚动')
+      .setDesc('每写下一段，就把课程笔记滚到最新内容。仅当这篇笔记正是当前活动窗口且停在底部时生效，不会把光标从你手上夺走。')
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.followScroll !== false).onChange(async (value) => {
+        this.plugin.settings.followScroll = value;
+        await this.plugin.saveData(this.plugin.settings);
+      }));
     const folder = new Setting(sectionContainer).setName('笔记目录').setDesc('使用库内相对路径。留空会在库根目录创建。');
     folder.addText((input) => {
       input.setValue(this.plugin.settings.noteFolder);

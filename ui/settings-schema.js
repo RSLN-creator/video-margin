@@ -150,6 +150,9 @@ const DEFAULTS = {
   // 正式库需要显式授权（pipeline2AllowRealVault）；同一个视频出现多篇候选时仍弹选择器。
   autoCreateNotes: true,
   linkDailyNotes: false,
+  // 跟随自动滚动：新段落下笔后把笔记滚到末尾。默认开，但只在
+  // "这篇笔记是活动叶子且视口已在底部"时才动，属于不打扰的默认。
+  followScroll: true,
   noteBindings: {},
   noteFolder: 'Video Notes',
   /** 笔记文件名模板。空 = 用视频标题（默认行为）。占位符见 logic.NOTE_NAME_PLACEHOLDERS。 */
