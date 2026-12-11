@@ -52,6 +52,7 @@ const { NotePreview } = require('./ui/note-preview');
 const { SemanticTimelineModal } = require('./ui/semantic-timeline-modal');
 const { buildRecoveryView } = require('./ui/task-recovery');
 const { TaskRecoveryModal, NotePickerModal } = require('./ui/task-recovery-modal');
+const { CoverageAuditModal } = require('./ui/coverage-audit-modal');
 const { resolveModelRequestConfig } = require('./ai/model-request-config');
 const { estimateInputTokens } = require('./ai/model-capabilities');
 
@@ -402,6 +403,39 @@ class VideoMarginPlugin extends Plugin {
       drain: () => this.drainPipeline2(),
       pickTarget: () => new Promise((resolve) => new NotePickerModal(this.app, resolve).open()),
     }).open();
+  }
+
+  /**
+   * 对当前笔记做 coverage 只读对账；清除必须在 Modal 里二次确认。
+   *
+   * 只报告“正文里找不到草稿”的记录，不自动删除：那可能是用户手改的内容。
+   */
+  async openCoverageAuditDialog() {
+    if (!this.pipeline2) {
+      new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
+      return;
+    }
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== 'md') {
+      new Notice('请先打开要检查的笔记');
+      return;
+    }
+    try {
+      const audit = await this.pipeline2.coordinator.auditCoverage(file.path);
+      if (!audit.ok) {
+        new Notice(`对账失败：${audit.reason}`);
+        return;
+      }
+      if (!audit.summary.jobs) {
+        new Notice('当前笔记没有覆盖记录');
+        return;
+      }
+      new CoverageAuditModal(this.app, audit, {
+        clear: (jobIds) => this.pipeline2.coordinator.clearStaleCoverage(file.path, jobIds),
+      }).open();
+    } catch (error) {
+      new Notice(`对账失败：${this.short(error)}`);
+    }
   }
 
   subscribePlaybackCheckpoint(listener) {
@@ -767,6 +801,11 @@ class VideoMarginPlugin extends Plugin {
       id: 'pipeline2-recover',
       name: '2.0：处理阻塞/失败片段',
       callback: () => this.openRecoveryDialog(),
+    });
+    this.addCommand({
+      id: 'pipeline2-coverage-audit',
+      name: '2.0：检查当前笔记覆盖索引',
+      callback: () => this.openCoverageAuditDialog(),
     });
     this.addCommand({ id: 'clean-legacy-note', name: '备份当前笔记并清理旧版标记', checkCallback: (checking) => {
       const file = this.app.workspace.getActiveFile();

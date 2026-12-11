@@ -9,6 +9,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const coverageAuditLib = require('../domain/coverage-audit');
 const followContext = require('../domain/follow-context');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
@@ -445,6 +446,64 @@ class PipelineCoordinator {
       });
     }
     return result;
+  }
+
+  /**
+   * @role 只读对账某篇笔记的 coverage 记录与当前正文。
+   * @invariant 不删除任何记录；missing 可能包含用户手改，必须由 UI 显式确认后清除。
+   * @failure 笔记不存在/覆盖索引未装配时返回 ok:false，不把空结果当成“全部正常”。
+   */
+  async auditCoverage(targetPath) {
+    if (!targetPath || typeof targetPath !== 'string') {
+      return { ok: false, reason: '需要目标笔记路径' };
+    }
+    if (!this.coverage || typeof this.coverage.all !== 'function') {
+      return { ok: false, reason: '覆盖索引未装配' };
+    }
+    if (!this.jobStore || typeof this.jobStore.all !== 'function') {
+      return { ok: false, reason: '任务账本未装配' };
+    }
+    if (!this.notes || typeof this.notes.read !== 'function') {
+      return { ok: false, reason: '笔记接口未装配' };
+    }
+    const note = await this.notes.read(targetPath);
+    if (note === null || note === undefined) {
+      return { ok: false, reason: '目标笔记不存在' };
+    }
+    const [records, jobs] = await Promise.all([this.coverage.all(), this.jobStore.all()]);
+    const result = coverageAuditLib.auditCoverage({
+      records,
+      jobs,
+      noteMarkdown: note,
+      targetPath,
+    });
+    return { ok: true, targetPath, ...result };
+  }
+
+  /**
+   * @role 用户显式确认后清除 stale coverage；清除前按当前正文重新对账。
+   * @invariant 只删当前仍被判定 missing 的 jobId；present/unknown 一律不动。
+   * @failure 没有仍 stale 的记录时返回 ok:false，不误删。
+   */
+  async clearStaleCoverage(targetPath, jobIds) {
+    if (!this.coverage || typeof this.coverage.removeByJobIds !== 'function') {
+      return { ok: false, reason: '覆盖索引不支持选择性清除' };
+    }
+    const audit = await this.auditCoverage(targetPath);
+    if (!audit.ok) return audit;
+    const allowed = new Set(audit.summary.missingJobIds.map(String));
+    const ids = [...new Set((Array.isArray(jobIds) ? jobIds : [])
+      .map(String)
+      .filter((id) => allowed.has(id)))];
+    if (!ids.length) return { ok: false, reason: '没有仍处于 stale 的记录' };
+    const result = await this.coverage.removeByJobIds(ids);
+    return {
+      ok: true,
+      targetPath,
+      removed: result.removed,
+      jobIds: ids,
+      remaining: result.total,
+    };
   }
 
   /**
