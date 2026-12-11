@@ -307,6 +307,30 @@ test('coverageRecordedAtMs is optional legacy metadata but must be a media-milli
   assert.throws(() => C.validateJob({ ...job, coverageRecordedAtMs: -1 }), /非负整数毫秒/);
 });
 
+test('writingMetrics 只接受非负计数与有限比值', () => {
+  const job = bareJob({ targetPath: '课程/x.md' });
+  const metrics = {
+    schemaVersion: 1,
+    measuredAtMs: 123456,
+    durationMs: 15000,
+    draftChars: 300,
+    subtitleChars: 80,
+    transcriptChars: 20,
+    evidenceChars: 100,
+    charsPerMinute: 1200,
+    evidenceRatio: 3,
+  };
+  assert.doesNotThrow(() => C.validateJob({ ...job, writingMetrics: metrics }));
+  assert.throws(() => C.validateJob({
+    ...job,
+    writingMetrics: { ...metrics, draftChars: -1 },
+  }), /draftChars/);
+  assert.throws(() => C.validateJob({
+    ...job,
+    writingMetrics: { ...metrics, evidenceRatio: Infinity },
+  }), /evidenceRatio/);
+});
+
 test('schemaVersion 不匹配即拒绝，不做兼容猜测', () => {
   const course = C.createCourse({
     courseId: 'c1',

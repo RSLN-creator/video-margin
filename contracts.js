@@ -595,6 +595,23 @@ function validateJob(job) {
       fail('contextSectionPath', 'contextSectionPath 必须是最多 8 项的非空字符串数组');
     }
   }
+  if (job.writingMetrics !== undefined && job.writingMetrics !== null) {
+    const metrics = job.writingMetrics;
+    if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) {
+      fail('writingMetrics', 'writingMetrics 必须是对象');
+    }
+    requireMediaMs(metrics.measuredAtMs, 'writingMetrics.measuredAtMs');
+    for (const key of ['durationMs', 'draftChars', 'subtitleChars', 'transcriptChars', 'evidenceChars']) {
+      if (!Number.isSafeInteger(metrics[key]) || metrics[key] < 0) {
+        fail(`writingMetrics.${key}`, `writingMetrics.${key} 必须是非负安全整数`);
+      }
+    }
+    for (const key of ['charsPerMinute', 'evidenceRatio']) {
+      if (metrics[key] !== null && (!Number.isFinite(metrics[key]) || metrics[key] < 0)) {
+        fail(`writingMetrics.${key}`, `writingMetrics.${key} 必须是非负有限数字或 null`);
+      }
+    }
+  }
   if (job.blockReason !== undefined && job.blockReason !== null) {
     const allowed = Object.values(BLOCK_REASON);
     if (!allowed.includes(job.blockReason)) fail('job.blockReason', `job.blockReason 必须是 ${allowed.join(' / ')}`);
