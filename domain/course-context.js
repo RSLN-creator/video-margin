@@ -362,59 +362,272 @@ function applyDelta(context, delta, options = {}) {
 
   return { applied: true, rejected, ids };
 }
+const MAX_TREE_ITEMS_PER_SECTION = 6;
+
+function newTreeNode(title, depth, path) {
+  return {
+    title,
+    depth,
+    path,
+    children: [],
+    concepts: [],
+    formulas: [],
+    examples: [],
+  };
+}
+
+/**
+ * @role Build the heading tree and attach concepts/formulas/examples to their section.
+ * @input context with sectionPath-bearing items; sections from note/markdown-assembler.
+ * @invariant Match exact section path first, then the last title; unmatched items go to an explicit
+ *   "未归入现有章节" bucket instead of being attached to a guessed parent.
+ */
+function buildTitleTree(context, sections) {
+  const source = Array.isArray(sections) ? sections.filter((item) => item && item.title) : [];
+  const roots = [];
+  const stack = [];
+  const byPath = new Map();
+  for (const section of source) {
+    const title = String(section.title).trim();
+    if (!title) continue;
+    const depth = Number.isInteger(section.depth) ? section.depth : 3;
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    const parent = stack.length ? stack[stack.length - 1] : null;
+    const node = newTreeNode(title, depth, [...(parent ? parent.path : []), title]);
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+    stack.push(node);
+    byPath.set(node.path.map(keyOf).join('/'), node);
+  }
+
+  /** Only used when the note has no h3/h4 headings but the rebuilt index has section paths. */
+  const ensurePath = (path) => {
+    let parent = null;
+    const prefix = [];
+    for (const raw of path) {
+      const title = String(raw || '').trim();
+      if (!title) continue;
+      prefix.push(title);
+      const mapKey = prefix.map(keyOf).join('/');
+      let node = byPath.get(mapKey);
+      if (!node) {
+        node = newTreeNode(title, parent ? parent.depth + 1 : 3, prefix.slice());
+        if (parent) parent.children.push(node);
+        else roots.push(node);
+        byPath.set(mapKey, node);
+      }
+      parent = node;
+    }
+    return parent;
+  };
+
+  const unfiled = newTreeNode('（未归入现有章节）', 3, []);
+  unfiled.synthetic = true;
+  let hasUnfiled = false;
+
+  const findNode = (item) => {
+    const path = Array.isArray(item?.sectionPath)
+      ? item.sectionPath.map((part) => String(part || '').trim()).filter(Boolean)
+      : [];
+    if (!path.length) return null;
+    const exact = byPath.get(path.map(keyOf).join('/'));
+    if (exact) return exact;
+    if (!roots.length) return ensurePath(path);
+    // h2 分章与 h3 小节混写时，重建路径可能比标题树多一层；只按最后一个标题找最近节点。
+    const target = keyOf(path[path.length - 1]);
+    let found = null;
+    const walk = (list) => {
+      for (const node of list) {
+        if (keyOf(node.title) === target) found = node;
+        walk(node.children);
+      }
+    };
+    walk(roots);
+    return found;
+  };
+
+  const attach = (items, field) => {
+    for (const item of Array.isArray(items) ? items : []) {
+      const node = findNode(item);
+      if (node) node[field].push(item);
+      else {
+        hasUnfiled = true;
+        unfiled[field].push(item);
+      }
+    }
+  };
+  attach(context?.concepts, 'concepts');
+  attach(context?.formulas, 'formulas');
+  attach(context?.examples, 'examples');
+
+  if (hasUnfiled) roots.push(unfiled);
+  return roots;
+}
+
+function treeItemLine(item, field) {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  if (field === 'concepts') {
+    const name = clean(item?.name);
+    if (!name) return '';
+    const summary = clean(item?.definitionSummary).slice(0, 140);
+    const conditions = clean(item?.conditions).slice(0, 90);
+    return `概念：${name}${summary ? ` — ${summary}` : ''}${conditions ? `（条件：${conditions}）` : ''}`;
+  }
+  if (field === 'formulas') {
+    const expression = clean(item?.expression);
+    if (!expression) return '';
+    const conditions = clean(item?.conditions).slice(0, 110);
+    return `公式：${expression}${conditions ? `（条件：${conditions}）` : ''}`;
+  }
+  // 重建出的题干可能带换行与"例题："前缀；标题树是一行一项，显示前先压平。
+  const question = clean(item?.questionSummary)
+    .replace(/^(?:例题|例|练习题|习题)\s*[\d一二三四五六七八九十]*\s*[：:、.．]\s*/, '')
+    .slice(0, 160);
+  if (!question) return '';
+  const step = clean(item?.currentStep).slice(-150);
+  return `例题：${question}${step ? `（已写到：${step}）` : ''}`;
+}
+
+function resolveCurrentNode(roots, currentPath) {
+  const path = Array.isArray(currentPath)
+    ? currentPath.map((part) => String(part || '').trim()).filter(Boolean)
+    : [];
+  if (!path.length) return null;
+  let exact = null;
+  let lastMatch = null;
+  const walk = (list) => {
+    for (const node of list) {
+      if (path.length === node.path.length && node.path.every((part, index) => keyOf(part) === keyOf(path[index]))) {
+        exact = node;
+      }
+      if (keyOf(node.title) === keyOf(path[path.length - 1])) lastMatch = node;
+      walk(node.children);
+    }
+  };
+  walk(roots);
+  // 同名标题可能出现在多个父节点下：先认完整路径，找不到才退回最后一个同名节点。
+  return exact || lastMatch;
+}
+
+function renderTreeNode(node, currentNode, lines, indent = 0) {
+  const pad = '  '.repeat(Math.max(0, indent));
+  lines.push(`${pad}- ${node.title}${node === currentNode ? '（当前章节）' : ''}`);
+  const fields = ['concepts', 'formulas', 'examples'];
+  const entries = [];
+  for (const field of fields) {
+    for (const item of Array.isArray(node[field]) ? node[field] : []) entries.push({ field, item });
+  }
+  const itemPad = `${pad}  `;
+  for (let index = 0; index < entries.length; index += 1) {
+    if (index >= MAX_TREE_ITEMS_PER_SECTION) {
+      lines.push(`${itemPad}· 另有 ${entries.length - MAX_TREE_ITEMS_PER_SECTION} 条未列出`);
+      break;
+    }
+    const line = treeItemLine(entries[index].item, entries[index].field);
+    if (line) lines.push(`${itemPad}· ${line}`);
+  }
+  for (const child of node.children) renderTreeNode(child, currentNode, lines, indent + 1);
+}
+
+/**
+ * @role Render the title tree within a character budget.
+ * @order Keep the most recent top-level sections; older roots are dropped before the current one.
+ * @failure Never invent missing headings or items; a truncated tree says so explicitly.
+ */
+function formatTitleTree(roots, options = {}) {
+  const list = Array.isArray(roots) ? roots.filter((node) => node && node.title) : [];
+  if (!list.length) return '';
+  const maxChars = Number.isInteger(options.maxChars) && options.maxChars > 0
+    ? options.maxChars
+    : DEFAULT_LIMITS.maxChars;
+  const current = resolveCurrentNode(list, options.currentPath);
+  const blocks = list.map((node) => {
+    const lines = [];
+    renderTreeNode(node, current, lines, 0);
+    return lines.join('\n');
+  });
+
+  const kept = blocks.slice();
+  const render = () => {
+    const dropped = blocks.length - kept.length;
+    const body = kept.join('\n');
+    return dropped ? `（较早的 ${dropped} 个顶层章节已省略）\n${body}` : body;
+  };
+  // 从最早处逐个丢，直到"省略标记 + 保留内容"也装进预算；
+  // 不能先算正文再追加标记，否则标记本身会把最近一章挤出预算。
+  while (kept.length > 1 && render().length > maxChars) kept.shift();
+  let text = render();
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars)}\n…（标题树已截断）`;
+  }
+  return text;
+}
+
 /**
  * @role Build the token-bounded prompt context.
  * @budget Long-term concepts/formulas; mid-term section/open examples/section list.
  * @invariant Recent body text belongs to the caller; section titles prevent duplicate headings.
+ * @option titleTree 使用标题树（概念/公式/例题归入章节）；默认关闭以保持既有调用方形状。
  */
 function buildContextView(context, options = {}) {
   const maxChars = Number.isInteger(options.maxChars) ? options.maxChars : DEFAULT_LIMITS.maxChars;
   const lines = [];
+  const sections = Array.isArray(options.sections) ? options.sections.filter((s) => s && s.title) : [];
 
   if (context.currentSectionTitle || context.currentSectionId) {
     lines.push(`当前章节：${context.currentSectionTitle || context.currentSectionId}`);
   }
 
-  const sections = Array.isArray(options.sections) ? options.sections.filter((s) => s && s.title) : [];
-  if (sections.length) {
-    // 只列标题，不带正文：模型需要的是"这些主题已经建过节"，不是内容摘要
-    lines.push('笔记里已有的章节（按顺序）：');
-    for (const section of sections.slice(-DEFAULT_LIMITS.sectionListMax)) {
-      const depth = Number.isInteger(section.depth) ? section.depth : 3;
-      lines.push(`${'  '.repeat(Math.max(0, depth - 3))}- ${section.title}`);
+  if (options.titleTree) {
+    const tree = buildTitleTree(context, sections);
+    const treeText = formatTitleTree(tree, {
+      maxChars: Number.isInteger(options.treeBudget) ? options.treeBudget : DEFAULT_LIMITS.maxChars,
+      currentPath: context.currentSectionPath,
+    });
+    if (treeText) {
+      lines.push(`笔记标题树（按已写顺序；概念/公式/例题归入对应章节）：\n${treeText}`);
     }
-  }
-
-  const concepts = context.concepts.slice(-DEFAULT_LIMITS.concepts);
-  if (concepts.length) {
-    lines.push('已讲概念（含已有解释摘要）：');
-    for (const c of concepts) {
-      const summary = String(c.definitionSummary || '').trim().slice(0, 160);
-      const conditions = String(c.conditions || '').trim().slice(0, 100);
-      lines.push(`- ${c.name}${summary ? `：${summary}` : ''}${conditions ? `（条件：${conditions}）` : ''}`);
+  } else {
+    if (sections.length) {
+      // 只列标题，不带正文：模型需要的是"这些主题已经建过节"，不是内容摘要
+      lines.push('笔记里已有的章节（按顺序）：');
+      for (const section of sections.slice(-DEFAULT_LIMITS.sectionListMax)) {
+        const depth = Number.isInteger(section.depth) ? section.depth : 3;
+        lines.push(`${'  '.repeat(Math.max(0, depth - 3))}- ${section.title}`);
+      }
     }
-  }
 
-  const formulas = context.formulas.slice(-DEFAULT_LIMITS.formulas);
-  if (formulas.length) {
-    lines.push('已讲公式（含适用条件与已记录符号）：');
-    for (const f of formulas) {
-      const conditions = String(f.conditions || '').trim().slice(0, 120);
-      const symbols = String(f.symbols || '').trim().slice(0, 120);
-      lines.push(`- ${f.expression}${conditions ? `（适用条件：${conditions}）` : ''}${symbols ? `（符号：${symbols}）` : ''}`);
+    const concepts = context.concepts.slice(-DEFAULT_LIMITS.concepts);
+    if (concepts.length) {
+      lines.push('已讲概念（含已有解释摘要）：');
+      for (const c of concepts) {
+        const summary = String(c.definitionSummary || '').trim().slice(0, 160);
+        const conditions = String(c.conditions || '').trim().slice(0, 100);
+        lines.push(`- ${c.name}${summary ? `：${summary}` : ''}${conditions ? `（条件：${conditions}）` : ''}`);
+      }
     }
-  }
 
-  // Markdown 重建无法可靠判断一道例题在课堂里是否已经完全讲完；
-  // 因此不能把 status=open 当成"未完成"，也不能漏掉已标记 completed 的历史步骤。
-  // 这里统一列出题干与已写步骤，只提供去重依据，不替模型判断本段是否有新步骤。
-  const examples = context.examples.slice(-DEFAULT_LIMITS.examples);
-  if (examples.length) {
-    lines.push('已记录例题（题干与已有步骤；不代表解题状态）：');
-    for (const e of examples) {
-      const question = String(e.questionSummary || '').trim().slice(0, 180);
-      const step = String(e.currentStep || '').trim().slice(-320);
-      lines.push(`- ${question}${step ? `｜已有步骤：${step}` : ''}`);
+    const formulas = context.formulas.slice(-DEFAULT_LIMITS.formulas);
+    if (formulas.length) {
+      lines.push('已讲公式（含适用条件与已记录符号）：');
+      for (const f of formulas) {
+        const conditions = String(f.conditions || '').trim().slice(0, 120);
+        const symbols = String(f.symbols || '').trim().slice(0, 120);
+        lines.push(`- ${f.expression}${conditions ? `（适用条件：${conditions}）` : ''}${symbols ? `（符号：${symbols}）` : ''}`);
+      }
+    }
+
+    // Markdown 重建无法可靠判断一道例题在课堂里是否已经完全讲完；
+    // 因此不能把 status=open 当成"未完成"，也不能漏掉已标记 completed 的历史步骤。
+    // 这里统一列出题干与已写步骤，只提供去重依据，不替模型判断本段是否有新步骤。
+    const examples = context.examples.slice(-DEFAULT_LIMITS.examples);
+    if (examples.length) {
+      lines.push('已记录例题（题干与已有步骤；不代表解题状态）：');
+      for (const e of examples) {
+        const question = String(e.questionSummary || '').trim().slice(0, 180);
+        const step = String(e.currentStep || '').trim().slice(-320);
+        lines.push(`- ${question}${step ? `｜已有步骤：${step}` : ''}`);
+      }
     }
   }
 
@@ -427,10 +640,17 @@ function buildContextView(context, options = {}) {
   if (recent) {
     const budget = Number.isInteger(options.recentBudget) ? options.recentBudget : DEFAULT_LIMITS.recentBodyChars;
     const clipped = recent.length > budget ? `…（前文已截断）\n${recent.slice(-budget)}` : recent;
-    text = text ? `${text}\n\n## 已写入的最近正文（不要重写这些内容）\n${clipped}` : `## 已写入的最近正文（不要重写这些内容）\n${clipped}`;
+    const meta = options.recentMeta && Number.isInteger(options.recentMeta.paragraphCount)
+      ? `；最近 ${options.recentMeta.paragraphCount}/${options.recentMeta.totalParagraphs} 段`
+        + `${options.recentMeta.truncated ? '，受字符预算截断' : ''}`
+      : '';
+    const header = `## 已写入的最近正文（不要重写这些内容${meta}）`;
+    text = text ? `${text}\n\n${header}\n${clipped}` : `${header}\n${clipped}`;
   }
 
-  if (text.length > maxChars) {
+  // titleTree 模式下标题树与最近正文各有独立预算，不能再从整段开头切，
+  // 否则会先丢掉"当前章节/标题树"——那正是续写判断最需要的部分。
+  if (!options.titleTree && text.length > maxChars) {
     // 超预算时从最旧的概念/公式开始丢，优先保住当前章节与未完成例题。
     text = text.slice(text.length - maxChars);
     text = `（前文已省略）\n${text}`;
@@ -1131,6 +1351,8 @@ module.exports = {
   emptyContext,
   applyDelta,
   buildContextView,
+  buildTitleTree,
+  formatTitleTree,
   rebuildFromMarkdown,
   validateContext,
   upsertConcept,

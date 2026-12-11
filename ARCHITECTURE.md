@@ -75,7 +75,8 @@
 | 契约 | `contracts.js` | 枚举、ID 生成、五个核心对象校验 | ✅ | ❌ | ❌ |
 | domain | `domain/media-timeline.js` | 跳播检测、观看区间并集、覆盖率 | ✅ | ❌ | ❌ |
 | domain | `domain/completion-policy.js` | 三维状态判定（观看/笔记/学习） | ✅ | ❌ | ❌ |
-| domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建 | ✅ | ❌ | ❌ |
+| domain | `domain/course-context.js` | 概念·公式·例题增量索引、预算裁剪、重建、标题树 | ✅ | ✅ | ❌ |
+| domain | `domain/follow-context.js` | 跟随上下文策略：近邻段数、字符预算、`随堂笔记` 边界 | ✅ | ✅ | ❌ |
 | domain | `domain/coverage-index.js` | 课程覆盖判定：重叠率、相邻排除、记录合并 | ✅ | ✅ | ✅ |
 | domain | `domain/subtitle-verify.js` | 字幕是否属于本视频：时长吻合 + 标题共现 | ✅ | ✅ | ✅ |
 | domain | `domain/audio-evidence.js` | PCM/WAV 编解码、音频覆盖区间、静音判定 | ✅ | ✅ | ✅ |
@@ -83,7 +84,7 @@
 | ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ | ❌ | ❌ |
 | ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ | ❌ | ❌ |
 | ai | `ai/retry-policy.js` | 错误分类、退避、Retry-After | ✅ | ❌ | ❌ |
-| ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ | ❌ | ❌ |
+| ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ | ✅ | ❌ |
 | infrastructure | `infrastructure/job-store.js` | 任务持久化、状态机、迁移、配额 | ✅ | ❌ | ❌ |
 | infrastructure | `infrastructure/asset-store.js` | 截图/音频落盘、哈希去重、配额 | ✅ | ❌ | ❌ |
 | application | `application/pipeline-coordinator.js` | 采集→落盘→**转写**→入队→生成→组装→提交、调度、恢复 | ✅ | ❌ | ❌ |
@@ -385,7 +386,11 @@ JobStore(queued) → bundleFromJob（校验证据与附件）→ buildContextVie
 | --- | --- | --- |
 | 长期 | 概念 + 公式（含适用条件） | `CourseContext`，可从正文重建 |
 | 中期 | 当前章节 + 未完成例题 | 同上 |
-| 短期 | 最近 2–5 段完整正文 | 已提交笔记 |
+| 短期 | 最近 2 / 5 / 整篇正文，由 `contextStrategy` 决定，受字符预算 | 已提交笔记，`domain/follow-context.js` |
+
+`contextStrategy` 默认 `balanced`。标题树取代原来的扁平清单，概念/公式/例题按
+`sectionPath` 归入章节；本次实际策略与回传段数写进 Job 的 `contextPolicy`，
+用于回答"这条笔记当时看到了多少历史正文"。
 
 `CourseContext` **不是第二套笔记**，只是可重建的上下文缓存。
 

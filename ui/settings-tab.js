@@ -22,7 +22,8 @@ const { resolveModelRequestConfig } = require('../ai/model-request-config');
 const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
-const { customPromptFrom, DETAILS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
+const { normalizeContextStrategy } = require('../domain/follow-context');
+const { customPromptFrom, CONTEXT_STRATEGIES, DETAILS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
 
 class VMSettingTab extends PluginSettingTab {
   constructor(plugin) {
@@ -803,14 +804,17 @@ class VMSettingTab extends PluginSettingTab {
     subSection('上下文');
 
     new Setting(sectionContainer)
-      .setName('回传上文条目数')
-      .setDesc('把最近几条笔记一起发给模型，避免重复。0 = 不回传（最省，但可能重复）；这不是模型 Token 上下文长度。')
-      .addSlider((s) =>
-        s.setLimits(0, 10, 1).setValue(this.plugin.settings.contextEntries).setDynamicTooltip().onChange(async (v) => {
-          this.plugin.settings.contextEntries = v;
+      .setName('上下文策略')
+      .setDesc('标题树与结构化索引始终附带；这里决定最近原文回传多少。精简=2 段，平衡=5 段，完整=整篇（受字符预算限制，长笔记保留最近部分）。')
+      .addDropdown((d) => {
+        for (const option of CONTEXT_STRATEGIES) d.addOption(option.id, option.label);
+        d.setValue(normalizeContextStrategy(this.plugin.settings.contextStrategy));
+        d.onChange(async (v) => {
+          // 只接受已知策略：拼错的值不应把上下文静默清空。
+          this.plugin.settings.contextStrategy = normalizeContextStrategy(v);
           await this.plugin.saveData(this.plugin.settings);
-        }),
-      );
+        });
+      });
 
     const budgetHost = sectionContainer.createDiv({ cls: 'setting-item-description vm-token-budget' });
     const renderTokenBudget = () => {

@@ -1,0 +1,166 @@
+'use strict';
+
+/**
+ * @role 跟随阶段的上下文策略：决定回传多少"已写入正文"，而不是每次全量注入。
+ * @flow Markdown → `## 随堂笔记` 正文 → 段落 → 最近 N 段（含字符预算）→ prompt 的 recentBody。
+ * @invariant 只读 `## 随堂笔记` 小节；frontmatter、用户其他小节与待核实 callout 不进入上下文。
+ * @boundary 纯模块：不依赖 Obsidian、DOM、网络。
+ */
+
+/**
+ * 三档策略的取值依据：
+ *   - 段数来自产品规格（compact 2 / balanced 5 / full 全文）；
+ *   - 字符预算是对模型输入窗口的保守护栏，不是 token 计数；
+ *   - full 仍设上限，因为整篇笔记可能比本段证据大一个数量级，无上限会把证据挤掉。
+ */
+const STRATEGIES = Object.freeze({
+  compact: Object.freeze({
+    id: 'compact',
+    label: '精简',
+    nearParagraphs: 2,
+    nearChars: 600,
+    treeChars: 1000,
+  }),
+  balanced: Object.freeze({
+    id: 'balanced',
+    label: '平衡',
+    nearParagraphs: 5,
+    nearChars: 1600,
+    treeChars: 1600,
+  }),
+  full: Object.freeze({
+    id: 'full',
+    label: '完整',
+    nearParagraphs: Number.POSITIVE_INFINITY,
+    nearChars: 8000,
+    treeChars: 2600,
+  }),
+});
+
+const STRATEGY_LIST = Object.freeze(Object.keys(STRATEGIES));
+const DEFAULT_CONTEXT_STRATEGY = 'balanced';
+
+/** 未知/缺省值一律回 balanced，不让一个拼错的设置把上下文静默清空。 */
+function normalizeContextStrategy(value) {
+  const key = String(value ?? '').trim();
+  return Object.prototype.hasOwnProperty.call(STRATEGIES, key) ? key : DEFAULT_CONTEXT_STRATEGY;
+}
+
+function strategyProfile(value) {
+  return STRATEGIES[normalizeContextStrategy(value)];
+}
+
+function treeBudgetFor(value) {
+  return strategyProfile(value).treeChars;
+}
+
+/**
+ * @role 取 `## 随堂笔记` 小节的正文。
+ * @scope 排除 frontmatter 与其它用户小节；找不到该小节时返回空串，不退化成整份文件。
+ */
+function noteBody(markdown) {
+  const text = String(markdown || '').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => /^#{1,6}\s+随堂笔记\s*$/.test(line.trim()));
+  if (start < 0) return '';
+  const depth = (/^#+/.exec(lines[start].trim())?.[0].length) || 2;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const match = /^(#{1,6})\s/.exec(lines[i]);
+    if (match && match[1].length <= depth) { end = i; break; }
+  }
+  return lines.slice(start + 1, end).join('\n').trim();
+}
+
+/**
+ * @role 按空行切段，但不切断围栏代码块。
+ * @invariant 待核实 callout 是给核对者的元信息，不作为"近邻原文"回灌给模型。
+ */
+function splitParagraphs(text) {
+  const source = String(text || '').replace(/\r\n/g, '\n');
+  const paragraphs = [];
+  let current = [];
+  let fence = null;
+
+  const flush = () => {
+    const value = current.join('\n').trim();
+    if (value) paragraphs.push(value);
+    current = [];
+  };
+
+  for (const line of source.split('\n')) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!fence) fence = marker;
+      else if (fence === marker) fence = null;
+      current.push(line);
+      continue;
+    }
+    if (!fence && !line.trim()) {
+      flush();
+      continue;
+    }
+    current.push(line);
+  }
+  flush();
+  return paragraphs.filter((paragraph) => !/^>\s*\[!/.test(paragraph));
+}
+
+/**
+ * @role 选出要回传的最近正文，并按字符预算从最早处裁剪。
+ * @input markdown 为完整笔记；strategy 为 compact / balanced / full。
+ * @output text 已按预算裁剪；truncated 只表示预算裁剪，不表示策略本来就不回传更早段落。
+ */
+function selectNearContext(markdown, strategy, options = {}) {
+  const profile = strategyProfile(strategy);
+  const paragraphs = splitParagraphs(noteBody(markdown));
+  const limit = Number.isFinite(profile.nearParagraphs)
+    ? Math.max(0, profile.nearParagraphs)
+    : paragraphs.length;
+  const selected = paragraphs.slice(Math.max(0, paragraphs.length - limit));
+  const budgetChars = Number.isInteger(options.maxChars) && options.maxChars > 0
+    ? options.maxChars
+    : profile.nearChars;
+
+  const kept = [];
+  let used = 0;
+  for (let i = selected.length - 1; i >= 0; i -= 1) {
+    const paragraph = selected[i];
+    const cost = paragraph.length + (kept.length ? 2 : 0);
+    if (used + cost <= budgetChars) {
+      kept.unshift(paragraph);
+      used += cost;
+      continue;
+    }
+    if (!kept.length) {
+      const tail = paragraph.slice(Math.max(0, paragraph.length - budgetChars));
+      if (tail) kept.unshift(`…${tail}`);
+      used = budgetChars;
+    }
+    break;
+  }
+
+  return {
+    strategy: profile.id,
+    text: kept.join('\n\n'),
+    budgetChars,
+    paragraphCount: kept.length,
+    selectedParagraphs: selected.length,
+    totalParagraphs: paragraphs.length,
+    omittedParagraphs: Math.max(0, paragraphs.length - kept.length),
+    truncated: kept.length < selected.length,
+  };
+}
+
+module.exports = {
+  STRATEGIES,
+  STRATEGY_LIST,
+  DEFAULT_CONTEXT_STRATEGY,
+  normalizeContextStrategy,
+  strategyProfile,
+  treeBudgetFor,
+  noteBody,
+  splitParagraphs,
+  selectNearContext,
+};
