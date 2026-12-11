@@ -64,7 +64,11 @@ test('catalogue explains optional selection and the semantic label rules', () =>
   assert.match(reference, /#重点/);
   assert.match(reference, /颜色只是语义提示/);
   assert.match(reference, /不要固定标题数量/);
-  assert.match(reference, /Mermaid/);
+  const processReference = buildOutputPatternReference({
+    title: '信号处理步骤流程',
+    sequence: '首先读取输入，接着完成转换，最后输出结果。',
+  });
+  assert.match(processReference, /Mermaid/, '流程模板的示例应包含可选 Mermaid 形式');
 });
 
 test('every generation request receives evidence-aware template recommendations', () => {
