@@ -16,6 +16,7 @@
 const L = require('../logic');
 const { recordInterval } = require('../follow');
 const { DEFAULT_OUTPUT_LANGUAGE, OUTPUT_LANGUAGES } = require('../ai/output-language');
+const { DEFAULT_CONTEXT_STRATEGY, STRATEGY_LIST } = require('../domain/follow-context');
 
 
 const PREVIOUS_DEFAULT_PROMPT = `你是一位擅长做学习笔记的学生。输入是一段视频的时间区间、字幕和按时间排列的画面截图。你的任务不是转述课堂，也不是描述画面，而是把这段内容整理成一篇可以直接复习的笔记。
@@ -100,6 +101,18 @@ const STYLES = [
   { id: 'solid', label: '纯色' },
 ];
 
+/** 策略 id 列表归 domain/follow-context；标签里的段数/整篇是界面文案，改 nearParagraphs 时必须同步。 */
+const CONTEXT_STRATEGY_LABELS = {
+  compact: '精简 — 最近 2 段',
+  balanced: '平衡 — 最近 5 段（推荐）',
+  full: '完整 — 整篇（受字符预算限制）',
+};
+
+const CONTEXT_STRATEGIES = STRATEGY_LIST.map((id) => ({
+  id,
+  label: CONTEXT_STRATEGY_LABELS[id] || id,
+}));
+
 const TTS_VOICES = [
   { id: 'stella', label: 'Stella（女声）' },
   { id: 'tide', label: 'Tide（男声）' },
@@ -118,7 +131,7 @@ const DEFAULTS = {
   imageQuality: 86,
   withImages: true,
   // 上下文
-  contextEntries: 3,
+  contextStrategy: DEFAULT_CONTEXT_STRATEGY,
   // 百分比是相对于官方可用输入容量/输出上限；输入容量先为最大输出上限留足空间。
   inputBudgetPercent: 100,
   outputBudgetPercent: 100,
@@ -187,4 +200,5 @@ module.exports = {
   STYLES,
   TTS_VOICES,
   OUTPUT_LANGUAGES,
+  CONTEXT_STRATEGIES,
 };

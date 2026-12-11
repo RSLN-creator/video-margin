@@ -9,6 +9,7 @@
 
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
+const followContext = require('../domain/follow-context');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
@@ -139,20 +140,9 @@ function titleFromMedia(media) {
 /**
  * @role Return existing body from the "随堂笔记" section as no-rewrite context.
  * @scope Exclude frontmatter and unrelated user-authored sections from the prompt budget.
+ * @owner domain/follow-context.js; kept here as a compatibility export for existing callers/tests.
  */
-function previousBody(markdown) {
-  const text = String(markdown || '').replace(/\r\n/g, '\n');
-  const lines = text.split('\n');
-  const start = lines.findIndex((line) => /^#{1,6}\s+随堂笔记\s*$/.test(line.trim()));
-  if (start < 0) return '';
-  const depth = (/^#+/.exec(lines[start].trim())?.[0].length) || 2;
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i += 1) {
-    const m = /^(#{1,6})\s/.exec(lines[i]);
-    if (m && m[1].length <= depth) { end = i; break; }
-  }
-  return lines.slice(start + 1, end).join('\n').trim();
-}
+const previousBody = followContext.noteBody;
 
 class PipelineCoordinator {
   /**
@@ -168,7 +158,6 @@ class PipelineCoordinator {
    * @param {object} deps.retry            { classifyError, nextAction }
    * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash }
    * @param {() => (string|{customPrompt?:string})} [deps.getPreferences]
-   * @param {() => string} [deps.getOutputLanguage] 独立输出语言配置来源
    *   用户写作偏好来源。**本模块不读 settings**：偏好属于插件配置，
    *   由装配层（adapters/obsidian-pipeline.js）从 settings 取出后注入。
    *   缺省时视为"用户没有设置偏好"，请求里就没有偏好段落——
@@ -176,6 +165,8 @@ class PipelineCoordinator {
    *   返回值允许是字符串或 { customPrompt }：settings 里存的是字符串，
    *   而偏好来源将来可能扩成多个维度（语气、详略……），这里两种形状都收，
    *   避免又出现"字段名对不上导致静默不生效"的接缝错误。
+   * @param {() => string} [deps.getOutputLanguage] 独立输出语言配置来源
+   * @param {() => string} [deps.getContextStrategy] 上下文策略来源（compact / balanced / full）
    * @param {(state:object) => void} [deps.onState]  状态快照回调（给 UI）
    * @param {(error:Error) => void} [deps.onStateError] 状态快照失败回调
    * @param {(ms:number) => Promise<void>} [deps.sleep]
@@ -271,6 +262,23 @@ class PipelineCoordinator {
     return this.prompt.normalizeOutputLanguage
       ? this.prompt.normalizeOutputLanguage(value)
       : String(value || 'zh-CN');
+  }
+
+  /**
+   * @role 读取上下文策略（compact / balanced / full），未知值回 DEFAULT_CONTEXT_STRATEGY（balanced）。
+   * @invariant 每次生成现读；构造时缓存会让“改完设置要重启”成为隐性行为。
+   * @failure getContextStrategy 缺失或抛错时记入 stateErrors 并回 balanced，不中断本段生成。
+   */
+  readContextStrategy() {
+    let value;
+    try {
+      value = typeof this.getContextStrategy === 'function' ? this.getContextStrategy() : undefined;
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      value = undefined;
+    }
+    return followContext.normalizeContextStrategy(value);
   }
 
   /**
@@ -1311,17 +1319,23 @@ class PipelineCoordinator {
     this.emit();
 
     const allowed = evidenceIdsOf(effectiveBundle);
-    // 章节清单必须来自**磁盘上的正文**，不是内存里的索引。
-    // 索引是缓存，重载/换设备后可能为空；正文才是权威数据。
+    // 章节清单必须来自磁盘正文；索引是缓存，正文才是权威。
     const sections = this.assembler.existingSections(rawSnapshot);
-    // courseContext 由调用方按需传入；真实跟随链路不维护这个索引实例，
-    // 因此缺省时从正文重建一份。重建是确定性的（标题 + 加粗术语），不调模型。
-    //
-    // 这里曾经直接依赖调用方传入：生产链路从不传，于是 contextView 恒为空串，
-    // "把已写入正文交给模型"这条改进在真机上从未生效——docs/p2-course-regression.md
-    // 观察到的"第二段仍新建近似标题"，根因就在这里。
-    // 结构化课程索引是紧凑的章节/概念目录；不要把整篇 Markdown 正文再次注入模型。
-    const contextView = this.context.buildContextView(view, { sections });
+    // courseContext 可选：缺省时从 rawSnapshot 确定性重建（标题 + 加粗术语，不调模型）；
+    // 传入时直接使用，不与磁盘正文对账。sections / recentBody 始终来自磁盘正文。
+    // contextView = 当前章节 + 标题树（始终）+ 最近原文（按 contextStrategy 与字符预算）。
+    // 本次 strategy 与实际段数/字符数写进 Job，保证“设置改了但请求没变”可回溯。
+    const contextStrategy = this.readContextStrategy();
+    const nearContext = followContext.selectNearContext(rawSnapshot, contextStrategy);
+    const treeBudget = followContext.treeBudgetFor(contextStrategy);
+    const contextView = this.context.buildContextView(view, {
+      sections,
+      titleTree: true,
+      treeBudget,
+      recentBody: nearContext.text,
+      recentBudget: nearContext.budgetChars,
+      recentMeta: nearContext,
+    });
     let historicalEvidence = '';
     let retrievalSummary = null;
     if (this.transcriptStore && typeof this.transcriptStore.all === 'function') {
@@ -1434,6 +1448,18 @@ class PipelineCoordinator {
       // 取值由模型适配器描述（它和真正拼请求体的是同一份参数解析），
       // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
       promptVersion: this.prompt.PROMPT_VERSION,
+      // 上下文策略与最近原文用量是另一维变量：同一 Prompt 版本下，
+      // 三档策略会让模型看到不同长度的历史正文；chars 只是最近正文长度，
+      // 标题树长度由 strategy 推导，不是 contextView 总长。
+      contextStrategy,
+      contextPolicy: {
+        strategy: nearContext.strategy,
+        paragraphs: nearContext.paragraphCount,
+        selectedParagraphs: nearContext.selectedParagraphs,
+        totalParagraphs: nearContext.totalParagraphs,
+        truncated: nearContext.truncated,
+        chars: nearContext.text.length,
+      },
       preferenceHash: this.prompt.preferenceHash ? this.prompt.preferenceHash(generated.preference) : null,
       outputLanguage: generated.outputLanguage || outputLanguage,
       model: generated.requestParams?.model || this.model.name || null,

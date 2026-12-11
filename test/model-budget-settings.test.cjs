@@ -13,15 +13,17 @@ const coordinator = fs.readFileSync(path.join(ROOT, 'application', 'pipeline-coo
 const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 const requestConfig = fs.readFileSync(path.join(ROOT, 'ai', 'model-request-config.js'), 'utf8');
 
-test('model token budgets are separate from the historical context entry count', () => {
-  assert.match(settingsSchema, /contextEntries:\s*3/);
+test('model token budgets are separate from the historical context strategy', () => {
+  // P1 计划把"回传上文条目数"升级为三档上下文策略；token 预算仍是另一维配置。
+  assert.match(settingsSchema, /contextStrategy:\s*DEFAULT_CONTEXT_STRATEGY/);
   assert.match(settingsSchema, /inputBudgetPercent:\s*100/);
   assert.match(settingsSchema, /outputBudgetPercent:\s*100/);
-  assert.match(settingsTab, /回传上文条目数/);
+  assert.match(settingsTab, /上下文策略/);
   assert.match(settingsTab, /输入预算比例/);
   assert.match(settingsTab, /输出预算比例/);
   assert.match(settingsTab, /setLimits\(10, 100, 1\)/);
   assert.doesNotMatch(settingsTab, /selectEl\.empty\(\)/);
+  assert.doesNotMatch(settingsSchema, /contextEntries/);
 });
 
 test('production request estimates input, refuses silent evidence loss and sends the output cap', () => {

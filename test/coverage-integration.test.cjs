@@ -42,7 +42,7 @@ const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibil
 const HANDWRITTEN = '  这一段是手写的，任何自动写入都必须原样保留。\n';
 const noteHead = () => `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${HANDWRITTEN}`;
 
-function makeHarness({ initialNote = noteHead() } = {}) {
+function makeHarness({ initialNote = noteHead(), contextStrategy = 'balanced' } = {}) {
   const notes = new Map([[NOTE, initialNote]]);
   let jobText = null;
   let coverageText = null;
@@ -75,6 +75,7 @@ function makeHarness({ initialNote = noteHead() } = {}) {
     assembler, context: contextLib, notes: noteIo, evidence: evidenceLib,
     audio: audioEvidence,
     parser: parserLib, retry: retryLib, prompt: promptLib,
+    getContextStrategy: () => contextStrategy,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
     // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
@@ -329,14 +330,72 @@ test('真实调用路径下模型必须收到课程标识与已有章节清单',
 
   const msg = seen[0];
   assert.ok(msg.includes('## 已有相关上下文'), '必须有"已讲内容"区块，否则模型不知道讲到哪');
-  assert.ok(msg.includes('笔记里已有的章节'), '必须给出已有章节清单，否则会重复建近似标题');
-  assert.ok(msg.includes('电荷密度与电场的高斯定律'), '清单里要有真实已有章节');
-  assert.ok(!msg.includes('当前目标笔记的完整已有内容'), '生产请求不得再注入完整目标笔记');
-  assert.ok(!msg.includes('老师先按空间维数区分电荷密度'), '正文原文不应作为无预算全量上下文注入');
+  assert.ok(msg.includes('笔记标题树'), '必须给出已有章节的标题树，否则会重复建近似标题');
+  assert.ok(msg.includes('电荷密度与电场的高斯定律'), '标题树里要有真实已有章节');
+  assert.ok(!msg.includes('当前目标笔记的完整已有内容'), 'balanced 不得注入完整目标笔记');
+  // 行为按 P1 计划改变：balanced 默认回传最近 5 段原文，不再是"一律不注入正文"。
+  // 仍然有预算与区块名，模型知道这是"已写入、不要重写"的上下文，不是本段新证据。
+  assert.ok(msg.includes('已写入的最近正文'), 'balanced 必须带最近原文，否则模型不知道上一段写到哪');
+  assert.ok(msg.includes('老师先按空间维数区分电荷密度'), '最近原文可以进入上下文，但只按策略与预算取');
   assert.ok(msg.includes('本段直接证据'), '当前片段证据必须与历史上下文分开标注');
   assert.ok(/视频\/课程标题：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
   // 这里的 media 用的是 BV1xx#p3，兜底应当从 sourceKey 解析出视频号
   assert.ok(msg.includes('BV1xx'), '课程标识来自媒体指纹/源键，不能为空');
+});
+
+test('上下文策略真的改变回传正文段数（compact 2 / balanced 5 / full 全部）', async () => {
+  const paragraphs = Array.from({ length: 7 }, (_, index) => `NEAR-${index + 1} 第 ${index + 1} 段原文。`);
+  const note = `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${paragraphs.join('\n\n')}\n`;
+
+  const run = async (strategy) => {
+    const h = makeHarness({ initialNote: note, contextStrategy: strategy });
+    const seen = [];
+    h.coordinator.model = {
+      name: 'capture',
+      generate: async (request) => {
+        seen.push(request.message);
+        return {
+          raw: JSON.stringify({
+            section: { action: 'continue', sectionId: 's' },
+            markdown: 'x',
+            evidenceRefs: ['sub-001'],
+          }),
+          finishReason: 'stop',
+        };
+      },
+    };
+    const ing = await h.coordinator.ingest({
+      jobId: `job:${strategy}`,
+      courseId: 'c',
+      sessionId: 's',
+      segmentId: `g:${strategy}`,
+      media,
+      targetPath: NOTE,
+      range: { startMs: 0, endMs: 30000 },
+      samples: [],
+      subtitles: [{ id: 'sub-001', startMs: 0, endMs: 30000, text: '讲' }],
+      nowMs: 0,
+    });
+    const result = await h.coordinator.process(ing.job.jobId, {});
+    assert.equal(result.ok, true, `${strategy} 处理应成功：${result.status} ${result.reason || ''}`);
+    const job = await h.jobStore.get(ing.job.jobId);
+    return { msg: seen[0], job };
+  };
+
+  const compact = await run('compact');
+  assert.ok(compact.msg.includes('NEAR-7') && compact.msg.includes('NEAR-6'), 'compact 应带最近 2 段');
+  assert.ok(!compact.msg.includes('NEAR-5'), 'compact 不应带第 5 段');
+  assert.equal(compact.job.contextStrategy, 'compact', '账本必须记录本次策略');
+  assert.equal(compact.job.contextPolicy.paragraphs, 2, '账本必须记录实际回传段数');
+
+  const balanced = await run('balanced');
+  assert.ok(balanced.msg.includes('NEAR-3'), 'balanced 应带最近 5 段');
+  assert.ok(!balanced.msg.includes('NEAR-2'), 'balanced 不应带第 2 段');
+  assert.equal(balanced.job.contextPolicy.paragraphs, 5);
+
+  const full = await run('full');
+  assert.ok(full.msg.includes('NEAR-1'), 'full 应带整篇正文');
+  assert.equal(full.job.contextPolicy.paragraphs, 7);
 });
 
 test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', async () => {

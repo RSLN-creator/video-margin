@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | 架构契约 | ✅ 已落地 | `contracts.js` + `ARCHITECTURE.md` |
 | 领域层（时间轴/完成策略/上下文） | ✅ 已落地并测试 | `test/domain.test.cjs` |
+| 跟随上下文策略（P1：compact/balanced/full + 标题树 + 近邻原文） | 🟡 已实现、已单测、已接线；❌ 未真实模型/课程验收 | `docs/p1-context-strategy-2026-12-11.md` |
 | 任务持久化（JobStore） | ✅ 已落地并测试 | `test/job-store.test.cjs` |
 | 附件存储（AssetStore） | ✅ 已落地并测试 | `test/asset-store.test.cjs` |
 | AI 管道（证据/解析/重试） | ✅ 已落地并测试 | `test/ai-pipeline.test.cjs` |
