@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { selectFrames, buildSequence, frameOrderInSequence, splitAtEvidenceBoundary, stamp } = require('../ai/evidence-builder');
+const { selectFrames, buildSequence, frameOrderInSequence, splitAtEvidenceBoundary, stamp, featureDistance, dedupeSamplesByFeature } = require('../ai/evidence-builder');
 const { parseDraft, looksTruncated, wrapPlainMarkdown, stripFence } = require('../ai/response-parser');
 const { classifyError, nextAction, parseRetryAfter } = require('../ai/retry-policy');
 const { ERROR_KIND, SECTION_ACTION } = require('../contracts');
@@ -33,7 +33,50 @@ test('几乎没有变化的连续板书不会塞满中段帧', () => {
   }));
   const frames = selectFrames(samples, { minChange: 5 });
   assert.equal(frames.filter((f) => f.role === 'change').length, 0);
-  assert.equal(frames.length, 2, '只有首末帧');
+  assert.equal(frames.length, 1, '同一画面只留一帧');
+  assert.equal(frames[0].sourceTimes.length, 8, '采样时间不能丢');
+});
+
+test('字节不同但画面几乎相同的帧合并，并保留每一次采样时间', () => {
+  const samples = [
+    { t: 0, dataUrl: 'a', feature: feature(10) },
+    { t: 5, dataUrl: 'b', feature: feature(10.1) },
+    { t: 10, dataUrl: 'c', feature: feature(10.2) },
+  ];
+  const groups = dedupeSamplesByFeature(samples);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].sourceTimes, [0, 5, 10]);
+  assert.equal(groups[0].t, 0, '代表帧取最早时间');
+
+  const frames = selectFrames(samples);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].role, 'start');
+  assert.deepEqual(frames[0].sourceTimes, [0, 5, 10]);
+});
+
+test('真实变化不被近重复合并吞掉，采样时间仍挂在代表帧上', () => {
+  const samples = [
+    { t: 0, dataUrl: 'a', feature: feature(10) },
+    { t: 5, dataUrl: 'b', feature: feature(10.1) },
+    { t: 10, dataUrl: 'c', feature: feature(80) },
+    { t: 15, dataUrl: 'd', feature: feature(80.1) },
+    { t: 20, dataUrl: 'e', feature: feature(120) },
+  ];
+  const frames = selectFrames(samples);
+  assert.equal(frames.length, 3);
+  assert.deepEqual(frames.map((f) => f.role), ['start', 'change', 'end']);
+  assert.deepEqual(frames[1].sourceTimes, [10, 15], '同一画面的两次采样都要保留');
+});
+
+test('特征缺失或长度不一致时不合并，避免误删证据', () => {
+  assert.equal(featureDistance({ feature: feature(10) }, { feature: feature(10) }), 0);
+  assert.equal(featureDistance({ feature: [1, 2] }, { feature: [1, 2, 3] }), Infinity);
+  assert.equal(featureDistance({}, { feature: [1] }), Infinity);
+  const groups = dedupeSamplesByFeature([
+    { t: 0, dataUrl: 'a' },
+    { t: 5, dataUrl: 'b' },
+  ]);
+  assert.equal(groups.length, 2);
 });
 
 test('没有画面的采样不进入帧列表', () => {

@@ -31,6 +31,46 @@ function scoreFrame(prev, frame) {
   return changed;
 }
 
+/** 特征长度不一致时不可比；返回 Infinity 让调用方保留两帧，绝不误合并。 */
+function featureDistance(prev, frame) {
+  if (!Array.isArray(prev?.feature) || !Array.isArray(frame?.feature)) return Infinity;
+  if (!prev.feature.length || prev.feature.length !== frame.feature.length) return Infinity;
+  return scoreFrame(prev, frame);
+}
+
+/**
+ * @role 合并画面几乎相同的采样帧；字节不同但视觉没变的截图不应占模型名额。
+ * @invariant 只合并 feature 长度一致且平均绝对差 <= threshold 的帧；sourceTimes 全部保留，
+ *   代表帧取最早时间，后续取证仍能追到每一次真实采样。
+ * @boundary 这不是感知哈希：feature 是低分辨率平均亮度，阈值必须用真实课堂帧校准；
+ *   没有 feature 的帧一律不合并。
+ */
+function dedupeSamplesByFeature(samples, { threshold = 1.5 } = {}) {
+  const limit = Number.isFinite(threshold) ? Math.max(0, threshold) : 1.5;
+  const groups = [];
+  for (const sample of Array.isArray(samples) ? samples : []) {
+    if (!sample) continue;
+    const times = [
+      ...(Array.isArray(sample.sourceTimes) ? sample.sourceTimes : []),
+      sample.t,
+    ].filter((time) => Number.isSafeInteger(time) && time >= 0);
+    const sourceTimes = [...new Set(times)].sort((a, b) => a - b);
+
+    const near = groups.find((group) => featureDistance(group, sample) <= limit);
+    if (near) {
+      near.sourceTimes = [...new Set([...near.sourceTimes, ...sourceTimes])].sort((a, b) => a - b);
+      near.t = near.sourceTimes[0] ?? near.t;
+      continue;
+    }
+    groups.push({
+      ...sample,
+      t: sourceTimes[0] ?? sample.t,
+      sourceTimes: sourceTimes.length ? sourceTimes : [sample.t],
+    });
+  }
+  return groups.sort((a, b) => a.t - b.t);
+}
+
 /**
  * Hash the actual bytes represented by a data URL. AssetStore uses SHA-256 on
  * the saved bytes too, so this identity matches the persisted frame identity.
@@ -107,7 +147,10 @@ function selectedFrame(frame, role) {
 function selectFrames(samples, options = {}) {
   const maxFrames = Math.min(MAX_FRAMES, Math.max(2, options.maxFrames ?? MAX_FRAMES));
   const minChange = Number.isFinite(options.minChange) ? options.minChange : 1.5;
-  const usable = dedupeSamplesByContent((samples || []).filter((s) => s && Number.isFinite(s.t) && s.dataUrl));
+  const usable = dedupeSamplesByFeature(
+    dedupeSamplesByContent((samples || []).filter((s) => s && Number.isFinite(s.t) && s.dataUrl)),
+    { threshold: options.nearDuplicateThreshold },
+  );
   if (!usable.length) return [];
   if (usable.length === 1) return [selectedFrame(usable[0], 'start')];
 
@@ -268,4 +311,6 @@ module.exports = {
   splitAtEvidenceBoundary,
   stamp,
   scoreFrame,
+  featureDistance,
+  dedupeSamplesByFeature,
 };
