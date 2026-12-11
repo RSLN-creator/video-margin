@@ -18,6 +18,7 @@
 | 阻塞/失败任务恢复（#117） | 🟡 已实现、已单测、命令接线；❌ 未实机点击 | `docs/task-recovery-2026-12-11.md` |
 | Coverage 与正文对账（#117） | 🟡 已实现、已单测、命令接线；❌ 未实机点击 | `docs/coverage-audit-2026-12-11.md` |
 | 写作密度口径（#117） | 🟡 只测量、已接线、真实账本已读；❌ 未在真实新提交落盘、未设闸门 | `docs/writing-density-2026-12-11.md` |
+| 语义切段边界证据（#117） | 🟡 只读工具、真实账本已读；❌ 未改切段 | `docs/segment-boundary-evidence-2026-12-11.md` |
 | 任务持久化（JobStore） | ✅ 已落地并测试 | `test/job-store.test.cjs` |
 | 附件存储（AssetStore） | ✅ 已落地并测试 | `test/asset-store.test.cjs` |
 | AI 管道（证据/解析/重试） | ✅ 已落地并测试 | `test/ai-pipeline.test.cjs` |

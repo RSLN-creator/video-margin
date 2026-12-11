@@ -120,6 +120,7 @@
 | domain | `domain/coverage-audit.js` | coverage 记录与正文只读对账（present/missing/unknown） | ✅ | ✅ | ❌ |
 | ui | `ui/coverage-audit-modal.js` | 对账结果与二次确认清除；不改笔记 | ✅ | ✅ | ❌ |
 | domain | `domain/writing-density.js` | 写作密度测量（只记录，不判定、不阻塞） | ✅ | ✅ | ❌ |
+| domain | `domain/segment-boundary.js` | 分段切点只读证据（cut-cue/gap/cue-edge/no-data） | ✅ | ✅ | ❌ |
 
 **接线点只有一个**：`PipelineCoordinator.commitDraft` 在 `normalizeSection` **之前**
 调用 `enrichVisuals`。放在这之前而不是组装之后，是为了让图片作为正文的一部分
