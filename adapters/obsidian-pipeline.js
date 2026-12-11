@@ -36,6 +36,7 @@ const audioEvidence = require('../domain/audio-evidence');
 const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const formulaGuard = require('../ai/formula-guard');
+const numberGuard = require('../domain/number-guard');
 const retryLib = require('../ai/retry-policy');
 const promptLib = require('../ai/prompts/follow-note');
 const embedSanitizer = require('../note/embed-sanitizer');
@@ -865,6 +866,12 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
       const check = formulaGuard.checkDifferentialEvidence(draft, bundle);
       if (check.ok) return { draft, softened: false };
       return formulaGuard.softenUnsupportedDifferentials(draft, { missing: check.missing });
+    },
+    // 数字兜底：提示词挡不住"两年×三套=6 道"这类推算，按证据核对年份与计数
+    guardNumbers: (draft, bundle) => {
+      const evidenceText = (bundle?.subtitles ?? []).map((cue) => cue.text).join(' ');
+      const result = numberGuard.annotateUnsupportedNumbers(draft, evidenceText);
+      return { draft: result.draft, added: result.added };
     },
     model: modelAdapter(getModel, readImageAsDataUrl),
     assembler,
