@@ -1,6 +1,7 @@
 'use strict';
 
 const { mergeUncertainClaims } = require('./uncertain-merge');
+const { mergeNoteCallouts } = require('./note-callouts');
 
 
 const sectionTitle = require('../domain/section-title');
@@ -239,7 +240,7 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
   if (start < 0) {
     const prefix = text.trimEnd();
     const next = prefix ? `${prefix}\n\n${heading}\n\n${block.text}` : `${heading}\n\n${block.text}`;
-    return `${next.trimEnd()}\n`;
+    return mergeNoteCallouts(`${next.trimEnd()}\n`);
   }
 
   const depth = (/^#+/.exec(heading)?.[0].length) || 2;
@@ -255,7 +256,7 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
   while (head.length > start + 1 && !head[head.length - 1].trim()) head.pop();
   const merged = [...head, '', block.text.trimEnd()];
   const tail = tailArr.length ? ['', ...tailArr] : [''];
-  return [...merged, ...tail].join('\n');
+  return mergeNoteCallouts([...merged, ...tail].join('\n'));
 }
 
 /**
@@ -269,6 +270,7 @@ function validateAssembly(before, after) {
   const afterKeys = afterSections.map((s) => titleKey(s.title));
 
   if (afterKeys.length < beforeKeys.length) {
+  // 笔记级收拢：整篇只保留一条待核实 callout，避免逐段累积（真机见过 26–39 个块）。
     return { ok: false, reason: '章节数量减少，疑似覆盖历史正文' };
   }
   const seen = new Set();
