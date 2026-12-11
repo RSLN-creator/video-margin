@@ -123,7 +123,7 @@ class VisualPipelineBridge {
    * @param {string} [options.courseKey] 资产子目录
    * @param {AbortSignal} [options.signal]
    */
-  async enrich(job, draft, { bundle = null, courseKey = null, signal = null } = {}) {
+  async enrich(job, draft, { bundle = null, courseKey = null, signal = null, existingMarkdown = '' } = {}) {
     const requests = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
     if (!requests.length) {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_NO_REQUEST, requests: 0 });
@@ -299,6 +299,7 @@ class VisualPipelineBridge {
         exists: this.assetStore && typeof this.assetStore.has === 'function'
           ? (path) => this.assetStore.has(path)
           : null,
+        existingMarkdown,
       });
     } catch (error) {
       this.report(error);
