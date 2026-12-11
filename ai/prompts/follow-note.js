@@ -241,6 +241,7 @@ function buildUserMessage({
     if (meta.description) lines.push(`简介：${String(meta.description).slice(0, 300)}`);
     if (lines.length) parts.push(`## 视频元信息\n${lines.join('\n')}`);
   }
+  // 热门评论是观众语境，能补上"这节课难在哪、大家卡在哪"；但它不是课堂事实，  // 只允许用来释义与判断重点，不得写成视频里发生的事。  const comments = Array.isArray(meta?.comments) ? meta.comments : [];  if (comments.length) {    const picked = comments      .map((row) => String(typeof row === 'string' ? row : row?.text ?? row?.content ?? '').replace(/\s+/g, ' ').trim())      .filter(Boolean)      .slice(0, 3)      .map((text) => `- ${text.slice(0, 80)}`);    if (picked.length) {      parts.push(`## 热门评论（观众语境，只用于理解与判断重点，不是课堂事实）\n${picked.join('\n')}`);    }  }
   if (rangeText) parts.push(`本段媒体时间区间：${rangeText}`);
   // 课程大纲：先全局规划，再按段落写；它只是结构参考，允许按实际内容调整。
   const outlineText = String(outline || '').trim();
