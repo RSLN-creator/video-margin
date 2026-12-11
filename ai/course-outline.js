@@ -62,13 +62,39 @@ ${transcript}
  * @param {string} raw
  * @returns {string}
  */
-function formatOutline(raw) {
-  let parsed = null;
+/**
+ * 容错解析模型输出：max_tokens 截断时 JSON.parse 会失败，整份大纲被丢掉（实测常见）。
+ * 这里先补齐最后一个完整对象的括号，再退回正则抽取标题。
+ */
+function parseOutlineLoose(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
   try {
-    parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  } catch (_) {
-    return '';
+    return JSON.parse(text);
+  } catch (_) { /* 继续尝试修复 */ }
+  const begin = text.indexOf('{');
+  if (begin < 0) return null;
+  const body = text.slice(begin);
+  const lastObj = body.lastIndexOf('}');
+  if (lastObj > 0) {
+    for (const tail of [']}', ']}', '}']) {
+      const candidate = body.slice(0, lastObj + 1).replace(/,\s*$/, '') + tail;
+      try {
+        const parsed = JSON.parse(candidate);
+        if (Array.isArray(parsed && parsed.outline) && parsed.outline.length) return parsed;
+      } catch (_) { /* 换一种补齐方式 */ }
+    }
   }
+  const items = [];
+  const titleRe = /"title"\s*:\s*"([^"]{1,80})"/g;
+  let match;
+  while ((match = titleRe.exec(text))) items.push({ title: match[1], points: [] });
+  return items.length ? { outline: items } : null;
+}
+
+function formatOutline(raw) {
+  const parsed = parseOutlineLoose(raw);
+  if (!parsed) return '';
   const items = Array.isArray(parsed?.outline) ? parsed.outline.slice(0, 20) : [];
   const lines = [];
   for (const item of items) {
@@ -89,4 +115,4 @@ function formatOutline(raw) {
   return lines.join('\n').slice(0, 1600);
 }
 
-module.exports = { OUTLINE_SYSTEM, MIN_CUES, shouldBuildOutline, buildOutlineMessage, formatOutline };
+module.exports = { OUTLINE_SYSTEM, MIN_CUES, shouldBuildOutline, buildOutlineMessage, formatOutline, parseOutlineLoose };
