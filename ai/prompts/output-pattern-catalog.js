@@ -8,9 +8,9 @@ const PATTERNS = Object.freeze([
   { id: 'narrative', label: '连贯解释', use: '概念、原理、背景关系，适合用少量自然段讲清因果与意义。', sample: '先说明对象和核心关系，再解释为什么成立；只在能帮助理解时补充条件或例外。' },
   { id: 'formula', label: '公式与推导', use: '公式、数学关系、参数计算或连续板书推导。', sample: '给出证据支持的公式；解释符号和适用条件；按真实推理顺序保留关键变形，并说明结果含义。' },
   { id: 'worked-example', label: '完整例题', use: '存在可复现的题目、已知量、目标、图示或求解过程。', sample: '题干与必要图示 → 已知/求解目标 → 方法选择理由 → 关键计算步骤 → 结果与适用边界。缺失步骤不得编造。' },
-  { id: 'comparison', label: '对比表', use: '多个对象在同一组维度上比较，或容易混淆的概念需要并列区分。', sample: '| 比较维度 | 对象 A | 对象 B |\\n|---|---|---|\\n| 核心差异 | 依据证据填写 | 依据证据填写 |' },
+  { id: 'comparison', label: '对比表', use: '多个对象在同一组维度上比较，或容易混淆的概念需要并列区分。', sample: '| 比较维度 | 对象 A | 对象 B |\n|---|---|---|\n| 核心差异 | 依据证据填写 | 依据证据填写 |' },
   { id: 'process', label: '流程/因果图', use: '步骤顺序、系统结构、因果链、依赖或状态变化能从材料中明确还原。', sample: 'A[输入/条件] --> B[处理/变化] --> C[结果]（Mermaid 示例；仅在关系明确且图比文字更清楚时使用。）' },
-  { id: 'timeline', label: '语义时间轴', use: '有意义的事件、知识阶段、实验步骤或观点随时间推进。', sample: '- [00:12–00:38](来源时间链接)：引入问题\\n- [00:39–01:15](来源时间链接)：完成关键推导' },
+  { id: 'timeline', label: '语义时间轴', use: '有意义的事件、知识阶段、实验步骤或观点随时间推进。', sample: '- [00:12–00:38](来源时间链接)：引入问题\n- [00:39–01:15](来源时间链接)：完成关键推导' },
   { id: 'visual-near-text', label: '图文就近', use: '电路、坐标图、结构图、板书或截图是理解当前知识点所必需的。', sample: '先定位知识点并解释关系，原图紧接对应段落；图片路径与时间由程序提供。' },
   { id: 'visual-side-by-side', label: '左右对比', use: '两张图表达可直接比较的结构、状态或前后差异。', sample: '两张图同组并列，各配简短对象名；正文只解释对比结论，不复述图内标注。' },
   { id: 'visual-grid', label: '多图组合', use: '三至四张图属于同一知识单元且各自补充不同信息。', sample: '按同一主题组成紧凑图组；每张图只承担一个不同信息角色，不重复放全页和局部。' },
@@ -22,12 +22,12 @@ const PATTERNS = Object.freeze([
 ]);
 
 const COURSE_HINTS = /课程|章节|知识点|定理|公式|电路|模电|数电|数学|物理|化学|编程|算法|实验|推导|KCL|KVL/i;
-const FORMULA_HINTS = /\\$\\$|\\$[^\\n$]+\\$|KCL|KVL|公式|方程|推导|定律|定理|电压|电流|积分|求导|\\\\frac|\\\\sum/i;
+const FORMULA_HINTS = /\$\$|\$[^\n$]+\$|KCL|KVL|公式|方程|推导|定律|定理|电压|电流|积分|求导|\\frac|\\sum/i;
 const EXAMPLE_HINTS = /例题|习题|题目|求解|已知条件|求出|计算|代入|证明|解得|练习/i;
 const COMPARISON_HINTS = /对比|比较|区别|异同|相同点|不同点|相比|优劣|优势|劣势|并列/i;
 const PROCESS_HINTS = /步骤|首先|接着|随后|然后|最后|流程|因果|变化|状态|依赖|推导过程|操作顺序/i;
 const PRIORITY_HINTS = /重点|必考|高频|易错|核心考点|必须掌握|五星|四星|三星|二星|一星|★/i;
-const MEDIA_FRAME = /^\\s*\\[[^\\]]+\\]\\s*画面（/gm;
+const MEDIA_FRAME = /^\s*\[[^\]]+\]\s*画面（/gm;
 
 function countFrames(sequence) {
   MEDIA_FRAME.lastIndex = 0;
@@ -35,8 +35,8 @@ function countFrames(sequence) {
 }
 
 function selectOutputPatterns({ title = '', sequence = '', contextView = '', courseNoteContext = '', historicalEvidence = '' } = {}) {
-  const direct = [title, sequence].filter(Boolean).join('\\n');
-  const context = [contextView, courseNoteContext, historicalEvidence].filter(Boolean).join('\\n');
+  const direct = [title, sequence].filter(Boolean).join('\n');
+  const context = [contextView, courseNoteContext, historicalEvidence].filter(Boolean).join('\n');
   const patterns = ['narrative'];
   const frames = countFrames(sequence);
 
@@ -64,18 +64,18 @@ function buildOutputPatternReference(input = {}) {
   const lines = [
     '## 可选模板库与本段推荐（用于选择，不是固定表单）',
     '先理解本段新增知识，再从模板库筛选最合适的少数结构。下面的“推荐”只是证据线索给出的候选，最终由内容、读者目标和已有笔记决定；可以组合，也可以全部不用。',
-    `本段初筛推荐：${selected.map((id) => byId.get(id)?.label || id).join('、')}。`,
+    '本段初筛推荐：' + selected.map((id) => byId.get(id)?.label || id).join('、') + '。',
   ];
   for (const id of selected) {
     const item = byId.get(id);
-    if (item) lines.push(`- **${item.label}**（${item.id}）：${item.use} 示例：${item.sample}`);
+    if (item) lines.push('- **' + item.label + '**（' + item.id + '）：' + item.use + ' 示例：' + item.sample);
   }
   lines.push('视觉布局可选：单图放在它所解释的知识段落旁；两张可比较图优先左右并列；三至四张同主题且互补的图可组成紧凑图组；连续推导/画面变化按时间上下排列。不要把同一张图的上半部分、全页和近重复帧一起堆叠。');
   lines.push('图文关系：图片必须紧邻对应知识点；图片本身的文字、箭头和标注不再被长图注复述。visualRequests.alt 是简短替代描述，不是让读者再读一遍图片的正文。relatedTopic 应与正文中的知识单元表述一致，帮助程序把图放到正确位置。');
   lines.push('标签规则：只有明确重要性或确有快速扫描价值时才用短标签，例如 #重点、#易错、#必考；优先级标签只能由课程明确强调或可核实的大纲标记支持。用少量标签，不要给每段、每个标题和每张图都贴标签。Obsidian 可用原生 callout 呈现重要提示；颜色只是语义提示，不是装饰。');
   lines.push('优先用清晰层级、短段落、相邻图文和必要公式；对比才用表格，连续推导保留步骤，流程图只在关系清楚时使用。模板应让读者更快理解，而不是让正文变成字段化报告。');
   lines.push('不要固定标题数量、段落长度、表格列数、卡片数量、颜色、章节间隔、标签数量或截图数量。不要凭空创建事实、来源链接、图像资产路径和时间戳。');
-  return lines.join('\\n');
+  return lines.join('\n');
 }
 
 module.exports = { PATTERNS, selectOutputPatterns, buildOutputPatternReference };
