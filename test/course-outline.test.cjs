@@ -50,3 +50,16 @@ test('大纲进入用户消息，但不是硬性结构', () => {
   assert.match(message, /KCL（20–60s）/);
   assert.match(message, /按它组织/);
 });
+
+test('大纲 JSON 被截断时保留已完整的部分，不整份丢弃', () => {
+  const truncated = '{"outline":[{"title":"课程导学","points":["九节"],"startSec":1,"endSec":108},{"title":"复习范围","points":["五个方面"';
+  const text = outline.formatOutline(truncated);
+  assert.match(text, /课程导学/, '已完整的条目要保留');
+  assert.ok(text.length > 0, '不能因为尾部截断就返回空');
+});
+
+test('输出里夹着说明文字时仍能抽出标题', () => {
+  const messy = '好的，大纲如下：{"outline": [ {"title":"参考方向" , "points": ["p"]';
+  assert.match(outline.formatOutline(messy), /参考方向/);
+});
+
