@@ -256,7 +256,7 @@ test('Job 记录同时带上本次实际使用的生成参数', async () => {
   assert.equal(job.promptVersion, promptLib.PROMPT_VERSION, 'promptVersion 必须是当前提示词版本');
   assert.equal(job.model, 'deepseek-flash');
   // maxTokens 是"这次实际发出去的值"，不是设置项——issue #6 之前不提配置工厂
-  assert.equal(job.maxTokens, 4000);
+  assert.equal(job.maxTokens, 8000);
   // effort=none → 思考关闭；与请求体里那份解析结果同源
   assert.equal(job.thinking, 'disabled');
   // 本段没有截图，imageDetail 应为 null（没送图就没有档位可言）

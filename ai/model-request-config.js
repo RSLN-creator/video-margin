@@ -41,9 +41,12 @@
  */
 const TASK_PROFILES = Object.freeze({
   follow: Object.freeze({
-    maxTokens: 4000,
+    // 4000 在推理模型上不够：真实四级片段实测 reasoning_tokens 4340，
+    // 4000 预算下 content 为空、finish_reason=length（笔记会整段丢失）。
+    // 提到 8000 让「思考 + 回答」都放得下；输出不用满不额外计费。
+    maxTokens: 8000,
     thinking: null,           // 由调用方按 settings.effort 决定，这里不改
-    source: '生产跟随：1200 曾在思考模式触顶被截断，实测后改 4000',
+    source: '生产跟随：1200 曾在思考模式触顶被截断；4000 在推理模型上仍不够（实测 reasoning 4340）',
   }),
   tidy: Object.freeze({
     maxTokens: 4000,
