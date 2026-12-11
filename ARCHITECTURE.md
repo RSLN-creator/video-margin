@@ -81,7 +81,7 @@
 | domain | `domain/subtitle-verify.js` | 字幕是否属于本视频：时长吻合 + 标题共现 | ✅ | ✅ | ✅ |
 | domain | `domain/audio-evidence.js` | PCM/WAV 编解码、音频覆盖区间、静音判定 | ✅ | ✅ | ✅ |
 | ai | `ai/formula-guard.js` | 公式补全的确定性核对与降级 | ✅ | ✅ | ✅ |
-| ai | `ai/evidence-builder.js` | 帧选择、时间交错序列、证据边界切分 | ✅ | ❌ | ❌ |
+| ai | `ai/evidence-builder.js` | 帧选择、近重复帧合并、时间交错序列、证据边界切分 | ✅ | ✅ | ❌ |
 | ai | `ai/response-parser.js` | JSON 解析、截断识别、降级包装 | ✅ | ❌ | ❌ |
 | ai | `ai/retry-policy.js` | 错误分类、退避、Retry-After | ✅ | ❌ | ❌ |
 | ai | `ai/prompts/follow-note.js` | 系统提示词、用户消息、版本号 | ✅ | ✅ | ❌ |
