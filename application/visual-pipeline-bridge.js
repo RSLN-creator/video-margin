@@ -54,7 +54,7 @@ class VisualPipelineBridge {
   constructor({
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
     budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null, externalImages = null,
-    semanticSelectionEnabled = false,
+    semanticSelectionEnabled = false, imageNeedPlanner = null,
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -87,6 +87,14 @@ class VisualPipelineBridge {
      */
     this.externalImages = externalImages && typeof externalImages.resolve === 'function'
       ? externalImages
+      : null;
+    /**
+     * 图片需求规划器（`ai/image-need-planner.js`）。回答"这段该不该去网上找图"：
+     * 视频原图已覆盖、纯公式推导都不该搜，否则会把"老师当时画了什么"换成一张网图。
+     * 没注入时保持历史行为（直接按请求主题检索），只是少了这层克制。
+     */
+    this.imageNeedPlanner = imageNeedPlanner && typeof imageNeedPlanner.planImageNeeds === 'function'
+      ? imageNeedPlanner
       : null;
     /**
      * 配图尝试上限。产品要求：一个知识点试 N 次还拿不到图，就不再试，
@@ -547,16 +555,70 @@ class VisualPipelineBridge {
    *
    * @returns {Promise<{ok:boolean, assets:Array, reason?:string}>}
    */
-  async resolveExternal(draft, requests, { courseKey, signal } = {}) {
+  /**
+   * 这一主题在本草稿里已经有的图（只算还在 Vault 里的）。
+   *
+   * 为什么要有：规划器判定"视频原图已覆盖就不用再搜网图"依赖这条证据。
+   * 用户删掉文件后必须允许重新补图，所以路径存在性要现查，不能只信记录。
+   */
+  async existingVisualsForTopic(draft, topicKey) {
+    const assets = Array.isArray(draft?.visualAssets) ? draft.visualAssets : [];
+    if (!assets.length || !topicKey) return [];
+    const matched = assets.filter((asset) => {
+      if (!asset || !asset.path) return false;
+      const keys = Array.isArray(asset.topicKeys) && asset.topicKeys.length ? asset.topicKeys : [];
+      if (keys.includes(topicKey)) return true;
+      const related = String(asset.relatedTopic || '').trim();
+      return Boolean(related) && (related === topicKey || `topic:${related.replace(/\s+/g, '').toLowerCase()}` === topicKey);
+    });
+    if (!this.assetStore || typeof this.assetStore.has !== 'function') return matched;
+    const present = [];
+    for (const asset of matched) {
+      try {
+        if (await this.assetStore.has(asset.path)) present.push(asset);
+      } catch (error) {
+        this.report(error);
+      }
+    }
+    return present;
+  }
+
+  async resolveExternal(draft, requests, { courseKey, signal, existingVisuals = null, coverage = null } = {}) {
     const first = (requests || []).find((request) => request && typeof request === 'object');
-    const query = String(first?.relatedTopic || first?.purpose || first?.alt || '').trim();
+    let query = String(first?.relatedTopic || first?.purpose || first?.alt || '').trim();
     if (!query) {
       return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词' };
     }
-    if (!courseKey) {
-      return { ok: false, assets: [], reason: '缺少课程资产身份，无法确定图片落盘目录' };
-    }
     const topicKey = this.topicKeyOf(null, draft, requests);
+    // 规划器回答"该不该搜、搜什么"。拿不到结论时保持历史行为（直接用请求原文搜），
+    // 但把原因带回去，免得"规划器没跑"和"规划器说不用搜"在诊断里长得一样。
+    let planner = null;
+    if (this.imageNeedPlanner && typeof this.imageNeedPlanner.planImageNeeds === 'function') {
+      try {
+        const existing = Array.isArray(existingVisuals)
+          ? existingVisuals
+          : await this.existingVisualsForTopic(draft, topicKey);
+        const [plan] = this.imageNeedPlanner.planImageNeeds({
+          topics: [{ topicKey, title: query, kind: first?.kind }],
+          existingVisuals: existing,
+          coverage,
+        }) || [];
+        if (plan) {
+          planner = { need: plan.need === true, query: plan.query || '', reason: plan.reason || '', existingCount: existing.length };
+          // 视频原图已覆盖 / 纯公式推导：不搜外部图，理由直接进诊断。
+          if (!planner.need) {
+            return { ok: false, assets: [], reason: planner.reason || '图片规划判定不需要外部图', planner };
+          }
+          if (planner.query) query = planner.query;
+        }
+      } catch (error) {
+        this.report(error);
+        planner = { need: null, query: '', reason: `图片规划失败，按原查询检索：${error?.message ?? error}` };
+      }
+    }
+    if (!courseKey) {
+      return { ok: false, assets: [], reason: '缺少课程资产身份，无法确定图片落盘目录', planner };
+    }
     try {
       const result = await this.externalImages.resolve({
         courseKey,
@@ -569,19 +631,20 @@ class VisualPipelineBridge {
         signal,
       });
       if (!result || result.ok !== true) {
-        return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产' };
+        return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产', planner };
       }
       // 将确切的 request-topic 保留在这次处理副本上。外部图片标题可能是英文，
       // 不一定包含中文检索词；embedder 应按来源请求的主题确定性匹配，而非猜标题相似度。
       const assets = Array.isArray(result.assets) ? result.assets : [];
       return {
         ok: true,
-        assets: assets.slice(0, 1).map((asset) => ({ ...asset, relatedTopic: query })),
+        assets: assets.slice(0, 1).map((asset) => ({ ...asset, relatedTopic: String(first?.relatedTopic || first?.alt || query).trim() || query })),
+        planner,
       };
     } catch (error) {
       // 联网是本层的可选能力，失败不能拖垮提交；但必须留痕
       this.report(error);
-      return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}` };
+      return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}`, planner };
     }
   }
 

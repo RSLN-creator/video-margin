@@ -648,6 +648,92 @@ test('诊断落盘要说明图片为什么被跳过或没匹配上，而不只�
   assert.deepEqual(partial.visual.unmatchedReasons, []);
 });
 
+test('图片需求规划器接入后，纯公式主题不再去联网搜图', async () => {
+  const externalCalls = [];
+  const plannerModule = require('../ai/image-need-planner');
+  const externalAsset = asset({
+    visualId: 'external:polarization',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    provenance: { sourceUrl: 'https://example.edu/p', imageUrl: 'https://cdn.example.edu/p.png', retrievedAt: '2026-12-08T00:00:00.000Z' },
+    license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+    alt: 'Dielectric polarization schematic',
+  });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [] }),
+    externalImages: {
+      async resolve(input) {
+        externalCalls.push(input);
+        return { ok: true, assets: [externalAsset] };
+      },
+    },
+    imageNeedPlanner: plannerModule,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({
+      visualRequests: [{
+        kind: 'external',
+        // 纯公式推导主题：规划器应判 need=false，外部检索必须一次都不发。
+        relatedTopic: '公式推导 恒等式',
+        sourceEvidenceRefs: ['evidence-frame-120000'],
+        alt: '公式推导 恒等式',
+      }],
+    }),
+    { bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] }, courseKey: 'course-1' },
+  );
+  assert.equal(externalCalls.length, 0, '规划器判定不需要图时不得发起联网检索');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.match(result.visual.reason, /公式|推导|不需要/, '诊断里必须带上规划器给出的理由');
+});
+
+test('图片需求规划器说需要时，用规划出的检索词而不是原始主题词', async () => {
+  const externalCalls = [];
+  const externalAsset = asset({
+    visualId: 'external:polarization',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    provenance: { sourceUrl: 'https://example.edu/p', imageUrl: 'https://cdn.example.edu/p.png', retrievedAt: '2026-12-08T00:00:00.000Z' },
+    license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+    alt: 'Dielectric polarization schematic',
+  });
+  const planner = {
+    planImageNeeds() {
+      return [{ topicKey: 'topic:介质极化', need: true, query: '介质极化 示意图', reason: '语言难以描述空间结构', priority: 2 }];
+    },
+  };
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [] }),
+    externalImages: {
+      async resolve(input) {
+        externalCalls.push(input);
+        return { ok: true, assets: [externalAsset] };
+      },
+    },
+    imageNeedPlanner: planner,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({
+      visualRequests: [{
+        kind: 'external',
+        relatedTopic: '介质极化',
+        sourceEvidenceRefs: ['evidence-frame-120000'],
+        alt: '介质极化结构示意图',
+      }],
+    }),
+    { bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] }, courseKey: 'course-1' },
+  );
+  assert.equal(externalCalls.length, 1);
+  assert.equal(externalCalls[0].query, '介质极化 示意图', '检索词必须来自规划器');
+});
+
 test('diagnostic job summary does not copy private note or subtitle bodies and omits target paths', () => {
   const summary = visualDiagnostics.summarizeVisualJobs([{
     jobId: 'job:1',
