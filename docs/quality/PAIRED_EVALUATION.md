@@ -7,7 +7,7 @@
 默认比较：
 
 - **Baseline**：冻结的 `ai/prompts/follow-note-baseline-3.5.1.js`，Prompt 3.5.1。
-- **Candidate**：当前生产模块 `ai/prompts/follow-note.js`，当前版本 3.8.0。
+- **Candidate**：当前生产模块 `ai/prompts/follow-note.js`，当前版本 3.8.1。
 
 这是一次**端到端生产 Prompt Profile 比较**，不是单变量因果实验。Candidate 包含当前媒体类型适配、独立输出语言契约、完整目标笔记上下文接口和自适应格式参考；Baseline 保留历史 3.5.1 写法，不具备这些新增行为。因此即使 Candidate 胜出，也只能说明这组组合改动在本样本集与本次请求参数下整体表现较好，不能把改善单独归因于媒体分类、语言契约或格式参考中的某一项。若需要知道某一项的独立贡献，应再设计消融组，其他条件保持不变。
 
@@ -50,7 +50,7 @@ Candidate 的生成器可以接收 `courseNoteContext`。样本只有在实际�
       ],
       "frames": [],
       "contextView": "",
-      "courseNoteContext": "可选：当前目标笔记的完整原文。只有 candidate 3.8.0 会使用该字段。",
+      "courseNoteContext": "可选：当前目标笔记的完整原文。只有 candidate 3.8.1 会使用该字段。",
       "speechGap": ""
     }
   ]
