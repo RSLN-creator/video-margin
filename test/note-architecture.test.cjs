@@ -40,3 +40,19 @@ test('视频元信息进入请求，分区与 UP 主决定架构', () => {
   assert.match(message, /UP 主：某 UP/);
   assert.match(message, /记录/, '音乐分区应给记录型建议');
 });
+
+test('热门评论进入请求，但明确不是课堂事实', () => {
+  const message = buildUserMessage({
+    title: '模电 第1课',
+    videoMeta: { partition: '知识', comments: [{ text: '这块太难了' }, { text: '老师讲得好' }] },
+    sequence: '[00:12] 字幕：参考方向',
+  });
+  assert.match(message, /## 热门评论/);
+  assert.match(message, /这块太难了/);
+  assert.match(message, /不是课堂事实/, '必须写明评论不是课堂事实');
+});
+
+test('没有评论时不产生空评论块', () => {
+  const message = buildUserMessage({ title: 'x', videoMeta: { partition: '知识', comments: [] }, sequence: '[00:01] 字幕：x' });
+  assert.doesNotMatch(message, /## 热门评论/);
+});
