@@ -449,7 +449,7 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /语言\/词汇类不超过 \*\*120 个汉字\*\*/);
   assert.match(system, /每个片段最多 1 条 uncertainClaims/);
   assert.match(system, /不要自己在正文里写图片引用/);
-  assert.match(PROMPT_VERSION, /^3\.10\.0$/, '领域形态与密度契约必须收敛成同一个生产提示词版本');
+  assert.match(PROMPT_VERSION, /^3\.11\.0$/, '领域形态、密度与规则化形态建议必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',
@@ -458,6 +458,14 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
     sequence: '[字幕] 気づけば いつのまにか',
   });
   assert.match(message, /视频\/课程标题：又到了白色相簿/);
+  // 形态建议由规则判定注入：没有学科信号时必须明确说"通用形态"，不能假装有结论。
+  assert.match(message, /本门课的笔记形态建议/);
+  assert.match(message, /通用形态/);
+  const mathMessage = buildUserMessage({
+    title: '《线性代数》4小时速成课',
+    sequence: '行列式按行展开，代数余子式',
+  });
+  assert.match(mathMessage, /定义 \/ 公式与条件/);
   assert.match(message, /本段媒体时间区间：00:17–00:33/);
   assert.match(message, /已有相关上下文（用于连续性、指代与去重/);
   assert.doesNotMatch(message, /课程：又到了白色相簿/);

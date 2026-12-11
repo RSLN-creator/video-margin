@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { buildOutputPatternReference } = require('./output-pattern-catalog');
+const { decideNoteShape, shapeSuggestion } = require('../../domain/note-shape');
 const {
   DEFAULT_OUTPUT_LANGUAGE,
   buildOutputLanguageSection,
@@ -57,7 +58,7 @@ const {
  *   仍禁止编造时间和来源链接。3.7.0 已在旧分支被使用，因此本次递增到 3.8.0。
  * 3.9.0：把输出格式参考升级为可选择的学习笔记模板库；按标题、字幕和截图证据初筛知识定位、公式、例题、对比、图文布局和重点标签，再由模型结合上下文做最终选择。增加“先理解—再筛选—再组织—最后自检”的编辑流程；明确图文就近、短 alt、少量语义标签，避免固定模板。
  */
-const PROMPT_VERSION = '3.10.0';
+const PROMPT_VERSION = '3.11.0';
 
 const SYSTEM = `你是一名专业的多媒体学习与内容整理助手。你要依据视频内容、已有上下文与本段真实证据，生成适合当前媒体类型的笔记：信息准确、结构自然、能脱离视频阅读，同时保留可回溯的来源证据。
 
@@ -429,6 +430,10 @@ function buildUserMessage({
     parts.push(`## 本段语音证据状态\n${speechGap}\n本段并非所有原始音频都成功转写。请严格区分：本段直接证据中已经提供的字幕和成功 ASR 文本仍然有效，必须正常使用；因“已有字幕”而跳过 ASR 的时间范围由对应字幕覆盖，不属于语音缺失；只有明确报告转写失败、空文本或音频读取失败的区间才是语音证据缺口。不得把局部 ASR 失败扩大成“整段只有截图”，也不得假设缺口中的老师口述内容。\n对于缺少文字证据的部分，凡是从画面里只认出部分的公式、数字、成立条件：正文只写认得出的部分，缺口用 \\cdots 或"……"原地留白；需要在关闭插件后仍能追溯的疑点写进 uncertainClaims（claim 说明哪一处，verificationHint 说明要核对什么）。不要在正文里写"板书不清""待核对"这类旁白，也不要按学科常识补全或假设老师说过没被记下的内容。`);
   }
   parts.push(buildOutputPatternReference({ title, sequence, contextView, historicalEvidence, courseNoteContext: fullNote }));
+  // 形态建议由规则从课程证据推出，不是固定模板：同一套规则对不同课程给不同形态。
+  // 它只是建议——模型有相反证据可以覆盖，但不能为了套格式硬凑。
+  const shape = decideNoteShape({ title, sequence, contextView });
+  parts.push(`## 本门课的笔记形态建议（规则判定，可被相反证据覆盖）\n${shapeSuggestion(shape)}`);
   const preference = buildPreferenceSection(customPrompt);
   if (preference) parts.push(preference);
   // 输出语言由单独契约决定；用户偏好不能覆盖输出语言选择。
