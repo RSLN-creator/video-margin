@@ -26,6 +26,8 @@ test('模型积压时仍持续采样，分 P 导航后的队列持有原身份',
   part = 2;
   current = frame(0, 30);
   await follow.sample();
+  // 新身份需要连续两次才绑定：第一次只登记候选，第二次才切换。
+  await follow.sample();
   release();
   await new Promise(setImmediate);
   assert.deepEqual(output, [['part-1', 0, 5], ['part-1', 5, 10], ['part-1', 10, 10.5]]);

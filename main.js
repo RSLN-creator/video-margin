@@ -1849,7 +1849,13 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async bindSource(view, { key, meta }, choose) {
-    const file = await this.media.noteFileFor(view, { choose, meta });
+    // 新建笔记用接口标题：DOM 标题在站内跳转后会短暂停在上一支视频。
+    let chosenMeta = meta;
+    if (this.media.noteTitleFor) {
+      const apiTitle = await this.media.noteTitleFor(view, meta).catch(() => '');
+      if (apiTitle) chosenMeta = { ...meta, title: apiTitle };
+    }
+    const file = await this.media.noteFileFor(view, { choose, meta: chosenMeta });
     if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
     // 分区/UP/简介是"该写成知识笔记还是记录笔记"的依据，取不到不影响跟随。
     binding.videoMeta = this.media.videoMeta ? this.media.videoMeta(view, meta) : Promise.resolve(null);

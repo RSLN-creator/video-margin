@@ -10,6 +10,7 @@ const STABLE_SCENE_AREA = 0.025;
 // Allow the observed intermediate transition frame to settle.
 const SCENE_TRANSITION_SECONDS = 1.5;
 
+
 const DEFAULT_INTERVAL_SECONDS = 45;
 function recordInterval(value) {
   return Number.isFinite(value) && value > 0 ? Math.max(5, Math.min(300, Math.round(value))) : DEFAULT_INTERVAL_SECONDS;
@@ -156,11 +157,31 @@ class FollowSession {
         this.report({ unstablePart: true });
         return;
       }
-      if (source.key !== this.binding?.key) {
+      if (!this.binding) {
+        // 第一次绑定不需要确认：没有旧身份可抖动。
+        this.binding = await this.bind(source);
+      } else if (source.key !== this.binding.key) {
+        // 旧结算先关掉：这一段属于原身份，边界不能因为跳转丢掉。
         this.settle('navigation', false);
         this.previous = null;
         await this.resetAudio();
+        // 新身份要连续出现两次才绑定：站内跳转期间会交替读到新旧两支视频，
+        // 只在第一次出现时重绑，同一段播放会被拆成两篇笔记。
+        if (this.candidateKey !== source.key) {
+          this.candidateKey = source.key;
+          this.candidateStreak = 1;
+          this.report({ identityChanging: source.key });
+          return;
+        }
+        this.candidateStreak = (this.candidateStreak || 0) + 1;
+        if (this.candidateStreak < 2) return;
+        this.candidateKey = null;
+        this.candidateStreak = 0;
         this.binding = await this.bind(source);
+      } else {
+        if (this.candidateKey) this.report({ identityFlapping: this.candidateKey });
+        this.candidateKey = null;
+        this.candidateStreak = 0;
       }
       if (!this.binding || this.stopped || this.abort.signal.aborted) return;
       const frame = await this.snapshot(force);
