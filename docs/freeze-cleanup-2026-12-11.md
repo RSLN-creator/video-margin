@@ -53,3 +53,21 @@ This report records repository governance and cleanup decisions. It does not cla
 ## Branch cleanup correction
 
 The first merge-PR/ancestry join used PowerShell CSV row properties incorrectly and yielded an incomplete candidate list. Before deletion, the inventory was recomputed from fetched refs and GitHub PR metadata; the executed remote set was then re-filtered to **25 branches** whose branch tip is an ancestor of `origin/main`, with zero unique commits, a merged PR, no open PR association, and no worktree occupancy. The corresponding local cleanup count is 22 because three refs were not present locally as branches. Inventory CSVs were regenerated from that corrected query.
+
+## Frozen MVP Follow stability gate (2026-12-11)
+
+The repository cleanup PR is #157, based on current main `1e345120` and intentionally Draft pending review. The stability candidate must be one exact merged commit/build; do not use the dirty `work/ui-global-pass2` checkout.
+
+### Freeze policy
+Only changes that fix reproducible blockers in the minimum Follow path or protect user notes/evidence/recovery may enter the candidate. New feature work, architecture moves, review-card expansion, semantic visual experiments, prompt framework expansion, and broad performance optimization remain frozen.
+
+### Exit evidence
+- Frozen candidate: `npm run test:core`, `npm run build`, and `git diff --check` pass; build commit and SHA256 are recorded.
+- Real-use sample: at least 6 real course sessions and 120 minutes across at least 2 course/media scenarios in an isolated vault.
+- Reliability: no silent lost segments; every segment is committed, recoverable, or has an explicit failure reason; session success at least 5/6. Any unrecoverable loss, user-note overwrite, or data corruption is an immediate failure regardless of aggregate rate.
+- Quality: 3/3 sampled real notes pass review for standalone readability, critical formula/condition/unit correctness, and knowledge-centered prose.
+- Interaction: start, pause/resume, stop-tail settlement, target-note selection, failure notice/recovery all pass on current candidate.
+- These are a minimum observation sample, not a statistical claim of universal stability. No real-course acceptance is claimed yet.
+
+### Observation log
+Record candidate commit/build SHA, media scenario, duration, expected/persisted/committed/recoverable/failed segments, recovery actions, and note review result for each session. Stop immediately on silent loss, content overwrite, ledger/note divergence, privacy exposure, or corruption.
