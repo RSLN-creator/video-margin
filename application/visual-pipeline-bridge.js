@@ -34,6 +34,7 @@ const { VisualAttemptBudget, ATTEMPT_OUTCOME, buildTextFallbackNote } = require(
 const VISUAL_OUTCOME = Object.freeze({
   SKIPPED_NO_REQUEST: 'skipped-no-request',
   SKIPPED_DISABLED: 'skipped-disabled',
+  SKIPPED_EXISTING: 'skipped-existing',
   /** 该知识点已用完配图尝试次数，按产品要求转为简洁文字讲解 */
   SKIPPED_EXHAUSTED: 'skipped-exhausted',
   SUCCEEDED: 'succeeded',
@@ -311,7 +312,22 @@ class VisualPipelineBridge {
     }
 
     const insertedCount = embedded.inserted.length;
-    const skippedCount = (embedded.skipped || []).length;
+    const skippedItems = embedded.skipped || [];
+    const skippedCount = skippedItems.length;
+    const onlyExistingAssets = skippedCount > 0
+      && skippedItems.every((item) => item?.reason === '同一图片已在已有笔记中');
+    if (!insertedCount && onlyExistingAssets) {
+      // The requested visual slot is already fulfilled by the existing note.
+      // This is idempotent success, not a failed attempt and not a missing-image warning.
+      return this.record(draft, {
+        ...trace,
+        outcome: VISUAL_OUTCOME.SKIPPED_EXISTING,
+        requests: requests.length,
+        inserted: 0,
+        skipped: skippedCount,
+        reason: '同一图片已在现有笔记中',
+      });
+    }
     let outcome = VISUAL_OUTCOME.SUCCEEDED;
     if (insertedCount > 0) {
       this.budget.record(topicKey, { outcome: ATTEMPT_OUTCOME.SUCCEEDED });
