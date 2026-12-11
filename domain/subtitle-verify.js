@@ -43,7 +43,7 @@ function titleTokens(title) {
  * @param {number} [opts.minMatches] 至少命中几个标题片段（默认 2）
  * @returns {{ok:boolean, reason:string, matches:number, msRatio:number|null}}
  */
-function subtitleBelongsToVideo(cues, { title = '', durationSeconds = 0, minMatches = 2 } = {}) {
+function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds = 0, minMatches = 2 } = {}) {
   if (!cues?.length) return { ok: false, reason: '没有字幕', matches: 0, msRatio: null };
 
   const lastEnd = Number(cues[cues.length - 1].end ?? cues[cues.length - 1].to ?? 0);
@@ -55,28 +55,41 @@ function subtitleBelongsToVideo(cues, { title = '', durationSeconds = 0, minMatc
     }
   }
 
-  const tokens = titleTokens(title);
-  if (!tokens.length) {
-    // 没有标题就无法核对主题：只靠时长。这属于"无法核对"，放行但在 reason 里写明。
-    return { ok: true, reason: '无标题可用于主题核对，仅按时长判定', matches: 0, msRatio };
+  const candidates = [...new Set([title, ...(Array.isArray(titles) ? titles : [])]
+    .map((value) => String(value || '').trim())
+    .filter((value) => value
+      && !/^https?:\/\//i.test(value)
+      && !/^(?:www\.)?bilibili\.com\//i.test(value)
+      && value !== '未命名视频'))];
+  if (!candidates.length) {
+    return { ok: false, reason: '缺少可信的视频标题，无法核验字幕归属', matches: 0, msRatio };
   }
 
   const haystack = cues.map((c) => String(c.text || '')).join('\n').toLowerCase();
-  let matches = 0;
-  for (const token of tokens) {
-    if (haystack.includes(token)) matches += 1;
-    if (matches >= minMatches) break;
+  let bestMatches = 0;
+  let bestTitle = '';
+  for (const candidate of candidates) {
+    const tokens = titleTokens(candidate);
+    let matches = 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) matches += 1;
+    }
+    if (matches > bestMatches) {
+      bestMatches = matches;
+      bestTitle = candidate;
+    }
+    if (matches >= minMatches) {
+      return { ok: true, reason: '', matches, msRatio, matchedTitle: candidate };
+    }
   }
 
-  if (matches < minMatches) {
-    return {
-      ok: false,
-      reason: `字幕内容与课程标题无共同词（命中 ${matches}/${minMatches}），判为错取`,
-      matches,
-      msRatio,
-    };
-  }
-  return { ok: true, reason: '', matches, msRatio };
+  return {
+    ok: false,
+    reason: `字幕内容与当前视频/分P标题无足够共现词（最佳命中 ${bestMatches}/${minMatches}），判为错取`,
+    matches: bestMatches,
+    msRatio,
+    matchedTitle: bestTitle,
+  };
 }
 
 module.exports = { titleTokens, subtitleBelongsToVideo };
