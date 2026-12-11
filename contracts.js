@@ -694,8 +694,8 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
   }
   if (draft.visualRequests !== undefined) {
     if (!Array.isArray(draft.visualRequests)) fail('visualRequests', 'visualRequests 必须是数组');
-    if (draft.visualRequests.length > 1) {
-      fail('visualRequests', '每段最多只能请求一张图；请合并为一个自包含的图示需求');
+    if (draft.visualRequests.length > 3) {
+      fail('visualRequests', '每段最多只能请求三张图；同一对象的重复需求请合并');
     }
     draft.visualRequests.forEach((request, i) => {
       const field = 'visualRequests[' + i + ']';
@@ -709,6 +709,24 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
       for (const key of ['relatedTopic', 'purpose', 'alt']) {
         if (request[key] !== undefined && request[key] !== null) {
           requireNonEmptyString(request[key], field + '.' + key);
+        }
+      }
+      if (request.problemId !== undefined && request.problemId !== null) {
+        requireNonEmptyString(request.problemId, field + '.problemId');
+        if (String(request.problemId).length > 64) {
+          fail(field + '.problemId', field + '.problemId 最长 64 字符');
+        }
+      }
+      if (request.sourceInterval !== undefined && request.sourceInterval !== null) {
+        const interval = request.sourceInterval;
+        if (!interval || typeof interval !== 'object' || Array.isArray(interval)) {
+          fail(field + '.sourceInterval', field + '.sourceInterval 必须是 {startMs,endMs} 对象');
+        }
+        if (!Number.isInteger(interval.startMs) || interval.startMs < 0) {
+          fail(field + '.sourceInterval.startMs', 'startMs 必须是非负整数毫秒');
+        }
+        if (!Number.isInteger(interval.endMs) || interval.endMs < interval.startMs) {
+          fail(field + '.sourceInterval.endMs', 'endMs 必须是不早于 startMs 的整数毫秒');
         }
       }
       if (request.sourceEvidenceRefs !== undefined) {

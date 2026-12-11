@@ -54,7 +54,9 @@ function isRenderableImage(path) {
  *
  * 匹配优先级（从强到弱）：
  *   1. `sourceEvidenceRefs` 命中资产的 `evidenceId` —— 最强，说明"就是这一帧"
- *   2. `relatedTopic` 与资产的 `alt`/`kind` 有共同词 —— 弱匹配，仅在同帧无资产时用
+ *   2. `sourceInterval` 包含资产 `atMs` —— 题目时间窗，解决模型拿不到精确证据 ID
+ *   3. `relatedTopic` 与资产的 topicKey 精确相同 —— 外部资产在 resolver 阶段的绑定
+ *   4. `relatedTopic` 与资产的 `alt` 有共同词 —— 遗留视频裁图的弱匹配
  * 刻意不做语义相似度：那需要模型，而这里必须确定性可测。
  *
  * @returns {{matched: Array, unmatched: Array}}
@@ -75,7 +77,21 @@ function resolveRequests(requests, assets) {
       && asset.evidenceId
       && refs.includes(asset.evidenceId));
 
-    // 第 2 档：外部资产在 resolver 阶段绑定的 topicKey（不依赖图片标题语言）
+    // 第 2 档：题目时间窗。没有精确证据 ID 时，按 atMs 落在区间内且离中点最近选。
+    if (!hit && request.sourceInterval) {
+      const { startMs, endMs } = request.sourceInterval;
+      if (Number.isInteger(startMs) && Number.isInteger(endMs) && endMs >= startMs) {
+        const mid = (startMs + endMs) / 2;
+        hit = pool
+          .filter((asset) => !used.has(asset.visualId)
+            && Number.isInteger(asset.atMs)
+            && asset.atMs >= startMs
+            && asset.atMs <= endMs)
+          .sort((a, b) => Math.abs(a.atMs - mid) - Math.abs(b.atMs - mid))[0];
+      }
+    }
+
+    // 第 3 档：外部资产在 resolver 阶段绑定的 topicKey（不依赖图片标题语言）
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
@@ -83,7 +99,7 @@ function resolveRequests(requests, assets) {
         && asset.relatedTopic === topic);
     }
 
-    // 第 3 档：遗留视频裁图的主题词命中（仅作弱匹配）
+    // 第 4 档：遗留视频裁图的主题词命中（仅作弱匹配）
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
@@ -100,7 +116,9 @@ function resolveRequests(requests, assets) {
         request,
         reason: refs.length
           ? `本段没有与证据 ${refs.join('、')} 对应的已落盘图片`
-          : '这条视觉需求没有指明来源证据，无法解析到具体图片',
+          : (request.sourceInterval
+            ? '题目时间窗内没有已落盘图片'
+            : '这条视觉需求没有指明来源证据或时间窗，无法解析到具体图片'),
       });
     }
   }
