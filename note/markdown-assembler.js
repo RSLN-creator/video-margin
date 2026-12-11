@@ -215,7 +215,11 @@ function assembleBlock(draft, options = {}) {
   }
   const depth = Number.isInteger(options.depth) && options.depth >= 3 ? options.depth : 3;
   const hashes = '#'.repeat(Math.min(4, depth));
-  return { text: `${hashes} ${String(section.title).trim()}\n\n${body}${suffix}\n`, sectionStarted: true };
+  // 模型常在正文里重复写一遍本节标题（H2），而装配又会按 section.title 生成 H3，
+  // 结果同一标题出现两次。标题重复时删掉正文里那一行，只保留装配生成的标题。
+  const bodyWithoutTitle = body.replace(/^#{1,4}\s+([^\n]+)\n+/, (all, text) =>
+    (String(text).trim() === String(section.title).trim() ? '' : all));
+  return { text: `${hashes} ${String(section.title).trim()}\n\n${bodyWithoutTitle}${suffix}\n`, sectionStarted: true };
 }
 
 /**
