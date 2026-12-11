@@ -45,6 +45,7 @@
 | `fix/cheese-sampling-cache-and-capture-fallback` 的调用点 | `onBeforeSample` 调 `this.media.refreshPlayedPart`（原写法调用了宿主上不存在的方法，异常被 follow 吞掉） | commit `d9eddf6` |
 | `work/r7-image-need-planner-runtime` 的规划器接线 | `imageNeedPlanner` 注入 + `existingVisualsForTopic` + 不搜图的理由进诊断 | commit `b09cb71` |
 | `feat/17-visual-save-diagnostics` 的 `faa82df` | 视觉诊断 `skipReasons` / `unmatchedReasons` 接线 | commit `d9eddf6` |
+| 真机问题 #1（整季付费课被判"无法确认集数"） | 整季页开始播放后按地址栏 `ep…` 认集；拿不到才退回时长/续播记录并标记为猜 | commit `e4186b6` |
 
 ### 1.1 补回时做的取舍
 
