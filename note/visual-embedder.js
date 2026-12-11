@@ -142,11 +142,11 @@ function resolveRequests(requests, assets) {
  */
 function stripMarkdownForAnchor(value) {
   return String(value || '')
-    .replace(/!\\[\\[[^\\]]+\\]\\]/g, ' ')
-    .replace(/\\$\\$?[\\s\\S]*?\\$\\$?/g, ' ')
+    .replace(/!\[\[[^\]]+\]\]/g, ' ')
+    .replace(/\$\$?[\s\S]*?\$\$?/g, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/[>#*_~`|]/g, ' ')
-    .replace(/\\s+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
@@ -154,7 +154,7 @@ function stripMarkdownForAnchor(value) {
 function topicTerms(value) {
   const text = String(value || '').toLowerCase();
   const latin = text.match(/[a-z][a-z0-9_-]{1,}/g) || [];
-  const cjkBlocks = (text.match(/[\\u4e00-\\u9fff]{2,}/g) || [])
+  const cjkBlocks = (text.match(/[\u4e00-\u9fff]{2,}/g) || [])
     .map((part) => part.replace(/^(?:本段|当前|相关|关于|对于|根据)/, '')
       .replace(/(?:示意图|结构图|电路图|知识点|相关内容|的应用|的分析|应用|分析|示意|图示|内容)$/, ''))
     .filter((part) => part.length >= 2);
@@ -167,14 +167,13 @@ function topicTerms(value) {
 }
 
 /**
- * Find the best paragraph for a visual request using its semantic topic.
- * This is a conservative lexical anchor, not a claim of semantic understanding:
- * it requires multiple topic signals unless an exact phrase/acronym is unique.
+ * Find the best paragraph for a visual request using its related topic.
+ * This is a conservative lexical anchor, not a claim of full semantic understanding.
  */
 function findVisualAnchor(markdown, request) {
   const topic = String(request?.relatedTopic || '').trim().toLowerCase();
   if (!topic) return -1;
-  const blocks = String(markdown || '').split(/\\n\\s*\\n/);
+  const blocks = String(markdown || '').split(/\n\s*\n/);
   const terms = topicTerms(topic);
   let bestIndex = -1;
   let bestScore = 0;
@@ -192,10 +191,11 @@ function findVisualAnchor(markdown, request) {
 
     const matched = terms.filter((term) => plain.includes(term));
     const latinMatches = matched.filter((term) => /^[a-z]/i.test(term));
-    const cjkMatches = matched.filter((term) => /[\\u4e00-\\u9fff]/.test(term));
+    const cjkMatches = matched.filter((term) => /[\u4e00-\u9fff]/.test(term));
+    const uniqueLatin = latinMatches.find((term) => (plain.match(new RegExp(term, 'g')) || []).length === 1);
     const enoughEvidence = matched.length >= 3
       || (latinMatches.length >= 1 && cjkMatches.length >= 1)
-      || (latinMatches.length >= 1 && (plain.match(new RegExp(latinMatches[0], 'g')) || []).length === 1);
+      || Boolean(uniqueLatin);
     if (!enoughEvidence) continue;
 
     const score = latinMatches.length * 5 + cjkMatches.length + Math.min(block.length / 500, 1);
@@ -207,17 +207,17 @@ function findVisualAnchor(markdown, request) {
 
 /** Place the image at its matching knowledge paragraph; append only when no anchor is credible. */
 function insertAfterVisualAnchor(markdown, block, request) {
-  const blocks = String(markdown || '').split(/\\n\\s*\\n/);
+  const blocks = String(markdown || '').split(/\n\s*\n/);
   const anchor = findVisualAnchor(markdown, request);
   if (anchor < 0) return appendParagraph(markdown, block);
   const next = anchor + 1;
-  // Multiple assets supporting the same paragraph share one compact Markdown paragraph.
+  // Images for the same anchor are kept in one Markdown paragraph and can flow side by side.
   if (blocks[next] && blocks[next].includes('![[')) {
-    blocks[next] = `${blocks[next].trim()} ${block}`;
+    blocks[next] = blocks[next].trim() + ' ' + block;
   } else {
     blocks.splice(next, 0, block);
   }
-  return blocks.join('\\n\\n');
+  return blocks.join('\n\n');
 }
 
 /**
@@ -242,7 +242,7 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       continue;
     }
     if (!isRenderableImage(asset.path)) {
-      skipped.push({ asset, reason: `不是可渲染的图片类型：${asset.path}` });
+      skipped.push({ asset, reason: '不是可渲染的图片类型：' + asset.path });
       continue;
     }
     if (asset.assetId && existingInNote.has(asset.assetId)) {
@@ -256,7 +256,7 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
     if (typeof exists === 'function') {
       const present = await exists(asset.path).catch(() => false);
       if (!present) {
-        skipped.push({ asset, reason: `图片不在磁盘上：${asset.path}` });
+        skipped.push({ asset, reason: '图片不在磁盘上：' + asset.path });
         continue;
       }
     }
@@ -272,9 +272,9 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
     // External images still require visible source and licence attribution.
     const alt = String(item.request?.alt || asset.alt || '').trim();
     const topic = String(item.request?.relatedTopic || '').trim();
-    const shortTitle = topic.length > 28 ? `${topic.slice(0, 27)}…` : topic;
+    const shortTitle = topic.length > 28 ? topic.slice(0, 27) + '…' : topic;
     const block = asset.source === VISUAL_SOURCE.EXTERNAL
-      ? `${embed}\\n${externalCaptionBlock(asset, shortTitle)}`
+      ? embed + '\n' + externalCaptionBlock(asset, shortTitle)
       : embed;
 
     text = insertAfterVisualAnchor(text, block, item.request);
