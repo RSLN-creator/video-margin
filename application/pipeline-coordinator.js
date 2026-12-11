@@ -1425,7 +1425,7 @@ class PipelineCoordinator {
           courseOutlineText = await this.buildCourseOutline({
             rows: archivedRows,
             title: courseTitle,
-            key: `${archiveCourseId}::${targetPath}`,
+            key: archiveCourseId,
             signal,
           });
           retrievalSummary = {
@@ -1883,6 +1883,26 @@ class PipelineCoordinator {
    * 章节名各写各的。给一份全局大纲，模型知道"这门课一共讲什么、这段是第几块"。
    * 失败或字幕不足时返回空串，不影响生成本身。
    */
+  /**
+   * 用整门课的字幕提前规划大纲（宿主在绑定笔记、拿到全部字幕时调用）。
+   *
+   * 为什么要在生成前做：大纲的输入是"整门课字幕"，而生成时能读到的转写档案
+   * 只有已处理过的段。不提前规划，第一段永远没有大纲，要等跑完几段才生效。
+   * 失败不影响生成（内部已兜底），这里也不等待结果。
+   */
+  primeCourseOutline({ courseId = '', rows = [], title = '' } = {}) {
+    const key = String(courseId || '').split('#')[0];
+    if (!key) return null;
+    if (this.outlineCache?.has(key)) return null;
+    this.outlinePriming ||= new Map();
+    if (this.outlinePriming.has(key)) return this.outlinePriming.get(key);
+    const task = this.buildCourseOutline({ rows, title, key }).catch(() => '').finally(() => {
+      this.outlinePriming.delete(key);
+    });
+    this.outlinePriming.set(key, task);
+    return task;
+  }
+
   async buildCourseOutline({ rows, title = '', key = '', signal = null } = {}) {
     this.outlineCache ||= new Map();
     if (this.outlineCache.has(key)) return this.outlineCache.get(key);
