@@ -205,6 +205,8 @@ class VideoMarginPlugin extends Plugin {
     // 真机反馈：跟随开始后控件会收成浮球，想再打开只能在命令面板里搜得到，
     // 用户每次都要"搜索 VIDEO"。状态栏是 Obsidian 里唯一常驻、不用记命令的位置，
     // 这里让它同时承担"看当前状态"和"停止跟随"两个职责。
+    // 状态栏在装配之前就要同步，sessions 必须先存在；否则 onload 直接抛错、插件不加载。
+    this.sessions = new Map();
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass('vm-status-bar');
     this.statusBarEl.setAttribute('aria-label', 'Video Margin 跟随状态');
@@ -242,7 +244,6 @@ class VideoMarginPlugin extends Plugin {
     }));
     this.media = new MediaAdapter(this);
     this.model = new ModelAdapter(this);
-    this.sessions = new Map();
     this.audio = null;
     this.usage = Object.create(null);
     // 链路还没装配完就打开设置页时，如实说"正在装配"，而不是留空或谎称已启用。
@@ -1622,7 +1623,7 @@ class VideoMarginPlugin extends Plugin {
   syncStatusBar() {
     const el = this.statusBarEl;
     if (!el) return;
-    const active = [...this.sessions.values()].find((item) => item.enabled);
+    const active = [...(this.sessions instanceof Map ? this.sessions : new Map()).values()].find((item) => item.enabled);
     const anyView = this.allMediaViews().length > 0;
     if (active) {
       el.setText('跟随中 · 点此停止');
