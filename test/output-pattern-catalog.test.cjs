@@ -24,7 +24,7 @@ test('first-pass selection uses evidence shape to shortlist only relevant templa
   const selected = selectOutputPatterns({
     title: '模电：KCL 与节点电流',
     sequence: [
-      '[00:01.0] 字幕（sub-1）：根据 KCL 列出节点方程',
+      '[00:01.0] 字幕（sub-1）：根据 KCL 的推导步骤列出节点方程',
       '[00:02.0] 画面（evidence-frame-2000）：见紧随其后的图片',
       '[00:03.0] 画面（evidence-frame-3000）：见紧随其后的图片',
     ].join('\n'),
