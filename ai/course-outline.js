@@ -67,11 +67,12 @@ ${transcript}
  * 这里先补齐最后一个完整对象的括号，再退回正则抽取标题。
  */
 function parseOutlineLoose(raw) {
+  const failures = [];
   const text = String(raw ?? '').trim();
   if (!text) return null;
   try {
     return JSON.parse(text);
-  } catch (_) { /* 继续尝试修复 */ }
+  } catch (error) { failures.push(String(error && error.message || error)); }
   const begin = text.indexOf('{');
   if (begin < 0) return null;
   const body = text.slice(begin);
@@ -82,7 +83,7 @@ function parseOutlineLoose(raw) {
       try {
         const parsed = JSON.parse(candidate);
         if (Array.isArray(parsed && parsed.outline) && parsed.outline.length) return parsed;
-      } catch (_) { /* 换一种补齐方式 */ }
+      } catch (error) { failures.push(String(error && error.message || error)); }
     }
   }
   const items = [];
@@ -116,3 +117,5 @@ function formatOutline(raw) {
 }
 
 module.exports = { OUTLINE_SYSTEM, MIN_CUES, shouldBuildOutline, buildOutlineMessage, formatOutline, parseOutlineLoose };
+
+
