@@ -211,6 +211,9 @@ function createVisualBridge({
     // 单测直接 new VisualPipelineBridge 传参，正好绕过了这个接缝。
     externalImages,
     semanticSelectionEnabled: settings?.visualSemanticSelection === true,
+    // 图片需求规划：只有它接上，"视频原图已覆盖 / 纯公式推导不搜网图"才真正生效；
+    // 否则规划器是死代码，外部搜图会无条件按请求原文去搜。
+    imageNeedPlanner: require('../ai/image-need-planner'),
   });
 }
 

@@ -395,6 +395,34 @@ test('配额为 1 时，第一次失败即达到上限并转文字', async () =>
   assert.ok(result.draft.markdown.includes('已尝试 1 次'));
 });
 
+test('既有笔记中的图片通过视觉桥复用为幂等成功，不重复插入或报缺图', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest();
+  const existingMarkdown = [
+    '## 已有 KCL 知识',
+    '',
+    '![[Video Notes/_assets/c/sha256-aaaaaaaaaaaaaaaa.png]]',
+  ].join('\n');
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draft,
+    {
+      bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] },
+      existingMarkdown,
+    },
+  );
+
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXISTING);
+  assert.equal(result.visual.inserted, 0);
+  assert.equal(result.draft.markdown, draft.markdown);
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
+  assert.match(result.visual.reason, /现有笔记/);
+});
+
 test('成功插入图片后不写任何缺图提示', async () => {
   const bridge = new VisualPipelineBridge({
     visualCoordinator: fakeCoordinator(),
@@ -568,6 +596,142 @@ test('diagnostic summary distinguishes no-request and failed-embed outcomes with
   const failed = await failedBridge.enrich({}, draftWithRequest());
   assert.equal(failed.visual.outcome, VISUAL_OUTCOME.FAILED);
   assert.match(failed.visual.reason, /插入失败/);
+});
+
+test('诊断落盘要说明图片为什么被跳过或没匹配上，而不只给计数', async () => {
+  // 诊断模块读 skipReasons / unmatchedReasons；桥若不产出这两个键，
+  // _vm-debug.json 里永远是空数组，排查时只能看到"跳过了 N 张"。
+  const noMatchBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: {
+      async embedVisuals() {
+        return {
+          draft: draftWithRequest(),
+          inserted: [],
+          skipped: [{ path: asset().path, reason: '同一图片已在已有笔记中' }],
+          unmatched: [{ request: { kind: 'video_crop' }, reason: '本段没有与证据对应的已落盘图片' }],
+          pendingNote: '',
+        };
+      },
+    },
+  });
+  const failed = await noMatchBridge.enrich({}, draftWithRequest());
+  assert.deepEqual(failed.visual.skipReasons, ['同一图片已在已有笔记中']);
+  assert.deepEqual(failed.visual.unmatchedReasons, ['本段没有与证据对应的已落盘图片']);
+
+  const partialBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: {
+      async embedVisuals(draft) {
+        return {
+          draft,
+          inserted: [{
+            path: asset().path,
+            assetId: asset().assetId,
+            visualId: asset().visualId,
+            source: 'video_crop',
+            kind: 'circuit',
+            evidenceId: 'evidence-frame-120000',
+            atMs: 120000,
+            alt: '电路图',
+          }],
+          skipped: [{ path: 'other.png', reason: '该资产已在其他分段使用' }],
+          unmatched: [],
+          pendingNote: '',
+        };
+      },
+    },
+  });
+  const partial = await partialBridge.enrich({}, draftWithRequest());
+  assert.equal(partial.visual.outcome, VISUAL_OUTCOME.PARTIAL);
+  assert.deepEqual(partial.visual.skipReasons, ['该资产已在其他分段使用']);
+  assert.deepEqual(partial.visual.unmatchedReasons, []);
+});
+
+test('图片需求规划器接入后，纯公式主题不再去联网搜图', async () => {
+  const externalCalls = [];
+  const plannerModule = require('../ai/image-need-planner');
+  const externalAsset = asset({
+    visualId: 'external:polarization',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    provenance: { sourceUrl: 'https://example.edu/p', imageUrl: 'https://cdn.example.edu/p.png', retrievedAt: '2026-12-08T00:00:00.000Z' },
+    license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+    alt: 'Dielectric polarization schematic',
+  });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [] }),
+    externalImages: {
+      async resolve(input) {
+        externalCalls.push(input);
+        return { ok: true, assets: [externalAsset] };
+      },
+    },
+    imageNeedPlanner: plannerModule,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({
+      visualRequests: [{
+        kind: 'external',
+        // 纯公式推导主题：规划器应判 need=false，外部检索必须一次都不发。
+        relatedTopic: '公式推导 恒等式',
+        sourceEvidenceRefs: ['evidence-frame-120000'],
+        alt: '公式推导 恒等式',
+      }],
+    }),
+    { bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] }, courseKey: 'course-1' },
+  );
+  assert.equal(externalCalls.length, 0, '规划器判定不需要图时不得发起联网检索');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.match(result.visual.reason, /公式|推导|不需要/, '诊断里必须带上规划器给出的理由');
+});
+
+test('图片需求规划器说需要时，用规划出的检索词而不是原始主题词', async () => {
+  const externalCalls = [];
+  const externalAsset = asset({
+    visualId: 'external:polarization',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    provenance: { sourceUrl: 'https://example.edu/p', imageUrl: 'https://cdn.example.edu/p.png', retrievedAt: '2026-12-08T00:00:00.000Z' },
+    license: { status: 'verified', name: 'CC BY 4.0', url: 'https://creativecommons.org/licenses/by/4.0/' },
+    alt: 'Dielectric polarization schematic',
+  });
+  const planner = {
+    planImageNeeds() {
+      return [{ topicKey: 'topic:介质极化', need: true, query: '介质极化 示意图', reason: '语言难以描述空间结构', priority: 2 }];
+    },
+  };
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce: [] }),
+    externalImages: {
+      async resolve(input) {
+        externalCalls.push(input);
+        return { ok: true, assets: [externalAsset] };
+      },
+    },
+    imageNeedPlanner: planner,
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({
+      visualRequests: [{
+        kind: 'external',
+        relatedTopic: '介质极化',
+        sourceEvidenceRefs: ['evidence-frame-120000'],
+        alt: '介质极化结构示意图',
+      }],
+    }),
+    { bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] }, courseKey: 'course-1' },
+  );
+  assert.equal(externalCalls.length, 1);
+  assert.equal(externalCalls[0].query, '介质极化 示意图', '检索词必须来自规划器');
 });
 
 test('diagnostic job summary does not copy private note or subtitle bodies and omits target paths', () => {

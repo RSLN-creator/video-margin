@@ -344,6 +344,39 @@ test('服务端 last_ep_id 只是续播提示，没有播放器证据时仍标�
   assert.equal(params.cheese.guessed, true, '没有当前播放器时长证据时不能把续播提示当成当前播放身份');
 });
 
+test('整季页在播放器完成跳转后按页面地址认出正在放的集，不再标记为猜的', async () => {
+  // 真机症状：整季 URL 打开、视频明明能看，插件却在播放器跳转完成前就判
+  // "无法确认正在播放的集数"并拒绝跟随。B 站整季页开始播放后会把地址栏
+  // 改写成 /cheese/play/ep…，这是页面自己给出的身份，不是猜。
+  const { adapter } = makeAdapter({
+    handler: (url) => {
+      if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
+      return {
+        code: 0,
+        data: {
+          season_id: 136679049,
+          user_status: { payed: 1 },
+          episodes: [
+            { id: 1658773, aid: 1, cid: 111, title: '第一集', duration: 4168, index: 2, page: 1 },
+            { id: 1658776, aid: 2, cid: 222, title: '电流镜与差分放大电路', duration: 4168, index: 4, page: 1 },
+          ],
+        },
+      };
+    },
+  });
+  let reads = 0;
+  const webview = { getURL: () => (reads++ === 0 ? 'https://www.bilibili.com/cheese/play/ss136679049' : 'https://www.bilibili.com/cheese/play/ep1658776') };
+  const seasonView = { containerEl: { querySelector: (sel) => (sel === 'webview' ? webview : null) } };
+  const params = await adapter.cheeseParams(
+    seasonView,
+    { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: '' },
+    'bilibili:cheese:ss136679049',
+  );
+  assert.equal(params.cheese.epId, 1658776, '必须认出页面地址里的那一集');
+  assert.equal(params.cheese.guessed, false, '页面明确给出的集号不能标成猜的');
+  assert.equal(params.cheese.purchase, 'purchased');
+});
+
 test('单集 URL 但该集不在 season 列表里 → 返回 null，不悄悄退回第一集', async () => {
   const { adapter } = makeAdapter({
     handler: () => ({
@@ -498,4 +531,66 @@ test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () =
   assert.equal(capture.trustedGuest(guest('https://evil.example/cheese/play/ep1658776')), false);
   assert.equal(capture.trustedGuest(guest('http://www.bilibili.com/cheese/play/ep1658776')), false,
     '非 https 不放行');
+});
+
+
+test('付费课程优先在当前 WebViewer 读取已登录的购买状态', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  const wc = {
+    session: {
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({ code: 0, data: { user_status: { payed: 0 } } }),
+      }),
+    },
+  };
+  const webview = {
+    executeJavaScript: async () => ({ code: 0, data: { user_status: { payed: 1 } } }),
+  };
+  const data = await adapter.fetchJson(wc,
+    'https://api.bilibili.com/pugv/view/web/season?season_id=136679049',
+    webview, { preferWebview: true });
+  assert.equal(data.data.user_status.payed, 1,
+    '匿名 session 的 payed=0 不能覆盖当前 WebViewer 的已购状态');
+});
+
+test('购买状态接受数字字符串', () => {
+  const { cheesePurchaseState } = require('../adapters/obsidian-media');
+  assert.equal(cheesePurchaseState({ user_status: { payed: '1' } }, { playable: true }), 'purchased');
+  assert.equal(cheesePurchaseState({ user_status: { payed: '0' } }, { playable: true }), 'preview-only');
+});
+
+test('Cheese 字幕重试继续使用 aid+cid，不退回空 bvid', async () => {
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
+  const requests = [];
+  let playerCalls = 0;
+  adapter.biliParams = async () => ({
+    aid: 123, bvid: '', cid: 456,
+    cheese: { purchase: 'purchased', guessed: false, title: '半导体二极管', seasonTitle: '模拟电子技术基础' },
+  });
+  adapter.videoDurationSeconds = async () => 120;
+  adapter.fetchJson = async (_wc, url) => {
+    requests.push(url);
+    if (url.includes('/x/player/v2')) {
+      playerCalls += 1;
+      const name = playerCalls === 1 ? 'first' : 'retry';
+      return { code: 0, data: { subtitle: { subtitles: [
+        { lan: 'zh-CN', subtitle_url: `https://aisubtitle.hdslb.com/${name}` },
+      ] } } };
+    }
+    if (url.endsWith('/first')) return { body: [{ from: 0, to: 120, content: 'WBG 和 LNG 的比赛，Scout 永恩' }] };
+    if (url.endsWith('/retry')) return { body: [{ from: 0, to: 120, content: '半导体二极管正向导通和反向截止' }] };
+    throw new Error(`意外请求：${url}`);
+  };
+
+  const result = await adapter.biliSubtitle(null, {
+    video: 'https://www.bilibili.com/cheese/play/ep1658773',
+    title: '模拟电子技术基础',
+  });
+  assert.ok(Array.isArray(result), '重取到课程字幕后应返回数组');
+  assert.equal(playerCalls, 2);
+  assert.ok(requests.some((url) => url.includes('/x/player/v2?aid=123&cid=456')));
+  assert.ok(!requests.some((url) => url.includes('/x/player/v2?bvid=&cid=456')));
 });

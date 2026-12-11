@@ -50,11 +50,26 @@ test('时长明显不符也必须拒绝（即使主题词碰巧命中）', () =>
   assert.match(r.reason, /不符/);
 });
 
-test('没有标题时只按时长判定，并在 reason 里说明无法核对主题', () => {
-  const cues = mk(['任意内容'], 1142);
+test('没有标题时不能仅凭时长把字幕判为可信', () => {
+  const cues = mk(['那第一场WBG和LNG的内战呢', 'Scout永恩也够抽象的'], 1142);
   const r = subtitleBelongsToVideo(cues, { title: '', durationSeconds: DURATION });
-  assert.equal(r.ok, true, '不能因为没标题就一律拒绝');
-  assert.match(r.reason, /仅按时长|无标题/);
+  assert.equal(r.ok, false, '时长吻合不能代替主题归属核验');
+  assert.match(r.reason, /缺少可信的视频标题/);
+});
+
+test('真实失败样本：电竞解说不能进入半导体二极管课程', () => {
+  const cues = mk([
+    '那第一场WBG和LNG的内战呢',
+    'BP方面呢更像是WBG玩的是现代',
+    '我LNG玩的是怀旧服啊',
+    'Scout永恩也够抽象的',
+    'BLG打韩华',
+  ], 1142);
+  const r = subtitleBelongsToVideo(cues, {
+    titles: ['01 半导体二极管及其应用电路1', '《模拟电子技术》5小时期末速成课'],
+    durationSeconds: DURATION,
+  });
+  assert.equal(r.ok, false, '字幕内容与课程主题不符，必须拒绝');
 });
 
 test('没有时长时跳过时长检查，仍做主题检查', () => {

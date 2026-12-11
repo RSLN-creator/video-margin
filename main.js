@@ -1708,7 +1708,7 @@ class VideoMarginPlugin extends Plugin {
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
         // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
         // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
-        onBeforeSample: () => this.refreshPlayedPart(view),
+        onBeforeSample: () => this.media.refreshPlayedPart(view),
         // 采集只管一件事：把证据变成**已落盘任务**。
         //
         // 这里曾经是 `generate`，也就是"采集 → 立刻请求模型 → 写笔记"串成一条。
@@ -2084,14 +2084,17 @@ class VideoMarginPlugin extends Plugin {
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;
-    // 两项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
+    // 三项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
     // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
-    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled) return;
+    const wantsFollowScrolled = this.settings.followScroll !== false;
+    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled) return;
     void this.pipeline2.jobStore.get(jobId).then((record) => {
       const targetPath = record?.targetPath ?? null;
       if (!targetPath) return;
       const file = this.app.vault.getAbstractFileByPath(targetPath);
       if (!file) return;
+
+      if (wantsFollowScrolled) this.revealLatestSegment(file, signal);
 
       if (this.settings.linkDailyNotes) {
         void this.linkToDailyNote(file, signal).catch((error) => {
@@ -2109,6 +2112,55 @@ class VideoMarginPlugin extends Plugin {
       // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
       if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
+  }
+
+  /**
+   * 把刚写入的一段滚进视野，**但不抢焦点**。
+   *
+   * 为什么是硬约束而不是偏好：跟随期间用户很可能正在视频里操作（拖进度、
+   * 选集），或正在另一个分栏里读别的东西。任何 setActiveLeaf / focus()
+   * 都会把光标从用户手上夺走——打字打到一半跳走，比"没自动滚"糟得多。
+   *
+   * 因此只用源码模式编辑器自己的滚动接口，不碰 activeLeaf：
+   *   - 编辑器所在叶子不是活动叶子时，**完全不动它**（用户没在看，滚了也是白滚）；
+   *   - 判断"用户是否在上翻"要看**真实滚动位置**，不能只看光标：
+   *     插件追加内容不移动光标，用户滚到顶部读旧内容时光标仍在末尾——
+   *     只判光标会把他从顶部拽回底部；反过来，从没点过这篇笔记时光标停在
+   *     第 0 行，正文一长就永远不滚（静默失效）。
+   *   - 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
+   */
+  revealLatestSegment(file, signal) {
+    if (signal?.aborted || this.unloading) return;
+    const leaf = this.app.workspace.getLeavesOfType('markdown')
+      .find((item) => item.view?.file?.path === file.path);
+    if (!leaf) return;
+    // 用户没在这个叶子工作：不激活它，也就无从"滚给他看"。
+    if (this.app.workspace.activeLeaf !== leaf) return;
+    const editor = leaf.view?.editor;
+    if (!editor) return;
+    try {
+      const lastLine = Math.max(0, editor.lineCount() - 1);
+      const cursorLine = Number(editor.getCursor?.()?.line);
+      const cursorNearEnd = !Number.isFinite(cursorLine) || lastLine - cursorLine <= 20;
+
+      // 判据以**视口**为准：用户在往上翻（视口不在底部）就不打扰。
+      const info = editor.getScrollInfo?.();
+      const totalHeight = editor.getDoc?.()?.height;
+      const hasScrollInfo = info && Number.isFinite(info.top) && Number.isFinite(info.height) && Number.isFinite(totalHeight);
+      if (hasScrollInfo) {
+        const atBottom = info.top + info.height >= totalHeight - 24;
+        if (!atBottom) return;
+      } else if (!cursorNearEnd) {
+        // 拿不到滚动信息时退回光标判断（较弱的判据，但好过不判）
+        return;
+      }
+      // 第二个参数是 center：传 false 只滚到"可见"，传 true 会把末行居中、
+      // 末尾多出半屏空白。它不移动光标；不影响用户焦点，是因为本方法
+      // 从头到尾没有切换活动叶子、也没有主动聚焦。
+      editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
+    } catch (_) {
+      // 滚动失败不影响写入结果，也不值得打扰用户
+    }
   }
 
   /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */
@@ -2272,7 +2324,7 @@ class VideoMarginPlugin extends Plugin {
     if (status === 'locked') return '这集还没购买，只能看到试看内容；购买后才能获取完整字幕与笔记';
     if (status === 'login') return 'B 站字幕接口需要登录态，请确认当前 Web Viewer 已登录';
     if (status === 'unknown-episode') return '当前课程页无法确认正在播放的集数；请打开明确的单集链接后再跟随，避免字幕串集';
-    if (status === 'error') return '字幕获取或内容核验失败；未写入未经核实的字幕，请检查登录状态后重试';
+    if (status === 'error') return '字幕获取或归属核验失败；未写入无法确认属于当前视频的字幕。可稍后重试，或启用语音补充。'
     return '没读到可用字幕：B 站可能没有字幕，或当前播放器未提供字幕轨';
   }
 
@@ -2870,6 +2922,25 @@ ${payload}`;
   async debugDump() {
     const view = this.activeView();
     const out = { active: Boolean(view), at: new Date().toISOString() };
+    // 诊断导出是给用户文件，不是内部日志：原始 URL 带 bvid/cid/auth_key，
+    // 字幕与 cookie 名属于私有内容，都不能原样交出去。
+    // 排查需要的是"是不是登录问题、哪个域名失败、字幕有没有取到"，
+    // 这些用主机名、计数、长度就能回答。
+    const safeHost = (value) => {
+      try {
+        const url = new URL(String(value || ''));
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.toLowerCase() : '';
+      } catch (_) {
+        return '';
+      }
+    };
+    const safeError = (error) => {
+      const safe = (value) => {
+        const text = String(value || '');
+        return /^[A-Za-z0-9_.:-]{1,80}$/.test(text) ? text : '';
+      };
+      return { name: safe(error?.name) || 'Error', code: safe(error?.code) };
+    };
     try {
       const host = view?.containerEl;
       const content = host?.querySelector('.view-content');
@@ -2883,10 +2954,17 @@ ${payload}`;
       out.localVideoRect = localVideo?.getBoundingClientRect().toJSON?.() || null;
       out.hasWebview = Boolean(wv);
       try {
-        out.webviewGetURL = wv && typeof wv.getURL === 'function' ? wv.getURL() : null;
+        const currentUrl = wv && typeof wv.getURL === 'function' ? wv.getURL() : '';
+        out.webviewHost = safeHost(currentUrl);
       } catch (_) {}
       try {
-        out.meta = this.media.meta(view);
+        const meta = this.media.meta(view) || {};
+        out.meta = {
+          sourceHost: safeHost(meta.video),
+          duration: Number.isFinite(meta.duration) ? meta.duration : 0,
+          part: Number.isInteger(meta.p) ? meta.p : null,
+          titlePresent: Boolean(meta.title),
+        };
       } catch (_) {}
       const wc = this.capture.webContentsFor(view);
       out.hasWebContents = Boolean(wc);
@@ -2898,44 +2976,51 @@ ${payload}`;
           var rects={};
           for (var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);if(el){var q=el.getBoundingClientRect();rects[sels[i]]={top:q.top,left:q.left,width:q.width,height:q.height}}}
           var st=window.__INITIAL_STATE__||{};var vd=st.videoData||{};
-          return {url:location.href,title:document.title,ready:v?v.readyState:-1,
+          return {host:location.host,ready:v?v.readyState:-1,
             video:r?{top:r.top,left:r.left,width:r.width,height:r.height}:null,
             rects:rects,
-            videoData:{bvid:vd.bvid||'',cid:vd.cid||0,p:vd.p||1,title:vd.title||'',pages:(vd.pages||[]).length},
+            videoData:{part:Number(vd.p)||1,pages:(vd.pages||[]).length},
             textTracks:v?v.textTracks.length:-1,
-            cookies:document.cookie.length};
+            hasCookies:Boolean(document.cookie.length)};
         })()`);
         try {
           const info = await this.media.biliParams(view);
-          out.biliParams = info ? { bvid: info.bvid, cid: info.cid, p: info.p } : null;
+          out.biliParams = info ? { part: Number(info.p) || 1 } : null;
           if (info) {
             const raw = await this.media.fetchJson(
               wc,
               `https://api.bilibili.com/x/player/v2?bvid=${info.bvid}&cid=${info.cid}`,
             );
-            out.biliSubs = raw?.data?.subtitle?.subtitles || [];
-            out.biliNeedLogin = raw?.data?.need_login_subtitle;
+            const subtitles = raw?.data?.subtitle?.subtitles || [];
+            out.biliSubs = {
+              count: subtitles.length,
+              languages: [...new Set(subtitles.map((item) => String(item?.lan || '').slice(0, 16)).filter(Boolean))].slice(0, 12),
+            };
+            out.biliNeedLogin = Boolean(raw?.data?.need_login_subtitle);
           }
         } catch (e) {
-          out.biliErr = String(e);
+          out.biliErr = safeError(e);
         }
         try {
           const cookies = await wc.session.cookies.get({ domain: '.bilibili.com' });
-          out.biliCookies = cookies.map((c) => c.name);
+          out.biliCookies = { count: cookies.length, present: cookies.length > 0 };
         } catch (e) {
-          out.cookieError = String(e);
+          out.cookieError = safeError(e);
         }
       }
       if (view) {
         const s = this.sessionFor(view);
         const cues = await this.media.cues(view).catch(() => []);
-        out.cues = cues.slice(0, 5);
+        out.cueSamples = cues.slice(0, 5).map((cue) => ({
+          startMs: Number.isFinite(cue.startMs) ? cue.startMs : null,
+          endMs: Number.isFinite(cue.endMs) ? cue.endMs : null,
+          textLength: String(cue.text || '').length,
+        }));
         out.cueCount = cues.length;
         out.barTop = s.bar?.style.top || '';
         out.warpFilter = s.barWarp?.style.backdropFilter || '';
       }
-      out.noteHeading = this.settings.noteHeading;
-      out.promptHead = String(this.settings.prompt || '').slice(0, 60);
+      out.promptConfigured = Boolean(this.settings.prompt);
       out.mediaDiagnostics = this.media.diagnostics();
       try {
         const visualJobs = this.pipeline2?.jobStore?.all
@@ -2959,7 +3044,7 @@ ${payload}`;
         out.visualPipelineError = visualDiagnostics.redactDiagnosticText(error?.message ?? error, 300);
       }
     } catch (e) {
-      out.error = String(e && e.stack ? e.stack : e);
+      out.error = safeError(e);
     }
     try {
       await this.app.vault.adapter.write('_vm-debug.json', JSON.stringify(out, null, 2));

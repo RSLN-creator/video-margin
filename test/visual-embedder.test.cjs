@@ -130,35 +130,42 @@ test('图片不在磁盘上时拒绝引用，改为报告跳过', async () => {
   assert.match(result.skipped[0].reason, /不在磁盘上/);
 });
 
-test('资产存在时插入 embed 与图注，图注紧跟图片', async () => {
+test('图片紧邻相关知识段落，长 alt 不重复成为可见图注', async () => {
+  const markdown = [
+    'KCL 节点电流关系由电荷守恒得到。',
+    '',
+    'KVL 讨论闭合回路上的电压代数和。',
+  ].join('\n');
   const result = await insertImages(
-    { markdown: '由于运放工作在线性区，可以应用虚短。', matched: [{ asset: asset(), request: { alt: '反相比例运算电路' } }] },
+    { markdown, matched: [{ asset: asset(), request: { alt: '一张包含全部电阻、电流箭头、节点位置和公式的完整课堂电路图', relatedTopic: 'KCL 节点电流关系' } }] },
     { exists: async () => true },
   );
   assert.equal(result.inserted.length, 1);
   assert.ok(result.markdown.includes('![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]'));
-  assert.ok(result.markdown.includes('*反相比例运算电路*'), '图注必须存在');
-  // 图片应在正文之后，不能跑到前面
-  assert.ok(result.markdown.indexOf('![[') > result.markdown.indexOf('由于运放'));
+  assert.equal(result.markdown.includes('完整课堂电路图'), false, 'alt 不应作为长篇可见图注重复图片信息');
+  const imageAt = result.markdown.indexOf('![[');
+  assert.ok(imageAt > result.markdown.indexOf('KCL 节点电流关系'));
+  assert.ok(imageAt < result.markdown.indexOf('KVL 讨论'), '图片应插入 KCL 段落与下一知识段落之间');
+  assert.equal(result.inserted[0].alt.includes('完整课堂电路图'), true, 'alt 仍保存在结构化元数据');
 });
 
-test('整帧回退图注明确说明它不是精准裁图', async () => {
+test('整帧回退状态保留在资产元数据，不作为学习正文图注', async () => {
   const result = await insertImages(
     {
       markdown: '这里需要查看课堂板书。',
       matched: [{
         asset: asset({ provenance: { algorithm: 'box', version: '1', fallback: 'full-frame' } }),
-        request: { alt: '电流镜板书' },
+        request: { relatedTopic: '课堂板书' },
       }],
     },
     { exists: async () => true },
   );
-  assert.match(result.markdown, /整帧回退/);
-  assert.match(result.markdown, /未能确认可靠的精准裁切区域/);
+  assert.equal(result.markdown.includes('整帧回退'), false);
+  assert.equal(result.markdown.includes('未能确认可靠的精准裁切区域'), false);
   assert.equal(result.inserted[0].fallback, 'full-frame');
 });
 
-test('没有普通图注时仍显示整帧回退说明', async () => {
+test('没有相关知识定位时只插入图片，不生成空图注或内部状态', async () => {
   const result = await insertImages(
     {
       markdown: '查看老师板书。',
@@ -169,7 +176,9 @@ test('没有普通图注时仍显示整帧回退说明', async () => {
     },
     { exists: async () => true },
   );
-  assert.match(result.markdown, /整帧回退/);
+  assert.ok(result.markdown.includes('![['));
+  assert.equal(result.markdown.includes('整帧回退'), false);
+  assert.equal(result.markdown.includes('未能确认可靠的精准裁切区域'), false);
 });
 
 test('同一 assetId 不重复插入（幂等）', async () => {
@@ -255,6 +264,50 @@ test('embedVisuals 只吃 video_crop 来源，不把外部图片混进来', asyn
   assert.equal(result.unmatched.length, 1);
   // 外部图片混进来会让"这张图哪来的"变成不可判定
   assert.ok(result.draft.markdown.includes('待补充图示'), '缺图要标出来');
+});
+
+test('同一视觉主题的两张互补图在同一锚点紧邻组合', async () => {
+  const second = asset({
+    visualId: 'v2',
+    assetId: 'sha256-bbbbbbbbbbbbbbbb',
+    path: 'Video Notes/_assets/BV1xx/sha256-bbbbbbbbbbbbbbbb.png',
+    evidenceId: 'evidence-frame-150000',
+  });
+  const result = await insertImages(
+    {
+      markdown: '反相比例电路中，输入电压通过电阻接入反相端。',
+      matched: [
+        { asset: asset(), request: { relatedTopic: '反相比例电路' } },
+        { asset: second, request: { relatedTopic: '反相比例电路' } },
+      ],
+    },
+    { exists: async () => true },
+  );
+  assert.equal(result.inserted.length, 2);
+  const paragraph = result.markdown.split(/\n\s*\n/).find((part) => part.includes('![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]'));
+  assert.ok(paragraph);
+  assert.ok(paragraph.includes('![[Video Notes/_assets/BV1xx/sha256-bbbbbbbbbbbbbbbb.png]]'));
+});
+
+test('整篇现有笔记已包含该资产时静默复用，不追加重复图或缺图提示', async () => {
+  const existingMarkdown = '## 已有知识点\n\n![[Video Notes/_assets/BV1xx/sha256-aaaaaaaaaaaaaaaa.png]]';
+  const draft = {
+    markdown: 'KCL 节点关系需要查看原图。',
+    visualRequests: [{
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: 'KCL 节点关系',
+      alt: 'KCL 电路图',
+    }],
+  };
+  const result = await embedVisuals(draft, [asset()], {
+    exists: async () => true,
+    existingMarkdown,
+  });
+  assert.equal(result.inserted.length, 0);
+  assert.equal(result.pendingNote, '');
+  assert.equal(result.draft.markdown, draft.markdown);
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
+  assert.match(result.skipped[0].reason, /已有笔记/);
 });
 
 test('embedVisuals 不动 section / evidenceRefs / contextDelta', async () => {
@@ -384,17 +437,21 @@ test('相同方式共享的许可会写进图注（会传染整篇笔记）', ()
   assert.match(caption, /沿用同一许可/);
 });
 
-test('截图来源不受外部图注影响（两种来源各自保留溯源方式）', async () => {
+test('课堂截图不生成重复描述性图注，外部来源规则保持独立', async () => {
   const draft = {
     section: { action: 'continue', sectionId: 's' },
-    markdown: '正文。',
+    markdown: 'KCL 节点电流关系由电荷守恒得到。',
     evidenceRefs: [],
-    visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'], alt: '板书' }],
+    visualRequests: [{
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: 'KCL 节点电流关系',
+      alt: '课堂板书，图中标出所有节点、电流箭头和电阻',
+    }],
   };
   const result = await embedVisuals(draft, [asset()], { exists: async () => true });
   const md = result.draft.markdown;
   assert.ok(md.includes('![['));
-  assert.match(md, /\*板书\*/, '截图仍用斜体单行图注');
+  assert.equal(md.includes('课堂板书，图中标出所有节点'), false, '长 alt 不作为可见图注');
   assert.equal(/来源：https/.test(md), false, '截图不该出现外部来源行');
 });
 
