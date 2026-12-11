@@ -1,4 +1,4 @@
-# Current production baseline (Prompt 3.8.0)
+# Current production baseline (Prompt 3.9.0)
 
 ## What the production request actually contains
 
@@ -15,7 +15,7 @@ The user-selected output-language contract is injected separately into the user 
 
 The complete current target note is supplied as historical context, separately from the current segment's direct evidence. The model must use it for continuity and deduplication without pretending historical text is newly observed evidence.
 
-The compact output-pattern catalogue from this directory is included in each production request. The model may choose prose, formula/derivation, a worked example, comparison, causal/process diagram, semantic timeline, original visual explanation, or a media-specific pattern. It may combine patterns or use none.
+The compact output-pattern catalogue from this directory is included in each production request. Prompt 3.9.0 first shortlists knowledge positioning, formula/derivation, worked example, comparison, process, timeline, visual-near-text, side-by-side visuals, visual groups, ordered sequences and sparse priority tags from the current title/subtitle/frame evidence. The model makes the final selection using full context and may combine patterns or use none. The detailed contract is documented in [learning-note-presentation.md](learning-note-presentation.md).
 
 ## Representative academic baseline shape
 
@@ -28,6 +28,9 @@ This is a formatting illustration only, not evidence from a particular course. O
 ## What is deliberately not fixed
 
 - No mandatory heading count, paragraph length, table column count, card count, colour palette, screenshot count or time interval.
+- Knowledge positioning is concise and only appears when it helps locate a concept in the course hierarchy.
+- Images should be placed beside the knowledge paragraph they support; related figures may be grouped side by side or in a compact grid, while ordered board work remains vertical.
+- Alt text is not a long visible caption. Short semantic tags such as #重点 and #易错 are used only when supported by course evidence.
 - No requirement to add a table, diagram, image or timeline to every response.
 - Timeline points/ranges must come from evidence-provided media times; a clickable link is only valid when the application supplied a real source URL.
 - Mermaid is allowed inside the JSON `markdown` field when relationships are clear and a diagram is more useful than prose.
