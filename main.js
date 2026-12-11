@@ -50,6 +50,8 @@ const {
 const { VMSettingTab } = require('./ui/settings-tab');
 const { NotePreview } = require('./ui/note-preview');
 const { SemanticTimelineModal } = require('./ui/semantic-timeline-modal');
+const { buildRecoveryView } = require('./ui/task-recovery');
+const { TaskRecoveryModal, NotePickerModal } = require('./ui/task-recovery-modal');
 const { resolveModelRequestConfig } = require('./ai/model-request-config');
 const { estimateInputTokens } = require('./ai/model-capabilities');
 
@@ -369,6 +371,37 @@ class VideoMarginPlugin extends Plugin {
     } catch (error) {
       new Notice(`2.0 处理失败：${this.short(error)}`);
     }
+  }
+
+  /**
+   * 打开阻塞/失败片段的人工恢复入口。
+   *
+   * 只列出任务，不自动重试；用户点击后才 requeue/bindTarget，成功才排空队列。
+   * 这是 BLOCKED/FAILED 唯一的用户可操作出口，命令面板与后续 UI 都走这里。
+   */
+  async openRecoveryDialog() {
+    if (!this.pipeline2) {
+      new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
+      return;
+    }
+    let jobs;
+    try {
+      jobs = await this.pipeline2.jobStore.all();
+    } catch (error) {
+      new Notice(`读取任务失败：${this.short(error)}`);
+      return;
+    }
+    const view = buildRecoveryView(jobs);
+    if (!view.rows.length) {
+      new Notice('没有阻塞或失败的片段');
+      return;
+    }
+    new TaskRecoveryModal(this.app, view, {
+      requeue: (jobId) => this.pipeline2.coordinator.requeue(jobId),
+      bindTarget: (jobId, targetPath) => this.pipeline2.coordinator.bindTarget(jobId, targetPath),
+      drain: () => this.drainPipeline2(),
+      pickTarget: () => new Promise((resolve) => new NotePickerModal(this.app, resolve).open()),
+    }).open();
   }
 
   subscribePlaybackCheckpoint(listener) {
@@ -729,6 +762,11 @@ class VideoMarginPlugin extends Plugin {
       id: 'pipeline2-drain',
       name: '2.0：处理待记录片段',
       callback: () => this.drainPipeline2(),
+    });
+    this.addCommand({
+      id: 'pipeline2-recover',
+      name: '2.0：处理阻塞/失败片段',
+      callback: () => this.openRecoveryDialog(),
     });
     this.addCommand({ id: 'clean-legacy-note', name: '备份当前笔记并清理旧版标记', checkCallback: (checking) => {
       const file = this.app.workspace.getActiveFile();

@@ -97,6 +97,9 @@ function makeStub(overrides = {}) {
     Component,
     ItemView,
     FuzzySuggestModal: class FuzzySuggestModal extends StubBase {},
+    SuggestModal: class SuggestModal extends StubBase {
+      setPlaceholder() { return this; }
+    },
     TFile: class TFile {},
     TFolder: class TFolder {},
     setIcon: noop,
