@@ -502,7 +502,8 @@ test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () =
 
 
 test('付费课程优先在当前 WebViewer 读取已登录的购买状态', async () => {
-  const { adapter } = makeAdapter();
+  const { MediaAdapter } = require('../adapters/obsidian-media');
+  const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
   const wc = {
     session: {
       fetch: async () => ({

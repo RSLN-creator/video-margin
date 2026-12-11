@@ -45,7 +45,7 @@ test('AI 字幕 URL 不带 cid 时照常取正文，不误判为串集', async (
   const requests = [];
   adapter.fetchJson = async (_wc, url) => {
     requests.push(url);
-    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967 }] } };
+    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', title: '电磁场与电磁波课程', pages: [{ page: 3, cid: 27141342967, part: '静电场' }] } };
     if (url.includes('/x/player/v2')) {
       return { code: 0, data: { subtitle: { subtitles: [{
         lan: 'ai-zh',
@@ -72,7 +72,7 @@ test('字幕跨度与视频时长明显不符时判定为错取（防串台）',
   adapter.fetchJson = async (_wc, url) => {
     if (url.includes('/x/web-interface/view?')) {
       // 视频真实时长 1143 秒
-      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967, duration: 1143 }] } };
+      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', title: '电磁场与电磁波课程', pages: [{ page: 3, cid: 27141342967, part: '静电场', duration: 1143 }] } };
     }
     if (url.includes('/x/player/v2')) {
       return { code: 0, data: { subtitle: { subtitles: [{
@@ -93,7 +93,7 @@ test('字幕跨度与视频时长吻合时正常接受', async () => {
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
   adapter.fetchJson = async (_wc, url) => {
     if (url.includes('/x/web-interface/view?')) {
-      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967, duration: 1143 }] } };
+      return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', title: '电磁场与电磁波课程', pages: [{ page: 3, cid: 27141342967, part: '静电场', duration: 1143 }] } };
     }
     if (url.includes('/x/player/v2')) {
       return { code: 0, data: { subtitle: { subtitles: [{
@@ -101,7 +101,7 @@ test('字幕跨度与视频时长吻合时正常接受', async () => {
         subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3',
       }] } } };
     }
-    return { body: [{ from: 1.2, to: 6.24, content: '各位同学大家好' }, { from: 1140.8, to: 1142.3, content: '我们下节课再见' }] };
+    return { body: [{ from: 1.2, to: 6.24, content: '各位同学大家好，这一节讲静电场' }, { from: 1140.8, to: 1142.3, content: '我们下节课再见' }] };
   };
   const view = { containerEl: { querySelector: () => null } };
   const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
@@ -112,11 +112,11 @@ test('字幕跨度与视频时长吻合时正常接受', async () => {
 test('取不到视频时长时跳过核对，不误杀', async () => {
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
   adapter.fetchJson = async (_wc, url) => {
-    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', pages: [{ page: 3, cid: 27141342967 }] } };
+    if (url.includes('/x/web-interface/view?')) return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', title: '电磁场与电磁波课程', pages: [{ page: 3, cid: 27141342967, part: '静电场' }] } };
     if (url.includes('/x/player/v2')) {
       return { code: 0, data: { subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3' }] } } };
     }
-    return { body: [{ from: 1.2, to: 4, content: '大家好' }] };
+    return { body: [{ from: 1.2, to: 4, content: '大家好，这一节讲静电场' }] };
   };
   const view = { containerEl: { querySelector: () => null } };
   const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
