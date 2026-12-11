@@ -10,6 +10,7 @@
 const { createHash } = require('node:crypto');
 const { courseAssetKey } = require('../domain/asset-key');
 const coverageAuditLib = require('../domain/coverage-audit');
+const writingDensity = require('../domain/writing-density');
 const followContext = require('../domain/follow-context');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
@@ -1778,10 +1779,21 @@ class PipelineCoordinator {
       };
     }
 
+    // 只记录不阻塞：密度异常留给真实分布决定阈值；计算失败不能拖垮已写入的笔记。
+    let writingMetrics = null;
+    try {
+      writingMetrics = writingDensity.metricsForCommit({ job, draft: job.draft ?? normalized });
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      this.emit();
+    }
+
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
       expectedNoteDigest: null,
       nextAttemptAtMs: null,
       updatedAtMs: Date.now(),
+      ...(writingMetrics ? { writingMetrics } : {}),
     });
     this.emit();
 
