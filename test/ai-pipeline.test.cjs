@@ -446,10 +446,10 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /语言\/词汇/);
   assert.match(system, /只写知识，不写课程信息/);
   assert.match(system, /篇幅跟着信息密度走/);
-  assert.match(system, /证据里没有给出的英文不要补/);
+  assert.match(system, /对应列就整列不写/);
   assert.match(system, /同类疑问合并成一条/);
   assert.match(system, /不要自己在正文里写图片引用/);
-  assert.match(PROMPT_VERSION, /^3\.12\.0$/, '领域形态、知识点边界与形态建议必须收敛成同一个生产提示词版本');
+  assert.match(PROMPT_VERSION, /^3\.12\.1$/, '领域形态、知识点边界与形态建议必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',
