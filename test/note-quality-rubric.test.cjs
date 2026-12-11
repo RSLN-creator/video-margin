@@ -229,7 +229,7 @@ test('样本不得自带标准答案（会让评估退化成比对）', () => {
 test('样本能构建出真实提示词消息，且证据 ID 可追溯', () => {
   const built = buildEvidenceMessages(GOLDEN_SAMPLES[0]);
   assert.equal(built.sampleKey, GOLDEN_SAMPLES[0].key);
-  assert.ok(built.system.includes('教材'), '系统提示词应是新身份');
+  assert.ok(built.system.includes('笔记整理'), '系统提示词应是新身份');
   assert.ok(built.message.includes('sub-001-'), '证据序列必须带真实 ID');
   assert.ok(/依据以上证据/.test(built.message));
 });
