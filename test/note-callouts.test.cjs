@@ -1,0 +1,54 @@
+'use strict';
+
+/** 笔记级待核实收拢：整篇只留一条 callout，去重 + 超上限合并。 */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { mergeNoteCallouts } = require('../note/note-callouts');
+
+const sample = [
+  '## 随堂笔记',
+  '',
+  '### A',
+  '',
+  '正文A',
+  '',
+  '> [!question]- 待核实',
+  '> - 疑点1',
+  '',
+  '### B',
+  '',
+  '正文B',
+  '',
+  '> [!question]- 待核实',
+  '> - 疑点2',
+  '> - 疑点1',
+  '',
+].join('\n');
+
+test('多个 callout 收拢成一条，条目去重', () => {
+  const out = mergeNoteCallouts(sample);
+  assert.equal((out.match(/\[!question\]/g) || []).length, 1);
+  assert.equal((out.match(/疑点1/g) || []).length, 1, '重复条目要去重');
+  assert.match(out, /疑点2/);
+});
+
+test('正文一个字不动', () => {
+  const out = mergeNoteCallouts(sample);
+  for (const keep of ['## 随堂笔记', '### A', '正文A', '### B', '正文B']) {
+    assert.ok(out.includes(keep), `应保留 ${keep}`);
+  }
+});
+
+test('没有 callout 时原样返回', () => {
+  const plain = '## 随堂笔记\n\n正文';
+  assert.equal(mergeNoteCallouts(plain), plain);
+});
+
+test('条目超过上限时压缩成上限 + 汇总', () => {
+  const many = ['> [!question]- 待核实', ...Array.from({ length: 20 }, (_, i) => `> - 第${i}类问题内容 ${i}`)].join('\n');
+  const out = mergeNoteCallouts(many, { max: 5 });
+  const items = out.split('\n').filter((l) => l.startsWith('> - '));
+  assert.ok(items.length <= 6, '最多上限 + 一条汇总');
+  assert.match(out, /另有 \d+ 处/);
+});
