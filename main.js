@@ -1858,6 +1858,8 @@ class VideoMarginPlugin extends Plugin {
         binding.cues = L.dedupeCues(cues);
         binding.subtitleStatus = cues.status || (binding.cues.length ? 'available' : 'empty');
         binding.subtitleAttemptedAt = Date.now();
+        // 整门课的字幕已经在手里：顺手把课程大纲规划出来，第一段就能用上。
+        this.primeCourseOutline(binding);
       }).catch(() => {
         binding.subtitleStatus = 'error';
         binding.subtitleAttemptedAt = Date.now();
@@ -2128,6 +2130,32 @@ class VideoMarginPlugin extends Plugin {
    *   - **不阻塞**：两者都是副作用，失败了不该让"这段已写入"变成失败；
    *   - **留痕**：失败要提示，不能静默——否则用户以为设置没生效。
    */
+
+  /**
+   * 字幕到手后预生成课程大纲（不等待、失败不影响跟随）。
+   *
+   * 生成时才读转写档案，而档案只有处理过的段；不在这里提前规划，
+   * 第一段永远没有大纲。
+   */
+  primeCourseOutline(binding) {
+    const coordinator = this.pipeline2?.coordinator;
+    if (!coordinator || typeof coordinator.primeCourseOutline !== 'function') return;
+    const cues = Array.isArray(binding?.cues) ? binding.cues : [];
+    if (cues.length < 20) return;
+    try {
+      const task = coordinator.primeCourseOutline({
+        courseId: String(binding?.key || '').split('#')[0],
+        rows: cues,
+        title: binding?.meta?.title || '',
+      });
+      if (task && typeof task.catch === 'function') {
+        task.catch((error) => this.notifyError('生成课程大纲', error, '不影响继续跟随'));
+      }
+    } catch (error) {
+      this.notifyError('生成课程大纲', error, '不影响继续跟随');
+    }
+  }
+
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;

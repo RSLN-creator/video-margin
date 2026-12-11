@@ -32,9 +32,10 @@ function shouldBuildOutline(rows) {
 function buildOutlineMessage(rows, title = '') {
   const list = (Array.isArray(rows) ? rows : [])
     .map((row) => {
-      const at = Number(row?.startMs ?? row?.start ?? 0);
+      const ms = Number(row?.startMs);
+      const seconds = Number.isFinite(ms) ? ms / 1000 : Number(row?.start ?? 0);
       const text = String(row?.text || '').trim();
-      return text ? `${Math.round(at / 1000)}s ${text}` : '';
+      return text ? `${Math.round(seconds)}s ${text}` : '';
     })
     .filter(Boolean);
   const transcript = list.join('\n').slice(0, 8000);
