@@ -30,6 +30,15 @@
 const { VISUAL_SOURCE } = require('../contracts');
 const { VisualAttemptBudget, ATTEMPT_OUTCOME, buildTextFallbackNote } = require('../domain/visual-attempt-budget');
 
+/**
+ * 每段最多处理几张图。
+ *
+ * 取 1 的依据：真机上一门课的笔记被写成“每段一图”，大量图片只重复正文
+ * 已经说清的内容（课程介绍页、目录页也在内），读者反而更难读。产品要求
+ * 图片只在“文字转述不了”时出现，一段一张已经够承担那个例外。
+ */
+const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
+
 /** 视觉处理的结果分类，给 UI 与日志用。 */
 const VISUAL_OUTCOME = Object.freeze({
   SKIPPED_NO_REQUEST: 'skipped-no-request',
@@ -133,7 +142,11 @@ class VisualPipelineBridge {
    * @param {AbortSignal} [options.signal]
    */
   async enrich(job, draft, { bundle = null, courseKey = null, signal = null, existingMarkdown = '' } = {}) {
-    const requests = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
+    const declared = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
+    // 图片配额是硬约束，不听模型自觉：真机上"每段都配一张"会让笔记变成图片墙。
+    // 超出的请求直接丢弃并计数，不进入规划、不下载、不裁图。
+    const requests = declared.slice(0, MAX_VISUAL_REQUESTS_PER_SEGMENT);
+    const droppedRequests = declared.length - requests.length;
     if (!requests.length) {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_NO_REQUEST, requests: 0 });
     }
@@ -264,6 +277,8 @@ class VisualPipelineBridge {
     const trace = {
       layoutAnalyzedCount,
       layoutNotes,
+      // 被配额丢掉的请求数：诊断里要能看出"模型想要图、但按规则没给"。
+      droppedVisualRequests: droppedRequests,
       plannedFrameCount: planFrames.length,
       candidateCount: planFrames.reduce((sum, frame) => sum + (Array.isArray(frame?.candidates) ? frame.candidates.length : 0), 0),
       planSkipped: Array.isArray(planInfo?.skipped) ? planInfo.skipped.slice(0, 12) : [],

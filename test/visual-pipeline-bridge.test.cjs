@@ -734,6 +734,26 @@ test('图片需求规划器说需要时，用规划出的检索词而不是原�
   assert.equal(externalCalls[0].query, '介质极化 示意图', '检索词必须来自规划器');
 });
 
+test('每段图片配额硬上限：模型请求两张也只处理一张，超出的计数进诊断', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest({
+    visualRequests: [
+      { kind: 'video_crop', sourceEvidenceRefs: ['evidence-frame-120000'], alt: '电路图' },
+      { kind: 'video_crop', sourceEvidenceRefs: ['evidence-frame-120000'], alt: '第二张图' },
+    ],
+  });
+  const result = await bridge.enrich({}, draft, {
+    bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] },
+  });
+  assert.equal(result.visual.requests, 1, '配额之后只处理一条请求');
+  assert.equal(result.visual.droppedVisualRequests, 1, '被丢掉的请求数必须可查');
+  assert.equal(result.visual.inserted, 1);
+});
+
 test('diagnostic job summary does not copy private note or subtitle bodies and omits target paths', () => {
   const summary = visualDiagnostics.summarizeVisualJobs([{
     jobId: 'job:1',
