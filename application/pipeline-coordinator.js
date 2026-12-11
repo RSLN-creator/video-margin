@@ -1466,6 +1466,8 @@ class PipelineCoordinator {
       historicalEvidence,
       // rawSnapshot 仅作为提交 CAS 基线与 Markdown 组装输入；不再把整篇笔记默认注入模型。
       title: courseTitle,
+      // 分区/UP/简介：决定这篇按知识笔记还是记录笔记组织。
+      videoMeta: job.media?.videoMeta ?? null,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       incrementalRanges: effectiveBundle.incrementalRanges ?? null,
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，

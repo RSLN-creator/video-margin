@@ -41,12 +41,12 @@
  */
 const TASK_PROFILES = Object.freeze({
   follow: Object.freeze({
-    // 4000 在推理模型上不够：真实四级片段实测 reasoning_tokens 4340，
-    // 4000 预算下 content 为空、finish_reason=length（笔记会整段丢失）。
-    // 提到 8000 让「思考 + 回答」都放得下；输出不用满不额外计费。
+    // 只是**离线回退**：拿到官方元数据时，实际预算 = 设置里的 outputBudgetPercent
+    // × 模型输出上限（默认 100%，用户可调）。回退档取 8000 的实测依据：
+    // 真实四级片段 reasoning_tokens 4340，4000 档下 content 为空、finish_reason=length。
     maxTokens: 8000,
     thinking: null,           // 由调用方按 settings.effort 决定，这里不改
-    source: '生产跟随：1200 曾在思考模式触顶被截断；4000 在推理模型上仍不够（实测 reasoning 4340）',
+    source: '离线回退档：有官方元数据时走 outputBudgetPercent，缺失时用 8000',
   }),
   tidy: Object.freeze({
     maxTokens: 4000,

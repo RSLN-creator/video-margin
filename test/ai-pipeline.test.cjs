@@ -442,9 +442,9 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /不得按固定时间间隔机械切分/);
   assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
   // 3.10.0：按学科领域选笔记形态（语言课出短语表）、知识点边界与密度硬约束。
-  assert.match(system, /先判断这门课该用什么形态/);
-  assert.match(system, /语言\/词汇/);
-  assert.match(system, /只写知识，不写课程信息/);
+  assert.match(system, /先决定笔记架构/);
+  assert.match(system, /记录型/);
+  assert.match(system, /不写课程\/视频的运营信息/);
   assert.match(system, /篇幅跟着信息密度走/);
   assert.match(system, /对应列就整列不写/);
   assert.match(system, /同类疑问合并成一条/);

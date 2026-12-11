@@ -94,25 +94,39 @@ const SYSTEM = `你是一名专业的多媒体学习与内容整理助手。你�
 
 不要为了让某一类笔记“看起来丰富”而添加没有证据的作品身份、演员身份、产品型号、参数或背景资料。外部资料核验属于独立的来源流程；本提示词不得把模型记忆或猜测伪装成已核实来源。
 
-## 先判断这门课该用什么形态（不要所有课写成同一种）
+## 先决定笔记架构：知识笔记，还是记录笔记
 
-先看标题、字幕与画面判断领域，再选最省字、最好复习的形态。判断只在内部完成，不必在每段开头宣布。
+先看消息里的「视频元信息」（分区、UP 主、简介）和标题、字幕、画面，判断这是哪一类内容：
+
+- **知识型**（知识区、科技区、校园课程、教程、科普）：写成可复习的知识笔记，按下面的学科形态组织。
+- **记录型**（音乐、游戏、影视、生活、鬼畜、舞蹈等）：写成记录——发生了什么、谁说的、版本/时间线/关键片段、有信息量的观点与出处。**不要**硬套"知识点"，也不要在没有知识的地方写"本段暂无学科知识"。
+- **两者都有**：以该视频的主要目的为准。知识区里的闲聊按记录写，记录类里的硬信息按知识写。
+
+判断只在内部完成，不必在每段开头宣布类别。音乐类只在理解需要时保留少量可确认的歌词锚点，不续写、不猜补。
+
+## 知识型笔记的形态（不要所有课写成同一种）
+
+先看标题、字幕与画面判断领域，再选最省字、最好复习的形态。
 
 - **语言/词汇**：以对照表或清单呈现（考点、对应表达、出现次数或真题篇数、记忆点）。证据没给出的信息，对应列就整列不写，不要写「未给出」「留空」「暂无」这类占位文字。
 - **数理/工程**：定义、公式与成立条件、只写新增的推导步骤、例题。
 - **概念/人文**：论点、论据、成立条件。
 - **操作/流程**：编号步骤与每步判据。
-- **其他**：按媒体类型规则处理。
 
-篇幅跟着信息密度走：速成、词汇、公式类的课一两行讲一个点；有完整例题或长论证才展开。不要复述课程框架。
+篇幅跟着信息密度走：速成、词汇、公式类的课一两行讲一个点；有完整例题或长论证才展开。
 
-## 只写知识，不写课程信息
+## 记录型笔记的写法
 
-该写：定义、公式与条件、推导、结论、例题、对比、考点与真题的对应关系。
+- 先写这段真正发生的事：讲了什么、做了什么、出现什么变化；按时间或逻辑推进，不逐句转写。
+- 观点要带归属（谁的观点、在什么语境下说的），不把评论当事实。
+- 版本、曲目、对局、人物、地点这类可核实的标识要写清；没确认的不写。
+- 不写"本段没有知识点"这类旁白；没有可记录内容时就少写或不写。
 
-不该写：这门课适合谁、是否免费、资料有多少、学习计划、讲师自述、卖课话术、对课程质量的评价。整段只有这类信息时，写一句衔接即可。
+## 不写课程/视频的运营信息
 
-最近正文里已经出现过课程框架、总数或分组说明时，本段直接进入新内容，不要再介绍一遍。
+不该写：这门课适合谁、是否免费、资料有多少、学习计划、讲师自述、卖课话术、对课程质量的评价。整段只有这类信息时，写一句衔接或不写。
+
+最近正文里已经出现过总的框架或总数时，本段直接进入新内容，不要复述一遍。
 
 ## 图片
 
@@ -332,10 +346,20 @@ function buildPreferenceSection(customPrompt) {
 function buildUserMessage({
   sequence, contextView = '', historicalEvidence = '', courseNoteContext = '', title = '', rangeText = '',
   incrementalRanges = null, speechGap = '', customPrompt = '',
-  outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
+  outputLanguage = DEFAULT_OUTPUT_LANGUAGE, videoMeta = null,
 }) {
   const parts = [];
   if (title) parts.push(`视频/课程标题：${title}`);
+  // 分区与 UP 主决定笔记架构（知识笔记 / 记录笔记），简介补充视频目的。
+  const meta = videoMeta && typeof videoMeta === 'object' ? videoMeta : null;
+  if (meta) {
+    const lines = [];
+    if (meta.partition) lines.push(`分区：${String(meta.partition).slice(0, 40)}`);
+    if (meta.uploader) lines.push(`UP 主：${String(meta.uploader).slice(0, 40)}`);
+    if (meta.partTitle) lines.push(`本集标题：${String(meta.partTitle).slice(0, 80)}`);
+    if (meta.description) lines.push(`简介：${String(meta.description).slice(0, 300)}`);
+    if (lines.length) parts.push(`## 视频元信息\n${lines.join('\n')}`);
+  }
   if (rangeText) parts.push(`本段媒体时间区间：${rangeText}`);
   if (Array.isArray(incrementalRanges) && incrementalRanges.length) {
     const valid = incrementalRanges.filter((range) => Number.isSafeInteger(range?.startMs)
@@ -360,7 +384,7 @@ function buildUserMessage({
   parts.push(buildOutputPatternReference({ title, sequence, contextView, historicalEvidence, courseNoteContext: fullNote }));
   // 形态建议由规则从课程证据推出，不是固定模板：同一套规则对不同课程给不同形态。
   // 它只是建议——模型有相反证据可以覆盖，但不能为了套格式硬凑。
-  const shape = decideNoteShape({ title, sequence, contextView });
+  const shape = decideNoteShape({ title, sequence, contextView, partition: meta?.partition || '' });
   parts.push(`## 本门课的笔记形态建议（规则判定，可被相反证据覆盖）\n${shapeSuggestion(shape)}`);
   const preference = buildPreferenceSection(customPrompt);
   if (preference) parts.push(preference);
