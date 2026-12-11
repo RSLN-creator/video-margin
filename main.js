@@ -200,6 +200,16 @@ class VideoMarginPlugin extends Plugin {
     const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
+    // 常驻入口：状态栏一直显示，浮球/隐藏状态下也能点。
+    //
+    // 真机反馈：跟随开始后控件会收成浮球，想再打开只能在命令面板里搜得到，
+    // 用户每次都要"搜索 VIDEO"。状态栏是 Obsidian 里唯一常驻、不用记命令的位置，
+    // 这里让它同时承担"看当前状态"和"停止跟随"两个职责。
+    this.statusBarEl = this.addStatusBarItem();
+    this.statusBarEl.addClass('vm-status-bar');
+    this.statusBarEl.setAttribute('aria-label', 'Video Margin 跟随状态');
+    this.registerDomEvent(this.statusBarEl, 'click', () => this.statusBarClick());
+    this.syncStatusBar();
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if (this.playbackCheckpoint?.path === oldPath) {
         const checkpoint = { ...this.playbackCheckpoint, path: file.path, updatedAtMs: Date.now() };
@@ -926,6 +936,7 @@ class VideoMarginPlugin extends Plugin {
       this.destroy(s);
       this.sessions.delete(id);
     }
+    this.syncStatusBar();
   }
 
   /**
@@ -1584,6 +1595,7 @@ class VideoMarginPlugin extends Plugin {
   paint(s) {
     const bar = s.bar;
     if (!bar) return;
+    this.syncStatusBar();
     bar.dataset.style = this.settings.style;
     bar.dataset.phase = s.phase || 'idle';
 
@@ -1604,6 +1616,39 @@ class VideoMarginPlugin extends Plugin {
   toggle(s) {
     if (s.enabled || s.phase === 'checking') this.stop(s);
     else this.start(s);
+  }
+
+  /** 状态栏文案：没有会话显示入口，跟随中显示"停止跟随"。 */
+  syncStatusBar() {
+    const el = this.statusBarEl;
+    if (!el) return;
+    const active = [...this.sessions.values()].find((item) => item.enabled);
+    const anyView = this.allMediaViews().length > 0;
+    if (active) {
+      el.setText('跟随中 · 点此停止');
+      el.setAttribute('aria-label', 'Video Margin 正在跟随，点击停止');
+      el.dataset.state = 'on';
+    } else if (anyView) {
+      el.setText('Video Margin · 开始跟随');
+      el.setAttribute('aria-label', 'Video Margin 已就绪，点击开始跟随');
+      el.dataset.state = 'ready';
+    } else {
+      el.setText('Video Margin');
+      el.setAttribute('aria-label', '打开 Video Margin 工作台');
+      el.dataset.state = 'idle';
+    }
+  }
+
+  /** 状态栏点击：跟随中就停；有视频视图就开始；都没有就打开工作台。 */
+  statusBarClick() {
+    const active = [...this.sessions.values()].find((item) => item.enabled);
+    if (active) { this.stop(active); return; }
+    const view = this.allMediaViews()[0] || null;
+    if (view) {
+      const session = this.sessionFor(view);
+      if (session) { this.start(session); return; }
+    }
+    void this.activateHomeView();
   }
 
   rejectStart(s, result) {

@@ -396,9 +396,11 @@ test('系统提示词不再要求正文写占位语，改为三档分流', () =>
   assert.ok(/进 uncertainClaims|写进 uncertainClaims|uncertainClaims 里的一条/.test(prompt), '必须指明重要疑点的落点');
   assert.ok(/不要.*写进正文|不写进正文/.test(prompt), '必须明确"不进正文"');
 
-  // 3) 版本必须升过 3.1.0：提示词变了版本不跟着变，质量回溯就失效
+  // 3) 版本必须升过 3.2.0：提示词变了版本不跟着变，质量回溯就失效
   assert.match(PROMPT_VERSION, /^\d+\.\d+\.\d+$/);
-  assert.ok(PROMPT_VERSION >= '3.2.0', `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
+  // 按数字比较，不能直接比字符串：'3.10.0' 字典序小于 '3.2.0'。
+  const [major, minor] = PROMPT_VERSION.split('.').map((part) => Number(part));
+  assert.ok(major > 3 || (major === 3 && minor >= 2), `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
 });
 
 test('"在不确定清单里写明缺哪一部分"这条正确约束被保留，没有被顺手删掉', () => {
@@ -439,7 +441,15 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /可验证的媒体时间/);
   assert.match(system, /不得按固定时间间隔机械切分/);
   assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
-  assert.match(PROMPT_VERSION, /^3\.9\.0$/, '媒体类型、输出语言与部分语音证据边界必须收敛成同一个生产提示词版本');
+  // 3.10.0：按学科领域选笔记形态（语言课出短语表）、知识点边界与密度硬约束。
+  assert.match(system, /先判断学科领域与笔记形态/);
+  assert.match(system, /短语表/);
+  assert.match(system, /不该写.*课程元信息|课程元信息/);
+  assert.match(system, /每个知识点正文不超过 \*\*2 行\*\*/);
+  assert.match(system, /语言\/词汇类不超过 \*\*120 个汉字\*\*/);
+  assert.match(system, /每个片段最多 1 条 uncertainClaims/);
+  assert.match(system, /不要自己在正文里写图片引用/);
+  assert.match(PROMPT_VERSION, /^3\.10\.0$/, '领域形态与密度契约必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',
