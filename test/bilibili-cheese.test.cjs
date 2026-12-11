@@ -344,6 +344,39 @@ test('服务端 last_ep_id 只是续播提示，没有播放器证据时仍标�
   assert.equal(params.cheese.guessed, true, '没有当前播放器时长证据时不能把续播提示当成当前播放身份');
 });
 
+test('整季页在播放器完成跳转后按页面地址认出正在放的集，不再标记为猜的', async () => {
+  // 真机症状：整季 URL 打开、视频明明能看，插件却在播放器跳转完成前就判
+  // "无法确认正在播放的集数"并拒绝跟随。B 站整季页开始播放后会把地址栏
+  // 改写成 /cheese/play/ep…，这是页面自己给出的身份，不是猜。
+  const { adapter } = makeAdapter({
+    handler: (url) => {
+      if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
+      return {
+        code: 0,
+        data: {
+          season_id: 136679049,
+          user_status: { payed: 1 },
+          episodes: [
+            { id: 1658773, aid: 1, cid: 111, title: '第一集', duration: 4168, index: 2, page: 1 },
+            { id: 1658776, aid: 2, cid: 222, title: '电流镜与差分放大电路', duration: 4168, index: 4, page: 1 },
+          ],
+        },
+      };
+    },
+  });
+  let reads = 0;
+  const webview = { getURL: () => (reads++ === 0 ? 'https://www.bilibili.com/cheese/play/ss136679049' : 'https://www.bilibili.com/cheese/play/ep1658776') };
+  const seasonView = { containerEl: { querySelector: (sel) => (sel === 'webview' ? webview : null) } };
+  const params = await adapter.cheeseParams(
+    seasonView,
+    { video: 'https://www.bilibili.com/cheese/play/ss136679049', title: '' },
+    'bilibili:cheese:ss136679049',
+  );
+  assert.equal(params.cheese.epId, 1658776, '必须认出页面地址里的那一集');
+  assert.equal(params.cheese.guessed, false, '页面明确给出的集号不能标成猜的');
+  assert.equal(params.cheese.purchase, 'purchased');
+});
+
 test('单集 URL 但该集不在 season 列表里 → 返回 null，不悄悄退回第一集', async () => {
   const { adapter } = makeAdapter({
     handler: () => ({

@@ -716,19 +716,61 @@ class MediaAdapter {
         // 的身份是猜的，不能拿它去写笔记（第一集的字幕写进第 N 集的笔记，
         // 是"归属对、内容错"的数据错乱，比取不到字幕严重得多）。
         const episodes = seasonData.episodes || [];
-        let playingDuration = 0;
+        // 先用**播放器实际在放的 cid** 认集：这是唯一不靠猜的证据。
+        // 真机反馈里最刺眼的一条是"明明能看，插件却说无法确认在放哪一集"——
+        // 整季 URL 不携带集号，旧实现只能按时长猜，猜不出就退回续播记录并标记
+        // guessed，上层因此拒绝跟随。cid 与剧集列表一一对应，能读到就不必猜。
+        // 读不到时行为不变（继续走时长 / 续播记录），不会更差。
         try {
-          // Use the actual playing media duration to identify the current episode.
-          // A season's last_ep_id is only a resume hint; it is not proof of what is playing now.
-          const rawDuration = await webview?.executeJavaScript?.('Number(document.querySelector("video")?.duration || 0)');
-          playingDuration = Number(rawDuration) || 0;
+          const played = await this.biliPlayedCid(view);
+          const byCid = played?.cid
+            ? episodes.find((item) => Number(item.cid) === Number(played.cid))
+            : null;
+          if (byCid) episode = byCid;
         } catch (_) {
-          playingDuration = 0;
+          // 读不到播放器状态不是错误：按时长与续播记录的老路继续。
         }
-        const durationMatches = playingDuration > 0
-          ? episodes.filter((item) => Number(item.duration) > 0 && Math.abs(Number(item.duration) - playingDuration) <= 2)
-          : [];
-        episode = durationMatches.length === 1 ? durationMatches[0] : null;
+        let playingDuration = 0;
+        if (!episode) {
+          // 整季页会在播放开始后把地址栏改写成具体集（`/cheese/play/ep…`）。
+          // 这是**页面自己给出的身份**，不是猜。真机症状是"明明能看，插件说
+          // 无法确认在放哪一集"——因为启动守卫在播放器完成跳转前就下了结论。
+          //
+          // 只等一次、且有冷却：cheeseParams 每取一次字幕都会调用，不能每次
+          // 都阻塞两秒。冷却窗口内拿不到就按老路（时长 / 续播记录）继续。
+          const readPlayedEp = () => {
+            const current = String(webview?.getURL?.() || '');
+            const playedEpId = /\/cheese\/play\/ep(\d+)/.exec(current)?.[1];
+            return playedEpId ? episodes.find((item) => String(item.id) === playedEpId) || null : null;
+          };
+          episode = readPlayedEp();
+          const waitKey = `bilibili:cheese:ss${seasonId}`;
+          this.cheeseSeasonWaitAt ||= new Map();
+          const lastWait = Number(this.cheeseSeasonWaitAt.get(waitKey)) || 0;
+          if (!episode && webview && Date.now() - lastWait > 60000) {
+            this.cheeseSeasonWaitAt.set(waitKey, Date.now());
+            for (let attempt = 0; attempt < 4 && !episode; attempt += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
+              episode = readPlayedEp();
+            }
+          }
+        }
+        if (!episode) {
+          try {
+            // Use the actual playing media duration to identify the current episode.
+            // A season's last_ep_id is only a resume hint; it is not proof of what is playing now.
+            const rawDuration = await webview?.executeJavaScript?.('Number(document.querySelector("video")?.duration || 0)');
+            playingDuration = Number(rawDuration) || 0;
+          } catch (_) {
+            playingDuration = 0;
+          }
+        }
+        if (!episode) {
+          const durationMatches = playingDuration > 0
+            ? episodes.filter((item) => Number(item.duration) > 0 && Math.abs(Number(item.duration) - playingDuration) <= 2)
+            : [];
+          episode = durationMatches.length === 1 ? durationMatches[0] : null;
+        }
         if (!episode) {
           const lastEp = Number(seasonData?.user_status?.progress?.last_ep_id) || 0;
           episode = (lastEp && episodes.find((item) => Number(item.id) === lastEp)) || episodes[0] || null;
