@@ -1,5 +1,8 @@
 'use strict';
 
+const { mergeUncertainClaims } = require('./uncertain-merge');
+
+
 const sectionTitle = require('../domain/section-title');
 
 
@@ -53,9 +56,11 @@ function uncertainClaimsCallout(claims) {
     if (!text) return false;
     return !String(c.id || '').startsWith(INLINE_CLAIM_ID_PREFIX);
   });
+  // 待核实过多时合并同类：一篇 30k 字笔记曾出现 39 条，逐条铺开会打断复习。
+  const merged = mergeUncertainClaims(items);
   if (!items.length) return '';
 
-  const lines = items.map((c) => {
+  const lines = merged.map((c) => {
     // 结构化字段按"是什么 → 影响什么 → 怎么核对"排，缺哪个就省哪个，
     // 不写"未知""无"这类占位词——那会让区块看起来像填表。
     const bits = [];
