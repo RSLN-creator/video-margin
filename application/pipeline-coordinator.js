@@ -15,6 +15,7 @@ const followContext = require('../domain/follow-context');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
+const outlineLib = require('../ai/course-outline');
 const { dropExistingEmbeds } = require('../note/visual-embedder');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
@@ -194,6 +195,8 @@ class PipelineCoordinator {
     // Serialize ingest decisions through enqueue so simultaneous seek/replay events
     // cannot both miss an in-flight job before either one reaches the job store.
     this.ingestTail = Promise.resolve();
+    /** 课程大纲缓存：一门课只规划一次，失败也缓存空串避免反复付费。 */
+    this.outlineCache = new Map();
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
     this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
@@ -1398,6 +1401,7 @@ class PipelineCoordinator {
       recentMeta: nearContext,
     });
     let historicalEvidence = '';
+    let courseOutlineText = '';
     let retrievalSummary = null;
     if (this.transcriptStore && typeof this.transcriptStore.all === 'function') {
       const archiveCourseId = transcriptArchiveCourseId(job);
@@ -1418,6 +1422,12 @@ class PipelineCoordinator {
             maxChars: 1800,
           });
           historicalEvidence = retrieval.text;
+          courseOutlineText = await this.buildCourseOutline({
+            rows: archivedRows,
+            title: courseTitle,
+            key: `${archiveCourseId}::${targetPath}`,
+            signal,
+          });
           retrievalSummary = {
             source: 'course-transcript-archive',
             courseId: archiveCourseId,
@@ -1468,6 +1478,7 @@ class PipelineCoordinator {
       title: courseTitle,
       // 分区/UP/简介：决定这篇按知识笔记还是记录笔记组织。
       videoMeta: job.media?.videoMeta ?? null,
+      outline: courseOutlineText || null,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       incrementalRanges: effectiveBundle.incrementalRanges ?? null,
       // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
@@ -1865,6 +1876,39 @@ class PipelineCoordinator {
    * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
    * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
    */
+  /**
+   * 课程大纲：一门课只规划一次，之后每段都带着它写。
+   *
+   * 为什么需要：分段生成时每段只看到自己那几分钟，同一门课的框架会被反复介绍、
+   * 章节名各写各的。给一份全局大纲，模型知道"这门课一共讲什么、这段是第几块"。
+   * 失败或字幕不足时返回空串，不影响生成本身。
+   */
+  async buildCourseOutline({ rows, title = '', key = '', signal = null } = {}) {
+    this.outlineCache ||= new Map();
+    if (this.outlineCache.has(key)) return this.outlineCache.get(key);
+    if (!outlineLib.shouldBuildOutline(rows)) {
+      this.outlineCache.set(key, '');
+      return '';
+    }
+    let text = '';
+    try {
+      const response = await this.model.generate({
+        system: outlineLib.OUTLINE_SYSTEM,
+        message: outlineLib.buildOutlineMessage(rows, title),
+        images: [],
+        signal,
+      });
+      text = outlineLib.formatOutline(response?.raw);
+    } catch (error) {
+      // 大纲只是增益：失败就按没有大纲继续，但留痕便于排查。
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      text = '';
+    }
+    this.outlineCache.set(key, text);
+    return text;
+  }
+
   async generateWithRetry({
     job, bundle, message, allowed, signal = null, preference = '',
     outputLanguage = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN',

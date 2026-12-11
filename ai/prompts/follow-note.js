@@ -58,7 +58,7 @@ const {
  *   仍禁止编造时间和来源链接。3.7.0 已在旧分支被使用，因此本次递增到 3.8.0。
  * 3.9.0：把输出格式参考升级为可选择的学习笔记模板库；按标题、字幕和截图证据初筛知识定位、公式、例题、对比、图文布局和重点标签，再由模型结合上下文做最终选择。增加“先理解—再筛选—再组织—最后自检”的编辑流程；明确图文就近、短 alt、少量语义标签，避免固定模板。
  */
-const PROMPT_VERSION = '3.13.0';
+const PROMPT_VERSION = '3.14.0';
 
 const SYSTEM = `你是视频笔记整理助手。目标：让读者关掉视频后能读懂、能复习，而不是逐句转写。
 
@@ -223,7 +223,7 @@ function buildPreferenceSection(customPrompt) {
 function buildUserMessage({
   sequence, contextView = '', historicalEvidence = '', courseNoteContext = '', title = '', rangeText = '',
   incrementalRanges = null, speechGap = '', customPrompt = '',
-  outputLanguage = DEFAULT_OUTPUT_LANGUAGE, videoMeta = null,
+  outputLanguage = DEFAULT_OUTPUT_LANGUAGE, videoMeta = null, outline = null,
 }) {
   const parts = [];
   if (title) parts.push(`视频/课程标题：${title}`);
@@ -238,6 +238,11 @@ function buildUserMessage({
     if (lines.length) parts.push(`## 视频元信息\n${lines.join('\n')}`);
   }
   if (rangeText) parts.push(`本段媒体时间区间：${rangeText}`);
+  // 课程大纲：先全局规划，再按段落写；它只是结构参考，允许按实际内容调整。
+  const outlineText = String(outline || '').trim();
+  if (outlineText) {
+    parts.push(`## 课程大纲（前面已按全课字幕规划，按它组织；不要另起一套结构）\n${outlineText}`);
+  }
   if (Array.isArray(incrementalRanges) && incrementalRanges.length) {
     const valid = incrementalRanges.filter((range) => Number.isSafeInteger(range?.startMs)
       && Number.isSafeInteger(range?.endMs) && range.endMs > range.startMs);
