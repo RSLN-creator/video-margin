@@ -140,19 +140,98 @@ function resolveRequests(requests, assets) {
  * @param {(path:string) => Promise<boolean>} [options.exists] 资产存在性检查
  * @param {string[]} [options.existingAssetIds] 额外已知的 assetId（如来自历史正文）
  */
+function stripMarkdownForAnchor(value) {
+  return String(value || '')
+    .replace(/!\\[\\[[^\\]]+\\]\\]/g, ' ')
+    .replace(/\\$\\$?[\\s\\S]*?\\$\\$?/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[>#*_~`|]/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function topicTerms(value) {
+  const text = String(value || '').toLowerCase();
+  const latin = text.match(/[a-z][a-z0-9_-]{1,}/g) || [];
+  const cjkBlocks = (text.match(/[\\u4e00-\\u9fff]{2,}/g) || [])
+    .map((part) => part.replace(/^(?:本段|当前|相关|关于|对于|根据)/, '')
+      .replace(/(?:示意图|结构图|电路图|知识点|相关内容|的应用|的分析|应用|分析|示意|图示|内容)$/, ''))
+    .filter((part) => part.length >= 2);
+  const cjkBigrams = cjkBlocks.flatMap((part) => {
+    const pairs = [];
+    for (let i = 0; i < part.length - 1; i += 1) pairs.push(part.slice(i, i + 2));
+    return pairs;
+  });
+  return [...new Set([...latin, ...cjkBigrams])];
+}
+
+/**
+ * Find the best paragraph for a visual request using its semantic topic.
+ * This is a conservative lexical anchor, not a claim of semantic understanding:
+ * it requires multiple topic signals unless an exact phrase/acronym is unique.
+ */
+function findVisualAnchor(markdown, request) {
+  const topic = String(request?.relatedTopic || '').trim().toLowerCase();
+  if (!topic) return -1;
+  const blocks = String(markdown || '').split(/\\n\\s*\\n/);
+  const terms = topicTerms(topic);
+  let bestIndex = -1;
+  let bestScore = 0;
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i].trim();
+    if (!block) continue;
+    const plain = stripMarkdownForAnchor(block);
+    if (!plain) continue;
+    if (plain.includes(topic)) {
+      const score = 1000 + topic.length;
+      if (score > bestScore) { bestScore = score; bestIndex = i; }
+      continue;
+    }
+
+    const matched = terms.filter((term) => plain.includes(term));
+    const latinMatches = matched.filter((term) => /^[a-z]/i.test(term));
+    const cjkMatches = matched.filter((term) => /[\\u4e00-\\u9fff]/.test(term));
+    const enoughEvidence = matched.length >= 3
+      || (latinMatches.length >= 1 && cjkMatches.length >= 1)
+      || (latinMatches.length >= 1 && (plain.match(new RegExp(latinMatches[0], 'g')) || []).length === 1);
+    if (!enoughEvidence) continue;
+
+    const score = latinMatches.length * 5 + cjkMatches.length + Math.min(block.length / 500, 1);
+    if (score > bestScore) { bestScore = score; bestIndex = i; }
+  }
+
+  return bestIndex;
+}
+
+/** Place the image at its matching knowledge paragraph; append only when no anchor is credible. */
+function insertAfterVisualAnchor(markdown, block, request) {
+  const blocks = String(markdown || '').split(/\\n\\s*\\n/);
+  const anchor = findVisualAnchor(markdown, request);
+  if (anchor < 0) return appendParagraph(markdown, block);
+  const next = anchor + 1;
+  // Multiple assets supporting the same paragraph share one compact Markdown paragraph.
+  if (blocks[next] && blocks[next].includes('![[')) {
+    blocks[next] = `${blocks[next].trim()} ${block}`;
+  } else {
+    blocks.splice(next, 0, block);
+  }
+  return blocks.join('\\n\\n');
+}
+
+/**
+ * Insert verified assets into the new draft, adjacent to the paragraph they support.
+ * Existing-note assets are skipped silently: they already fulfil the visual slot.
+ */
 async function insertImages({ markdown, matched = [] }, { exists = null, existingAssetIds = [] } = {}) {
   let text = String(markdown || '');
   if (!text.trim() || !matched.length) {
     return { markdown: text, inserted: [], skipped: [] };
   }
 
-  // 去重的兜底必须在这里做，不能指望调用方记得传入：
-  // 调用方漏传的后果是同一张图被插两次，而那种缺陷在笔记里看起来只是"重复了一张图"，
-  // 很容易被当成排版问题而不是 bug。所以从待插入正文里自己扫一遍。
-  const already = new Set([
-    ...(Array.isArray(existingAssetIds) ? existingAssetIds : []),
-    ...existingAssetIdsIn(text),
-  ]);
+  const existingInNote = new Set(Array.isArray(existingAssetIds) ? existingAssetIds : []);
+  const already = new Set([...existingInNote, ...existingAssetIdsIn(text)]);
   const inserted = [];
   const skipped = [];
 
@@ -166,12 +245,14 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       skipped.push({ asset, reason: `不是可渲染的图片类型：${asset.path}` });
       continue;
     }
-    // 已在正文里出现过（按 assetId 判，不按路径字面）：这是幂等的关键
+    if (asset.assetId && existingInNote.has(asset.assetId)) {
+      skipped.push({ asset, reason: '同一图片已在已有笔记中' });
+      continue;
+    }
     if (asset.assetId && already.has(asset.assetId)) {
       skipped.push({ asset, reason: '同一图片已在本段插入过' });
       continue;
     }
-    // 落盘校验：查不到就不引用。宁可标缺图，也不留坏链接。
     if (typeof exists === 'function') {
       const present = await exists(asset.path).catch(() => false);
       if (!present) {
@@ -185,37 +266,32 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       skipped.push({ asset, reason: '路径为空，无法生成引用' });
       continue;
     }
-    const caption = String(item.request?.alt || asset.alt || '').trim();
-    const fullFrameFallback = asset.source === VISUAL_SOURCE.VIDEO_CROP
-      && asset.provenance?.fallback === 'full-frame';
-    const videoCaption = [
-      caption,
-      fullFrameFallback
-        ? '整帧回退：未能确认可靠的精准裁切区域，保留完整视频画面作为上下文参考'
-        : '',
-    ].filter(Boolean).join('｜');
-    // 图注按来源分流：
-    //   精准截图 —— 简短说明，来源由资产 provenance 与时间戳追溯；
-    //   整帧回退 —— 必须明确说明不是精准裁图；
-    //   外部图 —— 必须带来源页/作者/许可。
-    const block = asset.source === VISUAL_SOURCE.EXTERNAL
-      ? `${embed}\n${externalCaptionBlock(asset, caption)}`
-      : (videoCaption ? `${embed}\n*${videoCaption}*` : embed);
 
-    text = appendParagraph(text, block);
+    // Alt text stays in provenance/diagnostics. The visible note does not repeat
+    // a long description of labels that the reader can already see in the image.
+    // External images still require visible source and licence attribution.
+    const alt = String(item.request?.alt || asset.alt || '').trim();
+    const topic = String(item.request?.relatedTopic || '').trim();
+    const shortTitle = topic.length > 28 ? `${topic.slice(0, 27)}…` : topic;
+    const block = asset.source === VISUAL_SOURCE.EXTERNAL
+      ? `${embed}\\n${externalCaptionBlock(asset, shortTitle)}`
+      : embed;
+
+    text = insertAfterVisualAnchor(text, block, item.request);
     if (asset.assetId) already.add(asset.assetId);
     inserted.push({
       visualId: asset.visualId,
       assetId: asset.assetId,
       path: asset.path,
-      alt: caption,
+      alt,
       source: asset.source || null,
       kind: asset.kind || null,
       evidenceId: asset.evidenceId || null,
       atMs: Number.isInteger(asset.atMs) ? asset.atMs : null,
       sourceEvidenceRefs: Array.isArray(item.request?.sourceEvidenceRefs) ? item.request.sourceEvidenceRefs.slice() : [],
-      relatedTopic: String(item.request?.relatedTopic || '').trim(),
-      fallback: fullFrameFallback ? 'full-frame' : null,
+      relatedTopic: topic,
+      fallback: asset.source === VISUAL_SOURCE.VIDEO_CROP
+        && asset.provenance?.fallback === 'full-frame' ? 'full-frame' : null,
     });
   }
 
@@ -256,7 +332,7 @@ function pendingVisualNote(unmatched = []) {
  * 这正是本模块自测跑出来的缺陷，不是设计推演。
  */
 function skippedVisualNote(skipped = []) {
-  const items = skipped.filter((s) => s?.reason);
+  const items = skipped.filter((s) => s?.reason && s.reason !== '同一图片已在已有笔记中');
   if (!items.length) return '';
   const lines = items.map((s) => {
     const what = String(s.asset?.alt || '图示').trim();
