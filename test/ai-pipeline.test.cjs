@@ -392,7 +392,7 @@ test('系统提示词不再要求正文写占位语，改为三档分流', () =>
   assert.ok(!/并在正文对应位置写待核对/.test(prompt), '不得要求正文对应位置写待核对');
 
   // 2) 分流规则必须可执行：三档各自点明"怎么处理"，否则模型只学会"别写"
-  assert.ok(/不影响推理/.test(prompt), '必须给出"不影响就省略"这一档');
+  assert.ok(/不影响理解|不影响推理/.test(prompt), '必须给出"不影响就省略"这一档');
   assert.ok(/进 uncertainClaims|写进 uncertainClaims|uncertainClaims 里的一条/.test(prompt), '必须指明重要疑点的落点');
   assert.ok(/不要.*写进正文|不写进正文/.test(prompt), '必须明确"不进正文"');
 
@@ -442,14 +442,14 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /不得按固定时间间隔机械切分/);
   assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
   // 3.10.0：按学科领域选笔记形态（语言课出短语表）、知识点边界与密度硬约束。
-  assert.match(system, /先判断学科领域与笔记形态/);
-  assert.match(system, /短语表/);
-  assert.match(system, /不该写.*课程元信息|课程元信息/);
-  assert.match(system, /每个知识点正文不超过 \*\*2 行\*\*/);
-  assert.match(system, /语言\/词汇类不超过 \*\*120 个汉字\*\*/);
-  assert.match(system, /每个片段最多 1 条 uncertainClaims/);
+  assert.match(system, /先判断这门课该用什么形态/);
+  assert.match(system, /语言\/词汇/);
+  assert.match(system, /只写知识，不写课程信息/);
+  assert.match(system, /篇幅跟着信息密度走/);
+  assert.match(system, /证据里没有给出的英文不要补/);
+  assert.match(system, /同类疑问合并成一条/);
   assert.match(system, /不要自己在正文里写图片引用/);
-  assert.match(PROMPT_VERSION, /^3\.11\.0$/, '领域形态、密度与规则化形态建议必须收敛成同一个生产提示词版本');
+  assert.match(PROMPT_VERSION, /^3\.12\.0$/, '领域形态、知识点边界与形态建议必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',

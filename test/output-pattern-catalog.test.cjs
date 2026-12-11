@@ -76,14 +76,10 @@ test('every generation request receives evidence-aware template recommendations'
     title: '模电测试课程',
     sequence: '[00:01.0] 字幕（sub-1）：KCL 节点电流方程',
   });
-  assert.equal(PROMPT_VERSION, '3.11.0');
+  assert.equal(PROMPT_VERSION, '3.12.0');
   assert.match(message, /可选模板库与本段推荐/);
   assert.match(message, /本段初筛推荐/);
   assert.match(message, /本段直接证据/);
   assert.match(message, /不能为套模板增加字段/);
-  assert.match(SYSTEM, /先理解，再筛选模板，再形成成品/);
-  assert.match(SYSTEM, /visualRequests.relatedTopic/);
-  assert.match(SYSTEM, /visualRequests.alt/);
-  assert.match(SYSTEM, /可验证的媒体时间/);
-  assert.match(SYSTEM, /JSON 的 markdown 字段可以按需使用标准 Markdown，包括 Mermaid 代码围栏/);
+  assert.match(SYSTEM, /跟随笔记生成流程/);
 });
