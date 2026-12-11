@@ -116,6 +116,7 @@
 | adapters | `adapters/image-download.js` | 唯一安全边界：HTTPS/SSRF/重定向/魔数/超时 | ✅ | ✅ | ❌ |
 | adapters | `adapters/image-search-provider.js` | Provider 契约（**未接真实服务**） | ✅ | ✅ | ❌ |
 | ui | `ui/settings-pipeline.js` | 设置页链路区块的只读视图模型（状态翻译 + 操作清单） | ✅ | ✅ | ❌ |
+| ui | `ui/task-recovery.js` / `ui/task-recovery-modal.js` | BLOCKED/FAILED 人工恢复映射与入口；不自动重试 | ✅ | ✅ | ❌ |
 
 **接线点只有一个**：`PipelineCoordinator.commitDraft` 在 `normalizeSection` **之前**
 调用 `enrichVisuals`。放在这之前而不是组装之后，是为了让图片作为正文的一部分
