@@ -52,7 +52,7 @@
 | `npm run test:future` | 51 通过 / 0 失败 |
 | `npm run check:catch` | 扫描 65 个文件，无空 catch |
 | `npm run check:stats` | 表格数字自洽 |
-| `npm run build` | `dist.main.js` 1.1 MB；`BUILD.json` 记录 `147dddd-dirty` |
+| `npm run build` | `dist.main.js` 1,110,658 字节；代码提交 `0ddb65b` 的产物 SHA256 为 `9B584DD0A655517A…` |
 
 新增/更新的测试：
 
