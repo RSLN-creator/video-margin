@@ -882,7 +882,8 @@ class VideoMarginPlugin extends Plugin {
    * 而漂移的后果是"某个调用方永远找不到视图"这种静默失败。
    */
   allMediaViews() {
-    return this.media.allMediaViews();
+    // 装配完成前 media 可能还不存在；状态栏同步会早于装配调用到这里。
+    return this.media?.allMediaViews?.() ?? [];
   }
 
   watchWebViewers() {
