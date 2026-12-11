@@ -1602,7 +1602,7 @@ class PipelineCoordinator {
    * @fallback Without a bridge or on failure, return the original draft.
    * @scope Geometry, source validation and asset persistence belong to visual coordinators.
    */
-  async enrichVisuals(job, draft, { bundle = null, signal = null } = {}) {
+  async enrichVisuals(job, draft, { bundle = null, signal = null, existingMarkdown = '' } = {}) {
     if (!this.visualBridge) return draft;
     try {
       const result = await this.visualBridge.enrich(job, draft, {
@@ -1610,6 +1610,7 @@ class PipelineCoordinator {
         // Use the stable asset key; raw Bilibili source keys can create nested or mismatched folders.
         courseKey: job.courseAssetKey || courseAssetKey(job.courseId),
         signal,
+        existingMarkdown,
       });
       if (result?.visual && job?.jobId && typeof this.jobStore?.patch === 'function') {
         const diagnostic = visualDiagnostics.summarizeVisualAttempt(
@@ -1703,7 +1704,11 @@ class PipelineCoordinator {
 
     // Enrich before section assembly so images use the same append and validation path as prose.
     // The bridge is best-effort; visual failure must never block supported note text.
-    const enriched = await this.enrichVisuals(job, draft, { bundle: job.evidence?.bundle ?? null, signal });
+    const enriched = await this.enrichVisuals(job, draft, {
+      bundle: job.evidence?.bundle ?? null,
+      signal,
+      existingMarkdown: raw,
+    });
 
     // Revalidate every new embed at commit time; prompt instructions are not a security boundary.
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
