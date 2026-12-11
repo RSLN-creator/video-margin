@@ -46,6 +46,7 @@ test('字节不同但画面几乎相同的帧合并，并保留每一次采样�
   const groups = dedupeSamplesByFeature(samples);
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0].sourceTimes, [0, 5, 10]);
+  assert.equal(groups[0].dataUrl, 'c', '代表帧取同组里最后出现的稳定画面，而不是过渡态的首帧');
   assert.equal(groups[0].t, 0, '代表帧取最早时间');
 
   const frames = selectFrames(samples);
