@@ -1,5 +1,8 @@
 'use strict';
 
+const sectionTitle = require('../domain/section-title');
+
+
 /**
  * Markdown 组装：决定章节标题由谁写。
  *
@@ -141,6 +144,9 @@ function stripContinuationSuffix(title) {
 }
 
 function normalizeSection(draft, { sections = [], currentSectionId = null } = {}) {
+  // 标题没有信息量时用正文补：连续三版提示词都没能稳定改掉"复习导入"这类弱标题。
+  const titled = sectionTitle.improveSectionTitle(draft);
+  if (titled.replaced) draft = titled.draft;
   const section = draft.section || {};
   if (section.action !== SECTION_ACTION.START) return draft;
 
