@@ -168,6 +168,22 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
       return data.records.slice();
     },
 
+    /**
+     * 清除指定 jobId 的覆盖记录（只允许用户在覆盖对账里显式确认后调用）。
+     * 返回实际删除条数；同一 jobId 的多区间会一起删除。
+     */
+    async removeByJobIds(jobIds) {
+      return serializeMutation(async () => {
+        const ids = new Set((Array.isArray(jobIds) ? jobIds : []).map(String).filter(Boolean));
+        const data = await load();
+        if (!ids.size) return { removed: 0, total: data.records.length };
+        const next = data.records.filter((record) => !ids.has(String(record.jobId)));
+        const removed = data.records.length - next.length;
+        if (removed) await persist({ schemaVersion: COVERAGE_SCHEMA_VERSION, records: next });
+        return { removed, total: next.length };
+      });
+    },
+
     /** 测试与"清除某课程记录"用。 */
     async clear() {
       return serializeMutation(async () => {
