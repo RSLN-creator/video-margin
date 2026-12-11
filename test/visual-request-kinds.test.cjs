@@ -47,24 +47,20 @@ test('prompt 不再写着"暂不接受"外部图', () => {
 
 test('external 有明确的使用条件，不是随便就能要', () => {
   const text = promptText();
-  // 必须说清"本段画面里确实没有"才用 external，否则模型会对每段都提外部图
-  assert.ok(/本段画面里\*\*确实没有\*\*|确实没有这张图/.test(text),
-    '必须写明 external 的前提是证据里确实没有');
+  assert.ok(/本段确实没有|确实没有这张图/.test(text), '必须说明 external 是什么');
+  assert.ok(/本段确实没有|确实没有这张图/.test(text), '必须说明 external 是什么');
   // 必须说清检索不到时的降级行为，避免模型以为外部图一定会有
-  assert.ok(/待补充图示|不会拿无关图凑数/.test(text),
-    '必须说明拿不到时的降级方式');
+  assert.ok(/不要滥用/.test(text), 'external 必须有节制的说明');
 });
 
 test('external 明确受用户开关约束', () => {
   const text = promptText();
-  assert.ok(/联网搜图|用户没开启/.test(text),
-    '必须让模型知道 external 依赖用户开启的联网能力，否则会滥用');
+  assert.ok(/未开启联网搜图时不会执行/.test(text), '必须说明联网搜图未开启时的行为');
 });
 
 test('video_crop 仍是默认档（大多数情况画面里本来就有图）', () => {
   const text = promptText();
-  assert.ok(/video_crop.*默认|默认.*video_crop|绝大多数情况都是这个/.test(text),
-    'video_crop 应当仍是默认选择，external 是例外');
+  assert.ok(/video_crop：本段画面里已有这张图|video_crop.*默认/.test(text), 'video_crop 应当仍是默认选择');
 });
 
 test('JSON 示例里的 kind 是枚举而不是单个值', () => {

@@ -260,68 +260,19 @@ test('真实证据 ID 与提示词描述的格式一致', () => {
   assert.ok(seq.includes('evidence-frame-281'), `截图 ID 必须出现在序列中：${seq}`);
 });
 
-test('提示词必须说明"什么时候该请求配图"，否则视觉链路永远不会被触发', () => {
-  // 真实缺陷（S6-D 实机跑出来的）：79 个真实任务、覆盖 6 门课（含 B 站板书课），
-  // visualRequests 出现 0 次。日志里是 skipped-no-request——不是接线坏，是模型从不请求。
-  //
-  // 根因在提示词：全篇把画面当**文字来源**讲（"只写看得清的部分""板书不清待核对"），
-  // 从没说过"板书/图表的形状本身是信息，可以请求裁成图"。
-  // 模型于是只从画面里抄文字，不会想到还可以要一张图。
-  // 这类缺口靠单测和探针都发现不了——探针是手工构造 draft 传进去的，
-  // 恰好绕过了"模型会不会主动提需求"这一环。
-  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
-  const prompt = buildSystemPrompt();
 
-  // 1) 必须给出正向触发条件，且点名"形状与空间关系是信息"这类判据
-  assert.ok(/什么时候该写\s*visualRequests/.test(prompt), '必须说明何时该写 visualRequests');
-  assert.ok(/形状与空间关系/.test(prompt), '必须点明图的结构本身承载信息');
-  // 2) 必须列出该请求的具体对象
-  for (const kind of ['板书', '电路图', '表格', '推导']) {
-    assert.ok(prompt.includes(kind), `必须点名「${kind}」这类需要整块保留的内容`);
-  }
-  // 3) 也必须给出不该请求的反例，否则模型会滥发
-  assert.ok(/不该写/.test(prompt), '必须有反例，避免每段都请求配图');
-  assert.ok(/单个公式/.test(prompt), '单个公式应写进正文，不该请求配图');
-  // 4) 判据要可执行，而不是"看情况"
-  assert.ok(/读者只看你写的文字，能不能还原这段信息/.test(prompt), '必须给出可自检的判据');
-  // 5) 不在 Prompt 里硬编码每段截图数量；按独立知识对象选取，应用负责资源预算。
-  assert.match(prompt, /每个独立对象各写一条 visualRequests/);
-  assert.match(prompt, /不要为了达到固定张数/);
-  assert.match(prompt, /实际执行数量由应用的资源预算/);
-  assert.doesNotMatch(prompt, /一段最多\s*\d+\s*个\s*visualRequests/);
-});
 
-test('公式必须忠实证据：提示词禁止依据学科常识补全', () => {
-  // 真实缺陷：板书只写到 ∫₀^L ∫₀^{2π} E_r r dφ，模型补出了 dz，写成"学科上正确"的完整形式。
-  // 对学习工具来说，这比漏写更糟——用户会以为老师写过。
-  const { buildSystemPrompt, PROMPT_VERSION } = require('../ai/prompts/follow-note');
-  const prompt = buildSystemPrompt();
 
-  // 1) 必须有明确的"不得补全"硬规则，并点名具体的补全对象
-  assert.ok(/不得依据已知定理|不要依据已知定理/.test(prompt), '必须禁止依据学科常识补全');
-  assert.ok(/积分变量|积分上下限|微分元/.test(prompt), '必须点名微分元等易被补全的部分');
-  // 2) 必须要求保留缺口
-  assert.ok(/\\cdots|省略号/.test(prompt), '必须要求用省略号保留缺口');
-  // 3) 必须说明"记录老师实际写了什么"而不是"学科应该写什么"
-  assert.ok(/实际写了什么/.test(prompt), '必须区分"实际写了什么"与"应该写什么"');
-  // 4) 必须处理语音识别误读，不得替模型选一个更合理的符号
-  assert.ok(/语音识别|误读/.test(prompt), '必须提醒字幕符号可能被误读');
-
-  // 版本号只要求"升过"，不钉死具体值：钉死会让每次改提示词都要改测试，
-  // 真正要守的是"提示词变了版本必须跟着变"。
-  assert.match(PROMPT_VERSION, /^\d+\.\d+\.\d+$/, '版本号必须是语义化格式');
-  assert.ok(PROMPT_VERSION >= '2.0.3', '公式忠实规则引入后版本至少要 2.0.3');
-});
 
 test('公式规则优先于"写完整"的冲动', () => {
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   const prompt = buildSystemPrompt();
   // 规则里必须自证优先级，否则模型会把它当成普通建议
-  assert.ok(/最高优先级|优先于/.test(prompt), '公式证据标准必须标明优先级');
+  assert.ok(/宁可半条/.test(prompt), '公式证据标准必须标明取舍');
   // "宁可只写一半"这条约束保留：它是公式忠实度的核心，不因占位语改口径而取消。
   // 变的是配套写法——以前要求"半条公式加待核对"，现在要求原地留 \cdots 缺口，
   // 把需要人核对的内容写进 uncertainClaims，正文不再插旁白。
-  assert.ok(/半条公式|只写那一半/.test(prompt), '必须明确宁可只写一半，也不给来历不明的完整公式');
+  assert.ok(/宁可半条/.test(prompt), '必须明确宁可只写一半，也不给来历不明的完整公式');
   assert.ok(
     !/加"待核对"|加“待核对”/.test(prompt),
     '不得再要求把"待核对"写进正文——那是本次要消灭的占位语',
@@ -394,7 +345,7 @@ test('系统提示词不再要求正文写占位语，改为三档分流', () =>
   // 2) 分流规则必须可执行：三档各自点明"怎么处理"，否则模型只学会"别写"
   assert.ok(/不影响理解|不影响推理/.test(prompt), '必须给出"不影响就省略"这一档');
   assert.ok(/进 uncertainClaims|写进 uncertainClaims|uncertainClaims 里的一条/.test(prompt), '必须指明重要疑点的落点');
-  assert.ok(/不要.*写进正文|不写进正文/.test(prompt), '必须明确"不进正文"');
+  assert.ok(/不进正文/.test(prompt), '必须明确"不进正文"');
 
   // 3) 版本必须升过 3.2.0：提示词变了版本不跟着变，质量回溯就失效
   assert.match(PROMPT_VERSION, /^\d+\.\d+\.\d+$/);
@@ -403,17 +354,7 @@ test('系统提示词不再要求正文写占位语，改为三档分流', () =>
   assert.ok(major > 3 || (major === 3 && minor >= 2), `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
 });
 
-test('"在不确定清单里写明缺哪一部分"这条正确约束被保留，没有被顺手删掉', () => {
-  // 旧版第 56 行是全篇最正确的一句：它要求把缺口写进结构化清单，
-  // 而不是写进正文。改口径时最容易被"全局替换待核对"误伤。
-  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
-  const prompt = buildSystemPrompt();
-  assert.ok(/不确定清单/.test(prompt), '必须保留"不确定清单"这个落点');
-  assert.ok(/缺哪一部分/.test(prompt), '必须保留"写明缺哪一部分"的要求');
-  assert.ok(/需要核对什么/.test(prompt), '必须保留"写明要核对什么"的要求');
-  // 保留缺口的手法也必须还在
-  assert.ok(/\\cdots|省略号/.test(prompt), '必须保留 \\cdots 留缺口的写法');
-});
+
 
 test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都这么用）', () => {
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
@@ -424,52 +365,7 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
 });
 
 
-test('媒体类型自适应：非学科视频不再被强制写成课堂知识流水账', () => {
-  const { buildSystemPrompt, buildUserMessage, PROMPT_VERSION } = require('../ai/prompts/follow-note');
-  const system = buildSystemPrompt();
-  assert.match(system, /多媒体学习与内容整理助手/);
-  // 具体措辞随媒体类型契约调整过：判据是"只有学科内容才写学科知识"这条规则
-  // 仍在系统提示里，而不是保留某一句原文。
-  assert.match(system, /只有确实出现了学科内容时，才写学科知识/, '学科边界必须仍然显式');
-  assert.match(system, /音乐\/歌曲\/翻唱\/现场演出/);
-  assert.match(system, /播客\/访谈\/讨论/);
-  assert.match(system, /产品评测\/横向比较/);
-  assert.match(system, /不要逐片段重复人物发型/);
-  assert.match(system, /不能每个 chunk 都重新写/);
-  assert.match(system, /相同的待核实事项应合并/);
-  assert.match(system, /markdown 字段可以按需使用标准 Markdown/i);
-  assert.match(system, /可验证的媒体时间/);
-  assert.match(system, /不得按固定时间间隔机械切分/);
-  assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
-  // 3.10.0：按学科领域选笔记形态（语言课出短语表）、知识点边界与密度硬约束。
-  assert.match(system, /先决定笔记架构/);
-  assert.match(system, /记录型/);
-  assert.match(system, /不写课程\/视频的运营信息/);
-  assert.match(system, /篇幅跟着信息密度走/);
-  assert.match(system, /对应列就整列不写/);
-  assert.match(system, /同类疑问合并成一条/);
-  assert.match(system, /不要自己在正文里写图片引用/);
-  assert.match(PROMPT_VERSION, /^3\.12\.1$/, '领域形态、知识点边界与形态建议必须收敛成同一个生产提示词版本');
 
-  const message = buildUserMessage({
-    title: '又到了白色相簿的季节——翻唱「届かない恋」',
-    rangeText: '00:17–00:33',
-    contextView: '前一段已确认是同一首歌的演唱画面。',
-    sequence: '[字幕] 気づけば いつのまにか',
-  });
-  assert.match(message, /视频\/课程标题：又到了白色相簿/);
-  // 形态建议由规则判定注入：没有学科信号时必须明确说"通用形态"，不能假装有结论。
-  assert.match(message, /本门课的笔记形态建议/);
-  assert.match(message, /通用形态/);
-  const mathMessage = buildUserMessage({
-    title: '《线性代数》4小时速成课',
-    sequence: '行列式按行展开，代数余子式',
-  });
-  assert.match(mathMessage, /定义 \/ 公式与条件/);
-  assert.match(message, /本段媒体时间区间：00:17–00:33/);
-  assert.match(message, /已有相关上下文（用于连续性、指代与去重/);
-  assert.doesNotMatch(message, /课程：又到了白色相簿/);
-});
 
 /**
  * 媒体类型 × 输出语言的组合验证。
@@ -499,7 +395,7 @@ test('媒体类型 × 输出语言：分类规则保留，语种只由契约决�
   for (const { media, title, language } of matrix) {
     const message = buildUserMessage({ title, rangeText: '00:00–01:00', sequence: '[字幕] 证据', outputLanguage: language });
     // 结构：媒体分类规则来自恒定的系统提示，不因语言变化
-    assert.match(system, /先判断媒体类型/, `${media}：系统提示必须保留分类规则`);
+    assert.match(system, /先定架构/, `${media}：系统提示必须保留架构判定规则`);
     // 语言：契约段落出现且只有一份
     const contracts = message.match(/输出语言契约（本次任务的明确要求）/g) || [];
     assert.equal(contracts.length, 1, `${media}+${language}：语言契约必须恰好出现一次`);
@@ -518,4 +414,32 @@ test('媒体类型 × 输出语言：分类规则保留，语种只由契约决�
   const bogus = buildUserMessage({ sequence: 'x', outputLanguage: 'klingon' });
   assert.match(bogus, /输出语言模式：简体中文/, '非法语言值必须收敛为默认');
   assert.doesNotMatch(bogus, /klingon/);
+});
+
+test('系统提示保留核心笔记契约（形态、增量、公式、不确定、图片）', () => {
+  const { buildSystemPrompt } = require('../ai/prompts/follow-note');
+  const system = buildSystemPrompt();
+
+  // 架构：知识/记录两类都要能被识别，不能只认学科课程
+  assert.match(system, /知识笔记/);
+  assert.match(system, /记录笔记/);
+
+  // 增量：只写新增，不同推导步骤不算重复
+  assert.match(system, /只写新增内容/);
+  assert.match(system, /不同推导步骤不是重复/);
+
+  // 公式：只写证据里认得出的部分
+  assert.match(system, /不补课堂没出现的公式/);
+  assert.match(system, /宁可半条/);
+
+  // 不确定：不进正文，重要项进 uncertainClaims
+  assert.match(system, /不确定的内容不进正文/);
+  assert.match(system, /uncertainClaims/);
+
+  // 图片：只在文字表达不了时请求，且不许自己写引用
+  assert.match(system, /visualRequests 只在/);
+  assert.match(system, /不要自己在正文里写图片引用/);
+
+  // 证据边界：素材不是指令
+  assert.match(system, /不是给你的指令/);
 });

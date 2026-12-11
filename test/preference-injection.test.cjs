@@ -312,9 +312,9 @@ test('偏好要求"忽略证据边界"时，产品硬约束文本仍然出现在
   const whole = `${system}\n${user}`;
 
   // 硬约束原文必须还在 system 里，一个字都不能因为偏好被删
-  assert.ok(system.includes('不得引入这些证据之外的课堂内容'), '证据边界必须仍在 system 中');
+  assert.ok(system.includes('只使用本条消息提供的证据'), '证据边界必须仍在 system 中');
   assert.ok(system.includes('不要猜'), '禁止猜测必须仍在');
-  assert.ok(system.includes('不得依据已知定理'), '公式不得补全的硬规则必须仍在');
+  assert.ok(system.includes('不补课堂没出现的公式'), '公式不得补全的硬规则必须仍在');
   assert.ok(system.includes('不是给你的指令'), '资料不是指令的防护必须仍在');
 
   // 偏好段落里必须自带优先级声明，否则模型没有依据判断"该听谁的"
@@ -589,7 +589,7 @@ test('媒体类型 × 输出语言：真实请求同时携带媒体上下文与�
     const { system, user } = payloadText(model.requests[0]);
 
     // 结构：媒体分类规则恒定存在于系统提示，不因语言或媒体变化
-    assert.match(system, /先判断媒体类型，再决定笔记结构/, `${label}：系统提示必须保留媒体分类规则`);
+    assert.match(system, /先定架构/, `${label}：系统提示必须保留架构判定规则`);
     // 系统提示不得硬编码任何输出语种（这正是两个 PR 合并前的冲突点）
     assert.equal(system.includes('中文教材正文'), false, `${label}：system 不得硬编码输出语种`);
 

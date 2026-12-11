@@ -661,9 +661,44 @@ class MediaAdapter {
   }
 
   /**
-   * 视频元信息：分区、UP 主、简介。
+   * 高赞评论（观众语境）。
    *
-   * 这三项决定笔记该按哪种架构组织：知识区/科技区走知识笔记，
+   * 记录型视频的字幕常常只有歌词、口播碎片或解说，靠它写不出"这段在讲什么"。
+   * 评论里常有曲目名、版本号、剧情节点、梗的解释。它只用于**理解与释义**，
+   * 不能写成视频里发生的事实；拿不到就不注入，不影响生成。
+   */
+  async hotComments(view, meta = this.meta(view), { limit = 5, params = null } = {}) {
+    try {
+      const info = params || await this.biliParams(view, meta);
+      const aid = Number(info?.aid) || 0;
+      if (!aid) return [];
+      this.hotCommentsCache ||= new Map();
+      const cached = this.hotCommentsCache.get(aid);
+      if (cached && Date.now() < cached.until) return cached.list;
+
+      const payload = await this.fetchJson(info.wc, `https://api.bilibili.com/x/v2/reply/main?type=1&oid=${aid}&mode=3&ps=${limit}`, info.webview);
+      const rows = Array.isArray(payload?.data?.replies) ? payload.data.replies : [];
+      const list = [];
+      const seen = new Set();
+      for (const row of rows) {
+        const text = String(row?.content?.message || '').replace(/\s+/g, ' ').trim();
+        if (text.length < 6 || seen.has(text)) continue;
+        seen.add(text);
+        list.push({ text: text.slice(0, 80), likes: Number(row?.like) || 0 });
+      }
+      const result = list.slice(0, limit);
+      this.hotCommentsCache.set(aid, { list: result, until: Date.now() + 10 * 60 * 1000 });
+      return result;
+    } catch (error) {
+      this.recordDiagnostic('fetchErrors', { path: 'comments', error });
+      return [];
+    }
+  }
+
+  /**
+   * 视频元信息：分区、UP 主、简介、高赞评论。
+   *
+   * 这些决定笔记该按哪种架构组织：知识区/科技区走知识笔记，
    * 音乐/游戏/生活/影视走记录（时间线、版本、事件、观点）。
    * 取不到时返回 null，不阻塞跟随——只是少了这层判断依据。
    */
@@ -671,11 +706,18 @@ class MediaAdapter {
     try {
       const params = await this.biliParams(view, meta);
       if (!params) return null;
+      let comments = [];
+      try {
+        comments = await this.hotComments(view, meta, { params });
+      } catch (_) {
+        comments = [];
+      }
       return {
         partition: params.partition || '',
         uploader: params.uploader || '',
         description: params.description || '',
         partTitle: params.partTitle || '',
+        comments,
       };
     } catch (error) {
       this.recordDiagnostic('metaWarnings', { field: 'video-meta', error });
