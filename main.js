@@ -2870,6 +2870,25 @@ ${payload}`;
   async debugDump() {
     const view = this.activeView();
     const out = { active: Boolean(view), at: new Date().toISOString() };
+    // 诊断导出是给用户文件，不是内部日志：原始 URL 带 bvid/cid/auth_key，
+    // 字幕与 cookie 名属于私有内容，都不能原样交出去。
+    // 排查需要的是"是不是登录问题、哪个域名失败、字幕有没有取到"，
+    // 这些用主机名、计数、长度就能回答。
+    const safeHost = (value) => {
+      try {
+        const url = new URL(String(value || ''));
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.toLowerCase() : '';
+      } catch (_) {
+        return '';
+      }
+    };
+    const safeError = (error) => {
+      const safe = (value) => {
+        const text = String(value || '');
+        return /^[A-Za-z0-9_.:-]{1,80}$/.test(text) ? text : '';
+      };
+      return { name: safe(error?.name) || 'Error', code: safe(error?.code) };
+    };
     try {
       const host = view?.containerEl;
       const content = host?.querySelector('.view-content');
@@ -2883,10 +2902,17 @@ ${payload}`;
       out.localVideoRect = localVideo?.getBoundingClientRect().toJSON?.() || null;
       out.hasWebview = Boolean(wv);
       try {
-        out.webviewGetURL = wv && typeof wv.getURL === 'function' ? wv.getURL() : null;
+        const currentUrl = wv && typeof wv.getURL === 'function' ? wv.getURL() : '';
+        out.webviewHost = safeHost(currentUrl);
       } catch (_) {}
       try {
-        out.meta = this.media.meta(view);
+        const meta = this.media.meta(view) || {};
+        out.meta = {
+          sourceHost: safeHost(meta.video),
+          duration: Number.isFinite(meta.duration) ? meta.duration : 0,
+          part: Number.isInteger(meta.p) ? meta.p : null,
+          titlePresent: Boolean(meta.title),
+        };
       } catch (_) {}
       const wc = this.capture.webContentsFor(view);
       out.hasWebContents = Boolean(wc);
@@ -2898,44 +2924,51 @@ ${payload}`;
           var rects={};
           for (var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);if(el){var q=el.getBoundingClientRect();rects[sels[i]]={top:q.top,left:q.left,width:q.width,height:q.height}}}
           var st=window.__INITIAL_STATE__||{};var vd=st.videoData||{};
-          return {url:location.href,title:document.title,ready:v?v.readyState:-1,
+          return {host:location.host,ready:v?v.readyState:-1,
             video:r?{top:r.top,left:r.left,width:r.width,height:r.height}:null,
             rects:rects,
-            videoData:{bvid:vd.bvid||'',cid:vd.cid||0,p:vd.p||1,title:vd.title||'',pages:(vd.pages||[]).length},
+            videoData:{part:Number(vd.p)||1,pages:(vd.pages||[]).length},
             textTracks:v?v.textTracks.length:-1,
-            cookies:document.cookie.length};
+            hasCookies:Boolean(document.cookie.length)};
         })()`);
         try {
           const info = await this.media.biliParams(view);
-          out.biliParams = info ? { bvid: info.bvid, cid: info.cid, p: info.p } : null;
+          out.biliParams = info ? { part: Number(info.p) || 1 } : null;
           if (info) {
             const raw = await this.media.fetchJson(
               wc,
               `https://api.bilibili.com/x/player/v2?bvid=${info.bvid}&cid=${info.cid}`,
             );
-            out.biliSubs = raw?.data?.subtitle?.subtitles || [];
-            out.biliNeedLogin = raw?.data?.need_login_subtitle;
+            const subtitles = raw?.data?.subtitle?.subtitles || [];
+            out.biliSubs = {
+              count: subtitles.length,
+              languages: [...new Set(subtitles.map((item) => String(item?.lan || '').slice(0, 16)).filter(Boolean))].slice(0, 12),
+            };
+            out.biliNeedLogin = Boolean(raw?.data?.need_login_subtitle);
           }
         } catch (e) {
-          out.biliErr = String(e);
+          out.biliErr = safeError(e);
         }
         try {
           const cookies = await wc.session.cookies.get({ domain: '.bilibili.com' });
-          out.biliCookies = cookies.map((c) => c.name);
+          out.biliCookies = { count: cookies.length, present: cookies.length > 0 };
         } catch (e) {
-          out.cookieError = String(e);
+          out.cookieError = safeError(e);
         }
       }
       if (view) {
         const s = this.sessionFor(view);
         const cues = await this.media.cues(view).catch(() => []);
-        out.cues = cues.slice(0, 5);
+        out.cueSamples = cues.slice(0, 5).map((cue) => ({
+          startMs: Number.isFinite(cue.startMs) ? cue.startMs : null,
+          endMs: Number.isFinite(cue.endMs) ? cue.endMs : null,
+          textLength: String(cue.text || '').length,
+        }));
         out.cueCount = cues.length;
         out.barTop = s.bar?.style.top || '';
         out.warpFilter = s.barWarp?.style.backdropFilter || '';
       }
-      out.noteHeading = this.settings.noteHeading;
-      out.promptHead = String(this.settings.prompt || '').slice(0, 60);
+      out.promptConfigured = Boolean(this.settings.prompt);
       out.mediaDiagnostics = this.media.diagnostics();
       try {
         const visualJobs = this.pipeline2?.jobStore?.all
@@ -2959,7 +2992,7 @@ ${payload}`;
         out.visualPipelineError = visualDiagnostics.redactDiagnosticText(error?.message ?? error, 300);
       }
     } catch (e) {
-      out.error = String(e && e.stack ? e.stack : e);
+      out.error = safeError(e);
     }
     try {
       await this.app.vault.adapter.write('_vm-debug.json', JSON.stringify(out, null, 2));

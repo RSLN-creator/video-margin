@@ -74,14 +74,71 @@ function cheesePurchaseState(seasonData, episode) {
   return 'unknown';
 }
 
+function safeDiagnosticLabel(value, fallback = 'unknown') {
+  const text = String(value ?? '').trim();
+  return /^[A-Za-z0-9_.:-]{1,80}$/.test(text) ? text : fallback;
+}
+
+/** 只保留主机名：原始 URL 会带 bvid/cid/auth_key 等课程身份与可点击地址。 */
+function diagnosticHost(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname.toLowerCase().slice(0, 100) : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * 把异常压成一个安全类别，不落原始 message 与 stack。
+ *
+ * 为什么必须这么做：`_vm-debug.json` 是给用户看的导出文件，原始 message
+ * 里常常带着完整 URL、字幕地址甚至 cookie 名。诊断要能定位"是网络还是权限"，
+ * 但不需要把私有地址一起交出去。
+ */
+function diagnosticError(error) {
+  const message = String(error?.message || '').toLowerCase();
+  let category = 'unknown';
+  if (/abort|cancel|timeout/.test(message)) category = 'timeout';
+  else if (/network|fetch|net::|connection|socket/.test(message)) category = 'network';
+  else if (/permission|denied|forbidden/.test(message)) category = 'permission';
+  else if (/not found|missing|cannot find/.test(message)) category = 'not-found';
+  else if (/invalid|malformed|parse/.test(message)) category = 'invalid-data';
+  return {
+    errorName: safeDiagnosticLabel(error?.name, 'Error'),
+    errorCode: safeDiagnosticLabel(error?.code, ''),
+    category,
+  };
+}
+
+/** 每个桶只留"排查需要的形状"，其它字段一律丢掉。 */
+function sanitizedDiagnostic(bucket, detail = {}) {
+  const failure = diagnosticError(detail.error);
+  switch (bucket) {
+    case 'fetchErrors':
+      return { path: safeDiagnosticLabel(detail.path), host: diagnosticHost(detail.url), ...failure };
+    case 'cueErrors':
+      return { source: safeDiagnosticLabel(detail.source), ...failure };
+    case 'metaWarnings':
+      return { field: safeDiagnosticLabel(detail.field), ...failure };
+    case 'viewScanWarnings':
+      return { type: safeDiagnosticLabel(detail.type), ...failure };
+    case 'durationFallbacks':
+      return failure;
+    default:
+      return {};
+  }
+}
+
 class MediaAdapter {
   constructor(plugin) {
     this.plugin = plugin;
   }
 
   recordDiagnostic(bucket, detail) {
+    if (!MEDIA_DIAGNOSTIC_BUCKETS.includes(bucket)) return;
     const entries = this[bucket] || (this[bucket] = []);
-    entries.push({ at: new Date().toISOString(), ...detail });
+    entries.push({ at: new Date().toISOString(), ...sanitizedDiagnostic(bucket, detail) });
     if (entries.length > MAX_DIAGNOSTIC_ITEMS) {
       entries.splice(0, entries.length - MAX_DIAGNOSTIC_ITEMS);
     }
@@ -132,7 +189,7 @@ class MediaAdapter {
       } catch (error) {
         // 未知视图类型只影响这一种类型，不影响其它类型：跳过它并记下原因，
         // 否则"某个视图永远找不到"会表现为神秘的漏采集。
-        this.recordDiagnostic('viewScanWarnings', { type, message: error?.message || String(error) });
+        this.recordDiagnostic('viewScanWarnings', { type, error });
       }
       for (const leaf of leaves) {
         const v = leaf && leaf.view;
@@ -295,7 +352,7 @@ class MediaAdapter {
       } catch (error) {
         // getURL 在导航中途可能抛错；此时退回 src 属性，但留下原因，
         // 否则"身份取错"会表现得像"标题莫名变了"。
-        this.recordDiagnostic('metaWarnings', { field: 'url', message: error?.message || String(error) });
+        this.recordDiagnostic('metaWarnings', { field: 'url', error });
       }
       if (!src) src = wv.getAttribute('src') || wv.src || '';
     }
@@ -321,7 +378,7 @@ class MediaAdapter {
         } catch (error) {
           // URL 不合法时保持原样：改写身份必须基于可解析的地址，
           // 拼接一个坏 URL 比"这一拍没校正"危险得多。原因仍要留下。
-          this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', message: error?.message || String(error) });
+          this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', error });
         }
       }
       // 身份不稳定（页面状态与实际播放内容对不上）时标记出来，
@@ -337,7 +394,7 @@ class MediaAdapter {
       } catch (error) {
         // 标题读不到就继续走后面的来源；留痕是为了区分
         // "这个视频没有标题" 和 "读取本身失败"。
-        this.recordDiagnostic('metaWarnings', { field: 'title', message: error?.message || String(error) });
+        this.recordDiagnostic('metaWarnings', { field: 'title', error });
       }
     }
     if (!title && view.title) title = typeof view.title === 'string' ? view.title : '';
@@ -571,7 +628,7 @@ class MediaAdapter {
           `fetch(${JSON.stringify(url)},{credentials:'include',signal:AbortSignal.timeout(5000)}).then(r=>r.ok?r.json():null)`,
         );
       } catch (error) {
-        this.recordDiagnostic('fetchErrors', { path: 'webview', url, message: error?.message || String(error) });
+        this.recordDiagnostic('fetchErrors', { path: 'webview', url, error });
         return null;
       }
     };
@@ -592,7 +649,7 @@ class MediaAdapter {
           if (data) return data;
         } finally { clearTimeout(timer); }
       } catch (error) {
-        this.recordDiagnostic('fetchErrors', { path: 'session', url, message: error?.message || String(error) });
+        this.recordDiagnostic('fetchErrors', { path: 'session', url, error });
       }
     }
 
@@ -734,7 +791,7 @@ class MediaAdapter {
     } catch (error) {
       // 本地 <video> 不存在或还没加载元数据：这不是错误，但不能让异常
       // 把整条逻辑打断——继续走接口取时长。记一行原因便于真机排查。
-      this.recordDiagnostic('durationFallbacks', { message: error?.message || String(error) });
+      this.recordDiagnostic('durationFallbacks', { error });
     }
     try {
       const key = this.identity(meta);
@@ -890,7 +947,7 @@ class MediaAdapter {
         } catch (error) {
           // 字幕轨读取失败是"这段没有字幕"的一种情形，不是崩溃点：
           // 记下原因后继续走下一个来源，否则整段会静默退化成纯截图。
-          this.recordDiagnostic('cueErrors', { source: 'track', message: error?.message || String(error) });
+          this.recordDiagnostic('cueErrors', { source: 'track', error });
         }
         if (out.length) return out.length ? out : bili;
       }
@@ -920,7 +977,7 @@ class MediaAdapter {
         } catch (error) {
           // guest 注入失败（页面已跳转、webContents 已销毁）时如实留痕，
           // 不把"没取到字幕"伪装成"这个视频没有字幕"。
-          this.recordDiagnostic('cueErrors', { source: 'guest', message: error?.message || String(error) });
+          this.recordDiagnostic('cueErrors', { source: 'guest', error });
         }
       }
     }
