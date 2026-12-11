@@ -420,7 +420,7 @@ test('既有笔记中的图片通过视觉桥复用为幂等成功，不重复�
   assert.equal(result.visual.inserted, 0);
   assert.equal(result.draft.markdown, draft.markdown);
   assert.equal(result.draft.markdown.includes('待补充图示'), false);
-  assert.match(result.visual.reason, /已有笔记/);
+  assert.match(result.visual.reason, /现有笔记/);
 });
 
 test('成功插入图片后不写任何缺图提示', async () => {
