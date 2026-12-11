@@ -1708,7 +1708,7 @@ class VideoMarginPlugin extends Plugin {
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
         // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
         // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
-        onBeforeSample: () => this.refreshPlayedPart(view),
+        onBeforeSample: () => this.media.refreshPlayedPart(view),
         // 采集只管一件事：把证据变成**已落盘任务**。
         //
         // 这里曾经是 `generate`，也就是"采集 → 立刻请求模型 → 写笔记"串成一条。

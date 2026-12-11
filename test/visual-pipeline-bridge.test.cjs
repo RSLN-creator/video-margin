@@ -598,6 +598,56 @@ test('diagnostic summary distinguishes no-request and failed-embed outcomes with
   assert.match(failed.visual.reason, /插入失败/);
 });
 
+test('诊断落盘要说明图片为什么被跳过或没匹配上，而不只给计数', async () => {
+  // 诊断模块读 skipReasons / unmatchedReasons；桥若不产出这两个键，
+  // _vm-debug.json 里永远是空数组，排查时只能看到"跳过了 N 张"。
+  const noMatchBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: {
+      async embedVisuals() {
+        return {
+          draft: draftWithRequest(),
+          inserted: [],
+          skipped: [{ path: asset().path, reason: '同一图片已在已有笔记中' }],
+          unmatched: [{ request: { kind: 'video_crop' }, reason: '本段没有与证据对应的已落盘图片' }],
+          pendingNote: '',
+        };
+      },
+    },
+  });
+  const failed = await noMatchBridge.enrich({}, draftWithRequest());
+  assert.deepEqual(failed.visual.skipReasons, ['同一图片已在已有笔记中']);
+  assert.deepEqual(failed.visual.unmatchedReasons, ['本段没有与证据对应的已落盘图片']);
+
+  const partialBridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder: {
+      async embedVisuals(draft) {
+        return {
+          draft,
+          inserted: [{
+            path: asset().path,
+            assetId: asset().assetId,
+            visualId: asset().visualId,
+            source: 'video_crop',
+            kind: 'circuit',
+            evidenceId: 'evidence-frame-120000',
+            atMs: 120000,
+            alt: '电路图',
+          }],
+          skipped: [{ path: 'other.png', reason: '该资产已在其他分段使用' }],
+          unmatched: [],
+          pendingNote: '',
+        };
+      },
+    },
+  });
+  const partial = await partialBridge.enrich({}, draftWithRequest());
+  assert.equal(partial.visual.outcome, VISUAL_OUTCOME.PARTIAL);
+  assert.deepEqual(partial.visual.skipReasons, ['该资产已在其他分段使用']);
+  assert.deepEqual(partial.visual.unmatchedReasons, []);
+});
+
 test('diagnostic job summary does not copy private note or subtitle bodies and omits target paths', () => {
   const summary = visualDiagnostics.summarizeVisualJobs([{
     jobId: 'job:1',

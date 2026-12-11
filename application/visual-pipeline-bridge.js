@@ -314,6 +314,12 @@ class VisualPipelineBridge {
     const insertedCount = embedded.inserted.length;
     const skippedItems = embedded.skipped || [];
     const skippedCount = skippedItems.length;
+    // 插入器的"跳过 / 未匹配"原因与失败出口同一口径：诊断要能回答
+    // "为什么这张图没进来"，而不能只剩一个计数。
+    const embedReasons = {
+      skipReasons: skippedItems.map((item) => item?.reason).filter(Boolean).slice(0, 12),
+      unmatchedReasons: (embedded.unmatched || []).map((item) => item?.reason).filter(Boolean).slice(0, 12),
+    };
     const onlyExistingAssets = skippedCount > 0
       && skippedItems.every((item) => item?.reason === '同一图片已在已有笔记中');
     if (!insertedCount && onlyExistingAssets) {
@@ -326,6 +332,7 @@ class VisualPipelineBridge {
         inserted: 0,
         skipped: skippedCount,
         reason: '同一图片已在现有笔记中',
+        ...embedReasons,
       });
     }
     let outcome = VISUAL_OUTCOME.SUCCEEDED;
@@ -336,6 +343,8 @@ class VisualPipelineBridge {
       ...trace,
       requests: requests.length,
       reason: '候选图均未能插入正文',
+      skipped: skippedCount,
+      ...embedReasons,
     });
     if (skippedCount > 0) outcome = VISUAL_OUTCOME.PARTIAL;
 
@@ -358,6 +367,8 @@ class VisualPipelineBridge {
       requests: requests.length,
       inserted: insertedCount,
       skipped: skippedCount,
+      // 与失败出口同一口径：跳过与未匹配的原因必须随结果一起落盘。
+      ...embedReasons,
       pendingNote: Boolean(embedded.pendingNote),
       assetIds: embedded.inserted.map((item) => item.assetId).filter(Boolean),
     });

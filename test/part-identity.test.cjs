@@ -97,6 +97,18 @@ test('采样前钩子存在，且它是真正的刷新入口', () => {
   assert.ok(/onBeforeSample/.test(mainSrc), '宿主必须把刷新接到 onBeforeSample');
   assert.ok(/refreshPlayedPart/.test(mediaSrc), '媒体适配器必须有 refreshPlayedPart');
   assert.ok(/biliPlayedCid/.test(mediaSrc), '媒体适配器必须有读取真实 cid 的实现');
+  // 钩子必须调适配器上的方法：878a436 把 Plugin 上的同名方法删掉后，
+  // 这里写成 this.refreshPlayedPart(view) 会在运行时抛 TypeError，
+  // 而 follow.js 的 catch 把异常吞掉——表现为"刷新从未执行"，很难看出来。
+  assert.match(
+    mainSrc,
+    /onBeforeSample: \(\) => this\.media\.refreshPlayedPart\(view\)/,
+    '采样前刷新必须走 this.media.refreshPlayedPart，不能调宿主上不存在的方法',
+  );
+  assert.ok(
+    !/onBeforeSample: \(\) => this\.refreshPlayedPart\(/.test(mainSrc),
+    '宿主类没有 refreshPlayedPart，直接 this.refreshPlayedPart 会静默失败',
+  );
 });
 
 test('FollowSession 在 identify 之前 await 采样前钩子', async () => {
