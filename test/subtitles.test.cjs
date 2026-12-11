@@ -101,7 +101,7 @@ test('字幕跨度与视频时长吻合时正常接受', async () => {
         subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3',
       }] } } };
     }
-    return { body: [{ from: 1.2, to: 6.24, content: '各位同学大家好，这一节讲静电场' }, { from: 1140.8, to: 1142.3, content: '我们下节课再见' }] };
+    return { body: [{ from: 1.2, to: 6.24, content: '各位同学大家好' }, { from: 1140.8, to: 1142.3, content: '我们下节课再见，这一节主要讲静电场和高斯定律' }] };
   };
   const view = { containerEl: { querySelector: () => null } };
   const cues = await adapter.biliSubtitle(view, { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=3' });
