@@ -439,7 +439,7 @@ test('媒体类型自适应：非学科视频不再被强制写成课堂知识�
   assert.match(system, /可验证的媒体时间/);
   assert.match(system, /不得按固定时间间隔机械切分/);
   assert.doesNotMatch(system, /禁止输出时间戳、代码围栏/);
-  assert.match(PROMPT_VERSION, /^3\.8\.1$/, '媒体类型、输出语言与部分语音证据边界必须收敛成同一个生产提示词版本');
+  assert.match(PROMPT_VERSION, /^3\.9\.0$/, '媒体类型、输出语言与部分语音证据边界必须收敛成同一个生产提示词版本');
 
   const message = buildUserMessage({
     title: '又到了白色相簿的季节——翻唱「届かない恋」',
