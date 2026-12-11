@@ -19,7 +19,7 @@
 | `_cut-preview.txt` | Remove | Temporary code excerpt; no runtime, test, build, or documentation reference found |
 | `_diag/` and `_work/` | Preserve and classify | They contain tracked evidence and diagnostics; bulk deletion is not justified by names alone |
 | PR #90 | Freeze as historical and close | Mixed 72-commit / 81-file stale stack; current main already contains selected replacements |
-| Remote branches | Do not bulk delete | Squash merges break simple ancestry checks; each branch still needs PR, worktree, backup, and unique-content review |
+| Remote branches | Delete only strict zero-ahead merged refs; preserve all ambiguous refs | Verified merged PR, zero commits ahead of current main, no open PR head, and no checked-out worktree |
 
 ## Branch inventory
 
@@ -36,3 +36,16 @@ During the stability period, new changes are limited to defects that block the m
 ## Verification status
 
 This report records repository governance and cleanup decisions. It does not claim real-course or real-Obsidian acceptance. That remains a separate evidence gate under #37 and #40.
+## Remote branch cleanup execution
+
+- Deleted 25 remote branches only after confirming a merged PR, zero commits ahead of current `origin/main`, no open PR head, and no checked-out worktree. This includes only historical `work/r17`–`work/r36` branches and five merged support branches.
+- Deleted 22 corresponding local `work/*` refs that were not checked out and had zero commits ahead of `origin/main`.
+- Preserved the four local branches created for active worktrees, all feature/experiment branches with unique commits, all closed-unmerged branches, the old #90 head, `main`, and backup/unknown refs.
+- GitHub branch deletion is recoverable from the preserved PR merge refs and the audit CSV. No source code branches were force-deleted.
+
+## Root and temporary-file inventory
+
+- `_work/root-file-reference-inventory.csv` records 45 root/diagnostic/work files with tracked state, byte size, and source/test/build/document textual reference search results. Filename hits are leads, not proof of execution; ambiguous items remain preserved.
+- The 13 tracked `_diag` and 7 tracked `_work` evidence artifacts were kept because they are historical acceptance data or are consumed by existing diagnostic tools/docs.
+- Root JS modules were kept; `main.js`, `follow.js`, `logic.js`, `capture.js`, and others are active runtime/build/test assets. No bulk move into a new `src/` tree was justified.
+- `BUILD.json` was kept and regenerated only after the audit commit, so its current commit and SHA identify the actual reproducible build.
