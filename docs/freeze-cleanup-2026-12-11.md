@@ -49,3 +49,7 @@ This report records repository governance and cleanup decisions. It does not cla
 - The 13 tracked `_diag` and 7 tracked `_work` evidence artifacts were kept because they are historical acceptance data or are consumed by existing diagnostic tools/docs.
 - Root JS modules were kept; `main.js`, `follow.js`, `logic.js`, `capture.js`, and others are active runtime/build/test assets. No bulk move into a new `src/` tree was justified.
 - `BUILD.json` was kept and regenerated only after the audit commit, so its current commit and SHA identify the actual reproducible build.
+
+## Branch cleanup correction
+
+The first merge-PR/ancestry join used PowerShell CSV row properties incorrectly and yielded an incomplete candidate list. Before deletion, the inventory was recomputed from fetched refs and GitHub PR metadata; the executed remote set was then re-filtered to **25 branches** whose branch tip is an ancestor of `origin/main`, with zero unique commits, a merged PR, no open PR association, and no worktree occupancy. The corresponding local cleanup count is 22 because three refs were not present locally as branches. Inventory CSVs were regenerated from that corrected query.
