@@ -60,6 +60,11 @@ function dedupeSamplesByFeature(samples, { threshold = 1.5 } = {}) {
     if (near) {
       near.sourceTimes = [...new Set([...near.sourceTimes, ...sourceTimes])].sort((a, b) => a - b);
       near.t = near.sourceTimes[0] ?? near.t;
+      // 代表帧取**这一组里最后出现的那张画面**：切换/书写瞬间的采样常常是
+      // 过渡态（淡入、模糊、板书没写完），同一组里越靠后的越接近稳定画面。
+      // 时间锚仍用最早出现时刻，保证"这张图属于哪一段"不漂。
+      if (sample.dataUrl) near.dataUrl = sample.dataUrl;
+      if (Array.isArray(sample.feature)) near.feature = sample.feature;
       continue;
     }
     groups.push({
