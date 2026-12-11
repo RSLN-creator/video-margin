@@ -725,6 +725,31 @@ class MediaAdapter {
     }
   }
 
+  /**
+   * 新建笔记时用接口标题，而不是页面 DOM 标题。
+   *
+   * 真机缺陷：站内跳到下一支视频后立刻开始跟随，DOM 标题还停在上一支，
+   * 于是新视频被建成「上一支视频的名字 · P1」。接口标题才是权威。
+   * 拿不到就退回 DOM 标题，不阻塞。
+   */
+  async noteTitleFor(view, meta = this.meta(view)) {
+    const fallback = String(meta?.title || '').trim();
+    const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
+    if (!bvid) return fallback;
+    this.titleCache ||= new Map();
+    const cached = this.titleCache.get(bvid);
+    if (cached && Date.now() < cached.until) return cached.title || fallback;
+    try {
+      const params = await this.biliParams(view, meta);
+      const title = String(params?.title || '').trim();
+      this.titleCache.set(bvid, { title, until: Date.now() + 10 * 60 * 1000 });
+      return title || fallback;
+    } catch (error) {
+      this.recordDiagnostic('metaWarnings', { field: 'note-title', error });
+      return fallback;
+    }
+  }
+
   async biliParams(view, meta = this.meta(view)) {
     const cheeseKey = this.identity(meta);
     if (cheeseKey.startsWith('bilibili:cheese:')) return this.cheeseParams(view, meta, cheeseKey);
