@@ -31,6 +31,7 @@
 | 视频视觉智能提取（Q2） | 🟡 已实现、已测试；❌ 未接线 | `ai/visual-*.js`、`application/visual-asset-coordinator.js` |
 | 互联网图片补充（Q3） | 🟡 已实现、已测试；❌ Provider 未接入真实服务 | `domain/image-license.js`、`adapters/image-*.js` |
 | 图文统一写入（Q4） | 🟡 部分接线 | 见 `docs/q4-visual-integration.md` |
+| 视觉请求契约对齐（Q2/Q4） | 🟡 已实现、已单测；❌ 未真实视频/裁图验收 | `docs/visual-contract-alignment-2026-12-11.md` |
 | UI 层（分屏/自动滚动/玻璃） | ❌ 未按新规范重做 | 现有工具栏仍由 `main.js` 承担 |
 | 故障注入测试 | ✅ 已落地 | `test/p1a-crash.test.cjs`、`test/e3-recovery.test.cjs` |
 
