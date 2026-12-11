@@ -430,7 +430,7 @@ test('系统提示保留核心笔记契约（形态、增量、公式、不确�
   assert.match(system, /不同推导步骤不是重复/);
 
   // 公式：只写证据里认得出的部分
-  assert.match(system, /不补课堂没出现的公式/);
+  assert.match(system, /必须有证据，不能补/);
   assert.match(system, /宁可半条/);
 
   // 不确定：不进正文，重要项进 uncertainClaims
