@@ -36,6 +36,8 @@
 2. **默认值**：balanced，回传最近 5 段正文。
 3. **Prompt 形状**：标题树替代原来的三份扁平清单；概念/公式/例题归入所属章节。
    `## 已写入的最近正文` 区块保留原名称与"不要重写"语义，并增加本次实际段数。
+   标题树预算不足时**先锁定当前章节所在的根节点**；若该根节点自身仍超预算，
+   退化为"根 → 当前节点"的路径，保证模型始终知道写到哪一节。
 4. **账本**：每个生成任务新增 `contextStrategy` 与 `contextPolicy`
    （`paragraphs / selectedParagraphs / totalParagraphs / truncated / chars`）。
    这是生成参数证据，不改变任务状态机。
@@ -48,7 +50,7 @@
 
 | 命令 | 结果 |
 | --- | --- |
-| `npm run test:core` | logic 52 + node 1477，全部通过 / 0 失败 |
+| `npm run test:core` | logic 52 + node 1479，全部通过 / 0 失败 |
 | `npm run test:future` | 51 通过 / 0 失败 |
 | `npm run check:catch` | 扫描 65 个文件，无空 catch |
 | `npm run check:stats` | 表格数字自洽 |

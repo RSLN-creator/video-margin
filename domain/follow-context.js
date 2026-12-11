@@ -2,16 +2,15 @@
 
 /**
  * @role 跟随阶段的上下文策略：决定回传多少"已写入正文"，而不是每次全量注入。
- * @flow Markdown → `## 随堂笔记` 正文 → 段落 → 最近 N 段（含字符预算）→ prompt 的 recentBody。
- * @invariant 只读 `## 随堂笔记` 小节；frontmatter、用户其他小节与待核实 callout 不进入上下文。
+ * @flow Markdown → `## 随堂笔记` 正文 → 段落 → 最近 N 段（含字符预算）→ buildContextView 的 recentBody 选项（最终进入 prompt 的 contextView）。
+ * @invariant 只读 `## 随堂笔记` 正文；frontmatter、其它小节与 `> [!...]` callout 不进入上下文。
  * @boundary 纯模块：不依赖 Obsidian、DOM、网络。
  */
 
 /**
- * 三档策略的取值依据：
- *   - 段数来自产品规格（compact 2 / balanced 5 / full 全文）；
- *   - 字符预算是对模型输入窗口的保守护栏，不是 token 计数；
- *   - full 仍设上限，因为整篇笔记可能比本段证据大一个数量级，无上限会把证据挤掉。
+ * 三档策略见 docs/p1-context-strategy-2026-12-11.md：
+ * nearParagraphs/nearChars 约束“最近正文”，treeChars 约束标题树，均为字符预算而非 token 计数；
+ * full 的 nearChars 仍设上限——整篇笔记可能比本段证据大一个数量级。
  */
 const STRATEGIES = Object.freeze({
   compact: Object.freeze({
@@ -74,7 +73,8 @@ function noteBody(markdown) {
 
 /**
  * @role 按空行切段，但不切断围栏代码块。
- * @invariant 待核实 callout 是给核对者的元信息，不作为"近邻原文"回灌给模型。
+ * @invariant 以 `> [!...]` 开头的 callout 整段跳过（当前生成器只产出待核实 callout，但过滤不限于它）：
+ *   它们是给核对者的元信息，不作为“近邻原文”回灌给模型。
  */
 function splitParagraphs(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');

@@ -362,6 +362,7 @@ function applyDelta(context, delta, options = {}) {
 
   return { applied: true, rejected, ids };
 }
+/** 每节最多渲染 6 条（概念/公式/例题合计）；超出只报数量，不删数据。 */
 const MAX_TREE_ITEMS_PER_SECTION = 6;
 
 function newTreeNode(title, depth, path) {
@@ -378,9 +379,9 @@ function newTreeNode(title, depth, path) {
 
 /**
  * @role Build the heading tree and attach concepts/formulas/examples to their section.
- * @input context with sectionPath-bearing items; sections from note/markdown-assembler.
- * @invariant Match exact section path first, then the last title; unmatched items go to an explicit
- *   "未归入现有章节" bucket instead of being attached to a guessed parent.
+ * @input context with sectionPath-bearing items; sections from note/markdown-assembler (h3/h4).
+ * @invariant Match the exact section path first, then the last title. With no sections, nodes are
+ *   created from sectionPath; unmatched items go to “（未归入现有章节）”, never a guessed parent.
  */
 function buildTitleTree(context, sections) {
   const source = Array.isArray(sections) ? sections.filter((item) => item && item.title) : [];
@@ -529,10 +530,43 @@ function renderTreeNode(node, currentNode, lines, indent = 0) {
   for (const child of node.children) renderTreeNode(child, currentNode, lines, indent + 1);
 }
 
+function rootOf(list, target) {
+  if (!target) return null;
+  for (const root of list) {
+    let found = false;
+    const walk = (node) => {
+      if (node === target) found = true;
+      for (const child of node.children) walk(child);
+    };
+    walk(root);
+    if (found) return root;
+  }
+  return null;
+}
+
+/** 预算只够保留当前章节时，输出从根到当前节点的标题路径（不含条目）。 */
+function renderCurrentPath(root, current) {
+  const trail = [];
+  const walk = (node, path) => {
+    const next = [...path, node];
+    if (node === current) { trail.push(...next); return true; }
+    for (const child of node.children) {
+      if (walk(child, next)) return true;
+    }
+    return false;
+  };
+  walk(root, []);
+  return trail
+    .map((node, index) => `${'  '.repeat(index)}- ${node.title}${node === current ? '（当前章节）' : ''}`)
+    .join('\n');
+}
+
 /**
- * @role Render the title tree within a character budget.
- * @order Keep the most recent top-level sections; older roots are dropped before the current one.
- * @failure Never invent missing headings or items; a truncated tree says so explicitly.
+ * @role Render the title tree within an approximate character budget.
+ * @order Keep the current section's root even when it is older than the newest roots;
+ *   other roots are dropped from oldest until the omission marker + body fits.
+ * @failure Never invent headings/items; when even the current root does not fit,
+ *   emit only its root-to-current path and say the tree was truncated.
  */
 function formatTitleTree(roots, options = {}) {
   const list = Array.isArray(roots) ? roots.filter((node) => node && node.title) : [];
@@ -546,15 +580,37 @@ function formatTitleTree(roots, options = {}) {
     renderTreeNode(node, current, lines, 0);
     return lines.join('\n');
   });
+  const currentRoot = current ? rootOf(list, current) : null;
+
+  if (currentRoot) {
+    const keep = new Set([list.indexOf(currentRoot)]);
+    const renderKept = () => {
+      const indexes = [...keep].sort((a, b) => a - b);
+      const dropped = list.length - indexes.length;
+      const body = indexes.map((index) => blocks[index]).join('\n');
+      return dropped ? `（已省略 ${dropped} 个顶层章节）\n${body}` : body;
+    };
+    // 当前章节先锁定；其余章节从最新往回加，加不下就不加。
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      if (keep.has(index)) continue;
+      keep.add(index);
+      if (renderKept().length > maxChars) keep.delete(index);
+    }
+    let text = renderKept();
+    if (text.length > maxChars) {
+      text = `（标题树超出预算，仅保留当前章节路径）\n${renderCurrentPath(currentRoot, current)}`;
+      if (text.length > maxChars) text = text.slice(0, maxChars) + '\n…（标题树已截断）';
+    }
+    return text;
+  }
 
   const kept = blocks.slice();
   const render = () => {
     const dropped = blocks.length - kept.length;
     const body = kept.join('\n');
-    return dropped ? `（较早的 ${dropped} 个顶层章节已省略）\n${body}` : body;
+    return dropped ? `（已省略 ${dropped} 个顶层章节）\n${body}` : body;
   };
-  // 从最早处逐个丢，直到"省略标记 + 保留内容"也装进预算；
-  // 不能先算正文再追加标记，否则标记本身会把最近一章挤出预算。
+  // 无当前章节时保持旧行为：从最早处逐个丢，直到"省略标记 + 保留内容"装进预算。
   while (kept.length > 1 && render().length > maxChars) kept.shift();
   let text = render();
   if (text.length > maxChars) {
@@ -565,9 +621,11 @@ function formatTitleTree(roots, options = {}) {
 
 /**
  * @role Build the token-bounded prompt context.
- * @budget Long-term concepts/formulas; mid-term section/open examples/section list.
+ * @budget 默认（titleTree=false）：概念/公式/例题 + 最多 12 个章节标题；
+ *   titleTree=true：上述清单被标题树取代，maxChars 不生效，
+ *   长度由 treeBudget（标题树）与 recentBudget（最近正文）分别约束。
  * @invariant Recent body text belongs to the caller; section titles prevent duplicate headings.
- * @option titleTree 使用标题树（概念/公式/例题归入章节）；默认关闭以保持既有调用方形状。
+ * @option titleTree 默认关闭，保持既有调用方（旧测试/评测）的输出形状。
  */
 function buildContextView(context, options = {}) {
   const maxChars = Number.isInteger(options.maxChars) ? options.maxChars : DEFAULT_LIMITS.maxChars;

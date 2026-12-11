@@ -101,7 +101,7 @@ const STYLES = [
   { id: 'solid', label: '纯色' },
 ];
 
-/** 标签属于界面文案；策略 id 与预算归 domain/follow-context，避免两份事实来源。 */
+/** 策略 id 列表归 domain/follow-context；标签里的段数/整篇是界面文案，改 nearParagraphs 时必须同步。 */
 const CONTEXT_STRATEGY_LABELS = {
   compact: '精简 — 最近 2 段',
   balanced: '平衡 — 最近 5 段（推荐）',

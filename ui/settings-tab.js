@@ -805,7 +805,7 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('上下文策略')
-      .setDesc('标题树与结构化索引始终附带；这里决定最近原文回传多少。精简=2 段，平衡=5 段，完整=整篇（受字符预算限制，长笔记保留最近部分）。')
+      .setDesc('标题树始终附带；这里只控制最近原文回传段数。')
       .addDropdown((d) => {
         for (const option of CONTEXT_STRATEGIES) d.addOption(option.id, option.label);
         d.setValue(normalizeContextStrategy(this.plugin.settings.contextStrategy));

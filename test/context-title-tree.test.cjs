@@ -97,7 +97,38 @@ test('标题树超预算时保留最近的顶层章节，并明确标记省略',
 
   assert.ok(text.includes('章节五'), '最近的章节必须保留');
   assert.ok(!text.includes('章节一'), '最早的章节应被预算裁掉');
-  assert.ok(text.includes('较早的'), '省略时必须显式说明，不能静默丢章节');
+  assert.ok(text.includes('已省略'), '省略时必须显式说明，不能静默丢章节');
+});
+
+test('预算不足时当前章节所在的较早根节点仍必须保留', () => {
+  const context = emptyContext();
+  context.currentSectionPath = ['章节一'];
+  const sections = ['一', '二', '三', '四', '五'].map((name) => ({ depth: 3, title: `章节${name}` }));
+  const tree = buildTitleTree(context, sections);
+  const text = formatTitleTree(tree, { maxChars: 25, currentPath: ['章节一'] });
+
+  assert.ok(text.includes('章节一（当前章节）'), '当前章节不能被最新章节挤掉');
+  assert.ok(text.includes('已省略'), '省略其他章节时必须说明');
+});
+
+test('当前根节点自身超预算时退化为“根到当前节点”的路径，不丢当前标记', () => {
+  const context = emptyContext();
+  context.currentSectionPath = ['章节一', '小节'];
+  context.concepts.push({
+    name: '概念',
+    definitionSummary: '很长的解释'.repeat(20),
+    sectionPath: ['章节一', '小节'],
+  });
+  const sections = [
+    { depth: 3, title: '章节一' },
+    { depth: 4, title: '小节' },
+    { depth: 3, title: '章节二' },
+  ];
+  const tree = buildTitleTree(context, sections);
+  const text = formatTitleTree(tree, { maxChars: 50, currentPath: ['章节一', '小节'] });
+
+  assert.ok(text.includes('小节（当前章节）'), '当前节点标记必须保留');
+  assert.ok(text.includes('仅保留当前章节路径'), '退化路径必须显式说明');
 });
 
 test('最近正文区块带本次实际段数，截断时说明是预算截断', () => {
