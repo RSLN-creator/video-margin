@@ -1,0 +1,32 @@
+'use strict';
+
+/**
+ * 生产链路组合验证：标题兜底 + 数字兜底 + 组装，必须在真实装配路径上生效。
+ *
+ * 单测各自覆盖过，但"三个模块串起来还能用"没有证据：
+ * 标题兜底改的是 section.title，数字兜底改的是 markdown 与 uncertainClaims，
+ * 组装会把标题渲染成 ### 并把待核实渲染成 callout——三处任何一处没接上，用户就看不到。
+ */
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const assembler = require('../note/markdown-assembler');
+const sectionTitle = require('../domain/section-title');
+const numberGuard = require('../domain/number-guard');
+
+test('弱标题与无出处数字在装配后都可见', () => {
+  const draft = {
+    section: { action: 'start', title: '复习导入' },
+    markdown: '两年共 6 道题，2024 年考过。',
+    uncertainClaims: [],
+  };
+  const titled = sectionTitle.improveSectionTitle(draft);
+  const numbered = numberGuard.annotateUnsupportedNumbers(titled.draft, '2025年12月 三套题');
+  const normalized = assembler.normalizeSection(numbered.draft, { sections: [] });
+  const { text } = assembler.assembleBlock(normalized);
+
+  assert.match(text, /^###\s+\S/m, '标题要被渲染成三级标题');
+  assert.doesNotMatch(text, /复习导入/, '弱标题不应出现在成品里');
+  assert.match(text, /〔未核实〕/, '无出处的数字要就地标记');
+  assert.match(text, /待核实/, '待核实清单要被渲染成 callout');
+});
