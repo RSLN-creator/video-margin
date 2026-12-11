@@ -15,6 +15,7 @@ const followContext = require('../domain/follow-context');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
+const { dropExistingEmbeds } = require('../note/visual-embedder');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 
 const {
@@ -1712,10 +1713,20 @@ class PipelineCoordinator {
 
     // Revalidate every new embed at commit time; prompt instructions are not a security boundary.
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
-    await this.recordPostSanitizationVisualDiagnostics(jobId, sanitized.markdown);
+    // 安全校验之后再按"笔记已有"去重：模型会照抄历史正文里的 ![[...]]，
+    // 它们路径合法、能过白名单，但会让同一张图在笔记里出现两三次。
+    const dedupedEmbeds = dropExistingEmbeds(sanitized.markdown, raw);
+    if (dedupedEmbeds.removed.length) {
+      this.embedViolations.push(...dedupedEmbeds.removed.map((item) => ({ ...item, reason: item.reason })));
+      if (this.embedViolations.length > 50) this.embedViolations.splice(0, this.embedViolations.length - 50);
+    }
+    const deduped = dedupedEmbeds.markdown === sanitized.markdown
+      ? sanitized
+      : { ...sanitized, markdown: dedupedEmbeds.markdown };
+    await this.recordPostSanitizationVisualDiagnostics(jobId, deduped.markdown);
 
     const sections = this.assembler.existingSections(raw);
-    const normalized = this.assembler.normalizeSection(sanitized, {
+    const normalized = this.assembler.normalizeSection(deduped, {
       sections,
       currentSectionId: courseContext?.currentSectionId ?? null,
     });

@@ -355,6 +355,49 @@ function existingAssetIdsIn(markdown) {
 }
 
 /**
+ * 把草稿里"笔记已经有的图片"删掉。
+ *
+ * 为什么必须有这一步：图片有两个来源——程序按 visualRequests 插入，以及
+ * **模型自己照抄历史正文里的 `![[...]]`**。前者在 insertImages 里去重，
+ * 后者只过白名单校验（路径合法就放行），于是同一张图会随段落重复出现。
+ * 真机样例：一篇 5.7KB 的笔记里 18 处图片引用只有 11 张唯一图片。
+ *
+ * @returns {{markdown:string, removed:Array<{assetId:string, reason:string}>}}
+ */
+function dropExistingEmbeds(markdown, noteBody) {
+  const text = String(markdown || '');
+  const existing = new Set(existingAssetIdsIn(noteBody));
+
+  const removed = [];
+  const seen = new Set();
+  const lines = text.split('\n');
+  const kept = [];
+
+  for (const line of lines) {
+    let next = line;
+    // 逐个替换掉与笔记重复的引用；同一行可能有多个。
+    next = next.replace(/!\[\[([^\]]+)\]\]/g, (whole, target) => {
+      const stem = (String(target).split('/').pop() || '').replace(/\.[^.]+$/, '');
+      if (!/^sha256-[0-9a-f]{8,}$/i.test(stem)) return whole;
+      if (existing.has(stem) || seen.has(stem)) {
+        removed.push({ assetId: stem, reason: existing.has(stem) ? '同一图片已在笔记中' : '同一图片在本段重复' });
+        return '';
+      }
+      seen.add(stem);
+      return whole;
+    });
+    // 只剩空白（或只剩被删引用留下的空格）的行不再保留，避免正文出现空行堆叠。
+    if (!next.trim()) {
+      if (line.trim()) continue;
+      kept.push(next);
+      continue;
+    }
+    kept.push(next.replace(/[ \t]+$/g, ''));
+  }
+  return { markdown: kept.join('\n'), removed };
+}
+
+/**
  * 外部图片图注的 Markdown 形态。
  *
  * 排版取舍：第一行（标题）用斜体，来源与许可用引用块。
@@ -452,6 +495,7 @@ module.exports = {
   pendingVisualNote,
   skippedVisualNote,
   existingAssetIdsIn,
+  dropExistingEmbeds,
   embedVisuals,
   externalCaptionBlock,
 };
