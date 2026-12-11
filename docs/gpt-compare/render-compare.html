@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>笔记渲染对照</title>
+<style>
+  :root { --ink:#1f2328; --muted:#6b7280; --line:#e5e7eb; --bg:#ffffff; --soft:#f6f8fa; --accent:#7c3aed; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#eef1f5; color:var(--ink); font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  .wrap { display:flex; gap:24px; padding:24px; align-items:flex-start; }
+  .col { flex:1; background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:24px 28px; box-shadow:0 2px 10px rgba(15,23,42,.06); }
+  .label { display:inline-block; font-size:12px; letter-spacing:.08em; color:#fff; background:var(--accent); padding:3px 10px; border-radius:999px; margin-bottom:14px; }
+  .label.gpt { background:#10a37f; }
+  .col h1 { font-size:22px; margin:6px 0 14px; }
+  .col h2 { font-size:17px; margin:22px 0 8px; padding-bottom:4px; border-bottom:1px solid var(--line); }
+  .col h3 { font-size:15px; margin:16px 0 6px; }
+  .col p { line-height:1.85; margin:8px 0; }
+  .col ul, .col ol { padding-left:22px; line-height:1.9; margin:8px 0; }
+  .col li { margin:3px 0; }
+  .col strong { color:#111827; }
+  .col blockquote { margin:10px 0; padding:8px 14px; border-left:3px solid var(--accent); background:var(--soft); color:#374151; border-radius:0 6px 6px 0; }
+  .col table { border-collapse:collapse; width:100%; margin:12px 0; font-size:14px; }
+  .col th, .col td { border:1px solid var(--line); padding:6px 10px; text-align:left; }
+  .col th { background:var(--soft); }
+  .card { border:1px solid var(--line); border-radius:10px; padding:10px 14px; background:var(--soft); margin:10px 0; }
+  .tag { float:right; font-size:11px; color:#047857; background:#d1fae5; border-radius:999px; padding:1px 8px; }
+  .meta { color:var(--muted); font-size:12px; margin-bottom:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="col">
+    <span class="label">本仓 3.15.1</span>
+    <div class="meta">deepseek-flash · 同段真实字幕</div>
+    <h1>单词不会写：用上位词顶替</h1>
+    <p>写作、翻译里遇到不会写的词，这一步不再补背单词，改走<strong>上位词替换</strong>：把写不出的具体词换成能涵盖它的那一类词，句子能成句、意思不跑偏即可。</p>
+    <p>怎么换，按下面三步：</p>
+    <ol>
+      <li><strong>先说清这个词指什么</strong>。别停在中文词形上，直接想它的实物或职业。</li>
+      <li><strong>找能盖住这些具体东西的更大一类词</strong>，用它替换。</li>
+      <li><strong>正规词会写就直接用</strong>，替换只是兜底。</li>
+    </ol>
+    <p>课上用四级考过的「中国的匠人精神」走了一遍：</p>
+    <ul>
+      <li>“匠人”不会拼，就把它还原成具体的人——古代打铁的、做箭的、做各种精美梳子的手艺人；</li>
+      <li>这些具体职业共同的上位表达，就是可以填进句子的替代词；</li>
+      <li>而“匠人”的正规词是 <strong>craftsman</strong>，会写就用它，不必绕。</li>
+    </ul>
+    <table>
+      <tr><th>卡住的词</th><th>现场处理</th><th>记忆点</th></tr>
+      <tr><td>匠人</td><td>先还原成打铁的、做箭的、做梳子的手艺人，再换上位表达</td><td>正规词 craftsman，会写就直接用</td></tr>
+    </table>
+    <blockquote>这一阶段的总原则：新单词不再背，来不及，靠换词应急。</blockquote>
+  </div>
+  <div class="col">
+    <span class="label gpt">GPT 网页版</span>
+    <div class="meta">免费版 · Think 开启 · Writing 画布</div>
+    <h1>翻译应急技巧：不会写的单词，用上位词替代</h1>
+    <p><strong>课程时间：</strong>591s–668s<br><strong>核心知识点：</strong>遇到不会写的单词，可以用自己掌握的上位词或更简单的描述进行替代，避免因为一个单词不会写而无法完成整句话。</p>
+    <h2>一、核心方法</h2>
+    <p>翻译时，如果遇到不会写的单词：</p>
+    <ol>
+      <li><strong>先判断词义</strong>：这个单词表达的是什么概念？</li>
+      <li><strong>寻找上位词</strong>：它属于哪一类事物？</li>
+      <li><strong>逐层简化</strong>：把不会写的具体词语，替换成自己会写的、更宽泛的词语。</li>
+      <li><strong>重新组织表达</strong>：必要时添加修饰或解释，尽可能保留原意。</li>
+    </ol>
+    <p><strong>记忆口诀：不会写具体词，就往上找一层；还不会，就继续简化。</strong></p>
+    <h2>二、课堂例子：文化遗产（Cultural heritage）</h2>
+    <p>假设翻译时需要表达“文化遗产”，但不知道英文怎么写。可以按照老师讲解的思路逐层拆解：</p>
+    <table>
+      <tr><th>中文概念</th><th>简化思路</th><th>英文表达</th></tr>
+      <tr><td>文化遗产</td><td>文化</td><td>culture</td></tr>
+      <tr><td>遗产</td><td>遗留下来的东西</td><td>thing</td></tr>
+    </table>
+    <p>因此，老师在课堂上给出的应急组合是：<strong>Culture thing</strong></p>
+    <h2>三、使用时需要注意</h2>
+    <p>这里的 <code>Culture thing</code> 是课堂演示的简化思路，<strong>不是规范、地道的“文化遗产”英文翻译</strong>。</p>
+    <ul>
+      <li><code>cultural heritage</code>：文化遗产，准确且自然的固定表达。</li>
+      <li><code>cultural things</code>：文化相关的事物，表达比较宽泛。</li>
+    </ul>
+    <h2>四、适用场景</h2>
+    <ul>
+      <li>翻译中遇到不会写的具体名词。</li>
+      <li>想不起某个专业词汇或固定表达。</li>
+      <li>考试时间有限，需要先保证句子能够表达完整。</li>
+    </ul>
+    <h2>五、本节重点总结</h2>
+    <div class="card"><strong>核心原则：</strong>用熟悉的词汇解释不熟悉的词汇，用更宽泛的概念替代暂时不会表达的具体概念。</div>
+    <p><strong>它是什么 → 它属于什么类别 → 这个类别怎么表达 → 能否用简单词语重新组织句子。</strong></p>
+  </div>
+</div>
+</body>
+</html>
