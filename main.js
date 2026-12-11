@@ -206,6 +206,7 @@ class VideoMarginPlugin extends Plugin {
     // 用户每次都要"搜索 VIDEO"。状态栏是 Obsidian 里唯一常驻、不用记命令的位置，
     // 这里让它同时承担"看当前状态"和"停止跟随"两个职责。
     // 状态栏在装配之前就要同步，sessions 必须先存在；否则 onload 直接抛错、插件不加载。
+    // 这些方法会作为回调被调用（事件、定时器），Obsidian 不保证绑定 this；    // 未绑定时 syncStatusBar 里的 this.allMediaViews 会抛 "reading 'allMediaViews'"。    this.syncStatusBar = this.syncStatusBar.bind(this); // 回调里可能丢 this    this.allMediaViews = this.allMediaViews.bind(this);    this.statusBarClick = this.statusBarClick.bind(this);
     this.sessions = new Map();
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass('vm-status-bar');
