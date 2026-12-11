@@ -395,6 +395,34 @@ test('配额为 1 时，第一次失败即达到上限并转文字', async () =>
   assert.ok(result.draft.markdown.includes('已尝试 1 次'));
 });
 
+test('既有笔记中的图片通过视觉桥复用为幂等成功，不重复插入或报缺图', async () => {
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator(),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const draft = draftWithRequest();
+  const existingMarkdown = [
+    '## 已有 KCL 知识',
+    '',
+    '![[Video Notes/_assets/c/sha256-aaaaaaaaaaaaaaaa.png]]',
+  ].join('\n');
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draft,
+    {
+      bundle: { frames: [{ evidenceId: 'evidence-frame-120000', atMs: 120000, path: 'frame.png' }] },
+      existingMarkdown,
+    },
+  );
+
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXISTING);
+  assert.equal(result.visual.inserted, 0);
+  assert.equal(result.draft.markdown, draft.markdown);
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
+  assert.match(result.visual.reason, /已有笔记/);
+});
+
 test('成功插入图片后不写任何缺图提示', async () => {
   const bridge = new VisualPipelineBridge({
     visualCoordinator: fakeCoordinator(),
