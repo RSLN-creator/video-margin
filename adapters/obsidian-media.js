@@ -727,8 +727,11 @@ class MediaAdapter {
             ? episodes.find((item) => Number(item.cid) === Number(played.cid))
             : null;
           if (byCid) episode = byCid;
-        } catch (_) {
-          // 读不到播放器状态不是错误：按时长与续播记录的老路继续。
+        } catch (error) {
+          // 读不到播放器状态不是错误（cheese 页通常没有 data-cid）：记录后
+          // 按时长与续播记录的老路继续。记下来是为了区分"页面没有 cid"与
+          // "读取本身失败"——后者会随播放器版本变化而出现。
+          this.recordDiagnostic('metaWarnings', { field: 'cheese-cid', error });
         }
         let playingDuration = 0;
         if (!episode) {
