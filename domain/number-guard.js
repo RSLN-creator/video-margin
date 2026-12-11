@@ -92,8 +92,6 @@ function annotateUnsupportedNumbers(draft, evidenceText, { maxClaims = 5 } = {})
     });
     added += 1;
   }
-  if (!added) return { draft, flagged: unsupported, added: 0 };
-  return { draft: { ...draft, uncertainClaims: claims }, flagged: unsupported, added };
-}
+  // 文末标签不够：正文里那句确定性结论仍在。给每个未核实的数字加内联标记，  // 让读者在原句上就看到"这个数没有出处"，而不是读到结尾才发现。  let marked = markdown;  for (const item of unsupported) {    const parts = /^(\d+|[一二三四五六七八九十两]+)(.*)$/.exec(item.raw);    const pattern = parts ? new RegExp(parts[1] + '\\s*' + parts[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') : null;    marked = pattern ? marked.replace(pattern, (hit) => `${hit}〔未核实〕`) : marked.split(item.raw).join(`${item.raw}〔未核实〕`);  }  return { draft: { ...draft, markdown: marked, uncertainClaims: claims }, flagged: unsupported, added };}
 
 module.exports = { findNumbers, evidenceHas, annotateUnsupportedNumbers, stripNonProse };
