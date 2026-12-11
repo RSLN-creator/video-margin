@@ -56,3 +56,19 @@ test('没有评论时不产生空评论块', () => {
   const message = buildUserMessage({ title: 'x', videoMeta: { partition: '知识', comments: [] }, sequence: '[00:01] 字幕：x' });
   assert.doesNotMatch(message, /## 热门评论/);
 });
+
+test('多领域矩阵：知识区细分不被判成记录型', () => {
+  const cases = [
+    { title: '计算机 · Python 变量与类型', partition: '知识', expect: 'knowledge' },
+    { title: '历史 · 明朝灭亡的原因', partition: '知识', expect: 'knowledge' },
+    { title: '日语 N2 语法 ばかり', partition: '知识', expect: 'knowledge' },
+    { title: '四级阅读 段落匹配', partition: '知识', expect: 'knowledge' },
+    { title: '模电 单级放大电路', partition: '知识', expect: 'knowledge' },
+    { title: '翻唱 届かない恋', partition: '音乐', expect: 'record' },
+    { title: '家常菜 红烧肉', partition: '美食', expect: 'record' },
+  ];
+  for (const item of cases) {
+    const result = decideNoteShape({ title: item.title, partition: item.partition });
+    assert.equal(result.noteType, item.expect, `${item.title} 应判为 ${item.expect}`);
+  }
+});

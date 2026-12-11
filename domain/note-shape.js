@@ -151,7 +151,15 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
   if (longHit.length) reasons.push(`出现完整讲解线索「${longHit.slice(0, 2).join('、')}」`);
 
   const confidence = topScore === 0 ? 0 : Math.min(1, Number(((topScore - secondScore + 1) / (topScore + 2)).toFixed(2)));
-  const noteType = shape === SHAPES.GENERAL ? 'record' : 'knowledge';
+  // 分区是知识类、但本段没有命中领域词时，形态只能是 general，
+  // 不能因此把整篇判成"记录笔记"：那会让计算机/科技类教程按"发生了什么"来写。
+  const KNOWLEDGE_PARTITIONS = ['知识', '科技', '教育', '校园', '财经', '人文', '社会', '科学', '技术', '编程', '职场', '历史'];
+  const isKnowledgePartition = Boolean(partitionText)
+    && KNOWLEDGE_PARTITIONS.some((name) => partitionText.includes(name));
+  if (shape === SHAPES.GENERAL && isKnowledgePartition) {
+    reasons.push(`分区为「${partitionText}」，属知识类；本段领域信号不足，按通用形态但保留知识型`);
+  }
+  const noteType = shape === SHAPES.GENERAL ? (isKnowledgePartition ? 'knowledge' : 'record') : 'knowledge';
   return { shape, noteType, length, domain, confidence, reasons };
 }
 
