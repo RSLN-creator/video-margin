@@ -10,7 +10,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { MediaAdapter } = require('../adapters/obsidian-media');
+const { MediaAdapter, normalizeHotComments } = require('../adapters/obsidian-media');
 const { assertSerializable } = require('../infrastructure/job-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
@@ -85,6 +85,42 @@ test('videoMeta 的评论兼容字段不共享引用，可安全写进 Job', asy
   assert.notEqual(meta.comments, meta.hotComments);
   assert.notEqual(meta.comments[0], meta.hotComments[0]);
   assert.doesNotThrow(() => assertSerializable(meta));
+});
+
+test('热门评论合并置顶与普通列表，排除 UP 广告并按点赞排序', () => {
+  const rows = normalizeHotComments({
+    data: {
+      upper: { mid: 42 },
+      top_replies: [
+        { member: { mid: 42 }, like: 999, content: { message: '完整版课程领取方式看这里' } },
+        { member: { mid: 9 }, like: 7, content: { message: '置顶里这条补充了考试范围' } },
+      ],
+      replies: [
+        { member: { mid: 1 }, like: 20, content: { message: '零基础看这部分最容易卡住' } },
+        { member: { mid: 2 }, like: 20, content: { message: '零基础看这部分最容易卡住' } },
+        { member: { mid: 3 }, like: 1, content: { message: '太短了' } },
+      ],
+    },
+  }, 5);
+  assert.deepEqual(rows.map((row) => row.text), [
+    '零基础看这部分最容易卡住',
+    '置顶里这条补充了考试范围',
+  ]);
+});
+
+test('webview/session 都不可用时，公开 JSON 走宿主 requestUrl 兜底', async () => {
+  let requested = null;
+  const media = new MediaAdapter({}, {
+    requestUrlImpl: async (request) => {
+      requested = request;
+      return { status: 200, json: { code: 0, data: { replies: [] } } };
+    },
+  });
+  const data = await media.fetchJson(null, 'https://api.bilibili.com/x/v2/reply/main?oid=1', null);
+  assert.equal(data.code, 0);
+  assert.equal(requested.method, 'GET');
+  assert.equal(requested.throw, false);
+  assert.equal(requested.headers.referer, 'https://www.bilibili.com/');
 });
 
 test('debugDump exports MediaAdapter diagnostics to _vm-debug.json', async () => {

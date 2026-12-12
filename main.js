@@ -14,7 +14,7 @@
  *   main.js         插件壳：会话、UI、调度
  */
 
-const { Plugin, Setting, Notice, MarkdownView, Modal } = require('obsidian');
+const { Plugin, Setting, Notice, MarkdownView, Modal, requestUrl } = require('obsidian');
 const { toggleTimelineMarkers } = require('./note-presentation');
 
 const L = require('./logic');
@@ -255,7 +255,7 @@ class VideoMarginPlugin extends Plugin {
       }
       if (changed) void this.saveData(this.settings).catch((error) => this.notifyError('保存绑定', error, '检查设置'));
     }));
-    this.media = new MediaAdapter(this);
+    this.media = new MediaAdapter(this, { requestUrlImpl: requestUrl });
     this.model = new ModelAdapter(this);
     this.audio = null;
     this.usage = Object.create(null);
