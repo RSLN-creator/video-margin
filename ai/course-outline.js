@@ -47,7 +47,12 @@ function buildOutlineMessage(rows, title = '', videoMeta = null) {
   if (meta.uploader) identity.push(`UP 主：${String(meta.uploader).slice(0, 80)}`);
   if (meta.partTitle) identity.push(`分集标题：${String(meta.partTitle).slice(0, 160)}`);
   if (meta.description) identity.push(`简介：${String(meta.description).slice(0, 800)}`);
-  const comments = (Array.isArray(meta.comments) ? meta.comments : [])
+  // hotComments is the current adapter field; comments is retained for old
+  // callers and persisted jobs that predate the metadata rename.
+  const sourceComments = Array.isArray(meta.hotComments)
+    ? meta.hotComments
+    : (Array.isArray(meta.comments) ? meta.comments : []);
+  const comments = sourceComments
     .map((comment) => String(comment?.text || comment || '').trim())
     .filter(Boolean)
     .slice(0, 5)

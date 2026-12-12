@@ -588,8 +588,10 @@ test('媒体类型 × 输出语言：真实请求同时携带媒体上下文与�
     const job = await pipeline.jobStore.get(jobId);
     const { system, user } = payloadText(model.requests[0]);
 
-    // 结构：媒体分类规则恒定存在于系统提示，不因语言或媒体变化
-    assert.match(system, /先定架构/, `${label}：系统提示必须保留架构判定规则`);
+    // 结构：内容目的判断恒定存在，但不再由规则引擎预置固定形态。
+    assert.match(system, /自行判断这是知识、记录还是混合内容/,
+      `${label}：系统提示必须保留内容目的判断`);
+    assert.doesNotMatch(system, /先定架构/, `${label}：不得恢复固定架构规则`);
     // 系统提示不得硬编码任何输出语种（这正是两个 PR 合并前的冲突点）
     assert.equal(system.includes('中文教材正文'), false, `${label}：system 不得硬编码输出语种`);
 

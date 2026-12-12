@@ -71,15 +71,15 @@ test('catalogue explains optional selection and the semantic label rules', () =>
   assert.match(processReference, /Mermaid/, '流程模板的示例应包含可选 Mermaid 形式');
 });
 
-test('every generation request receives evidence-aware template recommendations', () => {
+test('production prompt leaves structure to NotePlan and evidence; catalogue stays offline', () => {
   const message = buildUserMessage({
     title: '模电测试课程',
     sequence: '[00:01.0] 字幕（sub-1）：KCL 节点电流方程',
   });
-  assert.equal(PROMPT_VERSION, '3.16.0');
-  assert.match(message, /可选模板库与本段推荐/);
-  assert.match(message, /本段初筛推荐/);
+  assert.equal(PROMPT_VERSION, '3.17.0');
+  assert.doesNotMatch(message, /可选模板库与本段推荐/);
+  assert.doesNotMatch(message, /本门课的笔记形态建议/);
   assert.match(message, /本段直接证据/);
-  assert.match(message, /不能为套模板增加字段/);
-  assert.match(SYSTEM, /先定架构/);
+  assert.match(message, /自行决定本段真正适合的笔记结构/);
+  assert.doesNotMatch(SYSTEM, /先定架构/);
 });

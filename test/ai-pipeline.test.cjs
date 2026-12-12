@@ -377,7 +377,7 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
  * 系统提示必须始终给出媒体分类规则，而任何硬编码语种都不得再出现，
  * 语言只能由消息里的契约决定。
  */
-test('媒体类型 × 输出语言：分类规则保留，语种只由契约决定', () => {
+test('媒体类型 × 输出语言：内容目的保持开放，语种只由契约决定', () => {
   const { buildSystemPrompt, buildUserMessage } = require('../ai/prompts/follow-note');
   const system = buildSystemPrompt();
 
@@ -395,8 +395,10 @@ test('媒体类型 × 输出语言：分类规则保留，语种只由契约决�
   ];
   for (const { media, title, language } of matrix) {
     const message = buildUserMessage({ title, rangeText: '00:00–01:00', sequence: '[字幕] 证据', outputLanguage: language });
-    // 结构：媒体分类规则来自恒定的系统提示，不因语言变化
-    assert.match(system, /先定架构/, `${media}：系统提示必须保留架构判定规则`);
+    // 结构：模型依据内容目的自行判断，不注入规则引擎的固定形态。
+    assert.match(system, /自行判断这是知识、记录还是混合内容/,
+      `${media}：系统提示必须保留内容目的判断`);
+    assert.doesNotMatch(system, /先定架构/, `${media}：不得恢复固定架构规则`);
     // 语言：契约段落出现且只有一份
     const contracts = message.match(/输出语言契约（本次任务的明确要求）/g) || [];
     assert.equal(contracts.length, 1, `${media}+${language}：语言契约必须恰好出现一次`);
@@ -417,13 +419,14 @@ test('媒体类型 × 输出语言：分类规则保留，语种只由契约决�
   assert.doesNotMatch(bogus, /klingon/);
 });
 
-test('系统提示保留核心笔记契约（形态、增量、公式、不确定、图片）', () => {
+test('系统提示保留安全与成品契约，但不预置笔记模板', () => {
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   const system = buildSystemPrompt();
 
-  // 架构：知识/记录两类都要能被识别，不能只认学科课程
-  assert.match(system, /知识笔记/);
-  assert.match(system, /记录笔记/);
+  // 架构：交给模型按内容判断，不再要求先套知识/记录规则。
+  assert.match(system, /自行判断这是知识、记录还是混合内容/);
+  assert.match(system, /不要套固定字段或固定标题数量/);
+  assert.doesNotMatch(system, /先定架构/);
 
   // 增量：只写新增，不同推导步骤不算重复
   assert.match(system, /只写新增内容/);

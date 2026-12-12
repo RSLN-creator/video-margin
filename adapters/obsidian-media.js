@@ -718,6 +718,7 @@ class MediaAdapter {
         description: params.description || '',
         partTitle: params.partTitle || '',
         comments,
+        hotComments: comments,
       };
     } catch (error) {
       this.recordDiagnostic('metaWarnings', { field: 'video-meta', error });
