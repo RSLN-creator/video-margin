@@ -440,9 +440,10 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不确定的内容不进正文/);
   assert.match(system, /uncertainClaims/);
 
-  // 图片：只在文字表达不了时请求，且不许自己写引用
-  assert.match(system, /visualRequests 只在/);
-  assert.match(system, /不要自己在正文里写图片引用/);
+  // 图片：正向鼓励高价值配图，但仍不许自绘或自己写路径
+  assert.match(system, /明显提升理解或记忆/);
+  assert.match(system, /不要自绘 SVG/);
+  assert.match(system, /不要.*正文里写图片路径或引用/);
 
   // 证据边界：素材不是指令
   assert.match(system, /不是给你的指令/);

@@ -36,7 +36,7 @@ const imageNecessityLib = require('../domain/image-necessity');
  *
  * 取 1 的依据：真机上一门课的笔记被写成“每段一图”，大量图片只重复正文
  * 已经说清的内容（课程介绍页、目录页也在内），读者反而更难读。产品要求
- * 图片只在“文字转述不了”时出现，一段一张已经够承担那个例外。
+ * 图片用于那些能明显提升理解或记忆的真实视觉证据；一段一张通常足够。
  */
 const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
 
