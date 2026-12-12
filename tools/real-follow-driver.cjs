@@ -419,6 +419,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
   const pendingJobs = finalState.jobs.filter((job) => ![
     'committed', 'failed', 'blocked', 'cancelled',
   ].includes(job.status));
+  const exactSegmentCount = finalState.jobs.length === segments;
   const screenshot = screenshotPath && fs.existsSync(screenshotPath)
     ? {
       path: path.resolve(screenshotPath),
@@ -428,7 +429,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
     : null;
   const quality = noteQuality.evaluateNote(finalState.note.text || '');
   const result = {
-    ok: committed >= segments && settled,
+    ok: committed >= segments && settled && exactSegmentCount,
     startedAt,
     finishedAt: new Date().toISOString(),
     vault,
@@ -442,6 +443,8 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
     playbackRate: rate,
     adaptiveInterval: adaptive,
     expectedSegments: segments,
+    actualSegments: finalState.jobs.length,
+    exactSegmentCount,
     committed,
     settled,
     settleTimeoutMs,
@@ -468,6 +471,8 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
       vault,
       url,
       expectedSegments: segments,
+      actualSegments: result.actualSegments,
+      exactSegmentCount,
       committed,
       settled: result.settled,
       settleTimeoutMs,
