@@ -92,7 +92,10 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
 
   // 分区是平台自己给的内容归属：音乐/游戏/生活等分区先按"记录"处理，
   // 不要因为字幕里没有公式就写成"暂无学科知识"。
-  const RECORD_PARTITIONS = ['音乐', '游戏', '生活', '影视', '动画', '鬼畜', '舞蹈', '美食', '运动', '动物圈'];
+  const RECORD_PARTITIONS = [
+    '音乐', '游戏', '生活', '影视', '动画', '鬼畜', '搞笑', '娱乐',
+    '舞蹈', '美食', '运动', '动物圈',
+  ];
   const partitionText = String(partition || '').trim();
   if (partitionText && RECORD_PARTITIONS.some((name) => partitionText.includes(name))) {
     return {

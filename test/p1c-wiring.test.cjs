@@ -78,12 +78,12 @@ test('正式库必须显式授权才放行', () => {
   result.dispose();
 });
 
-test('隔离库直接放行，且数据落在插件目录而不是库根', () => {
+test('未标记库直接放行但状态不冒充“已确认的隔离库”', () => {
   const app = makeApp({ vaultName: 'vm-isolated-vault' });
   const settings = { pipeline2: true };
   const result = createPipeline2({ app, settings, getModel: () => ({ generate: async () => '' }) });
   assert.equal(result.enabled, true);
-  assert.equal(result.scope, 'isolated');
+  assert.equal(result.scope, 'unmarked');
   assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
   assert.match(result.paths.semanticTimeline, /^\.obsidian\/plugins\/video-margin\/pipeline2\/course-semantic-timeline$/);
   assert.ok(result.semanticTimelineStore, '语义时间轴存储必须由生产装配层暴露给 UI');
@@ -92,11 +92,11 @@ test('隔离库直接放行，且数据落在插件目录而不是库根', () =>
   result.dispose();
 });
 
-test('未标记正式库时任何库都按隔离库放行（不误拦测试库）', () => {
+test('未填写正式库名称时按未标记库放行（不误拦测试库）', () => {
   const app = makeApp({ vaultName: 'whatever' });
   const verdict = vaultAllowed(app, {});
   assert.equal(verdict.ok, true);
-  assert.equal(verdict.scope, 'isolated');
+  assert.equal(verdict.scope, 'unmarked');
 });
 
 test('正式库名字为空时不会被误判（避免空串匹配所有库）', () => {

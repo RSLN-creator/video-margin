@@ -82,6 +82,19 @@ test('链路状态以只读形式呈现，并带真实可用的操作按钮', ()
   }
 });
 
+test('正式库名空白时显示“当前库未标记”，不冒充隔离库', () => {
+  const view = render({
+    plugin: {
+      pipelineLink: { kind: 'ready', scope: 'unmarked' },
+      app: { vault: { getName: () => '0-Obsidian', configDir: '.obsidian', adapter: {} } },
+    },
+  });
+  const text = linkBoxText(view.container);
+  assert.match(text, /当前库未标记：0-Obsidian/);
+  assert.doesNotMatch(text, /隔离库/);
+  assert.match(text, /不等同于已确认它是测试库/);
+});
+
 test('未授权与装配失败的状态文案不会诱导用户去关开关', () => {
   const unauthorized = render({ plugin: { pipelineLink: { kind: 'unauthorized', detail: '当前库「test-vault」被标记为正式库' } } });
   const unauthorizedText = linkBoxText(unauthorized.container);
@@ -97,7 +110,7 @@ test('未授权与装配失败的状态文案不会诱导用户去关开关', ()
 });
 
 test('排空队列按钮在链路不可用时禁用，而不是点了没反应', () => {
-  const ready = render({ plugin: { pipelineLink: { kind: 'ready', scope: 'isolated' } } });
+  const ready = render({ plugin: { pipelineLink: { kind: 'ready', scope: 'unmarked' } } });
   const drainReady = findButton(ready.container, '处理待记录片段');
   assert.equal(drainReady.disabled, false, '链路就绪时排空必须可用');
 

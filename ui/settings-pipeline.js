@@ -34,7 +34,11 @@ const LINK_KIND = Object.freeze({
 
 const TONE = Object.freeze({ OK: 'ok', WARN: 'warn', BAD: 'bad', MUTED: 'muted' });
 
-const SCOPE_LABEL = Object.freeze({ isolated: '隔离库', real: '正式库 · 已授权' });
+const SCOPE_LABEL = Object.freeze({
+  unmarked: '当前库未标记',
+  isolated: '隔离库',
+  real: '正式库 · 已授权',
+});
 
 /**
  * 所有合法的 kind 取值。
@@ -57,14 +61,18 @@ function describePipelineLink(link, { vaultName = '' } = {}) {
   const kind = VALID_KINDS.has(link?.kind) ? link.kind : LINK_KIND.UNKNOWN;
 
   if (kind === LINK_KIND.READY) {
-    const scope = SCOPE_LABEL[link?.scope] || '当前库';
+    const scope = link?.scope === 'unmarked' && vaultName
+      ? `当前库未标记：${vaultName}`
+      : (SCOPE_LABEL[link?.scope] || '当前库');
     return {
       kind,
       tone: TONE.OK,
       title: `已启用（${scope}）`,
       detail: link?.scope === 'real'
         ? '跟随会直接写入你的课程笔记。证据与草稿先落盘，崩溃或断网后可从队列继续，不会重复写入。'
-        : '证据与草稿先落盘；崩溃或断网后可从队列继续，不会重复写入。',
+        : link?.scope === 'unmarked'
+          ? '正式库名称没有填写，因此当前按放行路径运行；这不等同于已确认它是测试库。跟随会写入当前库的笔记。'
+          : '证据与草稿先落盘；崩溃或断网后可从队列继续，不会重复写入。',
     };
   }
 

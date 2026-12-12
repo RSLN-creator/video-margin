@@ -54,6 +54,16 @@ test('娱乐/翻唱类没有学科信号 → 通用形态，不硬套模板', ()
   assert.match(shapeSuggestion(result), /通用形态/);
 });
 
+test('搞笑/娱乐分区优先识别为记录型，不被标题里的考试词带成知识课', () => {
+  const result = decideNoteShape({
+    title: '第一次毫无准备参加四六级考试be like',
+    sequence: '英语听力 四级 考试 听力开始',
+    partition: '搞笑',
+  });
+  assert.equal(result.noteType, 'record');
+  assert.equal(result.shape, SHAPES.RECORD);
+});
+
 test('英文关键词按词边界匹配，不能被别的单词前缀带偏', () => {
   // 'gre' 不该命中 'great'：只有英文强信号时才应判成语言类。
   const result = decideNoteShape({ title: 'Great Expectations 读书会', sequence: 'we talked about great expectations' });

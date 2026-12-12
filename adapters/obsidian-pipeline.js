@@ -296,7 +296,10 @@ function vaultAllowed(app, settings) {
   const name = app?.vault?.getName?.() ?? '';
   const realName = String(settings?.pipeline2RealVault || '');
   const isRealVault = Boolean(realName) && name === realName;
-  if (!isRealVault) return { ok: true, scope: 'isolated' };
+  // An empty/mismatched formal-vault marker is not proof that this is a test
+  // vault. Keep the historical allow-by-default behavior, but report the real
+  // reason so a formal vault with a blank marker never renders as "isolated".
+  if (!isRealVault) return { ok: true, scope: 'unmarked' };
   if (settings?.pipeline2AllowRealVault === true) return { ok: true, scope: 'real', explicit: true };
   return { ok: false, scope: 'real', reason: `当前库「${name}」被标记为正式库，未显式授权 2.0 自动写入` };
 }
