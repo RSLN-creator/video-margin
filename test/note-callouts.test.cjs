@@ -45,10 +45,12 @@ test('没有 callout 时原样返回', () => {
   assert.equal(mergeNoteCallouts(plain), plain);
 });
 
-test('条目超过上限时压缩成上限 + 汇总', () => {
+test('条目再多也只收进一个 callout，且不丢任何原始疑点', () => {
   const many = ['> [!question]- 待核实', ...Array.from({ length: 20 }, (_, i) => `> - 第${i}类问题内容 ${i}`)].join('\n');
-  const out = mergeNoteCallouts(many, { max: 5 });
+  const out = mergeNoteCallouts(many);
   const items = out.split('\n').filter((l) => l.startsWith('> - '));
-  assert.ok(items.length <= 6, '最多上限 + 一条汇总');
-  assert.match(out, /另有 \d+ 处/);
+  assert.equal(items.length, 20, '收拢块数不等于删除疑点');
+  assert.match(out, /第0类问题内容 0/);
+  assert.match(out, /第19类问题内容 19/);
+  assert.doesNotMatch(out, /另有 \d+ 处/);
 });

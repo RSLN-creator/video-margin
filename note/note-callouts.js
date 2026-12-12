@@ -8,7 +8,7 @@
  * 约束：
  *   - 只动 callout 及其 `> - ` 条目，正文一个字不改；
  *   - 保留一条 callout，放在最后一个 callout 的位置；
- *   - 条目去重；超过上限时交给 mergeUncertainClaims 合并/汇总。
+ *   - 条目只做完全重复去重；一条折叠块可以承载全部疑点，不压缩掉信息。
  */
 
 const CALLOUT_RE = /^> \[!question\]-\s*待核实\s*$/;
@@ -41,10 +41,10 @@ function collect(text) {
 
 /**
  * @param {string} markdown
- * @param {{max?:number, title?:string}} [options]
+ * @param {{title?:string}} [options]
  * @returns {string}
  */
-function mergeNoteCallouts(markdown, { max = 12, title = '待核实' } = {}) {
+function mergeNoteCallouts(markdown, { title = '待核实' } = {}) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
   if (!text.includes('[!question]')) return text;
 
@@ -60,9 +60,9 @@ function mergeNoteCallouts(markdown, { max = 12, title = '待核实' } = {}) {
     unique.push(item);
   }
 
-  const { mergeUncertainClaims } = require('./uncertain-merge');
-  const merged = mergeUncertainClaims(unique.map((claim) => ({ claim })), { max });
-  const block = [`> [!question]- ${title}`, ...merged.map((row) => `> - ${row.claim}`)];
+  // One collapsed callout already removes visual density. Dropping or
+  // summarizing items would turn presentation cleanup into evidence loss.
+  const block = [`> [!question]- ${title}`, ...unique.map((claim) => `> - ${claim}`)];
   const at = Math.min(Math.max(insertAt, 0), kept.length);
   const out = [...kept.slice(0, at), ...block, ...kept.slice(at)];
   return out.join('\n').replace(/\n{3,}/g, '\n\n');

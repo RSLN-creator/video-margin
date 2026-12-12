@@ -1,4 +1,10 @@
-# 阻塞点：自动化无法稳定启动「跟随」这一步（交接说明）
+# 自动化启动跟随阻塞：已解除（2026-12-11 后续）
+
+> 后续修复：新增正式库 CDP 驱动 `tools/real-follow-driver.cjs`，启动前显式激活
+> `webviewer`；新增 `video-margin:follow-diagnostic` 区分“已启动”和“已落段”；
+> 修复待核实 callout 收拢被组装校验误判的问题。正式库连续两次 driver run
+> 各产生 2 段 committed，历史 6 个 blocked 全部恢复为 committed。
+> 当前证据见 `docs/mvp-learning-log.md`。以下内容保留为原始故障记录。
 
 ## 现状（截至 2026-12-11 14:10）
 
