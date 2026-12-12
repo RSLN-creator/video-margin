@@ -249,11 +249,38 @@ function normalizeSection(draft, { sections = [], currentSectionId = null } = {}
 }
 
 /**
+ * Keep generated headings inside `## 随堂笔记`.
+ *
+ * A model may emit an H2 heading even when the assembly action is `continue`.
+ * Leaving it at H2 closes the managed section, so the next segment cannot see
+ * that content in the full-note context and may repeat it. This is a document
+ * boundary invariant, not a fixed note template.
+ */
+function demoteManagedHeadings(markdown, minimumDepth = 3) {
+  const min = Math.max(3, Math.min(6, Number(minimumDepth) || 3));
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  let fence = null;
+  return lines.map((line) => {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!fence) fence = marker;
+      else if (fence === marker) fence = null;
+      return line;
+    }
+    if (fence) return line;
+    const match = /^(\s{0,3})(#{1,6})(\s+.+)$/.exec(line);
+    if (!match || match[2].length >= min) return line;
+    return `${match[1]}${'#'.repeat(min)}${match[3]}`;
+  }).join('\n');
+}
+
+/**
  * 组装要插入笔记的文本块。
  * @returns {{ text:string, sectionStarted:boolean }}
  */
 function assembleBlock(draft, options = {}) {
-  const body = String(draft.markdown || '').trim();
+  const body = demoteManagedHeadings(String(draft.markdown || '').trim());
   if (!body) throw new Error('草稿正文为空，拒绝组装');
   const section = draft.section || {};
   const start = section.action === SECTION_ACTION.START && section.title;
@@ -358,6 +385,7 @@ module.exports = {
   titleKey,
   stripContinuationSuffix,
   CONTINUATION_SUFFIXES,
+  demoteManagedHeadings,
   normalizeSection,
   assembleBlock,
   mergeIntoNote,
