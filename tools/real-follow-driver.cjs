@@ -369,7 +369,10 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
           || observations.at(-1).committed !== observed.committed)) {
         observations.push(observed);
       }
-      if (committed >= segments || terminalFailure) break;
+      // Stop capture once the requested number of jobs exists. Waiting for all
+      // of them to commit lets playback queue extra segments, turning a 1/3
+      // segment comparison into 2/4/9 segments.
+      if (finalState.jobs.length >= segments || committed >= segments || terminalFailure) break;
       await sleep(2000);
     }
   } finally {
