@@ -259,6 +259,138 @@ function longestParagraph(markdown) {
   return chunks.reduce((max, c) => Math.max(max, c.length), 0);
 }
 
+function normalizeRepetitionText(value) {
+  return String(value || '')
+    .replace(/!\[\[[^\]]+\]\]/g, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\*\*记忆点\*\*[:：]?|记忆点[:：]?/g, '')
+    .replace(/[*_`>#|~-]/g, '')
+    .replace(/[\s，。！？；：、,.!?;:'"“”‘’（）()\-—]/g, '')
+    .toLowerCase();
+}
+
+function trigramSet(text) {
+  const chars = [...text];
+  const out = new Set();
+  if (chars.length < 3) return out;
+  for (let i = 0; i <= chars.length - 3; i += 1) out.add(chars.slice(i, i + 3).join(''));
+  return out;
+}
+
+function similarity(a, b) {
+  const left = trigramSet(a);
+  const right = trigramSet(b);
+  if (!left.size || !right.size) return 0;
+  let overlap = 0;
+  for (const gram of left) if (right.has(gram)) overlap += 1;
+  return (2 * overlap) / (left.size + right.size);
+}
+
+/**
+ * Conservative whole-note repetition audit.
+ *
+ * This is diagnostic, not an auto-editor. Similar paragraphs are reported only
+ * when they are long enough and have high character-trigram overlap; formulas,
+ * tables, callouts, code fences and images are excluded from paragraph pairs.
+ */
+function findRepetition(markdown) {
+  const body = stripUncertainCallout(markdown);
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const headings = [];
+  const paragraphs = [];
+  const images = [];
+  let fence = null;
+  let current = [];
+  const flush = () => {
+    const text = current.join('\n').trim();
+    current = [];
+    if (!text) return;
+    if (/^\s*(?:\$\$|>|\||```|~~~)/.test(text)) return;
+    const normalized = normalizeRepetitionText(text);
+    if (normalized.length >= 24) paragraphs.push({ text, normalized });
+  };
+  for (const line of lines) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1][0];
+      else if (fence === marker[1][0]) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const heading = /^\s*(#{3,4})\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      const normalized = normalizeRepetitionText(heading[2]);
+      if (normalized) headings.push({ title: heading[2].trim(), normalized });
+      continue;
+    }
+    for (const match of line.matchAll(/!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
+      images.push(String(match[1] || '').trim());
+    }
+    if (!line.trim()) flush();
+    else current.push(line);
+  }
+  flush();
+
+  const duplicateHeadings = [];
+  const headingCounts = new Map();
+  for (const heading of headings) {
+    const list = headingCounts.get(heading.normalized) || [];
+    list.push(heading.title);
+    headingCounts.set(heading.normalized, list);
+  }
+  for (const titles of headingCounts.values()) {
+    if (titles.length > 1) duplicateHeadings.push(titles);
+  }
+
+  const exactDuplicateParagraphs = [];
+  const paragraphCounts = new Map();
+  for (const paragraph of paragraphs) {
+    const list = paragraphCounts.get(paragraph.normalized) || [];
+    list.push(paragraph.text);
+    paragraphCounts.set(paragraph.normalized, list);
+  }
+  for (const texts of paragraphCounts.values()) {
+    if (texts.length > 1) exactDuplicateParagraphs.push(texts[0]);
+  }
+
+  const similarParagraphs = [];
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    for (let j = i + 1; j < paragraphs.length; j += 1) {
+      if (paragraphs[i].normalized === paragraphs[j].normalized) continue;
+      const score = similarity(paragraphs[i].normalized, paragraphs[j].normalized);
+      if (score >= 0.82) {
+        similarParagraphs.push({
+          score: Math.round(score * 100) / 100,
+          left: paragraphs[i].text.slice(0, 100),
+          right: paragraphs[j].text.slice(0, 100),
+        });
+        if (similarParagraphs.length >= 10) break;
+      }
+    }
+    if (similarParagraphs.length >= 10) break;
+  }
+
+  const imageCounts = new Map();
+  for (const path of images.filter(Boolean)) imageCounts.set(path, (imageCounts.get(path) || 0) + 1);
+  const duplicateImages = [...imageCounts.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([path, count]) => ({ path, count }));
+  const memoryPoints = (body.match(/记忆点[:：]?/g) || []).length;
+  const chars = body.length;
+  return {
+    duplicateHeadings,
+    exactDuplicateParagraphs,
+    similarParagraphs,
+    imageTotal: images.filter(Boolean).length,
+    imageUnique: imageCounts.size,
+    duplicateImages,
+    memoryPoints,
+    memoryPointsPerKilo: chars > 0 ? Math.round((memoryPoints / chars) * 1000 * 10) / 10 : 0,
+  };
+}
+
 /**
  * 逻辑解释的**存在性**检查。
  *
@@ -317,6 +449,7 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
   const placeholders = findPlaceholders(text);
   const reasoning = findReasoningCues(text);
   const longest = longestParagraph(text);
+  const repetition = findRepetition(text);
 
   if (observer.length > observerBudget) {
     violations.push({
@@ -376,6 +509,46 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
     });
   }
 
+  if (repetition.duplicateHeadings.length > 0) {
+    violations.push({
+      id: 'duplicate-headings',
+      severity: 'major',
+      detail: `出现 ${repetition.duplicateHeadings.length} 组重复标题`,
+      samples: repetition.duplicateHeadings.slice(0, 5).map((titles) => titles.join(' / ')),
+    });
+  }
+  if (repetition.exactDuplicateParagraphs.length > 0) {
+    violations.push({
+      id: 'duplicate-paragraphs',
+      severity: 'major',
+      detail: `出现 ${repetition.exactDuplicateParagraphs.length} 个完全重复段落`,
+      samples: repetition.exactDuplicateParagraphs.slice(0, 5).map((s) => s.slice(0, 100)),
+    });
+  }
+  if (repetition.similarParagraphs.length > 0) {
+    violations.push({
+      id: 'similar-paragraphs',
+      severity: 'warning',
+      detail: `出现 ${repetition.similarParagraphs.length} 组高相似段落，需人工判断是否重复`,
+      samples: repetition.similarParagraphs.slice(0, 3).map((p) => `${p.score}: ${p.left}`),
+    });
+  }
+  if (repetition.duplicateImages.length > 0) {
+    violations.push({
+      id: 'duplicate-images',
+      severity: 'warning',
+      detail: `同一图片被引用 ${repetition.duplicateImages.reduce((sum, item) => sum + item.count - 1, 0)} 次`,
+      samples: repetition.duplicateImages.slice(0, 5).map((item) => `${item.path} ×${item.count}`),
+    });
+  }
+  if (repetition.memoryPoints >= 4 && repetition.memoryPointsPerKilo >= 3) {
+    violations.push({
+      id: 'memory-points-dense',
+      severity: 'warning',
+      detail: `记忆点 ${repetition.memoryPoints} 个（${repetition.memoryPointsPerKilo}/千字），密度偏高`,
+    });
+  }
+
   const critical = violations.filter((v) => v.severity === 'critical');
   const major = violations.filter((v) => v.severity === 'major');
 
@@ -395,6 +568,7 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
       placeholderSamples: placeholders.slice(0, 5),
       reasoning,
       longestParagraph: longest,
+      repetition,
       dimensions: NOTE_QUALITY_DIMENSIONS,
     },
   };
@@ -471,6 +645,8 @@ module.exports = {
   countFormulas,
   findReasoningCues,
   longestParagraph,
+  normalizeRepetitionText,
+  findRepetition,
   evaluateNote,
   compareGoldenSet,
 };

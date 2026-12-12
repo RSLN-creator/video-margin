@@ -16,6 +16,7 @@ const {
   findMetaNarration,
   findTemplateFragments,
   countFormulas,
+  findRepetition,
   compareGoldenSet,
   NOTE_QUALITY_DIMENSIONS,
 } = require('../ai/note-quality-rubric');
@@ -148,6 +149,53 @@ test('超长无分段段落给出可读性警告', () => {
   const text = `${'这是一句说明。'.repeat(300)}`;
   const result = evaluateNote(text);
   assert.ok(result.violations.some((v) => v.id === 'paragraph-too-long'));
+});
+
+test('整篇重复审计识别重复标题、相似段落、重复图片和记忆点过密', () => {
+  const text = [
+    '## 随堂笔记',
+    '',
+    '### 教程设计思路',
+    '',
+    '真实世界里的编程不是闭卷考试，不需要把语言细节全部记住，因为随时可以查文档和搜索资料。',
+    '',
+    '![[Video Notes/_assets/sha256-aa.png]]',
+    '',
+    '### 教程设计思路',
+    '',
+    '真实世界里的编程不是闭卷考试，不需要把语言细节全部背下来，因为随时可以查文档和搜索资料。',
+    '',
+    '![[Video Notes/_assets/sha256-aa.png]]',
+    '',
+    '记忆点：先抓核心。',
+    '',
+    '记忆点：细节靠查。',
+    '',
+    '记忆点：语言只是入口。',
+    '',
+    '记忆点：先跨门槛。',
+  ].join('\n');
+  const audit = findRepetition(text);
+  assert.equal(audit.duplicateHeadings.length, 1);
+  assert.equal(audit.similarParagraphs.length, 1);
+  assert.deepEqual(audit.duplicateImages, [{
+    path: 'Video Notes/_assets/sha256-aa.png',
+    count: 2,
+  }]);
+  assert.equal(audit.memoryPoints, 4);
+  const result = evaluateNote(text);
+  assert.ok(result.violations.some((v) => v.id === 'duplicate-headings'));
+  assert.ok(result.violations.some((v) => v.id === 'similar-paragraphs'));
+  assert.ok(result.violations.some((v) => v.id === 'duplicate-images'));
+  assert.ok(result.violations.some((v) => v.id === 'memory-points-dense'));
+});
+
+test('不同知识点只共享常用词时不会被判成高相似段落', () => {
+  const audit = findRepetition([
+    '串联电阻分压时，先求总电阻，再按电阻比例分配总电压。',
+    '并联电阻分流时，先求并联端电压，再分别除以各支路电阻得到电流。',
+  ].join('\n\n'));
+  assert.equal(audit.similarParagraphs.length, 0);
 });
 
 /* ---------------- 对照汇总的诚实性 ---------------- */
