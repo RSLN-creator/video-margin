@@ -137,6 +137,36 @@ test('采集时音频立即落盘，不等转写', async () => {
   assert.equal(ing.bundle.transcripts.length, 0, '采集阶段不做转写');
 });
 
+test('无字幕视频的音频环形缓冲越出片段边界时，按片段精确裁剪后落盘', async () => {
+  const h = makeHarness();
+  const sampleRate = 1000;
+  const pcm = new Float32Array(50 * sampleRate).fill(0.2);
+  const result = await h.coordinator.ingest({
+    jobId: 'job:audio-clipped',
+    courseId: media.sourceKey,
+    sessionId: 'sess:audio-clipped',
+    segmentId: 'seg:audio-clipped',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 60000, endMs: 105000 },
+    samples: [{ t: 65000, dataUrl: TINY_PNG }],
+    subtitles: [],
+    audio: {
+      pcmBase64: Buffer.from(new Uint8Array(pcm.buffer)).toString('base64'),
+      sampleRate,
+      startMs: 55000,
+      endMs: 110000,
+      seconds: 50,
+    },
+    nowMs: 0,
+  });
+
+  assert.equal(result.bundle.audioSegments.length, 1);
+  assert.ok(result.bundle.audioSegments[0].range.startMs >= 60000);
+  assert.ok(result.bundle.audioSegments[0].range.endMs <= 105000);
+  assert.ok(result.bundle.audioPath, '裁剪后的音频仍应真实落盘');
+});
+
 test('转写发生在请求模型之前，且结果真的进了提示词', async () => {
   const h = makeHarness({
     transcriber: { transcribe: async () => ({ text: '这里讲高斯定律的积分形式', startMs: 75000, endMs: 100000 }) },

@@ -28,6 +28,7 @@ const { createPipeline2 } = require('./adapters/obsidian-pipeline');
 const visualDiagnostics = require('./application/visual-diagnostics');
 const { describePipelineLink, LINK_KIND } = require('./ui/settings-pipeline');
 const { compactErrorDetail, formatErrorNotice } = require('./ui/message-policy');
+const { buildFollowDiagnostic, classifyFollowSession } = require('./ui/follow-diagnostic');
 
 const HOME_VIEW_TYPE = 'video-margin-home';
 const { chooseHomeLeaf } = require('./ui/home-model');
@@ -757,6 +758,7 @@ class VideoMarginPlugin extends Plugin {
     };
 
     this.addCommand({ id: 'toggle', name: '开关随堂笔记', checkCallback: when((s) => this.toggle(s)) });
+    this.addCommand({ id: 'follow-diagnostic', name: '跟随诊断', callback: () => this.copyFollowDiagnostic() });
     this.addCommand({ id: 'bind-note', name: '选择课程笔记', checkCallback: when((session) => this.chooseMediaNote(session)) });
     this.addCommand({ id: 'link-today', name: '将随堂笔记链接到今天', checkCallback: when((_, view) => this.linkCurrentMediaNote(view)) });
     this.addCommand({ id: 'capture-once', name: '立即记一条', checkCallback: when((s) => this.step(s, { force: true })) });
@@ -831,6 +833,115 @@ class VideoMarginPlugin extends Plugin {
   activeView() {
     const v = this.app.workspace.activeLeaf?.view;
     return this.media.isMediaView(v) ? v : null;
+  }
+
+  /**
+   * 生成可机读的跟随诊断。
+   *
+   * 只读取媒体身份、运行相位、目标路径和账本计数；不包含字幕、截图、密钥或
+   * 请求正文。自动化工具与命令面板使用同一份事实，避免各自猜“是否在跟随”。
+   */
+  async followDiagnostic(view = null) {
+    view ??= this.activeView() || this.allMediaViews()[0] || null;
+    let meta = null;
+    let sourceKey = null;
+    let noteKey = null;
+    if (view) {
+      try {
+        meta = this.media.meta(view);
+        sourceKey = this.media.identity(meta);
+        noteKey = this.media.noteKey(meta);
+      } catch (error) {
+        console.warn('[video-margin] 读取媒体诊断失败', error);
+      }
+    }
+
+    const leafId = view?.leaf?.id || null;
+    const session = leafId ? this.sessions.get(leafId) || null : null;
+    const follow = session?.follow || null;
+    let counts = null;
+    let recentJobs = [];
+    if (this.pipeline2?.jobStore) {
+      try {
+        counts = await this.pipeline2.jobStore.counts();
+        const jobs = await this.pipeline2.jobStore.all();
+        recentJobs = jobs
+          .slice(-8)
+          .reverse()
+          .map((job) => ({
+            id: job.jobId,
+            status: job.status,
+            startMs: job.range?.startMs ?? null,
+            endMs: job.range?.endMs ?? null,
+            targetPath: job.targetPath || null,
+            promptVersion: job.promptVersion || null,
+            attempts: job.attempts ?? null,
+            reason: job.blockReason?.message || job.lastError?.reason || null,
+          }));
+      } catch (error) {
+        console.warn('[video-margin] 读取任务诊断失败', error);
+      }
+    }
+
+    let webviewConnected = false;
+    let videoConnected = false;
+    let url = '';
+    try {
+      const guest = view?.containerEl?.querySelector?.('webview');
+      const video = view?.containerEl?.querySelector?.('video');
+      webviewConnected = Boolean(guest?.isConnected);
+      videoConnected = Boolean(video?.isConnected);
+      url = guest?.getURL?.() || '';
+    } catch (error) {
+      console.warn('[video-margin] 读取视图诊断失败', error);
+    }
+
+    return buildFollowDiagnostic({
+      vault: this.app.vault.getName(),
+      pluginVersion: this.manifest?.version || null,
+      pluginEnabled: this.app.plugins?.isEnabled?.('video-margin') === true,
+      pipelineReady: Boolean(this.pipeline2),
+      hasApiKey: Boolean(this.model?.key?.()),
+      activeLeafId: this.app.workspace.activeLeaf?.id || null,
+      mediaViewCount: this.allMediaViews().length,
+      view: view ? {
+        type: view.getViewType?.() || view.leaf?.getViewType?.() || null,
+        connected: Boolean(view.containerEl?.isConnected),
+        webviewConnected,
+        videoConnected,
+        url,
+      } : null,
+      meta,
+      sourceKey,
+      noteKey,
+      session: session ? {
+        ...session,
+        bindingKey: follow?.binding?.key || null,
+        targetPath: follow?.binding?.file?.path || null,
+        followSessionId: follow?.sessionId || null,
+        pendingInMemory: follow?.jobs?.length ?? 0,
+        stallReason: follow?.stallError?.message || null,
+        subtitleStatus: follow?.binding?.subtitleStatus || null,
+      } : null,
+      counts,
+      recentJobs,
+      intervalSeconds: this.settings.recordIntervalSec,
+    });
+  }
+
+  async copyFollowDiagnostic() {
+    try {
+      const diagnostic = await this.followDiagnostic();
+      const text = JSON.stringify(diagnostic, null, 2);
+      console.log('[video-margin] follow-diagnostic', diagnostic);
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      new Notice('跟随诊断已复制');
+      return diagnostic;
+    } catch (error) {
+      console.error('[video-margin] 跟随诊断失败', error);
+      new Notice(`诊断失败：${this.short(error)}`);
+      return null;
+    }
   }
 
   /* ---------------- 会话 ---------------- */
@@ -1628,8 +1739,14 @@ class VideoMarginPlugin extends Plugin {
     const active = [...(this.sessions instanceof Map ? this.sessions : new Map()).values()].find((item) => item.enabled);
     const anyView = this.allMediaViews().length > 0;
     if (active) {
-      el.setText('跟随中 · 点此停止');
-      el.setAttribute('aria-label', 'Video Margin 正在跟随，点击停止');
+      const runtime = classifyFollowSession(active, { intervalSeconds: this.settings.recordIntervalSec });
+      const waiting = runtime.phase === 'waiting-first-capture';
+      const degraded = ['sample-stalled', 'first-capture-timeout', 'degraded'].includes(runtime.phase);
+      el.setText(waiting ? '等待首段 · 点此停止'
+        : degraded ? '跟随需处理 · 点此停止'
+          : runtime.phase === 'paused' ? '跟随暂停 · 点此停止'
+            : '跟随中 · 点此停止');
+      el.setAttribute('aria-label', `Video Margin：${runtime.reason}；点击停止`);
       el.dataset.state = 'on';
     } else if (anyView) {
       el.setText('Video Margin · 开始跟随');
@@ -1791,8 +1908,14 @@ class VideoMarginPlugin extends Plugin {
       this.followers.add(follow);
       s.follow = follow;
       s.enabled = true;
-      s.phase = 'armed';
-      s.label = '等待记录间隔';
+      s.startedAt = Date.now();
+      s.lastSampleAttemptAt = null;
+      s.lastReportAt = null;
+      s.lastPersistAt = null;
+      s.lastPersistMediaAt = null;
+      s.lastPlaying = null;
+      s.phase = 'waiting-first-capture';
+      s.label = '已启动，等待首段';
       this.expandBar(s);
       this.paint(s);
       await this.openNoteFor(view, { file: binding.file });
@@ -1940,7 +2063,15 @@ class VideoMarginPlugin extends Plugin {
       if (!s.enabled) continue;
       const idle = Number(this.settings.collapseAfterSec) * 1000;
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
-      void s.follow.sample();
+      if (!s.follow) {
+        s.phase = 'error';
+        s.label = '跟随会话丢失';
+        this.paint(s);
+        continue;
+      }
+      void Promise.resolve(s.follow.sample())
+        .catch((error) => this.reportFollow(s, { error }))
+        .finally(() => { s.lastSampleAttemptAt = Date.now(); });
     }
     // 玻璃折射：跟随画面刷新，而不是画一次就停。
     //
@@ -1995,9 +2126,15 @@ class VideoMarginPlugin extends Plugin {
     if (state.position !== undefined) {
       s.now = state.position;
       s.duration = state.duration;
+      s.lastPosition = state.position;
+      s.lastPlaying = state.playing;
+      s.lastReportAt = Date.now();
       if (!s.follow.draining && s.phase !== 'error') {
         if (!state.playing) { s.phase = 'paused'; s.label = '播放已暂停'; }
-        else if (s.phase === 'paused') { s.phase = 'armed'; s.label = '等待记录间隔'; }
+        else if (s.phase === 'paused') {
+          s.phase = s.lastPersistAt ? 'armed' : 'waiting-first-capture';
+          s.label = s.lastPersistAt ? '等待记录间隔' : '已启动，等待首段';
+        }
       }
     }
     if (state.backpressure !== undefined) s.pendingSegments = state.backpressure;
@@ -2012,7 +2149,8 @@ class VideoMarginPlugin extends Plugin {
     }
     if (state.persisted !== undefined) {
       s.phase = s.enabled ? 'armed' : 'idle';
-      s.lastPersistAt = state.persisted;
+      s.lastPersistAt = Date.now();
+      s.lastPersistMediaAt = state.persisted;
       s.label = `已保存 ${L.formatTime(state.persisted)} · ${state.source}`;
     }
     if (state.written !== undefined) {

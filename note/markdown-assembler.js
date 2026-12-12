@@ -1,6 +1,5 @@
 'use strict';
 
-const { mergeUncertainClaims } = require('./uncertain-merge');
 const { mergeNoteCallouts } = require('./note-callouts');
 
 
@@ -57,11 +56,9 @@ function uncertainClaimsCallout(claims) {
     if (!text) return false;
     return !String(c.id || '').startsWith(INLINE_CLAIM_ID_PREFIX);
   });
-  // 待核实过多时合并同类：一篇 30k 字笔记曾出现 39 条，逐条铺开会打断复习。
-  const merged = mergeUncertainClaims(items);
   if (!items.length) return '';
 
-  const lines = merged.map((c) => {
+  const lines = items.map((c) => {
     // 结构化字段按"是什么 → 影响什么 → 怎么核对"排，缺哪个就省哪个，
     // 不写"未知""无"这类占位词——那会让区块看起来像填表。
     const bits = [];
@@ -72,6 +69,54 @@ function uncertainClaimsCallout(claims) {
   });
 
   return [`> [!question]- ${UNCERTAIN_CALLOUT_TITLE}`, ...lines].join('\n');
+}
+
+const UNCERTAIN_CALLOUT_LINE = /^>\s*\[!question\]-\s*待核实\s*$/;
+const UNCERTAIN_ITEM_LINE = /^>\s*-\s*(.+)$/;
+
+/**
+ * Extract plugin-rendered uncertainty items.
+ * Only the conventional callout title is recognized; arbitrary user quotes
+ * remain part of the protected body.
+ */
+function uncertainCalloutItems(markdown) {
+  const items = [];
+  let inCallout = false;
+  for (const line of String(markdown || '').replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (UNCERTAIN_CALLOUT_LINE.test(trimmed)) {
+      inCallout = true;
+      continue;
+    }
+    if (inCallout) {
+      const item = UNCERTAIN_ITEM_LINE.exec(trimmed);
+      if (item) {
+        items.push(item[1].trim());
+        continue;
+      }
+      if (!trimmed) continue;
+      inCallout = false;
+    }
+  }
+  return items;
+}
+
+/** Remove only the callout header and its item lines for body-order checks. */
+function withoutUncertainCalloutLines(markdown) {
+  const kept = [];
+  let inCallout = false;
+  for (const line of String(markdown || '').replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (UNCERTAIN_CALLOUT_LINE.test(trimmed)) {
+      inCallout = true;
+      continue;
+    }
+    if (inCallout && UNCERTAIN_ITEM_LINE.test(trimmed)) continue;
+    if (inCallout && !trimmed) continue;
+    inCallout = false;
+    kept.push(line);
+  }
+  return kept;
 }
 
 /**
@@ -287,14 +332,20 @@ function validateAssembly(before, after) {
     cursor = found + 1;
   }
   // 既有行不得被改写：检查 before 的每一行在 after 中按序存在
-  const beforeLines = String(before || '').replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim());
-  const afterLines = String(after || '').replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim());
+  const beforeLines = withoutUncertainCalloutLines(before).filter((l) => l.trim());
+  const afterLines = withoutUncertainCalloutLines(after).filter((l) => l.trim());
   let index = 0;
   for (const line of afterLines) {
     if (index < beforeLines.length && line === beforeLines[index]) index += 1;
   }
   if (index < beforeLines.length) {
     return { ok: false, reason: '既有正文行被改动或删除' };
+  }
+
+  // Moving callouts is allowed, losing a claim is not.
+  const afterItems = new Set(uncertainCalloutItems(after));
+  for (const item of new Set(uncertainCalloutItems(before))) {
+    if (!afterItems.has(item)) return { ok: false, reason: '既有待核实条目被删除或改写' };
   }
   return { ok: true };
 }
@@ -310,5 +361,7 @@ module.exports = {
   normalizeSection,
   assembleBlock,
   mergeIntoNote,
+  uncertainCalloutItems,
+  withoutUncertainCalloutLines,
   validateAssembly,
 };

@@ -18,6 +18,7 @@ const visualDiagnostics = require('./visual-diagnostics');
 const outlineLib = require('../ai/course-outline');
 const { dropExistingEmbeds } = require('../note/visual-embedder');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
+const audioEvidenceLib = require('../domain/audio-evidence');
 
 const {
   JOB_STATUS,
@@ -672,24 +673,17 @@ class PipelineCoordinator {
       } else {
         const audioStartMs = Math.max(0, Math.round(Number(input.audio.startMs) || 0));
         const audioEndMs = Math.max(audioStartMs, Math.round(Number(input.audio.endMs) || audioStartMs));
-        const parts = partialOverlap
-          ? (() => {
-            if (typeof this.audio.slicePcmBase64 !== 'function') {
-              throw new Error('当前音频适配器不支持按新增时间片切片；拒绝重复处理已覆盖语音');
-            }
-            return this.audio.slicePcmBase64(
-              input.audio.pcmBase64,
-              input.audio.sampleRate,
-              audioStartMs,
-              audioEvidenceRanges,
-            );
-          })()
-          : [{
-            pcmBase64: input.audio.pcmBase64,
-            sampleRate: input.audio.sampleRate,
-            startMs: audioStartMs,
-            endMs: audioEndMs,
-          }];
+        // 播放器环形缓冲的样本边界与采集时间窗通常相差几十到几百毫秒。
+        // 全量路径也必须按片段半开区间切片，否则 audioSegments 会越出 bundle.range。
+        const slicePcm = typeof this.audio.slicePcmBase64 === 'function'
+          ? this.audio.slicePcmBase64.bind(this.audio)
+          : audioEvidenceLib.slicePcmBase64;
+        const parts = slicePcm(
+          input.audio.pcmBase64,
+          input.audio.sampleRate,
+          audioStartMs,
+          audioEvidenceRanges,
+        );
 
         for (const part of parts) {
           const wav = this.audio.wavFromPcmBase64(part.pcmBase64, part.sampleRate);

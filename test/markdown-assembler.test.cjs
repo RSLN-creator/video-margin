@@ -144,6 +144,35 @@ test('正常的追加通过校验', () => {
   assert.equal(result.ok, true);
 });
 
+test('待核实 callout 收拢允许移动，但不能丢疑点', () => {
+  const before = [
+    '## 随堂笔记',
+    '',
+    '### A',
+    '',
+    '正文 A',
+    '',
+    '> [!question]- 待核实',
+    '> - 疑点 A',
+    '',
+    '### B',
+    '',
+    '正文 B',
+    '',
+    '> [!question]- 待核实',
+    '> - 疑点 B',
+    '',
+  ].join('\n');
+  const after = mergeIntoNote(before, { text: '正文 C\n' });
+  assert.equal((after.match(/\[!question\]/g) || []).length, 1);
+  assert.equal(validateAssembly(before, after).ok, true);
+
+  const lost = after.replace('> - 疑点 A\n', '');
+  const result = validateAssembly(before, lost);
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /待核实条目/);
+});
+
 /* ------------------------------------------------------------------------ */
 /* 章节续写：确定性拦截的盲区                                              */
 /* ------------------------------------------------------------------------ */
