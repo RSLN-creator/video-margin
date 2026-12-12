@@ -134,6 +134,7 @@ function makeSettingRecorder(records, state) {
     }
 
     setName(name) { this.current.name = String(name); return this; }
+    setClass(cls) { this.settingEl.addClass(String(cls)); return this; }
     setDesc(desc) {
       this.current.desc = String(desc);
       this.descEl.setText(String(desc));

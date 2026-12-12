@@ -31,15 +31,18 @@ function toggleControl(record) {
   return record.controls.find((c) => c.kind === 'toggle' && c.field);
 }
 
-test('四个视觉设置字段都在设置页有真实开关', () => {
+test('MVP 视觉字段都有真实开关，实验能力不占据默认设置页', () => {
   const { records } = render();
-  for (const field of ['visualAssets', 'visualSemanticSelection', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+  for (const field of ['visualAssets', 'imageSearchText', 'imageSearchPersonalStudy']) {
     const record = toggleFor(records, field);
     assert.ok(record, `缺少 ${field} 的设置项：用户无法在界面开启它`);
     const control = toggleControl(record);
     assert.equal(typeof control.onChange, 'function', `${field} 的开关必须绑定 onChange，否则点了不保存`);
     assert.ok(record.name.length > 0, `${field} 必须可读名称`);
     assert.ok(record.desc.length > 20, `${field} 必须有能说清后果的说明，不能只有一行标题`);
+  }
+  for (const field of ['visualSemanticSelection', 'imageSearchByImage']) {
+    assert.equal(toggleFor(records, field), undefined, `${field} 属于非 MVP 实验能力，不应出现在默认设置页`);
   }
 });
 
@@ -108,19 +111,14 @@ test('unknown selected model effort metadata preserves the saved value but label
   view.uninstall();
 });
 
-test('语义选框是明确标价、默认关闭且可单独启停的实验设置', async () => {
-  const view = render();
-  const record = toggleFor(view.records, 'visualSemanticSelection');
-  assert.ok(record, '语义选框必须有真实设置控件');
-  assert.match(record.desc, /模型|调用/);
-  assert.match(record.desc, /费用|计费/);
-  assert.match(record.desc, /回退/);
-  assert.match(record.desc, /Golden Set/);
-  assert.notEqual(view.plugin.settings.visualSemanticSelection, true, '默认不应自动增加视觉模型请求');
-  await toggleControl(record).onChange(true);
-  assert.equal(view.plugin.settings.visualSemanticSelection, true);
-  assert.ok(view.saved.length > 0, '语义选框开关必须写回设置');
-  assert.ok(view.notices.some((notice) => /重载插件后生效/.test(String(notice))));
+test('语义选框和以图搜图保留旧配置兼容，但不进入 MVP 设置页', () => {
+  const view = render({
+    settings: { visualSemanticSelection: true, imageSearchByImage: true },
+  });
+  assert.equal(toggleFor(view.records, 'visualSemanticSelection'), undefined);
+  assert.equal(toggleFor(view.records, 'imageSearchByImage'), undefined);
+  assert.equal(view.plugin.settings.visualSemanticSelection, true, '隐藏控件不得篡改旧配置');
+  assert.equal(view.plugin.settings.imageSearchByImage, true, '隐藏控件不得篡改旧配置');
   view.uninstall();
 });
 
@@ -176,16 +174,13 @@ test('外部搜图状态只报告配置开关，不声称 Provider 已验证可�
   assert.match(offText, /外部搜图配置：未打开/);
 
   const textSearch = render({ settings: { imageSearchText: true } });
-  const imageSearch = render({ settings: { imageSearchByImage: true } });
-  for (const view of [textSearch, imageSearch]) {
-    const status = view.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\\n');
-    assert.match(status, /外部搜图配置：已打开（真实 Provider 网络可用性未验证）/);
-    assert.doesNotMatch(status, /联网搜图：已开启/);
-  }
+  const status = textSearch.container.findAll((el) => el.hasClass('setting-item-description')).map((el) => el.text).join('\n');
+  assert.match(status, /外部搜图配置：已打开（真实 Provider 网络可用性未验证）/);
+  assert.doesNotMatch(status, /联网搜图：已开启/);
 });
 
 test('外部搜图与许可设置的开启/关闭都提示重载后才会重建运行时依赖', async () => {
-  for (const field of ['imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
+  for (const field of ['imageSearchText', 'imageSearchPersonalStudy']) {
     const view = render();
     const record = toggleFor(view.records, field);
     assert.ok(record, `缺少设置项 ${field}`);
@@ -210,10 +205,8 @@ test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', ()
 });
 
 
-test('高级设置归入统一的「高级」主题，日常主题里不堆高级项', () => {
+test('五个 MVP 主题各自承载明确分组，模型与预算不再藏进高级页', () => {
   const { container } = render();
-  // 标签文字现在在子 span 里（加图标后按钮本身没有直接文本），
-  // 递归汇总子节点文本——沙箱元素可能来自插件独立上下文里的另一份 FakeEl。
   const textOf = (el) => {
     if (!el) return '';
     const own = String(el.text || '');
@@ -221,16 +214,14 @@ test('高级设置归入统一的「高级」主题，日常主题里不堆高�
     return own + kids;
   };
   const nav = container.findAll((el) => el.hasClass('vm-settings-nav-link')).map((el) => textOf(el).trim());
-  // #21：四个「（高级）」分区合并成一个「高级」主题，内部再用二级标题分组。
-  // 这样导航栏不再出现四个都叫"高级"的入口，也不需要折叠才能看到内容。
-  assert.ok(nav.includes('高级'), `导航缺少「高级」主题，实得：${JSON.stringify(nav)}`);
-  assert.equal(nav.filter((label) => /高级/.test(label)).length, 1,
-    '高级只能是一个主题入口，不能又拆成四个');
-  // 高级主题内部的四个分组必须都在，否则合并就把内容弄丢了。
-  const subtitles = container.findAll((el) => el.hasClass('vm-settings-subtitle')).map((el) => el.text);
-  for (const group of ['模型', '上下文', '其他', '写作偏好']) {
-    assert.ok(subtitles.includes(group), `高级主题里缺少分组：${group}（实得：${JSON.stringify(subtitles)}）`);
-  }
+  assert.deepEqual(nav, ['通用', 'AI 与预算', '笔记', '视觉', '高级']);
+  const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
+  const groups = (index) => panels[index].findAll((el) => el.hasClass('vm-settings-subtitle')).map((el) => el.text);
+  assert.deepEqual(groups(0), ['链路状态', '库授权', '采集行为', '字幕来源']);
+  assert.deepEqual(groups(1), ['访问密钥', '诊断与费用', '模型与预算', '输入输出预算']);
+  assert.deepEqual(groups(2), ['笔记与命名', '上下文与篇幅', '语言与写作偏好']);
+  assert.deepEqual(groups(3), ['截图与配图']);
+  assert.deepEqual(groups(4), ['整理与恢复']);
 });
 
 
@@ -238,7 +229,7 @@ test('设置主题导航具有完整 tab/tabpanel ARIA 关联和 roving tabindex
   const { container } = render();
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
   const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
-  assert.ok(tabs.length >= 5, '应覆盖概览、AI、学习笔记、视觉素材、播放与采集、高级');
+  assert.equal(tabs.length, 5, '应覆盖通用、AI 与预算、笔记、视觉、高级');
   assert.equal(tabs.length, panels.length);
   for (const [index, tab] of tabs.entries()) {
     const panel = panels[index];

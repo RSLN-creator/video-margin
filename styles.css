@@ -1465,7 +1465,11 @@ button.vm-mini-switch::after {
 
 
 /* Settings page: S2B-inspired hierarchy, implemented with native Obsidian theme tokens. */
-.vm-settings { max-width: 1040px; }
+.vm-settings {
+  max-width: 1040px;
+  container-type: inline-size;
+  container-name: vm-settings;
+}
 .vm-settings > h2 { margin-bottom: 6px; font-size: 1.65em; font-weight: 650; }
 .vm-settings-nav {
   position: sticky;
@@ -1503,6 +1507,9 @@ button.vm-mini-switch::after {
   scroll-margin-top: 72px;
 }
 .vm-settings .setting-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
   margin: 8px 0;
   padding: 12px 14px;
@@ -1510,10 +1517,27 @@ button.vm-mini-switch::after {
   border-radius: 12px;
   background: var(--background-secondary);
 }
-.vm-settings .setting-item-info { min-width: 0; }
+.vm-settings .setting-item-info { flex: 1 1 auto; width: auto; min-width: 0; }
 .vm-settings .setting-item-name { font-weight: 580; }
 .vm-settings .setting-item-description { max-width: 62ch; line-height: 1.45; }
-.vm-settings .setting-item-control { flex: 0 0 auto; max-width: 48%; }
+.vm-settings .setting-item-control {
+  flex: 0 0 min(360px, 48%);
+  width: auto;
+  max-width: 48%;
+  justify-content: flex-end;
+}
+.vm-settings .setting-item-control > * { min-inline-size: 0; max-inline-size: 100%; }
+.vm-settings .setting-item.vm-setting-wide {
+  align-items: stretch;
+  flex-direction: column;
+}
+.vm-settings .setting-item.vm-setting-wide .setting-item-info,
+.vm-settings .setting-item.vm-setting-wide .setting-item-control {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+}
+.vm-settings .setting-item.vm-setting-wide .setting-item-control { justify-content: stretch; }
 .vm-settings .vm-linkbox,
 .vm-settings .vm-keybox {
   margin: 8px 0 14px;
@@ -1754,8 +1778,15 @@ button.vm-settings-nav-link:focus-visible {
   text-transform: none;
 }
 
-.vm-settings-group { display: block; }
-.vm-settings-group + .vm-settings-group { margin-top: 6px; }
+.vm-settings-group {
+  display: block;
+  margin-top: 14px;
+  padding: 0 14px 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-secondary);
+}
+.vm-settings-group + .vm-settings-group { margin-top: 14px; }
 
 /*
  * 分组内的设置项去掉外框：外框留给"分组"这一层。
@@ -1769,7 +1800,7 @@ button.vm-settings-nav-link:focus-visible {
   margin: 0;
 }
 .vm-settings-group .setting-item + .setting-item {
-  border-top: 1px solid var(--background-modifier-border-faint, var(--background-modifier-border));
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 /* 主题面板之间的呼吸感：合并主题后内容更长，需要明确的段落间隔 */
