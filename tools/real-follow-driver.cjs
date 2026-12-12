@@ -282,7 +282,6 @@ async function readRunState({ leafId, beforeJobs, targetPath }) {
     note: {
       path: targetPath,
       bytes: new TextEncoder().encode(note).length,
-      sha256: sha256(note),
       text: note,
     },
     notePlans,
