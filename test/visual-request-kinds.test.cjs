@@ -11,7 +11,8 @@
  *   - `ai/image-need-planner.js` 有"已有视频原图覆盖就不再搜"的判据。
  * 也就是说，缺的只是"让模型知道可以提这个需求"。
  *
- * 这一组守的是：prompt 的 kind 枚举与契约一致，且不让模型滥用 external。
+ * 这一组守的是：prompt 的 kind 枚举与契约一致，且图片来源由内容价值决定，
+ * 不靠多层例外条件压掉请求。
  */
 
 const assert = require('node:assert/strict');
@@ -45,22 +46,16 @@ test('prompt 不再写着"暂不接受"外部图', () => {
     'external 链路已接通，prompt 不能再说这个字段不接受外部需求');
 });
 
-test('external 有明确的使用条件，不是随便就能要', () => {
+test('两种来源都用正向说明，不再要求先证明“没有图”才允许 external', () => {
   const text = promptText();
-  assert.ok(/本段确实没有|确实没有这张图/.test(text), '必须说明 external 是什么');
-  assert.ok(/本段确实没有|确实没有这张图/.test(text), '必须说明 external 是什么');
-  // 必须说清检索不到时的降级行为，避免模型以为外部图一定会有
-  assert.ok(/不要滥用/.test(text), 'external 必须有节制的说明');
+  assert.match(text, /从本段真实画面截取/);
+  assert.match(text, /许可明确的外部参考图/);
+  assert.doesNotMatch(text, /不要滥用|本段确实没有|未开启联网搜图时不会执行/);
 });
 
-test('external 明确受用户开关约束', () => {
+test('来源时间信息是可选项，填不出时间仍可凭证据请求图片', () => {
   const text = promptText();
-  assert.ok(/未开启联网搜图时不会执行/.test(text), '必须说明联网搜图未开启时的行为');
-});
-
-test('video_crop 仍是默认档（大多数情况画面里本来就有图）', () => {
-  const text = promptText();
-  assert.ok(/video_crop：本段画面里已有这张图|video_crop.*默认/.test(text), 'video_crop 应当仍是默认选择');
+  assert.match(text, /有明确时间窗时写 sourceInterval，否则写 sourceEvidenceRefs/);
 });
 
 test('JSON 示例里的 kind 是枚举而不是单个值', () => {
