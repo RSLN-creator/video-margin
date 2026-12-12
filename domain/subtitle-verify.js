@@ -34,6 +34,26 @@ function titleTokens(title) {
 }
 
 /**
+ * Two-character Chinese windows are useful anchors for subject words such as
+ * "静电场" or "烂梗", but conversational common bigrams also appear in almost
+ * any unrelated transcript. Counting those as evidence lets a phone review
+ * pass as subtitles for a music video merely because both contain "那些" and
+ * "不了". Keep three-character-and-longer windows, and remove the generic
+ * two-character set before scoring.
+ */
+const GENERIC_TITLE_BIGRAMS = new Set([
+  '那些', '这些', '一个', '这个', '那个', '什么', '怎么', '如何',
+  '可以', '我们', '你们', '他们', '自己', '不是', '就是', '因为',
+  '所以', '但是', '还是', '已经', '现在', '时候', '视频', '不了',
+  '接受', '最接', '你最', '本期', '这期', '受不', '接受不', '受不了',
+  '接受不了',
+]);
+
+function informativeTitleTokens(title) {
+  return titleTokens(title).filter((token) => !GENERIC_TITLE_BIGRAMS.has(token));
+}
+
+/**
  * 判定一批字幕是否属于该课程。
  *
  * @param {Array<{text:string}>} cues
@@ -50,7 +70,10 @@ function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds
   let msRatio = null;
   if (durationSeconds > 60) {
     msRatio = lastEnd / durationSeconds;
-    if (msRatio < 0.5 || msRatio > 1.5) {
+    // A track that is 23% longer than its claimed video is already strong
+    // evidence of a different source. Prefer no subtitles over plausible-looking
+    // content from another video; the audio/ASR path remains available.
+    if (msRatio < 0.75 || msRatio > 1.2) {
       return { ok: false, reason: `字幕跨度 ${Math.round(lastEnd)}s 与视频时长 ${durationSeconds}s 不符`, matches: 0, msRatio };
     }
   }
@@ -69,7 +92,7 @@ function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds
   let bestMatches = 0;
   let bestTitle = '';
   for (const candidate of candidates) {
-    const tokens = titleTokens(candidate);
+    const tokens = informativeTitleTokens(candidate);
     let matches = 0;
     for (const token of tokens) {
       if (haystack.includes(token)) matches += 1;
@@ -92,4 +115,4 @@ function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds
   };
 }
 
-module.exports = { titleTokens, subtitleBelongsToVideo };
+module.exports = { titleTokens, informativeTitleTokens, GENERIC_TITLE_BIGRAMS, subtitleBelongsToVideo };

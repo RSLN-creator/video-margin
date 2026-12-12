@@ -72,6 +72,42 @@ test('真实失败样本：电竞解说不能进入半导体二极管课程', ()
   assert.equal(r.ok, false, '字幕内容与课程主题不符，必须拒绝');
 });
 
+test('通用二元词不能把手机评测字幕误认成音乐视频字幕', () => {
+  const cues = mk([
+    '续航弱',
+    '系统卡',
+    '直到我接触了橘子和后来的鸿蒙',
+    '那些我接受不了的功能',
+    '我们下期视频再见',
+  ], 343);
+  const r = subtitleBelongsToVideo(cues, {
+    title: '那些被烂梗毁掉的神曲，你最接受不了那个？',
+    durationSeconds: 344,
+  });
+  assert.equal(r.ok, false, '“那些/不了/接受”等通用词不构成主题归属证据');
+  assert.ok(r.matches < 2);
+});
+
+test('字幕比视频长 23% 时拒绝，不再落入旧的宽松时长窗口', () => {
+  const cues = mk(['那些被烂梗毁掉的神曲', '我们下期视频再见'], 423);
+  const r = subtitleBelongsToVideo(cues, {
+    title: '那些被烂梗毁掉的神曲，你最接受不了那个？',
+    durationSeconds: 344,
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /不符/);
+});
+
+test('具体主题二元词仍可作为归属证据', () => {
+  const cues = mk(['这一期聊被烂梗毁掉的神曲', '第一首曾经非常流行'], 343);
+  const r = subtitleBelongsToVideo(cues, {
+    title: '那些被烂梗毁掉的神曲，你最接受不了那个？',
+    durationSeconds: 344,
+  });
+  assert.equal(r.ok, true, r.reason);
+  assert.ok(r.matches >= 2);
+});
+
 test('没有时长时跳过时长检查，仍做主题检查', () => {
   const good = subtitleBelongsToVideo(mk(['静电场', '高斯定律']), { title: TITLE, durationSeconds: 0 });
   assert.equal(good.ok, true);
