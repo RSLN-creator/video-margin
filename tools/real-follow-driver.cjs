@@ -20,6 +20,7 @@ const {
   sleep,
   PORT,
 } = require('./cdp-real-course.cjs');
+const noteQuality = require('../ai/note-quality-rubric');
 
 const OBSIDIAN_EXE = 'D:\\2_Download_Main\\1_Obsidian_efficiency\\Obsidian.exe';
 const DEFAULT_VAULT = 'D:\\10_Study\\0-Obsidian';
@@ -422,6 +423,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
       sha256: fileSha256(screenshotPath),
     }
     : null;
+  const quality = noteQuality.evaluateNote(finalState.note.text || '');
   const result = {
     ok: committed >= segments && settled,
     startedAt,
@@ -450,6 +452,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
     jobs: finalState.jobs,
     notePlans: finalState.notePlans,
     noteTail: finalState.note.text.slice(-4000),
+    quality,
     screenshot,
   };
   const manifest = {
@@ -494,6 +497,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
       jobId: job.id,
       diagnostics: job.visualDiagnostics,
     })),
+    quality: result.quality,
     screenshot,
   };
   if (manifestPath) {
