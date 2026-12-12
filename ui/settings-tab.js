@@ -96,6 +96,7 @@ class VMSettingTab extends PluginSettingTab {
       tab.id = `vm-settings-tab-${id}`;
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-label', displayTitle);
       tab.setAttribute('aria-controls', panel.id);
       tab.setAttribute('aria-selected', first ? 'true' : 'false');
       tab.tabIndex = first ? 0 : -1;
