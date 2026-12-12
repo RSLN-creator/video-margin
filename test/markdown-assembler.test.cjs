@@ -4,8 +4,9 @@ const { test } = require('node:test');
 
 const {
   existingSections, titleKey, normalizeSection, assembleBlock, mergeIntoNote, validateAssembly, NOTE_HEADING,
-  uncertainClaimsCallout,
+  uncertainClaimsCallout, demoteManagedHeadings,
 } = require('../note/markdown-assembler');
+const { noteBody } = require('../domain/follow-context');
 const { SECTION_ACTION, INLINE_CLAIM_ID_PREFIX } = require('../contracts');
 
 const NOTE = `---
@@ -69,6 +70,22 @@ test('continue 时不写标题', () => {
   });
   assert.equal(block.sectionStarted, false);
   assert.equal(block.text, '接着讲\n');
+});
+
+test('continue 正文的 H2 降为 H3，仍留在随堂笔记全文上下文', () => {
+  const block = assembleBlock({
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-1' },
+    markdown: '## 参考方向\n\n电流从正端流入。',
+    evidenceRefs: ['sub-001'],
+  });
+  assert.ok(block.text.startsWith('### 参考方向'));
+  const merged = mergeIntoNote(NOTE, block);
+  assert.match(noteBody(merged), /参考方向[\s\S]*电流从正端流入/);
+});
+
+test('标题降级不改代码围栏中的 Markdown 示例', () => {
+  const text = '```md\n## 示例\n```\n\n## 实际标题';
+  assert.equal(demoteManagedHeadings(text), '```md\n## 示例\n```\n\n### 实际标题');
 });
 
 test('start 时写三级标题 + 空行', () => {
