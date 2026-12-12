@@ -56,6 +56,7 @@ function suggestModalBase() {
  */
 const PART_STABLE_WAIT_MS = 1200;
 const MAX_DIAGNOSTIC_ITEMS = 50;
+const HOST_JSON_TIMEOUT_MS = 5000;
 const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'fetchErrors',
   'cueErrors',
@@ -63,6 +64,39 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'viewScanWarnings',
   'durationFallbacks',
 ]);
+
+/**
+ * Normalize Bilibili hot comments without trusting one response shape.
+ *
+ * `top_replies` and `replies` are independent lists. The uploader's pinned
+ * resource comment is useful to a viewer but is not audience context, so omit
+ * it. Like count is the only ordering signal available across both lists.
+ */
+function normalizeHotComments(payload, limit = 5) {
+  const count = Math.max(1, Math.min(20, Math.trunc(Number(limit) || 5)));
+  const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
+  const upperMid = String(data?.upper?.mid || '');
+  const rows = [
+    ...(Array.isArray(data?.top_replies) ? data.top_replies : []),
+    ...(Array.isArray(data?.replies) ? data.replies : []),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    if (!row || row.invisible === true) continue;
+    if (upperMid && String(row?.member?.mid || '') === upperMid) continue;
+    const text = String(row?.content?.message || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length < 6 || seen.has(text)) continue;
+    if (/完整版课程|领取方式|一键三连|主页课堂|加微信|公众号/.test(text)) continue;
+    seen.add(text);
+    out.push({ text: text.slice(0, 80), likes: Number(row?.like) || 0 });
+  }
+  return out
+    .sort((a, b) => b.likes - a.likes)
+    .slice(0, count);
+}
 
 function cheesePurchaseState(seasonData, episode) {
   const rawPayed = seasonData?.user_status?.payed;
@@ -131,8 +165,9 @@ function sanitizedDiagnostic(bucket, detail = {}) {
 }
 
 class MediaAdapter {
-  constructor(plugin) {
+  constructor(plugin, { requestUrlImpl = null } = {}) {
     this.plugin = plugin;
+    this.requestUrlImpl = requestUrlImpl;
   }
 
   recordDiagnostic(bucket, detail) {
@@ -657,6 +692,44 @@ class MediaAdapter {
       const pageData = await fetchFromWebview();
       if (pageData) return pageData;
     }
+
+    // Obsidian's host request stack is the final fallback. One Electron
+    // session/webview failure does not prove a public endpoint is empty.
+    if (typeof this.requestUrlImpl === 'function') {
+      let timer;
+      try {
+        const response = await Promise.race([
+          this.requestUrlImpl({
+            url,
+            method: 'GET',
+            headers: {
+              accept: 'application/json',
+              referer: 'https://www.bilibili.com/',
+            },
+            throw: false,
+          }),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), HOST_JSON_TIMEOUT_MS);
+          }),
+        ]);
+        const status = Number(response?.status);
+        if (!response || status < 200 || status >= 300) {
+          this.recordDiagnostic('fetchErrors', {
+            path: 'host',
+            url,
+            error: new Error(`host request status ${Number.isFinite(status) ? status : 'unknown'}`),
+          });
+          return null;
+        }
+        if (typeof response.json === 'function') return await response.json();
+        if (response.json && typeof response.json === 'object') return response.json;
+        if (typeof response.text === 'string' && response.text) return JSON.parse(response.text);
+      } catch (error) {
+        this.recordDiagnostic('fetchErrors', { path: 'host', url, error });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     return null;
   }
 
@@ -677,16 +750,7 @@ class MediaAdapter {
       if (cached && Date.now() < cached.until) return cached.list;
 
       const payload = await this.fetchJson(info.wc, `https://api.bilibili.com/x/v2/reply/main?type=1&oid=${aid}&mode=3&ps=${limit}`, info.webview);
-      const rows = Array.isArray(payload?.data?.replies) ? payload.data.replies : [];
-      const list = [];
-      const seen = new Set();
-      for (const row of rows) {
-        const text = String(row?.content?.message || '').replace(/\s+/g, ' ').trim();
-        if (text.length < 6 || seen.has(text)) continue;
-        seen.add(text);
-        list.push({ text: text.slice(0, 80), likes: Number(row?.like) || 0 });
-      }
-      const result = list.slice(0, limit);
+      const result = normalizeHotComments(payload, limit);
       this.hotCommentsCache.set(aid, { list: result, until: Date.now() + 10 * 60 * 1000 });
       return result;
     } catch (error) {
@@ -1132,4 +1196,4 @@ class MediaAdapter {
   }
 }
 
-module.exports = { MediaAdapter, cheesePurchaseState };
+module.exports = { MediaAdapter, cheesePurchaseState, normalizeHotComments };
