@@ -27,6 +27,34 @@ test('纯文字普通页不配图', () => {
   assert.equal(result.source, 'none');
 });
 
+test('模型基于直接证据明确请求箭头/标注时，即使版面漏检图块也保留整页', () => {
+  const result = decideImageUse({
+    request: {
+      kind: 'video_crop',
+      relatedTopic: '关联与非关联参考方向的判断',
+      purpose: '保留电容上 u 的正负标注与 i 的箭头方向',
+      sourceEvidenceRefs: ['evidence-frame-1'],
+    },
+    layouts: { 'evidence-frame-1': layout({}) },
+  });
+  assert.equal(result.source, 'internal_crop');
+  assert.equal(result.wholePage, true);
+  assert.deepEqual(result.evidenceIds, ['evidence-frame-1']);
+});
+
+test('纯文字请求即使带帧证据，没有视觉语义仍不配图', () => {
+  const result = decideImageUse({
+    request: {
+      kind: 'video_crop',
+      relatedTopic: '概念定义',
+      purpose: '看到普通文字页',
+      sourceEvidenceRefs: ['evidence-frame-1'],
+    },
+    layouts: { 'evidence-frame-1': layout({}) },
+  });
+  assert.equal(result.source, 'none');
+});
+
 test('公式推导的完整文字板书允许保留整页', () => {
   const result = decideImageUse({
     request: { kind: 'video_crop', relatedTopic: '公式推导', purpose: '推导步骤' },
