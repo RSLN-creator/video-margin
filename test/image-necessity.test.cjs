@@ -42,6 +42,22 @@ test('模型基于直接证据明确请求箭头/标注时，即使版面漏检�
   assert.deepEqual(result.evidenceIds, ['evidence-frame-1']);
 });
 
+test('版面提取结果缺失时，明确的插画请求仍保留直接帧', () => {
+  const result = decideImageUse({
+    request: {
+      kind: 'video_crop',
+      relatedTopic: '不理解知识的两种典型状态',
+      purpose: '保留两个圆形插画：左侧人物头顶问号，右侧人物被缠绕线条包围',
+      alt: '两个人物插画分别表现困惑和被抽象描述绕晕',
+      sourceEvidenceRefs: ['evidence-frame-60020'],
+    },
+    layouts: {},
+  });
+  assert.equal(result.source, 'internal_crop');
+  assert.equal(result.wholePage, true);
+  assert.deepEqual(result.evidenceIds, ['evidence-frame-60020']);
+});
+
 test('纯文字请求即使带帧证据，没有视觉语义仍不配图', () => {
   const result = decideImageUse({
     request: {
