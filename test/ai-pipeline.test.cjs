@@ -433,6 +433,9 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不同推导步骤不是重复/);
   assert.match(system, /定位内容的 Markdown 标题/);
   assert.match(system, /不要为凑格式固定章节数量/);
+  assert.match(system, /不要求每段都写记忆点/);
+  assert.match(system, /整篇同一原则不重复总结/);
+  assert.doesNotMatch(system, /结尾留一句能复述的原则或记忆点/);
 
   // 公式：只写证据里认得出的部分
   assert.match(system, /必须有证据，不能补/);
