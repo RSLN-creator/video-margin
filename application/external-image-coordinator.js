@@ -53,6 +53,7 @@ const REJECTED_DECLARED_MIME = Object.freeze([
   'image/svg+xml', 'text/html', 'text/plain', 'application/json',
   'application/xhtml+xml', 'text/xml', 'application/xml',
 ]);
+const MAX_SEARCH_QUERY_CHARS = 128;
 
 const REJECT_CODE = Object.freeze({
   SOURCE_NOT_WHITELISTED: 'SOURCE_NOT_WHITELISTED',
@@ -84,6 +85,40 @@ function visualIdFor({ courseKey, topicKey, imageUrl }) {
  */
 function safeKind(kind) {
   return Object.values(VISUAL_KIND).includes(kind) ? kind : VISUAL_KIND.OTHER;
+}
+
+/**
+ * Search providers cap one query at 128 characters. A white-label host list can
+ * exceed that by itself, so emit a small number of bounded site-scoped queries
+ * instead of sending one invalid request.
+ */
+function whitelistSearchQueries(text, whitelist, maxChars = MAX_SEARCH_QUERY_CHARS) {
+  const query = String(text || '').trim();
+  const hosts = Array.isArray(whitelist) ? whitelist.filter(Boolean) : [];
+  if (!hosts.length) return [query.slice(0, maxChars)];
+  const suffixFor = (items) => ` (${items.map((host) => `site:${host}`).join(' OR ')})`;
+  const batches = [];
+  let current = [];
+  for (const host of hosts) {
+    if (!current.length) {
+      current = [host];
+      continue;
+    }
+    const candidate = [...current, host];
+    const textRoom = maxChars - suffixFor(candidate).length - 1;
+    if (textRoom < Math.min(24, query.length)) {
+      batches.push(current);
+      current = [host];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length) batches.push(current);
+  return batches.map((items) => {
+    const suffix = suffixFor(items);
+    const room = Math.max(1, maxChars - suffix.length - 1);
+    return `${query.slice(0, room).trim()}${suffix}`.slice(0, maxChars);
+  });
 }
 
 /**
@@ -340,20 +375,31 @@ function createExternalImageCoordinator({
       return { ok: false, assets: [], rejected: [], reason: '检索词为空，不发搜索请求' };
     }
 
-    const siteScopedQuery = whitelist.length
-      ? `${text}（${whitelist.map((host) => `site:${host}`).join(' OR ')}）`
-      : text;
-    report({ phase: 'searching', topicKey: topic, query: siteScopedQuery });
-    const searched = await searchProvider.search({ query: siteScopedQuery, limit, signal });
-    if (!searched || searched.ok !== true) {
-      const failure = searched || {};
-      const reason = `搜索失败（${failure.code || 'UNKNOWN'}）：${failure.reason || '提供方没有返回原因'}`;
+    const queries = whitelistSearchQueries(text, whitelist);
+    report({ phase: 'searching', topicKey: topic, queries });
+    const outcomes = await Promise.all(queries.map((query) =>
+      searchProvider.search({ query, limit, signal }).catch((error) => ({
+        ok: false,
+        code: 'NETWORK',
+        reason: error?.message || String(error),
+      }))));
+    const successful = outcomes.filter((result) => result?.ok === true);
+    if (!successful.length) {
+      const failures = outcomes.map((result) => `${result?.code || 'UNKNOWN'}: ${result?.reason || '提供方没有返回原因'}`);
+      const reason = `搜索失败：${failures.join('；')}`;
       report({ phase: 'search-failed', topicKey: topic, reason });
       // 搜索整体失败时没有任何候选可筛，这是"没找到"而不是"筛掉了"，必须区分
       return { ok: false, assets: [], rejected: [], reason };
     }
 
-    const candidates = Array.isArray(searched.results) ? searched.results : [];
+    const seenCandidates = new Set();
+    const candidates = successful.flatMap((searched) =>
+      (Array.isArray(searched.results) ? searched.results : []).filter((result) => {
+        const key = String(result?.imageUrl || result?.pageUrl || '');
+        if (!key || seenCandidates.has(key)) return false;
+        seenCandidates.add(key);
+        return true;
+      }));
     if (candidates.length === 0) {
       const reason = `没有搜到与「${text}」相关的图片`;
       report({ phase: 'empty', topicKey: topic, reason });
@@ -399,11 +445,11 @@ function createExternalImageCoordinator({
       const summary = rejected.slice(0, 3).map((r) => r.code).join('、');
       const reason = `搜到 ${candidates.length} 条候选，全部不可用（${summary}${rejected.length > 3 ? ' 等' : ''}）；未写入笔记`;
       report({ phase: 'all-rejected', topicKey: topic, reason, rejected: rejected.length });
-      return { ok: false, assets: [], rejected, reason, provider: searched.provider };
+      return { ok: false, assets: [], rejected, reason, provider: successful[0].provider };
     }
 
     report({ phase: 'done', topicKey: topic, accepted: assets.length, rejected: rejected.length });
-    return { ok: true, assets, rejected, provider: searched.provider };
+    return { ok: true, assets, rejected, provider: successful[0].provider };
   }
 
   /**
@@ -523,6 +569,8 @@ function createExternalImageCoordinator({
 
 module.exports = {
   REJECT_CODE,
+  MAX_SEARCH_QUERY_CHARS,
+  whitelistSearchQueries,
   DEFAULT_MIN_SIZE,
   REJECTED_DECLARED_MIME,
   createExternalImageCoordinator,
