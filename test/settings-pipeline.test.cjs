@@ -24,6 +24,7 @@ const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
 const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+const STYLES_SOURCE = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
 
 const { loadSettingTab, makePlugin, render, FakeEl } = require('./helpers/settings-sandbox.cjs');
 
@@ -257,8 +258,8 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   // 主题数从"12 个零碎分区"收敛为 6 个完整主题（#21）。
   // 原来的断言按"至少 8 个"写，等于把碎片化的信息架构固化成契约；
   // 这里改成断言"主题覆盖了用户要的全部能力"，而不是断言碎片数量。
-  assert.ok(buttons.length >= 5 && buttons.length <= 8,
-    `主题数量应在 5–8 之间（当前 ${buttons.length}），既不碎成十几页，也不把不相关内容硬塞进一页`);
+  assert.equal(buttons.length, 5,
+    `MVP 设置必须收敛为 5 个主题（当前 ${buttons.length}）`);
   assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
     '每个主题按钮必须绑定真实的定位动作');
   // 标签文字现在在子 span 里（加图标后按钮本身没有直接文本）。
@@ -272,7 +273,7 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   };
   const labels = buttons.map((button) => textOf(button).trim());
   // 用户明确要能直接找到的能力，必须各有一个主题入口。
-  for (const required of ['概览', 'AI 服务', '学习笔记', '视觉素材', '播放与采集', '高级']) {
+  for (const required of ['通用', 'AI 与预算', '笔记', '视觉', '高级']) {
     assert.ok(labels.includes(required), `缺少主题入口：${required}（当前：${labels.join('、')}）`);
   }
 });
@@ -282,7 +283,7 @@ test('设置主题是真正的独立面板：切换后只显示所选主题', ()
   const { container } = render();
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
   const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
-  assert.ok(tabs.length >= 5, '主题数量下限：至少覆盖概览/AI/笔记/视觉/采集/高级');
+  assert.equal(tabs.length, 5, '主题必须固定为通用/AI 与预算/笔记/视觉/高级');
   assert.equal(panels.length, tabs.length, '每个导航主题都必须有独立内容面板');
   assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1,
     '首次进入只显示一个主题面板');
@@ -316,8 +317,8 @@ test('设置页主题合并后不碎片化，且没有丢设置项', () => {
   const tabs = container.findAll((el) => el.hasClass('vm-settings-nav-link'));
   const panels = container.findAll((el) => el.hasClass('vm-settings-panel'));
 
-  assert.ok(tabs.length <= 8,
-    `主题不得超过 8 个（当前 ${tabs.length}）；超过就说明又拆回碎片分区`);
+  assert.equal(tabs.length, 5,
+    `MVP 主题必须保持 5 个（当前 ${tabs.length}）`);
 
   // 每个主题都要有分组标题与真实控件，不能是空壳
   const empty = [];
@@ -342,6 +343,13 @@ test('每个主题内部用二级分组标题分区，而不是一长串无标�
   const withGroups = panels.filter((panel) => panel.findAll((el) => el.hasClass('vm-settings-group')).length > 0);
   assert.equal(withGroups.length, panels.length,
     '每个主题都要用 vm-settings-group 分区；否则合并后的内容会连成一片，用户分不清哪些项是一组');
+});
+
+test('设置容器查询真实声明，分组边框不复用空 CSS 变量', () => {
+  assert.match(STYLES_SOURCE, /\.vm-settings\s*\{[^}]*container-name:\s*vm-settings/s,
+    '没有 container-name 时 @container vm-settings 永远不会生效');
+  assert.equal(/--background-modifier-border-faint/.test(STYLES_SOURCE), false,
+    'Obsidian 1.15.1 中该变量可能是空字符串，不能再用它生成边框');
 });
 
 

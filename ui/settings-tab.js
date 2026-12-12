@@ -23,7 +23,7 @@ const L = require('../logic');
 const { PRICING_URL } = require('../pricing');
 const { LINK_KIND, pipelineSettingsView } = require('./settings-pipeline');
 const { normalizeContextStrategy } = require('../domain/follow-context');
-const { customPromptFrom, CONTEXT_STRATEGIES, DETAILS, MODELS, TTS_VOICES, OUTPUT_LANGUAGES } = require('./settings-schema');
+const { customPromptFrom, CONTEXT_STRATEGIES, DETAILS, MODELS, OUTPUT_LANGUAGES } = require('./settings-schema');
 
 class VMSettingTab extends PluginSettingTab {
   constructor(plugin) {
@@ -47,6 +47,7 @@ class VMSettingTab extends PluginSettingTab {
     let sectionContainer = el;
     const settingsPanels = [];
     const settingsTabs = [];
+    const settingsPanelById = new Map();
     // 当前主题的内容落点。section() 与 subSection() 都会更新它。
     let sectionHost = null;
     const section = (id, title, advanced = false, iconId = null) => {
@@ -131,6 +132,7 @@ class VMSettingTab extends PluginSettingTab {
       };
       settingsPanels.push(panel);
       settingsTabs.push(tab);
+      settingsPanelById.set(id, panel);
       return target;
     };
 
@@ -154,6 +156,14 @@ class VMSettingTab extends PluginSettingTab {
       return wrap;
     };
 
+    const groupIn = (id, title) => {
+      const panel = settingsPanelById.get(id);
+      if (!panel) throw new Error(`设置主题不存在：${id}`);
+      sectionHost = panel;
+      sectionContainer = panel;
+      return subSection(title);
+    };
+
     /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
     //
     // 这里曾经是一个「启用 2.0 链路」开关，说明写"关闭时完全走旧链路"。
@@ -165,7 +175,7 @@ class VMSettingTab extends PluginSettingTab {
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
       activeFollows: this.plugin.activeFollowCount(),
     });
-    section('overview', '概览', false, 'layout-dashboard');
+    section('general', '通用', false, 'layout-dashboard');
     subSection('链路状态');
 
     const linkBox = sectionContainer.createDiv({ cls: `vm-linkbox vm-link-${linkView.status.tone}` });
@@ -220,7 +230,7 @@ class VMSettingTab extends PluginSettingTab {
         }));
 
     /* ---- 密钥：只显示状态，不显示明文 ---- */
-    section('ai', 'AI 服务', false, 'bot');
+    section('ai', 'AI 与预算', false, 'bot');
     subSection('访问密钥');
 
     const keyBox = sectionContainer.createDiv({ cls: 'vm-keybox' });
@@ -332,7 +342,7 @@ class VMSettingTab extends PluginSettingTab {
     const host = usage.descEl.createDiv();
     const rows = [
       ['hit', '模型输入 · 缓存命中'], ['miss', '模型输入 · 缓存未命中'], ['output', '模型输出'],
-      ['asr', '语音识别（ASR）'], ['tts', '朗读（TTS）'],
+      ['asr', '语音识别（ASR）'],
     ];
     const renderUsage = () => {
       host.empty();
@@ -346,10 +356,10 @@ class VMSettingTab extends PluginSettingTab {
     };
     this.plugin.usageChanged = renderUsage;
     renderUsage();
-    const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。朗读按提交文本字符数估算。' });
+    const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。' });
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
-    section('notes', '学习笔记', false, 'book-open');
+    section('notes', '笔记', false, 'book-open');
     subSection('笔记与命名');
     new Setting(sectionContainer).setName('自动创建笔记')
       .setDesc('开启后，点到「开始跟随」就会按下面的目录与命名规则自动建立并绑定笔记，不需要每节课手选。'
@@ -426,82 +436,6 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
 
-    /* ---- 复习卡（Issue #16） ---- */
-
-    /**
-     * 复习卡这一区只放"卡片怎么生成"，**不放调度算法开关**。
-     *
-     * 为什么：调度归外部复习插件（Spaced Repetition 的 SM-2 / FSRS 由用户自己在
-     * 插件设置里选）。Video Margin 只产出卡片，不维护遗忘曲线、排期或复习数据库。
-     * 在这里加一个"启用 FSRS"的开关会变成两个调度器抢同一份卡片。
-     *
-     * 但**必须把实际状态说出来**（issue #16 的明确要求）：
-     * 用户最容易被误导的就是"我生成了卡，所以我在用 FSRS"——
-     * 实测 SR 1.15.4 的默认算法是 SM-2-OSR，FSRS 要先在它自己的设置里手动打开。
-     * 所以这里只读地显示"装了哪个复习插件、它现在用什么算法"，
-     * 读不到就如实说读不到，绝不默认写"FSRS 已启用"。
-     */
-    subSection('复习卡');
-
-    const reviewStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
-    /**
-     * 探测当前复习插件的调度算法（只读）。
-     *
-     * SR 1.15.4 的真实结构：`inst._dataManager._osrCore.settings.algorithm`
-     * 取值形如 `SM-2-OSR` 或 `FSRS`；FSRS 相关参数在 `fsrs*` 字段里。
-     * 这一层是**别人的内部结构**，所以探测必须容错：
-     * 拿不到就说"未检测到"，不能猜、更不能默认填 FSRS。
-     */
-    const detectScheduler = () => {
-      const candidates = [
-        { id: 'obsidian-spaced-repetition', label: 'Spaced Repetition' },
-        { id: 'obsidian-fsrs', label: 'FSRS for Obsidian' },
-      ];
-      for (const c of candidates) {
-        const inst = this.app.plugins?.plugins?.[c.id];
-        if (!inst) continue;
-        const settings = inst?._dataManager?._osrCore?.settings
-          || inst?._dataManager?.settingsManager?.settings
-          || inst?.settings
-          || null;
-        const algorithm = settings?.algorithm ?? settings?.schedulingAlgorithm ?? null;
-        if (algorithm) return { plugin: c.label, algorithm: String(algorithm) };
-        // 装上了但读不到算法字段：如实说，不猜
-        return { plugin: c.label, algorithm: null };
-      }
-      return null;
-    };
-    const renderReviewStatus = () => {
-      const found = detectScheduler();
-      if (!found) {
-        reviewStatus.setText('未检测到复习插件。卡片会生成为独立文件（#flashcards 格式），'
-          + '装好 Spaced Repetition 或 FSRS for Obsidian 后即可开始复习。');
-        return;
-      }
-      if (!found.algorithm) {
-        reviewStatus.setText(`已检测到 ${found.plugin}，但读不到它的调度算法设置。`
-          + '请在该插件自己的设置里确认用的是 SM-2 还是 FSRS。');
-        return;
-      }
-      const isFsrs = /fsrs/i.test(found.algorithm);
-      reviewStatus.setText(`复习插件：${found.plugin} · 当前调度算法：${found.algorithm}`
-        + (isFsrs
-          ? '。复习卡按 FSRS 排期。'
-          : '。这是 SM-2 系算法，不是 FSRS——如需 FSRS 请在该插件设置里切换。'));
-    };
-    renderReviewStatus();
-
-    new Setting(sectionContainer)
-      .setName('复习卡存放位置')
-      .setDesc('与课程笔记同目录，文件名加「 · 复习卡」后缀。不写进正文——'
-        + 'Spaced Repetition 会把正文里孤立的 ? 行当成问答分隔符。')
-      .addButton((button) => button.setButtonText('刷新状态').onClick(() => renderReviewStatus()));
-
-    new Setting(sectionContainer).setName('生成本课程的复习卡')
-      .setDesc('按上面两个命令面板项操作（「生成本课程的复习卡」/「打开本课程的复习卡」）。'
-        + '卡片只从笔记里已写入的概念、公式、例题生成；提取不到可靠定义时宁可不生成，'
-        + '也不产出答非所问的卡。');
-
     new Setting(sectionContainer).setName('多 P 课程的笔记归属')
       .setDesc('「每集一篇」：P3、P4 各建一篇，互不影响。「整门课一篇」：同一课程的各集续写进同一个文件。'
         + '改动只影响之后新建的笔记，已绑定关系不会被改写。')
@@ -547,7 +481,7 @@ class VMSettingTab extends PluginSettingTab {
      *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，原因只进诊断）；
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
-    section('visual', '视觉素材', false, 'image');
+    section('visual', '视觉', false, 'image');
     subSection('截图与配图');
 
     /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
@@ -555,11 +489,7 @@ class VMSettingTab extends PluginSettingTab {
     const renderVisualStatus = () => {
       const bits = [];
       bits.push(this.plugin.settings.visualAssets ? '本地裁图：已开启' : '本地裁图：未开启');
-      const semanticConfigured = this.plugin.settings.visualSemanticSelection === true;
-      bits.push(semanticConfigured
-        ? (this.plugin.settings.visualAssets ? '语义选框：已开启' : '语义选框：已配置，但本地裁图未开启')
-        : '语义选框：未开启');
-      const searchConfigured = this.plugin.settings.imageSearchText === true || this.plugin.settings.imageSearchByImage === true;
+      const searchConfigured = this.plugin.settings.imageSearchText === true;
       bits.push(searchConfigured
         ? '外部搜图配置：已打开（真实 Provider 网络可用性未验证）'
         : '外部搜图配置：未打开');
@@ -584,33 +514,11 @@ class VMSettingTab extends PluginSettingTab {
       }));
 
     new Setting(sectionContainer)
-      .setName('语义选框（实验）')
-      .setDesc('开启后，所选视觉模型会读取原始课堂截图，并结合当前主题参与候选区域选择；每段最多额外调用 6 次模型。'
-        + '会产生模型费用，需同时开启「保存视频板书与例题截图」。模型失败或裁剪完整性检查不通过时，仍回退到原几何方案。'
-        + '尚未通过真实课程 Golden Set 对照评测，默认关闭；启用或关闭后需重载插件。')
-      .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualSemanticSelection === true).onChange(async (value) => {
-        this.plugin.settings.visualSemanticSelection = value;
-        await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
-        notifyVisualRuntimeReload();
-      }));
-
-    new Setting(sectionContainer)
       .setName('联网补充参考图（按次计费）')
       .setDesc('本地截图不足时，用文字检索公开图片补进笔记。会调用付费接口，且每张图都带来源与许可标记；'
         + '许可未知的图默认不采用。不确定就先关着——本地裁图不额外计费。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchText).onChange(async (value) => {
         this.plugin.settings.imageSearchText = value;
-        await this.plugin.saveData(this.plugin.settings);
-        renderVisualStatus();
-        notifyVisualRuntimeReload();
-      }));
-
-    new Setting(sectionContainer)
-      .setName('允许用画面去搜图')
-      .setDesc('把当前画面作为检索条件找同类图。按 token 计费但通常比文字检索便宜；同样需要真实网络与许可校验。')
-      .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchByImage).onChange(async (value) => {
-        this.plugin.settings.imageSearchByImage = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
         notifyVisualRuntimeReload();
@@ -642,10 +550,29 @@ class VMSettingTab extends PluginSettingTab {
           renderVisualStatus();
           notifyVisualRuntimeReload();
         }));
+
+    const whitelistSetting = new Setting(sectionContainer)
+      .setClass('vm-setting-wide')
+      .setName('许可站点白名单')
+      .setDesc('每行一个主机名。只自动采用这些来源页上的可核验许可图片；关闭外网图时此列表不生效。');
+    whitelistSetting.addTextArea((input) => {
+      input.inputEl.rows = 5;
+      input.inputEl.style.width = '100%';
+      input.setValue((this.plugin.settings.externalImageWhitelist || []).join('\n'));
+      whitelistSetting.addButton((button) => button.setButtonText('保存白名单').onClick(async () => {
+        const hosts = String(input.getValue() || '')
+          .split(/\r?\n|,/)
+          .map((host) => host.trim().toLowerCase())
+          .filter((host) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host));
+        this.plugin.settings.externalImageWhitelist = [...new Set(hosts)];
+        input.setValue(this.plugin.settings.externalImageWhitelist.join('\n'));
+        await this.plugin.saveData(this.plugin.settings);
+        notifyVisualRuntimeReload();
+      }));
+    });
     renderVisualStatus();
 
-    section('capture', '播放与采集', false, 'play-circle');
-    subSection('采集行为');
+    groupIn('general', '采集行为');
 
     new Setting(sectionContainer).setName('缺字幕时用语音补充')
       .setDesc('只在当前片段没有字幕时，将目标视频末尾约 15 秒发送给 DeepSeek ASR。')
@@ -665,9 +592,9 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    /* ---- 模型 ---- */
+    /* ---- 模型与预算 ---- */
     section('advanced', '高级', false, 'settings-2');
-    subSection('模型');
+    groupIn('ai', '模型与预算');
 
     const cachedModels = this.plugin.settings.modelCatalogCache?.models || [];
     const modelOptions = cachedModels.length
@@ -824,7 +751,7 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /* ---- 上下文 ---- */
-    subSection('上下文');
+    groupIn('notes', '上下文与篇幅');
 
     new Setting(sectionContainer)
       .setName('上下文策略')
@@ -839,6 +766,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
+    groupIn('advanced', '整理与恢复');
     new Setting(sectionContainer)
       .setName('检查点整理段数')
       .setDesc('累计达到该段数后，只用已有段落做整篇分组和排序；发现手写或来源不明内容时自动跳过。')
@@ -861,6 +789,7 @@ class VMSettingTab extends PluginSettingTab {
           await this.plugin.saveData(this.plugin.settings);
         }));
 
+    groupIn('ai', '输入输出预算');
     const budgetHost = sectionContainer.createDiv({ cls: 'setting-item-description vm-token-budget' });
     const renderTokenBudget = () => {
       budgetHost.empty();
@@ -908,6 +837,7 @@ class VMSettingTab extends PluginSettingTab {
       );
     renderTokenBudget();
 
+    groupIn('general', '字幕来源');
     new Setting(sectionContainer)
       .setName('读取字幕')
       .setDesc('优先读取 B 站字幕，也支持播放器已加载的字幕轨。')
@@ -918,28 +848,8 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    /* ---- 其它 ---- */
-    subSection('其他');
-
-    new Setting(sectionContainer)
-      .setName('写完朗读')
-      .setDesc('用 DeepSeek TTS 念这一条要点。')
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.ttsEnabled).onChange(async (v) => {
-          this.plugin.settings.ttsEnabled = v;
-          await this.plugin.saveData(this.plugin.settings);
-        }),
-      )
-      .addDropdown((d) => {
-        for (const v of TTS_VOICES) d.addOption(v.id, v.label);
-        d.setValue(this.plugin.settings.ttsVoice).onChange(async (v) => {
-          this.plugin.settings.ttsVoice = v;
-          await this.plugin.saveData(this.plugin.settings);
-        });
-      });
-
     /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
-    subSection('写作偏好');
+    groupIn('notes', '语言与写作偏好');
 
     new Setting(sectionContainer)
       .setName('输出语言')
@@ -1009,6 +919,7 @@ class VMSettingTab extends PluginSettingTab {
     };
 
     new Setting(sectionContainer)
+      .setClass('vm-setting-wide')
       .setName('提示词')
       .setDesc('决定笔记结构与公式/表格格式。改动会作为"用户写作偏好"注入 2.0 生产请求；'
         + '它低于产品硬约束（证据边界、禁止补造、公式证据标准），冲突时以硬约束为准。')
