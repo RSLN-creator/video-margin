@@ -14,7 +14,13 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { createExternalImageCoordinator, REJECT_CODE, visualIdFor } = require('../application/external-image-coordinator');
+const {
+  createExternalImageCoordinator,
+  REJECT_CODE,
+  visualIdFor,
+  MAX_SEARCH_QUERY_CHARS,
+  whitelistSearchQueries,
+} = require('../application/external-image-coordinator');
 const { AssetStore } = require('../infrastructure/asset-store');
 const { VISUAL_SOURCE, createVisualAsset } = require('../contracts');
 
@@ -219,6 +225,56 @@ test('白名单策略在许可判断前拒绝非许可站点', async () => {
   assert.equal(result.ok, false);
   assert.equal(result.rejected[0].code, REJECT_CODE.SOURCE_NOT_WHITELISTED);
   assert.equal(downloader.calls.length, 0);
+});
+
+test('白名单查询自动分批，单条永不超过搜索 API 的 128 字符上限', () => {
+  const hosts = [
+    'commons.wikimedia.org',
+    'upload.wikimedia.org',
+    'openstax.org',
+    'nasa.gov',
+    'noaa.gov',
+  ];
+  const queries = whitelistSearchQueries(
+    'capacitor voltage current reference direction diagram with detailed labels',
+    hosts,
+  );
+  assert.ok(queries.length > 1, '完整白名单不应被硬塞进一个超长查询');
+  assert.ok(queries.every((query) => query.length <= MAX_SEARCH_QUERY_CHARS));
+  const covered = queries.join(' ');
+  for (const host of hosts) assert.match(covered, new RegExp(`site:${host.replace(/\./g, '\\.')}`));
+});
+
+test('白名单分批后合并多批候选并去重', async () => {
+  const { store } = memAssetStore();
+  const provider = {
+    calls: [],
+    async search({ query }) {
+      this.calls.push(query);
+      return {
+        ok: true,
+        provider: 'testsrc',
+        results: [candidate({
+          pageUrl: 'https://commons.wikimedia.org/wiki/File:PN.png',
+          imageUrl: 'https://upload.wikimedia.org/pn.png',
+        })],
+      };
+    },
+  };
+  const coordinator = createExternalImageCoordinator({
+    searchProvider: provider,
+    downloader: fakeDownloader(),
+    assetStore: store,
+    allowedHosts: ['commons.wikimedia.org', 'upload.wikimedia.org', 'openstax.org', 'nasa.gov', 'noaa.gov'],
+  });
+  const result = await coordinator.resolve({
+    ...ARGS,
+    query: 'capacitor voltage current reference direction diagram with detailed labels',
+  });
+  assert.equal(result.ok, true);
+  assert.ok(provider.calls.length > 1);
+  assert.ok(provider.calls.every((query) => query.length <= MAX_SEARCH_QUERY_CHARS));
+  assert.equal(result.assets.length, 1, '同一候选出现在多个批次时只能返回一次');
 });
 
 test('白名单站点通过后仍检查真实尺寸和视觉质量', async () => {
