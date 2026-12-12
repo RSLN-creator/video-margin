@@ -133,12 +133,12 @@ test('没有视觉需求时不调用协调器，正文一字不改', async () =>
   assert.equal(coordinator.calls.plan, 0, '没有需求就不该花任何算力');
 });
 
-test('未接入视觉能力时在正文标缺图，不假装成功', async () => {
+test('未接入视觉能力时只记诊断，不改知识正文', async () => {
   const bridge = new VisualPipelineBridge({ visualCoordinator: null, embedder });
   const result = await bridge.enrich({}, draftWithRequest());
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
-  assert.ok(result.draft.markdown.includes('待补充图示'));
-  assert.ok(result.draft.markdown.includes('本地视频裁图未开启'));
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
+  assert.match(result.visual.reason, /本地视频裁图未开启/);
   // 原文必须还在
   assert.ok(result.draft.markdown.includes('由虚短可得'));
 });
@@ -183,7 +183,7 @@ test('把规划器的整帧回退及原因传给资产协调器', async () => {
   assert.deepEqual(coordinator.calls.materializeArgs.fallbackReasons, ['完整性判定未通过']);
 });
 
-test('资产不在磁盘上时不插入坏链接，改为标缺图', async () => {
+test('资产不在磁盘上时不插入坏链接，也不改正文', async () => {
   const bridge = new VisualPipelineBridge({
     visualCoordinator: fakeCoordinator(),
     embedder,
@@ -191,7 +191,7 @@ test('资产不在磁盘上时不插入坏链接，改为标缺图', async () =>
   });
   const result = await bridge.enrich({}, draftWithRequest());
   assert.ok(!result.draft.markdown.includes('![['), '绝不能留坏链接');
-  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
 });
 
@@ -241,7 +241,7 @@ test('materialize 返回 ok:false 时按失败记录，不当作成功', async (
   const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, onError: (e) => errors.push(e) });
   const result = await bridge.enrich({}, draftWithRequest());
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
-  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
   assert.match(errors[0].message, /配额超限/);
 });
 
@@ -297,11 +297,9 @@ test('last 状态可供 UI 读取，且不含图片二进制', async () => {
   assert.equal(JSON.stringify(bridge.last).includes('base64'), false);
 });
 
-test('缺图说明块给出原因，且不伪造图片引用', () => {
+test('缺图不再向正文注入占位块', () => {
   const note = buildPendingBlock({ reason: '没有产出任何可用的图片资产' });
-  assert.ok(note.includes('待补充图示'));
-  assert.ok(note.includes('没有产出任何可用的图片资产'));
-  assert.ok(!note.includes('![['));
+  assert.equal(note, '');
 });
 
 test('构造时缺少 embedder 直接报错，不留到运行期', () => {
@@ -328,15 +326,15 @@ function draftWithTopic(topic = '电磁波极化示意图') {
   return draftWithRequest({ visualRequests: [{ sourceRefs: [], sourceEvidenceRefs: ['evidence-frame-120000'], alt: topic, relatedTopic: topic }] });
 }
 
-test('未达上限时标"待补充图示"，达上限后转文字讲解', async () => {
+test('未达上限时只记诊断，达上限后转文字讲解', async () => {
   const coordinator = alwaysFailingCoordinator();
   const budget = new VisualAttemptBudget({ maxAttempts: 2 });
   const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget, assetStore: { has: async () => false } });
 
-  // 第 1 次：还在配额内 → 待补充图示
+  // 第 1 次：还在配额内 → 只记诊断
   const first = await bridge.enrich({}, draftWithTopic());
   assert.equal(first.visual.outcome, VISUAL_OUTCOME.FAILED);
-  assert.ok(first.draft.markdown.includes('待补充图示'));
+  assert.equal(first.draft.markdown.includes('待补充图示'), false);
   assert.equal(first.visual.attemptsLeft, 1);
 
   // 第 2 次：用完配额 → 转文字讲解
@@ -535,7 +533,7 @@ test('video_crop 请求只从课堂帧取图，不在失败后用外部图替代
   assert.equal(video.calls.plan, 1);
   assert.equal(externalCalls, 0, 'video_crop 明确表示图在课堂画面里，不得改用网图');
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
-  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
   assert.equal(result.draft.visualAssets, undefined);
 });
 
@@ -550,7 +548,7 @@ test('external 需求未开启联网搜图时，不回退到现场截图或谎�
   assert.equal(video.calls.plan, 0);
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
   assert.match(result.visual.reason, /联网搜图未开启/);
-  assert.ok(result.draft.markdown.includes('待补充图示'));
+  assert.equal(result.draft.markdown.includes('待补充图示'), false);
 });
 
 

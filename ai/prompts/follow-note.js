@@ -258,7 +258,7 @@ function buildUserMessage({
   // 课程大纲：先全局规划，再按段落写；它只是结构参考，允许按实际内容调整。
   const outlineText = String(outline || '').trim();
   if (outlineText) {
-    parts.push(`## 课程大纲（前面已按全课字幕规划，按它组织；不要另起一套结构）\n${outlineText}`);
+    parts.push(`## 课程笔记计划与大纲（按整门课字幕生成；优先遵循其中结构，但可用本段相反证据调整）\n${outlineText}`);
   }
   if (Array.isArray(incrementalRanges) && incrementalRanges.length) {
     const valid = incrementalRanges.filter((range) => Number.isSafeInteger(range?.startMs)

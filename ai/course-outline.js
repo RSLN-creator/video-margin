@@ -47,6 +47,13 @@ ${transcript}
 
 请输出 JSON：
 {
+  "plan": {
+    "noteType": "knowledge" | "record" | "mixed",
+    "organization": "这门课最适合怎样组织，一句话",
+    "length": "short" | "medium" | "long",
+    "visualPolicy": "none" | "internal-first" | "external-if-needed",
+    "visualFocus": ["真正需要图解释的知识单元"]
+  },
   "outline": [
     { "title": "知识点标题", "points": ["这句要讲的要点，最多3条"], "startSec": 0, "endSec": 0 }
   ]
@@ -54,7 +61,9 @@ ${transcript}
 要求：
 - 只写字幕里真正讲到的东西；噪声听不懂就跳过，不要按学科常识补。
 - 每条一个知识点，最多 20 条；同一主题合并，不要按时间机械切。
-- title 用能直接当笔记小标题的短语。`;
+- title 用能直接当笔记小标题的短语。
+- plan 是整门课的建议，不是固定模板；后续分段可以根据实际证据调整。
+- 图片只在文字难以表达结构、空间关系、对比、题图或实物参考时进入 visualFocus；纯公式、语言技巧和装饰内容不需要图。`;
 }
 
 /**
@@ -113,9 +122,41 @@ function formatOutline(raw) {
       : '';
     lines.push(points ? `- ${title}${time}：${points}` : `- ${title}${time}`);
   }
-  return lines.join('\n').slice(0, 1600);
+  const plan = formatCoursePlan(parsed?.plan);
+  if (!lines.length) return plan;
+  return [plan, lines.join('\n')].filter(Boolean).join('\n\n').slice(0, 2400);
 }
 
-module.exports = { OUTLINE_SYSTEM, MIN_CUES, shouldBuildOutline, buildOutlineMessage, formatOutline, parseOutlineLoose };
+function formatCoursePlan(plan) {
+  if (!plan || typeof plan !== 'object') return '';
+  const noteType = ['knowledge', 'record', 'mixed'].includes(plan.noteType) ? plan.noteType : '';
+  const length = ['short', 'medium', 'long'].includes(plan.length) ? plan.length : '';
+  const visualPolicy = ['none', 'internal-first', 'external-if-needed'].includes(plan.visualPolicy)
+    ? plan.visualPolicy
+    : '';
+  const organization = String(plan.organization || '').trim().slice(0, 200);
+  const visualFocus = (Array.isArray(plan.visualFocus) ? plan.visualFocus : [])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  const lines = [];
+  if (noteType) lines.push(`- 笔记类型：${noteType}`);
+  if (organization) lines.push(`- 组织建议：${organization}`);
+  if (length) lines.push(`- 篇幅建议：${length}`);
+  if (visualPolicy) lines.push(`- 图片策略：${visualPolicy}`);
+  if (visualFocus.length) lines.push(`- 可能需要图的知识单元：${visualFocus.join('；')}`);
+  if (!lines.length) return '';
+  return ['课程笔记计划（模型建议，可按实际证据调整）：', ...lines].join('\n');
+}
+
+module.exports = {
+  OUTLINE_SYSTEM,
+  MIN_CUES,
+  shouldBuildOutline,
+  buildOutlineMessage,
+  formatCoursePlan,
+  formatOutline,
+  parseOutlineLoose,
+};
 
 

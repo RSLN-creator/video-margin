@@ -24,6 +24,8 @@ test('大纲请求只包含真实字幕与输出格式，不夹带学科提示',
   assert.match(message, /课程：模电 第1课/);
   assert.match(message, /第0句字幕/);
   assert.match(message, /"outline"/);
+  assert.match(message, /"plan"/);
+  assert.match(message, /"visualPolicy"/);
   assert.match(message, /不要按学科常识补/);
 });
 
@@ -40,15 +42,32 @@ test('大纲渲染成可读条目，带时间与要点', () => {
   assert.match(text, /^- KCL（20–60s）：流入=流出；列方程/);
 });
 
+test('课程级笔记计划进入同一份大纲参考，但不是固定模板', () => {
+  const text = outline.formatOutline(JSON.stringify({
+    plan: {
+      noteType: 'knowledge',
+      organization: '按电路模型、定律和例题推进',
+      length: 'medium',
+      visualPolicy: 'internal-first',
+      visualFocus: ['电路结构', '题图'],
+    },
+    outline: [{ title: 'KCL', points: ['流入=流出'], startSec: 20, endSec: 60 }],
+  }));
+  assert.match(text, /课程笔记计划/);
+  assert.match(text, /笔记类型：knowledge/);
+  assert.match(text, /图片策略：internal-first/);
+  assert.match(text, /KCL/);
+});
+
 test('大纲进入用户消息，但不是硬性结构', () => {
   const message = buildUserMessage({
     title: '模电 第1课',
     sequence: '[字幕] KCL 流入等于流出',
     outline: '- KCL（20–60s）：流入=流出',
   });
-  assert.match(message, /## 课程大纲/);
+  assert.match(message, /## 课程笔记计划与大纲/);
   assert.match(message, /KCL（20–60s）/);
-  assert.match(message, /按它组织/);
+  assert.match(message, /优先遵循/);
 });
 
 test('大纲 JSON 被截断时保留已完整的部分，不整份丢弃', () => {

@@ -103,6 +103,7 @@ function buildFollowDiagnostic({
   session = null,
   counts = null,
   recentJobs = [],
+  rollupState = null,
   now = Date.now(),
   intervalSeconds = 45,
 } = {}) {
@@ -156,6 +157,8 @@ function buildFollowDiagnostic({
     pipeline: {
       counts: counts || null,
       recentJobs: Array.isArray(recentJobs) ? recentJobs : [],
+      notePlanMode: recentJobs?.[0]?.notePlanMode || null,
+      rollup: rollupState,
     },
   };
 }

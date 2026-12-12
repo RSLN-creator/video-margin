@@ -31,17 +31,20 @@ const STRATEGIES = Object.freeze({
     id: 'full',
     label: '完整',
     nearParagraphs: Number.POSITIVE_INFINITY,
-    nearChars: 8000,
-    treeChars: 2600,
+    // "Full" is not a second hidden length policy. The generation layer only
+    // reduces this text when the selected model's actual input budget requires
+    // it, and that reduction is recorded in the Job.
+    nearChars: Number.MAX_SAFE_INTEGER,
+    treeChars: Number.MAX_SAFE_INTEGER,
   }),
 });
 
 const STRATEGY_LIST = Object.freeze(Object.keys(STRATEGIES));
-const DEFAULT_CONTEXT_STRATEGY = 'balanced';
+const DEFAULT_CONTEXT_STRATEGY = 'full';
 
-/** 未知/缺省值一律回 balanced，不让一个拼错的设置把上下文静默清空。 */
+/** 未知/缺省值一律回 full；用户显式选择 compact / balanced 时才收窄。 */
 function normalizeContextStrategy(value) {
-  const key = String(value ?? '').trim();
+  const key = String(value ?? '').trim().toLowerCase();
   return Object.prototype.hasOwnProperty.call(STRATEGIES, key) ? key : DEFAULT_CONTEXT_STRATEGY;
 }
 
@@ -153,6 +156,76 @@ function selectNearContext(markdown, strategy, options = {}) {
   };
 }
 
+/**
+ * Keep the user's requested strategy unless the composed request exceeds the
+ * selected model's input budget. The callback estimates the complete request,
+ * not just the note body, so system prompt, evidence and images are included.
+ */
+function fitNearContextToInputBudget({
+  markdown,
+  strategy,
+  inputBudgetTokens = null,
+  estimate,
+  minChars = 600,
+  reserveTokens = 512,
+  maxIterations = 6,
+} = {}) {
+  const requested = normalizeContextStrategy(strategy);
+  const initial = selectNearContext(markdown, requested, { maxChars: Number.MAX_SAFE_INTEGER });
+  if (typeof estimate !== 'function') {
+    return { ...initial, requestedStrategy: requested, budgetLimited: false, fitsInputBudget: null };
+  }
+  let estimated = Number(estimate(initial));
+  if (!Number.isFinite(inputBudgetTokens) || inputBudgetTokens <= 0) {
+    return {
+      ...initial,
+      requestedStrategy: requested,
+      budgetLimited: false,
+      fitsInputBudget: null,
+      estimatedInputTokens: Number.isFinite(estimated) ? estimated : null,
+    };
+  }
+
+  const target = Math.max(1, inputBudgetTokens - Math.max(0, Number(reserveTokens) || 0));
+  if (estimated <= target) {
+    return {
+      ...initial,
+      requestedStrategy: requested,
+      budgetLimited: false,
+      fitsInputBudget: true,
+      inputBudgetTokens,
+      estimatedInputTokens: estimated,
+    };
+  }
+
+  const floor = Math.max(1, Math.min(Number(minChars) || 600, initial.text.length || 1));
+  let maxChars = Math.max(floor, Math.min(
+    initial.text.length,
+    Math.floor(initial.text.length * (target / Math.max(1, estimated)) * 0.92),
+  ));
+  let candidate = initial;
+  const iterations = Math.max(1, Math.min(12, Number(maxIterations) || 6));
+  for (let index = 0; index < iterations && maxChars >= floor; index += 1) {
+    candidate = selectNearContext(markdown, requested, { maxChars });
+    estimated = Number(estimate(candidate));
+    if (Number.isFinite(estimated) && estimated <= target) break;
+    if (!Number.isFinite(estimated) || estimated <= 0) break;
+    if (maxChars <= floor) break;
+    const next = Math.floor(maxChars * (target / estimated) * 0.88);
+    maxChars = Math.max(floor, Math.min(maxChars - 1, next));
+  }
+
+  return {
+    ...candidate,
+    requestedStrategy: requested,
+    budgetLimited: true,
+    fitsInputBudget: Number.isFinite(estimated) ? estimated <= target : null,
+    inputBudgetTokens,
+    reservedInputTokens: Math.max(0, Number(reserveTokens) || 0),
+    estimatedInputTokens: Number.isFinite(estimated) ? estimated : null,
+  };
+}
+
 module.exports = {
   STRATEGIES,
   STRATEGY_LIST,
@@ -163,4 +236,5 @@ module.exports = {
   noteBody,
   splitParagraphs,
   selectNearContext,
+  fitNearContextToInputBudget,
 };

@@ -157,7 +157,7 @@ test('没有主题词时不发搜索请求（不猜检索词）', async () => {
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
 });
 
-test('外部检索失败不拖垮提交，正文仍在且标待补充', async () => {
+test('外部检索失败不拖垮提交，正文不变且原因只进诊断', async () => {
   const external = externalRuntime({ ok: false });
   const bridge = new VisualPipelineBridge({
     visualCoordinator: videoCoordinator({ assets: [] }),
@@ -166,8 +166,9 @@ test('外部检索失败不拖垮提交，正文仍在且标待补充', async ()
     externalImages: external,
   });
   const result = await bridge.enrich(job, draft(), { bundle: { frames: [] }, courseKey: 'bilibili_BV1xx_p1' });
-  assert.ok(result.draft.markdown.includes('本段讲 PN 结。'), '知识必须在');
-  assert.match(result.draft.markdown, /待补充图示/);
+  assert.equal(result.draft.markdown, '本段讲 PN 结。', '配图失败不得改动知识正文');
+  assert.doesNotMatch(result.draft.markdown, /待补充图示/);
+  assert.match(result.visual.reason, /搜不到|外部图片/);
 });
 
 test('只接了外部图也能工作（不再因为缺视频协调器整层停用）', async () => {
