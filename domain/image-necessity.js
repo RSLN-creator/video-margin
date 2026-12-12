@@ -13,6 +13,10 @@ const EXTERNAL_KIND = 'external';
 
 const DERIVATION_HINTS = ['公式', '推导', '证明', '步骤', 'equation', 'formula', 'derivation'];
 const RECORD_HINTS = ['实物', '产品', '界面', '结构', '对比', '外观', 'product', 'interface', 'object'];
+const FRAME_HINTS = [
+  '箭头', '标注', '正负', '符号', '电路', '波形', '曲线', '表格', '图',
+  'diagram', 'schematic', 'arrow', 'label', 'symbol', 'circuit', 'chart',
+];
 
 function area(box) {
   const w = Number(box?.w);
@@ -78,6 +82,20 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
         : `课堂帧包含可解释图形（图块占比 ${(ratio * 100).toFixed(0)}%）`,
       evidenceIds: [best.id],
       wholePage,
+    };
+  }
+
+  // Explicit evidence + concrete visual semantics is enough to keep the real
+  // frame even when automatic layout extraction misses the diagram. The model
+  // has seen the frame; this gate should not turn a specific request into
+  // "no image" merely because OCR/shape detection found no figure block.
+  const requestedSpecificFrame = requestedIds.length > 0 && ids.length > 0;
+  if (!requestedExternal && requestedSpecificFrame && hasAny(text, FRAME_HINTS)) {
+    return {
+      source: 'internal_crop',
+      reason: '模型基于直接帧证据明确请求视觉内容；版面未识别出图块时保留整页',
+      evidenceIds: [ids[0]],
+      wholePage: true,
     };
   }
 
