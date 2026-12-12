@@ -110,7 +110,24 @@ test('大纲进入用户消息，但不是硬性结构', () => {
   });
   assert.match(message, /## 课程笔记计划与大纲/);
   assert.match(message, /KCL（20–60s）/);
-  assert.match(message, /优先遵循/);
+  assert.match(message, /建议，不要机械套用/);
+});
+
+test('NotePlan 优先读取 hotComments，并兼容旧 comments 字段', () => {
+  const current = outline.buildOutlineMessage(
+    Array.from({ length: 20 }, (_, i) => ({ startMs: i * 1000, text: `第 ${i + 1} 句` })),
+    '课程',
+    { hotComments: [{ text: '观众说这部分很难' }], comments: [{ text: '旧评论' }] },
+  );
+  assert.match(current, /观众说这部分很难/);
+  assert.doesNotMatch(current, /旧评论/);
+
+  const legacy = outline.buildOutlineMessage(
+    Array.from({ length: 20 }, (_, i) => ({ startMs: i * 1000, text: `第 ${i + 1} 句` })),
+    '课程',
+    { comments: [{ text: '旧评论仍兼容' }] },
+  );
+  assert.match(legacy, /旧评论仍兼容/);
 });
 
 test('大纲 JSON 被截断时保留已完整的部分，不整份丢弃', () => {

@@ -46,6 +46,31 @@ function sha256(text) {
   return crypto.createHash('sha256').update(text).digest('hex').toUpperCase();
 }
 
+function fileSha256(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toUpperCase();
+}
+
+function imageEmbeds(markdown) {
+  const paths = [];
+  const wiki = /!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+  const markdownImage = /!\[[^\]]*\]\(([^)]+)\)/g;
+  for (const pattern of [wiki, markdownImage]) {
+    let match;
+    while ((match = pattern.exec(String(markdown || '')))) {
+      const value = String(match[1] || '').trim();
+      if (value) paths.push(value);
+    }
+  }
+  return [...new Set(paths)];
+}
+
+function manifestPathFor(pathArg, screenshotPath) {
+  const explicit = String(pathArg || '').trim();
+  if (explicit) return path.resolve(explicit);
+  if (screenshotPath) return path.resolve(path.dirname(screenshotPath), 'manifest.json');
+  return null;
+}
+
 function launchObsidian(vault) {
   const child = spawn(OBSIDIAN_EXE, [
     `--remote-debugging-port=${PORT}`,
@@ -128,6 +153,9 @@ async function prepareRun({ url, note, interval, at, startAt }) {
   const view = await openCourse(app, url);
   const video = await waitForVideo(app, view);
   const meta = p.media.meta(view);
+  const richMeta = typeof p.media.videoMeta === 'function'
+    ? await p.media.videoMeta(view, meta).catch(() => null)
+    : null;
   const key = p.media.identity(meta);
   if (!key) throw new Error('无法识别当前视频');
 
@@ -179,6 +207,16 @@ async function prepareRun({ url, note, interval, at, startAt }) {
     leafId: leaf.id,
     key,
     noteKey: p.media.noteKey(meta),
+    video: {
+      url: video.url || String(meta.video || meta.url || url || ''),
+      title: String(meta.title || richMeta?.title || ''),
+      partition: String(richMeta?.partition || ''),
+      uploader: String(richMeta?.uploader || ''),
+      description: String(richMeta?.description || ''),
+      partTitle: String(richMeta?.partTitle || ''),
+      durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : null,
+      hotComments: Array.isArray(richMeta?.hotComments) ? richMeta.hotComments : [],
+    },
     targetPath,
     previousInterval,
     beforeJobs: [...beforeJobs],
@@ -197,6 +235,18 @@ async function readRunState({ leafId, beforeJobs, targetPath }) {
   const fresh = jobs.filter((job) => !beforeJobs.includes(job.jobId));
   const noteFile = targetPath ? app.vault.getAbstractFileByPath(targetPath) : null;
   const note = noteFile ? await app.vault.read(noteFile) : '';
+  const coordinator = p.pipeline2?.coordinator || null;
+  const planKeys = new Set();
+  for (const job of fresh) {
+    const courseId = job.media?.provider === 'bilibili' && job.media?.videoId
+      ? `bilibili:${job.media.videoId}`
+      : job.courseId;
+    if (courseId) planKeys.add(String(courseId).split('#')[0]);
+  }
+  const notePlans = [...planKeys].map((key) => ({
+    courseId: key,
+    text: coordinator?.outlineCache?.get(key) || '',
+  }));
   const diagnostic = typeof p.followDiagnostic === 'function'
     ? await p.followDiagnostic(view)
     : null;
@@ -216,14 +266,26 @@ async function readRunState({ leafId, beforeJobs, targetPath }) {
       endMs: job.range?.endMs ?? null,
       targetPath: job.targetPath || null,
       promptVersion: job.promptVersion || null,
+      notePlanMode: job.notePlanMode || null,
+      outlinePresent: job.outlinePresent === true,
+      contextStrategy: job.contextStrategy || null,
+      contextStrategyEffective: job.contextStrategyEffective || null,
+      contextPolicy: job.contextPolicy || null,
+      model: job.model || null,
+      maxTokens: job.maxTokens ?? null,
+      outputBudgetTokens: job.outputBudgetTokens ?? null,
+      actualUsage: job.actualUsage || null,
+      visualDiagnostics: job.visualDiagnostics || null,
       attempts: job.attempts ?? null,
       reason: job.blockReason?.message || job.lastError?.reason || null,
     })),
     note: {
       path: targetPath,
       bytes: new TextEncoder().encode(note).length,
+      sha256: sha256(note),
       text: note,
     },
+    notePlans,
     diagnostic,
   };
 }
@@ -254,6 +316,8 @@ async function stopRun({ leafId, previousInterval }) {
   const segments = Math.max(1, numberArg('segments', 2));
   const timeoutMs = Math.max(10000, numberArg('timeout', 180000));
   const screenshotPath = arg('screenshot', '');
+  const manifestPath = manifestPathFor(arg('manifest', ''), screenshotPath);
+  const startedAt = new Date().toISOString();
   const page = await ensureTarget();
   const cdp = await connect(page.webSocketDebuggerUrl);
   const vault = await cdp.evaluate(`app.vault.getName()`);
@@ -318,14 +382,25 @@ async function stopRun({ leafId, previousInterval }) {
   finalState ??= {
     jobs: [],
     note: { path: prepared?.targetPath || null, bytes: 0, sha256: null, text: '' },
+    notePlans: [],
     diagnostic: null,
     session: null,
   };
   const committed = finalState.jobs.filter((job) => job.status === 'committed').length;
+  const screenshot = screenshotPath && fs.existsSync(screenshotPath)
+    ? {
+      path: path.resolve(screenshotPath),
+      bytes: fs.statSync(screenshotPath).size,
+      sha256: fileSha256(screenshotPath),
+    }
+    : null;
   const result = {
     ok: committed >= segments,
+    startedAt,
+    finishedAt: new Date().toISOString(),
     vault,
     url,
+    video: prepared?.video || null,
     notePath: prepared?.targetPath || null,
     mediaKey: prepared?.key || null,
     noteKey: prepared?.noteKey || null,
@@ -340,9 +415,54 @@ async function stopRun({ leafId, previousInterval }) {
     observations,
     diagnostic: finalState.diagnostic,
     jobs: finalState.jobs,
+    notePlans: finalState.notePlans,
     noteTail: finalState.note.text.slice(-4000),
-    screenshot: screenshotPath || null,
+    screenshot,
   };
+  const manifest = {
+    schemaVersion: 1,
+    product: 'video-margin',
+    run: {
+      ok: result.ok,
+      startedAt: result.startedAt,
+      finishedAt: result.finishedAt,
+      vault,
+      url,
+      expectedSegments: segments,
+      committed,
+    },
+    video: result.video,
+    notePlan: {
+      modes: [...new Set(result.jobs.map((job) => job.notePlanMode).filter(Boolean))],
+      outlinePresent: result.jobs.some((job) => job.outlinePresent),
+      plans: result.notePlans,
+    },
+    context: result.jobs.map((job) => ({
+      jobId: job.id,
+      strategy: job.contextStrategy,
+      effectiveStrategy: job.contextStrategyEffective,
+      policy: job.contextPolicy,
+    })),
+    jobs: result.jobs,
+    note: {
+      path: result.notePath,
+      beforeBytes: result.beforeBytes,
+      bytes: result.afterBytes,
+      sha256: result.afterSha256,
+      text: finalState.note.text || '',
+      imageEmbeds: imageEmbeds(finalState.note.text || ''),
+    },
+    visual: result.jobs.map((job) => ({
+      jobId: job.id,
+      diagnostics: job.visualDiagnostics,
+    })),
+    screenshot,
+  };
+  if (manifestPath) {
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    result.manifest = manifestPath;
+  }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   process.exit(result.ok ? 0 : 2);
 })().catch((error) => {
