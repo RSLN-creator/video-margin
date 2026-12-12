@@ -19,14 +19,37 @@ test('字幕太少时不值得单独规划一次大纲', () => {
   assert.equal(outline.shouldBuildOutline(rows), true);
 });
 
-test('大纲请求只包含真实字幕与输出格式，不夹带学科提示', () => {
-  const message = outline.buildOutlineMessage(rows, '模电 第1课');
+test('大纲请求包含课程身份、跨时间字幕与输出格式，不夹带学科提示', () => {
+  const message = outline.buildOutlineMessage(rows, '模电 第1课', {
+    partition: '知识',
+    uploader: 'CharlieIC',
+    description: '模电期末速成，覆盖所有考点',
+    partTitle: '1. 引言与电路基础',
+    comments: ['希望讲一下三极管'],
+  });
   assert.match(message, /课程：模电 第1课/);
+  assert.match(message, /分区：知识/);
+  assert.match(message, /UP 主：CharlieIC/);
+  assert.match(message, /简介：模电期末速成/);
+  assert.match(message, /热门评论/);
   assert.match(message, /第0句字幕/);
   assert.match(message, /"outline"/);
   assert.match(message, /"plan"/);
   assert.match(message, /"visualPolicy"/);
   assert.match(message, /不要按学科常识补/);
+});
+
+test('长课程字幕按首中尾采样，不把预算全花在开场', () => {
+  const longRows = Array.from({ length: 600 }, (_, index) => ({
+    startMs: index * 30000,
+    text: `MARK-${index} ${'课程内容'.repeat(50)}`,
+  }));
+  const message = outline.buildOutlineMessage(longRows, '六小时课程');
+  assert.match(message, /MARK-0 /);
+  assert.match(message, /MARK-300 /);
+  assert.match(message, /MARK-599 /);
+  assert.ok(message.length < 70000);
+  assert.match(message, /跨时间段省略/);
 });
 
 test('大纲解析：结构不对时返回空串，绝不抛错', () => {
@@ -57,6 +80,26 @@ test('课程级笔记计划进入同一份大纲参考，但不是固定模板',
   assert.match(text, /笔记类型：knowledge/);
   assert.match(text, /图片策略：internal-first/);
   assert.match(text, /KCL/);
+});
+
+test('明显身份冲突会被纠正：模电不能落成记录型，搞笑短片不能落成知识型', () => {
+  const knowledge = outline.formatOutline(JSON.stringify({
+    plan: { noteType: 'record', organization: '按发生顺序记录' },
+    outline: [{ title: '参考方向' }],
+  }), {
+    title: '模电期末速成',
+    videoMeta: { description: '模拟电子技术基础，覆盖电路定理与公式推导' },
+  });
+  assert.match(knowledge, /笔记类型：knowledge/);
+
+  const record = outline.formatOutline(JSON.stringify({
+    plan: { noteType: 'knowledge', organization: '按知识点讲解' },
+    outline: [{ title: '考试开始' }],
+  }), {
+    title: '第一次毫无准备参加四六级考试be like',
+    videoMeta: { partition: '搞笑', description: 'AI生成的恶搞短片' },
+  });
+  assert.match(record, /笔记类型：record/);
 });
 
 test('大纲进入用户消息，但不是硬性结构', () => {

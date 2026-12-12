@@ -16,6 +16,7 @@
  */
 
 const OUTLINE_SYSTEM = '你是课程笔记的结构编辑。把课程字幕整理成一份知识点大纲，供后续分段写作参考。';
+const MAX_OUTLINE_TRANSCRIPT_CHARS = 60000;
 
 /** 字幕少于这个条数时不值得单独跑一次大纲（信息量太少）。 */
 const MIN_CUES = 20;
@@ -27,9 +28,10 @@ function shouldBuildOutline(rows) {
 /**
  * @param {Array<{startMs?:number,start?:number,text?:string}>} rows 按时间排序的字幕
  * @param {string} [title]
+ * @param {object} [videoMeta] 分区、UP 主、简介、分集标题与评论
  * @returns {string} 发模型的 user 消息
  */
-function buildOutlineMessage(rows, title = '') {
+function buildOutlineMessage(rows, title = '', videoMeta = null) {
   const list = (Array.isArray(rows) ? rows : [])
     .map((row) => {
       const ms = Number(row?.startMs);
@@ -38,10 +40,23 @@ function buildOutlineMessage(rows, title = '') {
       return text ? `${Math.round(seconds)}s ${text}` : '';
     })
     .filter(Boolean);
-  const transcript = list.join('\n').slice(0, 8000);
+  const transcript = sampleTranscript(list, MAX_OUTLINE_TRANSCRIPT_CHARS);
+  const meta = videoMeta && typeof videoMeta === 'object' ? videoMeta : {};
+  const identity = [];
+  if (meta.partition) identity.push(`分区：${String(meta.partition).slice(0, 80)}`);
+  if (meta.uploader) identity.push(`UP 主：${String(meta.uploader).slice(0, 80)}`);
+  if (meta.partTitle) identity.push(`分集标题：${String(meta.partTitle).slice(0, 160)}`);
+  if (meta.description) identity.push(`简介：${String(meta.description).slice(0, 800)}`);
+  const comments = (Array.isArray(meta.comments) ? meta.comments : [])
+    .map((comment) => String(comment?.text || comment || '').trim())
+    .filter(Boolean)
+    .slice(0, 5)
+    .map((comment) => `- ${comment.slice(0, 300)}`);
+  if (comments.length) identity.push(`热门评论：\n${comments.join('\n')}`);
   return `课程：${title || '未命名课程'}
+${identity.join('\n')}
 
-下面是这门课已收录的全部字幕（按时间排序，可能含 ASR 噪声）：
+下面是这门课字幕的跨时间采样（按时间排序，可能含 ASR 噪声；首尾与中段都保留）：
 
 ${transcript}
 
@@ -62,8 +77,41 @@ ${transcript}
 - 只写字幕里真正讲到的东西；噪声听不懂就跳过，不要按学科常识补。
 - 每条一个知识点，最多 20 条；同一主题合并，不要按时间机械切。
 - title 用能直接当笔记小标题的短语。
+- 先看标题、分区、UP 主、简介、分集标题和评论判断课程目的，再决定 knowledge / record / mixed；不要只凭几个孤立词判定。
 - plan 是整门课的建议，不是固定模板；后续分段可以根据实际证据调整。
 - 图片只在文字难以表达结构、空间关系、对比、题图或实物参考时进入 visualFocus；纯公式、语言技巧和装饰内容不需要图。`;
+}
+
+/**
+ * Sample across the whole transcript instead of spending the budget on the
+ * opening minutes. Each bucket contributes its opening lines, so a six-hour
+ * course still exposes topics from beginning, middle and end.
+ */
+function sampleTranscript(lines, maxChars = MAX_OUTLINE_TRANSCRIPT_CHARS) {
+  const values = Array.isArray(lines) ? lines.filter(Boolean) : [];
+  const budget = Math.max(2000, Number(maxChars) || MAX_OUTLINE_TRANSCRIPT_CHARS);
+  const total = values.reduce((sum, line) => sum + line.length + 1, 0);
+  if (total <= budget) return values.join('\n');
+  const lastLine = values.at(-1);
+  const omission = '\n…（跨时间段省略）…\n';
+  const reserve = lastLine.length + omission.length + 2;
+  const sampledBudget = Math.max(1000, budget - reserve);
+  const buckets = Math.min(12, values.length);
+  const perBucket = Math.max(120, Math.floor(sampledBudget / buckets));
+  const sampled = [];
+  for (let bucket = 0; bucket < buckets; bucket += 1) {
+    const start = Math.floor((bucket * values.length) / buckets);
+    const end = Math.floor(((bucket + 1) * values.length) / buckets);
+    let used = 0;
+    for (let index = start; index < end; index += 1) {
+      const line = values[index];
+      if (used > 0 && used + line.length + 1 > perBucket) break;
+      sampled.push(line);
+      used += line.length + 1;
+    }
+  }
+  const head = sampled.join('\n').slice(0, sampledBudget).replace(/\s+$/, '');
+  return `${head}${omission}${lastLine}`.slice(0, budget);
 }
 
 /**
@@ -102,7 +150,7 @@ function parseOutlineLoose(raw) {
   return items.length ? { outline: items } : null;
 }
 
-function formatOutline(raw) {
+function formatOutline(raw, context = {}) {
   const parsed = parseOutlineLoose(raw);
   if (!parsed) return '';
   const items = Array.isArray(parsed?.outline) ? parsed.outline.slice(0, 20) : [];
@@ -122,12 +170,12 @@ function formatOutline(raw) {
       : '';
     lines.push(points ? `- ${title}${time}：${points}` : `- ${title}${time}`);
   }
-  const plan = formatCoursePlan(parsed?.plan);
+  const plan = formatCoursePlan(reconcileCoursePlan(parsed?.plan, context), context);
   if (!lines.length) return plan;
   return [plan, lines.join('\n')].filter(Boolean).join('\n\n').slice(0, 2400);
 }
 
-function formatCoursePlan(plan) {
+function formatCoursePlan(plan, context = {}) {
   if (!plan || typeof plan !== 'object') return '';
   const noteType = ['knowledge', 'record', 'mixed'].includes(plan.noteType) ? plan.noteType : '';
   const length = ['short', 'medium', 'long'].includes(plan.length) ? plan.length : '';
@@ -146,7 +194,36 @@ function formatCoursePlan(plan) {
   if (visualPolicy) lines.push(`- 图片策略：${visualPolicy}`);
   if (visualFocus.length) lines.push(`- 可能需要图的知识单元：${visualFocus.join('；')}`);
   if (!lines.length) return '';
+  void context;
   return ['课程笔记计划（模型建议，可按实际证据调整）：', ...lines].join('\n');
+}
+
+/**
+ * Correct only obvious identity conflicts. The model still decides mixed or
+ * ambiguous courses; these guards prevent an exam joke being treated as a
+ * language course and an electronics course being treated as a vlog.
+ */
+function reconcileCoursePlan(plan, { title = '', videoMeta = null } = {}) {
+  if (!plan || typeof plan !== 'object') return plan;
+  const meta = videoMeta && typeof videoMeta === 'object' ? videoMeta : {};
+  const identity = [
+    title,
+    meta.partition,
+    meta.partTitle,
+    meta.description,
+  ].map((value) => String(value || '')).join(' ').toLowerCase();
+  const recordPartition = /音乐|游戏|生活|影视|动画|鬼畜|搞笑|娱乐|舞蹈|美食|运动|动物圈/.test(
+    String(meta.partition || ''),
+  );
+  const recordIdentity = /搞笑|恶搞|be\s*like|ai生成|短片|短剧|翻唱|实况|vlog|鬼畜/.test(identity);
+  const knowledgeIdentity = /模电|数电|模拟电子|数字电子|电路|高等数学|线性代数|概率论|物理|化学|课程|教程|期末|考研|考点|定理|公式|推导/.test(identity);
+  const next = { ...plan };
+  if (plan.noteType === 'knowledge' && (recordPartition || recordIdentity)) {
+    next.noteType = 'record';
+  } else if (plan.noteType === 'record' && !recordPartition && knowledgeIdentity && !recordIdentity) {
+    next.noteType = 'knowledge';
+  }
+  return next;
 }
 
 module.exports = {
@@ -154,9 +231,12 @@ module.exports = {
   MIN_CUES,
   shouldBuildOutline,
   buildOutlineMessage,
+  MAX_OUTLINE_TRANSCRIPT_CHARS,
+  sampleTranscript,
   formatCoursePlan,
   formatOutline,
   parseOutlineLoose,
+  reconcileCoursePlan,
 };
 
 

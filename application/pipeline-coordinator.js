@@ -1424,6 +1424,7 @@ class PipelineCoordinator {
             rows: archivedRows,
             title: courseTitle,
             key: archiveCourseId,
+            videoMeta: job.media?.videoMeta ?? null,
             signal,
           });
           retrievalSummary = {
@@ -1936,20 +1937,20 @@ class PipelineCoordinator {
    * 只有已处理过的段。不提前规划，第一段永远没有大纲，要等跑完几段才生效。
    * 失败不影响生成（内部已兜底），这里也不等待结果。
    */
-  primeCourseOutline({ courseId = '', rows = [], title = '' } = {}) {
+  primeCourseOutline({ courseId = '', rows = [], title = '', videoMeta = null } = {}) {
     const key = String(courseId || '').split('#')[0];
     if (!key) return null;
     if (this.outlineCache?.has(key)) return null;
     this.outlinePriming ||= new Map();
     if (this.outlinePriming.has(key)) return this.outlinePriming.get(key);
-    const task = this.buildCourseOutline({ rows, title, key }).catch(() => '').finally(() => {
+    const task = this.buildCourseOutline({ rows, title, key, videoMeta }).catch(() => '').finally(() => {
       this.outlinePriming.delete(key);
     });
     this.outlinePriming.set(key, task);
     return task;
   }
 
-  async buildCourseOutline({ rows, title = '', key = '', signal = null } = {}) {
+  async buildCourseOutline({ rows, title = '', key = '', videoMeta = null, signal = null } = {}) {
     this.outlineCache ||= new Map();
     if (this.outlineCache.has(key)) return this.outlineCache.get(key);
     if (!outlineLib.shouldBuildOutline(rows)) {
@@ -1960,11 +1961,11 @@ class PipelineCoordinator {
     try {
       const response = await this.model.generate({
         system: outlineLib.OUTLINE_SYSTEM,
-        message: outlineLib.buildOutlineMessage(rows, title),
+        message: outlineLib.buildOutlineMessage(rows, title, videoMeta),
         images: [],
         signal,
       });
-      text = outlineLib.formatOutline(response?.raw);
+      text = outlineLib.formatOutline(response?.raw, { title, videoMeta, rows });
     } catch (error) {
       // 大纲只是增益：失败就按没有大纲继续，但留痕便于排查。
       this.stateErrors.push(error);

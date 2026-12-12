@@ -2329,11 +2329,14 @@ class VideoMarginPlugin extends Plugin {
     const cues = Array.isArray(binding?.cues) ? binding.cues : [];
     if (cues.length < 20) return;
     try {
-      const task = coordinator.primeCourseOutline({
-        courseId: String(binding?.key || '').split('#')[0],
-        rows: cues,
-        title: binding?.meta?.title || '',
-      });
+      const task = Promise.resolve(binding?.videoMeta)
+        .catch(() => null)
+        .then((videoMeta) => coordinator.primeCourseOutline({
+          courseId: String(binding?.key || '').split('#')[0],
+          rows: cues,
+          title: binding?.meta?.title || '',
+          videoMeta,
+        }));
       if (task && typeof task.catch === 'function') {
         task.catch((error) => this.notifyError('生成课程大纲', error, '不影响继续跟随'));
       }

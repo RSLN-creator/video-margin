@@ -301,7 +301,7 @@ function makePlugin(overrides = {}, state = null) {
   const plugin = {
     app: { vault: { getName: () => 'test-vault', configDir: '.obsidian', adapter: {} } },
     settings,
-    pipelineLink: { kind: 'ready', scope: 'isolated' },
+    pipelineLink: { kind: 'ready', scope: 'unmarked' },
     pipeline2: { dispose() {} },
     usage: Object.create(null),
     sessions: new Map(),
