@@ -32,3 +32,14 @@ Legacy values remain readable in `data.json`; hiding a control does not rewrite 
 - Prompt and whitelist editors use a full-width row.
 - Five topic labels must fit without a scrollbar at the normal desktop width and may wrap only in genuinely narrow containers.
 - Focus, disabled and reduced-motion behavior remain inherited from the existing UI rules.
+
+## Formal-vault audit
+
+`tools/settings-baseline-audit.cjs` opens the enabled Video Margin settings tab through the Obsidian debugging target without disabling or reinstalling the plugin. It captures every tab in light/dark themes at 960, 720 and 520 logical-pixel viewports and checks navigation rows, page overflow, control bounds and group borders.
+
+Final run:
+
+- 30 screenshots captured under `_diag/video-margin-mvp/settings-baseline-final2/`.
+- 0 failing panels.
+- At the narrow 520px window, the settings content area uses icon-only topic tabs with accessible labels so all five remain on one row.
+- Wide prompt and whitelist editors use the full setting-row width; model and dropdown controls stay inside their bounded control column.

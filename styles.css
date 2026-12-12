@@ -1536,6 +1536,8 @@ button.vm-mini-switch::after {
   flex: 1 1 auto;
   width: 100%;
   max-width: 100%;
+  flex-direction: column;
+  align-items: stretch;
 }
 .vm-settings .setting-item.vm-setting-wide .setting-item-control { justify-content: stretch; }
 .vm-settings .vm-linkbox,
@@ -1906,6 +1908,26 @@ button.vm-settings-nav-link:focus-visible {
 @container vm-settings (max-width: 560px) {
   .vm-settings-nav-link { gap: 4px; padding-inline: 8px; }
   .vm-settings-nav-icon .svg-icon { width: 14px; height: 14px; }
+  .vm-settings .setting-item,
+  .vm-settings .setting-item-info,
+  .vm-settings .setting-item-control,
+  .vm-settings .setting-item.vm-setting-wide .setting-item-control {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .vm-settings .setting-item-control { justify-content: stretch; }
+  .vm-settings .setting-item-control > :is(select, input, textarea, .dropdown) {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  .vm-settings .setting-item-name,
+  .vm-settings .setting-item-description { overflow-wrap: anywhere; }
+}
+
+@container vm-settings (max-width: 400px) {
+  button.vm-settings-nav-link { min-inline-size: 34px; padding-inline: 7px; }
+  .vm-settings-nav-text { display: none; }
 }
 
 /*
