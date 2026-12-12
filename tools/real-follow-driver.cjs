@@ -314,6 +314,7 @@ async function stopRun({ leafId, previousInterval }) {
   const startAt = numberArg('at', NaN);
   const segments = Math.max(1, numberArg('segments', 2));
   const timeoutMs = Math.max(10000, numberArg('timeout', 180000));
+  const settleTimeoutMs = Math.max(10000, numberArg('settle-timeout', 90000));
   const screenshotPath = arg('screenshot', '');
   const manifestPath = manifestPathFor(arg('manifest', ''), screenshotPath);
   const startedAt = new Date().toISOString();
@@ -326,6 +327,7 @@ async function stopRun({ leafId, previousInterval }) {
 
   let prepared = null;
   let finalState = null;
+  let settled = false;
   const observations = [];
   try {
     const prepareSource = [openCourse, waitForVideo, ensureFolder, prepareRun]
@@ -357,23 +359,34 @@ async function stopRun({ leafId, previousInterval }) {
       if (committed >= segments || terminalFailure) break;
       await sleep(2000);
     }
-
-    if (screenshotPath) {
-      const capture = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
-      fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
-      fs.writeFileSync(screenshotPath, Buffer.from(capture.data, 'base64'));
-    }
   } finally {
     if (prepared) {
       await cdp.evaluate(`(${stopRun.toString()})(${JSON.stringify({
         leafId: prepared.leafId,
         previousInterval: prepared.previousInterval,
       })})`).catch(() => null);
-      finalState = await cdp.evaluate(`(${readRunState.toString()})(${JSON.stringify({
-        leafId: prepared.leafId,
-        beforeJobs: prepared.beforeJobs,
-        targetPath: prepared.targetPath,
-      })})`).catch(() => finalState);
+      const settleDeadline = Date.now() + settleTimeoutMs;
+      while (true) {
+        finalState = await cdp.evaluate(`(${readRunState.toString()})(${JSON.stringify({
+          leafId: prepared.leafId,
+          beforeJobs: prepared.beforeJobs,
+          targetPath: prepared.targetPath,
+        })})`).catch(() => finalState);
+        const active = (finalState?.jobs || []).filter((job) => ![
+          'committed', 'failed', 'blocked', 'cancelled',
+        ].includes(job.status));
+        if (!active.length) {
+          settled = true;
+          break;
+        }
+        if (Date.now() >= settleDeadline) break;
+        await sleep(1000);
+      }
+    }
+    if (screenshotPath && prepared) {
+      const capture = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+      fs.writeFileSync(screenshotPath, Buffer.from(capture.data, 'base64'));
     }
     cdp.close();
   }
@@ -386,6 +399,9 @@ async function stopRun({ leafId, previousInterval }) {
     session: null,
   };
   const committed = finalState.jobs.filter((job) => job.status === 'committed').length;
+  const pendingJobs = finalState.jobs.filter((job) => ![
+    'committed', 'failed', 'blocked', 'cancelled',
+  ].includes(job.status));
   const screenshot = screenshotPath && fs.existsSync(screenshotPath)
     ? {
       path: path.resolve(screenshotPath),
@@ -394,7 +410,7 @@ async function stopRun({ leafId, previousInterval }) {
     }
     : null;
   const result = {
-    ok: committed >= segments,
+    ok: committed >= segments && settled,
     startedAt,
     finishedAt: new Date().toISOString(),
     vault,
@@ -407,6 +423,9 @@ async function stopRun({ leafId, previousInterval }) {
     startAttempts: prepared?.startAttempts || [],
     expectedSegments: segments,
     committed,
+    settled,
+    settleTimeoutMs,
+    pendingJobs,
     beforeBytes: Buffer.byteLength(prepared?.beforeText || '', 'utf8'),
     afterBytes: finalState.note.bytes,
     afterSha256: sha256(finalState.note.text || ''),
@@ -429,6 +448,9 @@ async function stopRun({ leafId, previousInterval }) {
       url,
       expectedSegments: segments,
       committed,
+      settled: result.settled,
+      settleTimeoutMs,
+      pendingJobIds: result.pendingJobs.map((job) => job.id),
     },
     video: result.video,
     notePlan: {
