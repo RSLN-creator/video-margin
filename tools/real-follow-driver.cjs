@@ -373,7 +373,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
       // of them to commit lets playback queue extra segments, turning a 1/3
       // segment comparison into 2/4/9 segments.
       if (finalState.jobs.length >= segments || committed >= segments || terminalFailure) break;
-      await sleep(2000);
+      await sleep(1000);
     }
   } finally {
     if (prepared) {
