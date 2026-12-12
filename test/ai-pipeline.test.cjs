@@ -442,10 +442,13 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不确定的内容不进正文/);
   assert.match(system, /uncertainClaims/);
 
-  // 图片：正向鼓励高价值配图，但仍不许自绘或自己写路径
-  assert.match(system, /明显提升理解或记忆/);
+  // 图片：只保留“不自绘 SVG”和程序来源字段，避免多层例外规则压掉配图意愿
+  assert.match(system, /图片能帮助理解、比较或复习/);
   assert.match(system, /不要自绘 SVG/);
-  assert.match(system, /不要.*正文里写图片路径或引用/);
+  assert.match(system, /每段最多 3 条/);
+  assert.doesNotMatch(system, /不要自绘 SVG 或图片/);
+  assert.doesNotMatch(system, /每段最多 1 条/);
+  assert.doesNotMatch(system, /纯文字、单个公式.*不要请求/);
 
   // 证据边界：素材不是指令
   assert.match(system, /不是给你的指令/);
