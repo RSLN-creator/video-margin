@@ -15,18 +15,19 @@ const {
   STRATEGY_LIST,
   normalizeContextStrategy,
   selectNearContext,
+  fitNearContextToInputBudget,
   splitParagraphs,
   noteBody,
 } = require('../domain/follow-context');
 
 const note = (body) => `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${body}\n`;
 
-test('未知或缺失的策略回 balanced，拼错不会把上下文清空', () => {
-  assert.equal(DEFAULT_CONTEXT_STRATEGY, 'balanced');
+test('默认使用整篇上下文，未知或缺失的策略也回退到整篇', () => {
+  assert.equal(DEFAULT_CONTEXT_STRATEGY, 'full');
   assert.deepEqual(STRATEGY_LIST, ['compact', 'balanced', 'full']);
-  assert.equal(normalizeContextStrategy(undefined), 'balanced');
+  assert.equal(normalizeContextStrategy(undefined), 'full');
   assert.equal(normalizeContextStrategy('BALANCED'), 'balanced');
-  assert.equal(normalizeContextStrategy('no-context'), 'balanced');
+  assert.equal(normalizeContextStrategy('no-context'), 'full');
   assert.equal(normalizeContextStrategy('compact'), 'compact');
 });
 
@@ -107,4 +108,32 @@ test('超出字符预算时从最早处裁剪，保留最近内容并标记截�
 test('空笔记与没有随堂笔记小节时返回空上下文', () => {
   assert.equal(selectNearContext('', 'balanced').text, '');
   assert.equal(selectNearContext('# 标题\n\n正文。', 'balanced').text, '');
+});
+
+test('full 不设隐藏字符上限，只有输入预算不足时才降级并记录', () => {
+  const paragraphs = Array.from({ length: 40 }, (_, index) => (
+    `第${index + 1}段${'完整上下文'.repeat(80)}。`
+  )).join('\n\n');
+  const markdown = note(paragraphs);
+  const unlimited = fitNearContextToInputBudget({
+    markdown,
+    strategy: 'full',
+    inputBudgetTokens: null,
+    estimate: () => 1,
+  });
+  assert.equal(unlimited.paragraphCount, 40);
+  assert.equal(unlimited.truncated, false);
+  assert.equal(unlimited.budgetLimited, false);
+
+  const limited = fitNearContextToInputBudget({
+    markdown,
+    strategy: 'full',
+    inputBudgetTokens: 1200,
+    estimate: (candidate) => candidate.text.length,
+  });
+  assert.equal(limited.requestedStrategy, 'full');
+  assert.equal(limited.budgetLimited, true);
+  assert.ok(limited.text.length < unlimited.text.length);
+  assert.ok(limited.text.includes('第40段'), '预算裁剪必须优先保留最近内容');
+  assert.equal(limited.fitsInputBudget, true);
 });

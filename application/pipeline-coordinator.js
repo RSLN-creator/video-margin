@@ -12,6 +12,7 @@ const { courseAssetKey } = require('../domain/asset-key');
 const coverageAuditLib = require('../domain/coverage-audit');
 const writingDensity = require('../domain/writing-density');
 const followContext = require('../domain/follow-context');
+const { estimateInputTokens } = require('../ai/model-capabilities');
 const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
@@ -272,9 +273,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * @role 读取上下文策略（compact / balanced / full），未知值回 DEFAULT_CONTEXT_STRATEGY（balanced）。
+   * @role 读取上下文策略（compact / balanced / full），未知值回 DEFAULT_CONTEXT_STRATEGY（full）。
    * @invariant 每次生成现读；构造时缓存会让“改完设置要重启”成为隐性行为。
-   * @failure getContextStrategy 缺失或抛错时记入 stateErrors 并回 balanced，不中断本段生成。
+   * @failure getContextStrategy 缺失或抛错时记入 stateErrors 并回 full，不中断本段生成。
    */
   readContextStrategy() {
     let value;
@@ -1384,16 +1385,19 @@ class PipelineCoordinator {
     // contextView = 当前章节 + 标题树（始终）+ 最近原文（按 contextStrategy 与字符预算）。
     // 本次 strategy 与实际段数/字符数写进 Job，保证“设置改了但请求没变”可回溯。
     const contextStrategy = this.readContextStrategy();
-    const nearContext = followContext.selectNearContext(rawSnapshot, contextStrategy);
+    let nearContext = followContext.selectNearContext(rawSnapshot, contextStrategy, {
+      maxChars: Number.MAX_SAFE_INTEGER,
+    });
     const treeBudget = followContext.treeBudgetFor(contextStrategy);
-    const contextView = this.context.buildContextView(view, {
+    const buildContextView = (candidate) => this.context.buildContextView(view, {
       sections,
       titleTree: true,
       treeBudget,
-      recentBody: nearContext.text,
-      recentBudget: nearContext.budgetChars,
-      recentMeta: nearContext,
+      recentBody: candidate.text,
+      recentBudget: candidate.budgetChars,
+      recentMeta: candidate,
     });
+    let contextView = buildContextView(nearContext);
     let historicalEvidence = '';
     let courseOutlineText = '';
     let retrievalSummary = null;
@@ -1464,9 +1468,10 @@ class PipelineCoordinator {
     // 生产输出完全不变"成为默认行为。现在偏好走用户消息，system 保持恒定。
     const preference = this.readPreferences();
     const outputLanguage = this.readOutputLanguage();
-    const message = this.prompt.buildUserMessage({
+    const notePlanMode = /笔记类型：(knowledge|record|mixed)/.exec(courseOutlineText || '')?.[1] || null;
+    const buildMessageForContext = (candidateView) => this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
-      contextView,
+      contextView: candidateView,
       historicalEvidence,
       // rawSnapshot 仅作为提交 CAS 基线与 Markdown 组装输入；不再把整篇笔记默认注入模型。
       title: courseTitle,
@@ -1481,6 +1486,42 @@ class PipelineCoordinator {
       customPrompt: preference,
       outputLanguage,
     });
+    let message = buildMessageForContext(contextView);
+
+    // The full strategy is not a hidden character cap. Build the complete
+    // request first and only trim the recent-note block when the selected
+    // model's real input budget would be exceeded.
+    let inputBudgetTokens = null;
+    try {
+      inputBudgetTokens = typeof this.getInputBudgetTokens === 'function'
+        ? this.getInputBudgetTokens()
+        : null;
+    } catch (error) {
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+    }
+    if (Number.isFinite(inputBudgetTokens) && inputBudgetTokens > 0) {
+      const systemForEstimate = this.prompt.buildSystemPrompt({});
+      const imageCount = Array.isArray(effectiveBundle.frames) ? effectiveBundle.frames.length : 0;
+      const fitted = followContext.fitNearContextToInputBudget({
+        markdown: rawSnapshot,
+        strategy: contextStrategy,
+        inputBudgetTokens,
+        estimate: (candidate) => {
+          const candidateView = buildContextView(candidate);
+          const candidateMessage = buildMessageForContext(candidateView);
+          return estimateInputTokens({
+            text: `${systemForEstimate}\n${candidateMessage}`,
+            imageCount,
+          }).estimatedTotalTokens;
+        },
+      });
+      if (fitted.budgetLimited) {
+        nearContext = fitted;
+        contextView = buildContextView(nearContext);
+        message = buildMessageForContext(contextView);
+      }
+    }
 
     let generated;
     try {
@@ -1516,12 +1557,23 @@ class PipelineCoordinator {
       // 取值由模型适配器描述（它和真正拼请求体的是同一份参数解析），
       // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
       promptVersion: this.prompt.PROMPT_VERSION,
+      notePlanMode,
+      outlinePresent: Boolean(courseOutlineText),
       // 上下文策略与最近原文用量是另一维变量：同一 Prompt 版本下，
       // 三档策略会让模型看到不同长度的历史正文；chars 只是最近正文长度，
       // 标题树长度由 strategy 推导，不是 contextView 总长。
       contextStrategy,
+      contextStrategyEffective: nearContext.budgetLimited
+        ? `${contextStrategy}-input-budget-capped`
+        : contextStrategy,
       contextPolicy: {
         strategy: nearContext.strategy,
+        requestedStrategy: nearContext.requestedStrategy || contextStrategy,
+        budgetLimited: nearContext.budgetLimited === true,
+        fitsInputBudget: nearContext.fitsInputBudget ?? null,
+        inputBudgetTokens: nearContext.inputBudgetTokens ?? inputBudgetTokens,
+        estimatedInputTokens: nearContext.estimatedInputTokens ?? null,
+        reservedInputTokens: nearContext.reservedInputTokens ?? null,
         paragraphs: nearContext.paragraphCount,
         selectedParagraphs: nearContext.selectedParagraphs,
         totalParagraphs: nearContext.totalParagraphs,

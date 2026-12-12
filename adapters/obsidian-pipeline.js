@@ -47,10 +47,12 @@ const visualCompleteness = require('../ai/visual-completeness');
 const visualSemanticSelectorLib = require('../ai/visual-semantic-selector');
 const { VisualPipelineBridge } = require('../application/visual-pipeline-bridge');
 const externalImageLib = require('../application/external-image-coordinator');
+const imageNecessityLib = require('../domain/image-necessity');
 const imageDownloadLib = require('../adapters/image-download');
 const imageSearchProviderLib = require('../adapters/image-search-provider');
 const deepseekImageSearch = require('../adapters/deepseek-image-search');
 const deepseekTextImageSearch = require('../adapters/deepseek-text-image-search');
+const externalImageJudge = require('../adapters/external-image-judge');
 const frameLayoutLib = require('../adapters/frame-layout');
 const frameCropperLib = require('../adapters/frame-cropper');
 const { courseAssetKey } = require('../domain/asset-key');
@@ -215,6 +217,8 @@ function createVisualBridge({
     // 图片需求规划：只有它接上，"视频原图已覆盖 / 纯公式推导不搜网图"才真正生效；
     // 否则规划器是死代码，外部搜图会无条件按请求原文去搜。
     imageNeedPlanner: require('../ai/image-need-planner'),
+    imageNecessity: imageNecessityLib,
+    externalImagePolicy: settings?.externalImagePolicy || 'whitelist',
   });
 }
 
@@ -260,6 +264,10 @@ function createExternalImageRuntime({ settings, getModel, assetStore, onState = 
   const imageSearchProvider = imageEnabled
     ? deepseekImageSearch.createDeepSeekImageSearch({ model: getModel() })
     : null;
+  const policy = String(settings?.externalImagePolicy || 'whitelist');
+  const allowedHosts = policy === 'whitelist'
+    ? (Array.isArray(settings?.externalImageWhitelist) ? settings.externalImageWhitelist : [])
+    : [];
 
   return externalImageLib.createExternalImageCoordinator({
     searchProvider,
@@ -267,6 +275,12 @@ function createExternalImageRuntime({ settings, getModel, assetStore, onState = 
     downloader,
     assetStore,
     personalStudy: settings?.imageSearchPersonalStudy === true,
+    allowedHosts,
+    probeImageSize: frameLayoutLib.probeImageSize,
+    judge: externalImageJudge.createExternalImageJudge({
+      model: getModel(),
+      modelName: settings?.model || 'deepseek-flash',
+    }),
     onState,
   });
 }
@@ -909,6 +923,16 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     getOutputLanguage: () => settings?.outputLanguage ?? 'zh-CN',
     // 上下文策略同样每次现读：改完设置重新跟随就生效，不需要重载插件。
     getContextStrategy: () => settings?.contextStrategy,
+    // 同一份模型元数据既决定请求预算，也决定整篇上下文是否需要收缩。
+    // 这里只返回预算数值，具体裁剪仍归 application/domain。
+    getInputBudgetTokens: () => resolveModelRequestConfig({
+      task: 'follow',
+      settings,
+      modelMetadata: findModelMetadata(
+        settings?.modelCatalogCache?.models,
+        settings?.model || 'deepseek-flash',
+      ),
+    }).inputBudgetTokens,
     // 引用白名单：模型正文里任何无法证明合法的 ![[...]] 都会被移除。
     // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
     embedSanitizer,

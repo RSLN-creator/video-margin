@@ -50,6 +50,7 @@ const {
 } = require('./ui/settings-schema');
 const { VMSettingTab } = require('./ui/settings-tab');
 const { NotePreview } = require('./ui/note-preview');
+const { NoteRollupService } = require('./application/note-rollup-service');
 const { SemanticTimelineModal } = require('./ui/semantic-timeline-modal');
 const { buildRecoveryView } = require('./ui/task-recovery');
 const { TaskRecoveryModal, NotePickerModal } = require('./ui/task-recovery-modal');
@@ -153,6 +154,16 @@ class VideoMarginPlugin extends Plugin {
   async onload() {
     const saved = await this.loadData();
     this.settings = Object.assign({}, DEFAULTS, saved || {});
+    // Existing installations stored `balanced` before whole-note context became
+    // the product default. Migrate that legacy value once; a later user choice
+    // is preserved because the migration marker stays on disk.
+    const migratedWholeNoteContext = Boolean(saved
+      && saved.contextStrategyMigratedFullV1 !== true
+      && saved.contextStrategy === 'balanced');
+    if (migratedWholeNoteContext) {
+      this.settings.contextStrategy = 'full';
+      this.settings.contextStrategyMigratedFullV1 = true;
+    }
     this.settings.noteBindings = Object.assign(Object.create(null), this.settings.noteBindings);
     this.unloading = false;
     // 开关是运行时状态，不持久化：重载插件不该自己开始烧 API
@@ -192,7 +203,7 @@ class VideoMarginPlugin extends Plugin {
     this.secrets = new Secrets(this);
     await this.migrateKey();
     if (!saved) await this.saveData(this.settings);
-    else if (legacyPrompt || !saved.noteHeading) await this.saveData(this.settings);
+    else if (legacyPrompt || !saved.noteHeading || migratedWholeNoteContext) await this.saveData(this.settings);
 
     this.capture = new CaptureAdapter(this);
     this.playerCapture = new PlayerCapture();
@@ -344,6 +355,29 @@ class VideoMarginPlugin extends Plugin {
         return;
       }
       this.pipeline2 = created;
+      this.noteRollupService = new NoteRollupService({
+        jobStore: created.jobStore,
+        model: created.coordinator.model,
+        outlineCache: created.coordinator.outlineCache,
+        getFile: (targetPath) => this.app.vault.getAbstractFileByPath(targetPath),
+        readNote: (file) => this.readNote(file),
+        commitNote: async (file, before, after, signal) => {
+          await this.noteLedger.commit(
+            () => file.path,
+            () => this.readNote(file),
+            async (raw, text) => {
+              await this.backupNote(file, raw, true);
+              await this.updateNote(file, raw, text, signal);
+            },
+            (latest) => {
+              if (latest !== before) throw new Error('笔记在整理期间已改变');
+              return { text: after };
+            },
+          );
+        },
+        saveSettings: (settings) => this.saveData(settings),
+        isInactive: () => this.unloading === true,
+      });
       this.pipelineLink = { kind: LINK_KIND.READY, scope: created.scope };
       // 只恢复状态，不在这里自动发请求：打开 Obsidian 不该立刻烧 API
       const resumed = await created.resume();
@@ -723,6 +757,7 @@ class VideoMarginPlugin extends Plugin {
       this.pipeline2.dispose();
       this.pipeline2 = null;
     }
+    this.noteRollupService = null;
     this.notePreview?.close();
     for (const follow of this.followers) follow.dispose();
     for (const s of this.sessions.values()) this.destroy(s);
@@ -875,6 +910,7 @@ class VideoMarginPlugin extends Plugin {
             endMs: job.range?.endMs ?? null,
             targetPath: job.targetPath || null,
             promptVersion: job.promptVersion || null,
+            notePlanMode: job.notePlanMode || null,
             attempts: job.attempts ?? null,
             reason: job.blockReason?.message || job.lastError?.reason || null,
           }));
@@ -925,6 +961,9 @@ class VideoMarginPlugin extends Plugin {
       } : null,
       counts,
       recentJobs,
+      rollupState: follow?.binding?.file?.path
+        ? this.settings.noteRollupState?.[follow.binding.file.path] || null
+        : null,
       intervalSeconds: this.settings.recordIntervalSec,
     });
   }
@@ -2309,7 +2348,8 @@ class VideoMarginPlugin extends Plugin {
     // 三项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
     // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
     const wantsFollowScrolled = this.settings.followScroll !== false;
-    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled) return;
+    const wantsRollup = Number(this.settings.autoRollupEverySegments) > 0;
+    if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled && !wantsRollup) return;
     void this.pipeline2.jobStore.get(jobId).then((record) => {
       const targetPath = record?.targetPath ?? null;
       if (!targetPath) return;
@@ -2317,6 +2357,11 @@ class VideoMarginPlugin extends Plugin {
       if (!file) return;
 
       if (wantsFollowScrolled) this.revealLatestSegment(file, signal);
+      if (wantsRollup) {
+        void this.maybeAutoRollup(record, signal).catch((error) => {
+          console.warn('[video-margin] 整篇检查点整理失败', error);
+        });
+      }
 
       if (this.settings.linkDailyNotes) {
         void this.linkToDailyNote(file, signal).catch((error) => {
@@ -2334,6 +2379,16 @@ class VideoMarginPlugin extends Plugin {
       // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
       if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
+  }
+
+  /**
+   * Roll up only paragraphs traceable to plugin drafts/assets. Any unknown
+   * paragraph defers the checkpoint, because automatic full-note reordering
+   * must never risk user-written text.
+   */
+  async maybeAutoRollup(record, signal = null) {
+    if (!this.noteRollupService) return null;
+    return this.noteRollupService.maybeRun({ record, settings: this.settings, signal });
   }
 
   /**

@@ -18,8 +18,8 @@
  * 不可违反的约束：
  *   - **不改变既有提交语义**。视觉处理只是"把正文换成带图的正文"，
  *     章节判定、证据校验、只追加、CAS 写入全部仍由 coordinator 与 assembler 负责。
- *   - **视觉失败不拖垮笔记**。图没生成出来时，正文照原样提交并在末尾标"待补充图示"，
- *     绝不因为图片问题让整段知识写不进去。这是规范 §1.3 优先级第 2 条：
+ *   - **视觉失败不拖垮笔记**。图没生成出来时正文一字不改，只把原因写进诊断，
+ *     绝不因为图片问题让整段知识写不进去，也不伪造正文占位。这是规范 §1.3 优先级第 2 条：
  *     "课堂证据完整"高于"图片真实完整"。
  *   - 默认仍只运行确定性几何规划；显式打开实验设置后，适配层才注入视觉模型选择器。
  *     语义候选必须再通过同一完整性闸门；模型失败、取消、越界或证据不足都回退几何结果。
@@ -29,6 +29,7 @@
 
 const { VISUAL_SOURCE } = require('../contracts');
 const { VisualAttemptBudget, ATTEMPT_OUTCOME, buildTextFallbackNote } = require('../domain/visual-attempt-budget');
+const imageNecessityLib = require('../domain/image-necessity');
 
 /**
  * 每段最多处理几张图。
@@ -42,6 +43,7 @@ const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
 /** 视觉处理的结果分类，给 UI 与日志用。 */
 const VISUAL_OUTCOME = Object.freeze({
   SKIPPED_NO_REQUEST: 'skipped-no-request',
+  SKIPPED_NOT_NEEDED: 'skipped-not-needed',
   SKIPPED_DISABLED: 'skipped-disabled',
   SKIPPED_EXISTING: 'skipped-existing',
   /** 该知识点已用完配图尝试次数，按产品要求转为简洁文字讲解 */
@@ -63,7 +65,8 @@ class VisualPipelineBridge {
   constructor({
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
     budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null, externalImages = null,
-    semanticSelectionEnabled = false, imageNeedPlanner = null,
+    semanticSelectionEnabled = false, imageNeedPlanner = null, imageNecessity = null,
+    externalImagePolicy = 'whitelist',
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -105,6 +108,10 @@ class VisualPipelineBridge {
     this.imageNeedPlanner = imageNeedPlanner && typeof imageNeedPlanner.planImageNeeds === 'function'
       ? imageNeedPlanner
       : null;
+    this.imageNecessity = imageNecessity && typeof imageNecessity.decideImageUse === 'function'
+      ? imageNecessity
+      : null;
+    this.externalImagePolicy = String(externalImagePolicy || 'whitelist');
     /**
      * 配图尝试上限。产品要求：一个知识点试 N 次还拿不到图，就不再试，
      * 转为简洁文字讲解——而不是无限重试或留一个空洞。
@@ -145,7 +152,7 @@ class VisualPipelineBridge {
     const declared = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
     // 图片配额是硬约束，不听模型自觉：真机上"每段都配一张"会让笔记变成图片墙。
     // 超出的请求直接丢弃并计数，不进入规划、不下载、不裁图。
-    const requests = declared.slice(0, MAX_VISUAL_REQUESTS_PER_SEGMENT);
+    let requests = declared.slice(0, MAX_VISUAL_REQUESTS_PER_SEGMENT);
     const droppedRequests = declared.length - requests.length;
     if (!requests.length) {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_NO_REQUEST, requests: 0 });
@@ -164,7 +171,48 @@ class VisualPipelineBridge {
       && typeof this.visualCoordinator.materialize === 'function');
     // 兼容旧任务：没有 kind 的历史请求维持 video-first，裁不到时再外搜。
     // 新模型显式声明来源后才启用严格来源语义，不允许跨来源兜底。
-    const requestKind = declaredKind || (videoReady ? 'legacy-video-first' : VISUAL_SOURCE.EXTERNAL);
+    let requestKind = declaredKind || (videoReady ? 'legacy-video-first' : VISUAL_SOURCE.EXTERNAL);
+    let preAnalyzedLayouts = null;
+    let preAnalyzedEvidence = null;
+    let preLayoutNotes = [];
+    let necessity = null;
+    if (this.imageNecessity && videoReady && bundle) {
+      try {
+        const analyzed = await this.extractLayouts(bundle, { signal });
+        preAnalyzedLayouts = analyzed.layouts;
+        preAnalyzedEvidence = analyzed.evidence;
+        preLayoutNotes = analyzed.notes;
+        necessity = this.imageNecessity.decideImageUse({
+          request: requests[0],
+          layouts: analyzed.layouts,
+          partition: job?.media?.videoMeta?.partition || '',
+          externalPolicy: this.externalImagePolicy,
+        });
+        if (necessity.source === 'none') {
+          return this.record(draft, {
+            outcome: VISUAL_OUTCOME.SKIPPED_NOT_NEEDED,
+            requests: requests.length,
+            reason: necessity.reason,
+            imageNecessity: necessity,
+            layoutNotes: preLayoutNotes,
+          });
+        }
+        if (necessity.source === 'internal_crop') {
+          requestKind = VISUAL_SOURCE.VIDEO_CROP;
+          requests = [{
+            ...requests[0],
+            kind: VISUAL_SOURCE.VIDEO_CROP,
+            sourceEvidenceRefs: necessity.evidenceIds.slice(),
+          }];
+        } else if (necessity.source === 'external') {
+          requestKind = VISUAL_SOURCE.EXTERNAL;
+          requests = [{ ...requests[0], kind: VISUAL_SOURCE.EXTERNAL }];
+        }
+      } catch (error) {
+        this.report(error);
+        necessity = { source: requestKind === VISUAL_SOURCE.EXTERNAL ? 'external' : 'internal_crop', reason: `图片必要性检查失败，保留原来源：${error?.message ?? error}` };
+      }
+    }
 
     if (requestKind === VISUAL_SOURCE.EXTERNAL && !this.externalImages) {
       return this.recordWithPendingNote(draft, {
@@ -232,7 +280,10 @@ class VisualPipelineBridge {
     } else {
       try {
         // video_crop 与无 kind 的旧任务都从课堂帧规划；后者保留历史外搜回退。
-        const { layouts, evidence, notes } = await this.extractLayouts(bundle, { signal });
+        const analyzed = preAnalyzedLayouts
+          ? { layouts: preAnalyzedLayouts, evidence: preAnalyzedEvidence, notes: preLayoutNotes }
+          : await this.extractLayouts(bundle, { signal });
+        const { layouts, evidence, notes } = analyzed;
         layoutAnalyzedCount = Object.keys(layouts).length;
         layoutNotes = notes;
         const semanticTarget = requests
@@ -293,6 +344,7 @@ class VisualPipelineBridge {
           ...frame.semanticTrace,
         })),
       materializeFailures,
+      imageNecessity: necessity,
       assetRecords: assets.slice(0, 12).map((asset) => ({
         path: asset.path, assetId: asset.assetId, source: asset.source, kind: asset.kind,
         evidenceId: asset.evidenceId, atMs: asset.atMs,
@@ -740,16 +792,9 @@ class VisualPipelineBridge {
     return { draft, visual: this.last };
   }
 
-  /** 有需求但拿不到图：正文末尾标"待补充图示"，而不是留一个空想。 */
+  /** 图片失败只记诊断；不得为了提醒配图而改动知识正文。 */
   async recordWithPendingNote(draft, visual) {
-    let markdown = String(draft?.markdown ?? '');
-    try {
-      const note = buildPendingBlock(visual);
-      if (note) markdown = markdown.replace(/\s+$/, '') + `\n\n${note}`;
-    } catch (error) {
-      this.report(error);
-    }
-    return this.record({ ...draft, markdown }, visual);
+    return this.record(draft, visual);
   }
 
   report(error) {
@@ -764,8 +809,8 @@ class VisualPipelineBridge {
  * 读者必须知道"这里本该有图但没生成"，否则会以为自己看漏了。
  */
 function buildPendingBlock(visual) {
-  const reason = visual?.reason || '图片未生成';
-  return `> **待补充图示**\n> ${reason}。本段正文仍按证据完整保留。`;
+  void visual;
+  return '';
 }
 
 module.exports = { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock };

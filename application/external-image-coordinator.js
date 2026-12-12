@@ -55,6 +55,9 @@ const REJECTED_DECLARED_MIME = Object.freeze([
 ]);
 
 const REJECT_CODE = Object.freeze({
+  SOURCE_NOT_WHITELISTED: 'SOURCE_NOT_WHITELISTED',
+  UNREADABLE_IMAGE: 'UNREADABLE_IMAGE',
+  QUALITY_REJECTED: 'QUALITY_REJECTED',
   LICENSE_UNKNOWN: 'LICENSE_UNKNOWN',
   LICENSE_RESTRICTED: 'LICENSE_RESTRICTED',
   LICENSE_INVALID: 'LICENSE_INVALID',
@@ -105,6 +108,9 @@ function createExternalImageCoordinator({
   personalStudy = false,
   onState = null,
   minSize = {},
+  allowedHosts = [],
+  probeImageSize = null,
+  judge = null,
 } = {}) {
   if (!searchProvider || typeof searchProvider.search !== 'function') {
     throw new Error('external-image-coordinator 需要带 search() 的 searchProvider');
@@ -115,9 +121,12 @@ function createExternalImageCoordinator({
   if (!assetStore || typeof assetStore.saveVisual !== 'function') {
     throw new Error('external-image-coordinator 需要带 saveVisual() 的 assetStore');
   }
-  const judge = license && typeof license.classifyLicense === 'function' ? license : licenseLib;
+  const licenseJudge = license && typeof license.classifyLicense === 'function' ? license : licenseLib;
   const minWidth = Number(minSize.width ?? DEFAULT_MIN_SIZE.width);
   const minHeight = Number(minSize.height ?? DEFAULT_MIN_SIZE.height);
+  const whitelist = (Array.isArray(allowedHosts) ? allowedHosts : [])
+    .map((host) => String(host || '').trim().toLowerCase())
+    .filter(Boolean);
   /** visualId → {asset, rejected}：同一进程内重复解析不再下载。 */
   const resolved = new Map();
 
@@ -140,9 +149,20 @@ function createExternalImageCoordinator({
   /**
    * 把一条搜索结果处理成资产。返回 `{ok:true, asset}` 或 `{ok:false, rejected}`。
    */
-  async function resolveOne({ result, courseKey, topicKey, kind, signal }) {
+  async function resolveOne({ result, courseKey, topicKey, kind, query = '', signal }) {
+    if (whitelist.length) {
+      let host = '';
+      try { host = new URL(result.pageUrl).hostname.toLowerCase(); } catch { host = ''; }
+      const allowed = host && whitelist.some((entry) => host === entry || host.endsWith(`.${entry}`));
+      if (!allowed) {
+        return {
+          ok: false,
+          rejected: reject(result, REJECT_CODE.SOURCE_NOT_WHITELISTED, `来源 ${host || '未知站点'} 不在许可白名单内`),
+        };
+      }
+    }
     // ---- 1. 许可：unknown 与 restricted 都不可用，且原因必须可分辨 ----
-    const license = judge.classifyLicense({
+    const license = licenseJudge.classifyLicense({
       licenseName: result.licenseText,
       licenseUrl: result.licenseUrl,
       pageUrl: result.pageUrl,
@@ -151,7 +171,7 @@ function createExternalImageCoordinator({
     // personalStudy：用户明确这是个人学习自用的笔记，允许"许可未知"的图进入，
     // 但强制带来源与待核实标记（见 domain/image-license 的注释）。
     // 明确禁止再利用（restricted）的仍然拒绝——那不是"不知道"，是"说了不行"。
-    const usable = judge.isUsableForNote(license, { personalStudy });
+    const usable = licenseJudge.isUsableForNote(license, { personalStudy });
     if (!usable.ok) {
       const code = license.status === licenseLib.LICENSE_STATUS.RESTRICTED
         ? REJECT_CODE.LICENSE_RESTRICTED
@@ -191,6 +211,44 @@ function createExternalImageCoordinator({
         ok: false,
         rejected: reject(result, REJECT_CODE.DOWNLOAD_FAILED, `下载失败（${fetched.code}）：${fetched.reason}`),
       };
+    }
+
+    if (typeof probeImageSize === 'function') {
+      const size = probeImageSize(fetched.buffer);
+      if (!size || !(size.width > 0) || !(size.height > 0)) {
+        return {
+          ok: false,
+          rejected: reject(result, REJECT_CODE.UNREADABLE_IMAGE, '下载内容不是可识别的 PNG/JPEG/WebP 图片'),
+        };
+      }
+      if (size.width < minWidth || size.height < minHeight) {
+        return {
+          ok: false,
+          rejected: reject(result, REJECT_CODE.TOO_SMALL, `真实尺寸 ${size.width}×${size.height} 低于下限 ${minWidth}×${minHeight}`),
+        };
+      }
+    }
+
+    if (typeof judge === 'function') {
+      let verdict;
+      try {
+        verdict = await judge({
+          buffer: fetched.buffer,
+          mime: fetched.mime,
+          topic: query || topicKey,
+          alt: result.title || '',
+          pageUrl: result.pageUrl || '',
+          signal,
+        });
+      } catch (error) {
+        verdict = { ok: false, reason: `视觉审核异常：${error?.message || error}` };
+      }
+      if (!verdict || verdict.ok !== true) {
+        return {
+          ok: false,
+          rejected: reject(result, REJECT_CODE.QUALITY_REJECTED, verdict?.reason || '视觉审核未通过'),
+        };
+      }
     }
 
     // ---- 5. 落盘：失败（含配额超限）不产生资产 ----
@@ -282,8 +340,11 @@ function createExternalImageCoordinator({
       return { ok: false, assets: [], rejected: [], reason: '检索词为空，不发搜索请求' };
     }
 
-    report({ phase: 'searching', topicKey: topic, query: text });
-    const searched = await searchProvider.search({ query: text, limit, signal });
+    const siteScopedQuery = whitelist.length
+      ? `${text}（${whitelist.map((host) => `site:${host}`).join(' OR ')}）`
+      : text;
+    report({ phase: 'searching', topicKey: topic, query: siteScopedQuery });
+    const searched = await searchProvider.search({ query: siteScopedQuery, limit, signal });
     if (!searched || searched.ok !== true) {
       const failure = searched || {};
       const reason = `搜索失败（${failure.code || 'UNKNOWN'}）：${failure.reason || '提供方没有返回原因'}`;
@@ -321,7 +382,7 @@ function createExternalImageCoordinator({
         continue;
       }
 
-      const outcome = await resolveOne({ result, courseKey: key, topicKey: topic, kind, signal });
+      const outcome = await resolveOne({ result, courseKey: key, topicKey: topic, kind, query: text, signal });
       if (outcome.ok) {
         resolved.set(visualId, { asset: outcome.asset, rejected: null });
         assets.push(outcome.asset);
@@ -422,7 +483,7 @@ function createExternalImageCoordinator({
         else rejected.push(cached.rejected);
         continue;
       }
-      const outcome = await resolveOne({ result, courseKey: key, topicKey: topic, kind, signal });
+      const outcome = await resolveOne({ result, courseKey: key, topicKey: topic, kind, query: topicHint || topic, signal });
       if (outcome.ok) {
         resolved.set(visualId, { asset: outcome.asset, rejected: null });
         assets.push(outcome.asset);

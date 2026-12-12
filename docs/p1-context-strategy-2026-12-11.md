@@ -21,7 +21,7 @@
 | --- | --- | --- | --- | --- |
 | `contextStrategy` 三档（compact 2 / balanced 5 / full 全文） | 只有 `settings.contextEntries = 3`，**没有任何生产消费者** | 设置是死的；三档不存在 | 新增 `domain/follow-context.js` 定义策略与预算；设置页改为下拉；协调器每次生成现读 | 已实现、已单测、已接线测试 |
 | 标题树 + 近邻原文 | `previousBody()` 已存在且有测试，但 `generateAndCommit()` 从不调用；生产只送扁平章节/概念/公式/例题清单 | 模型看不到"上一段正文"，也看不到条目属于哪一节 | `course-context.buildTitleTree/formatTitleTree`；`follow-context.selectNearContext` | 已实现、已单测、已接线测试 |
-| 默认 balanced | 旧默认 3 条，且不生效 | 默认值没有产品含义 | `DEFAULTS.contextStrategy = 'balanced'` | 已实现、已单测 |
+| 默认整篇 | 旧默认 3 条，且不生效 | 默认值没有产品含义 | 后续默认改为 `full`；旧 `balanced` 配置一次性迁移，之后保留用户选择 | 已实现、已单测 |
 | 近邻原文按预算裁剪 | 无 | 全量注入会挤掉证据 | 三档字符预算（600/1600/8000）；从最早处裁剪并标记 | 已实现、已单测 |
 | Prompt 删除重复定义许可 | 提示词已有"本段没有新增知识点时写一句极短连接说明"与"不允许过度去重"两节 | 无代码缺口 | **不改 Prompt**：再写一遍会制造版本漂移与评测分叉 | 代码审阅 |
 | `max_tokens 1200 → 2400` / `finish_reason` 兜底 | 生产已是动态预算（follow 档 4000 起），截断进 `BLOCKED`，不自动二分、不部分提交 | 无代码缺口 | **不改** | 代码审阅 + 既有测试 |
@@ -33,7 +33,7 @@
 
 1. **设置键**：`contextEntries`（0–10 的滑块）被 `contextStrategy`（compact / balanced / full）
    取代。旧 `data.json` 里的 `contextEntries` 不再读取；没有数据迁移，也不会影响笔记与账本。
-2. **默认值**：balanced，回传最近 5 段正文。
+2. **默认值**：`full`，回传整篇正文；只在字符或模型预算触顶时收缩。
 3. **Prompt 形状**：标题树替代原来的三份扁平清单；概念/公式/例题归入所属章节。
    `## 已写入的最近正文` 区块保留原名称与"不要重写"语义，并增加本次实际段数。
    标题树预算不足时**先锁定当前章节所在的根节点**；若该根节点自身仍超预算，

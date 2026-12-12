@@ -544,7 +544,7 @@ class VMSettingTab extends PluginSettingTab {
      *
      * 这一区必须回答三个问题，缺一个用户就不敢开：
      *   1. 开了会得到什么（从视频帧里裁出板书/例题图并嵌进笔记）；
-     *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，只标"待补充图示"）；
+     *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，原因只进诊断）；
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
     section('visual', '视觉素材', false, 'image');
@@ -574,7 +574,7 @@ class VMSettingTab extends PluginSettingTab {
     new Setting(sectionContainer)
       .setName('保存视频板书与例题截图')
       .setDesc('从跟随中的画面里裁出板书、板图、例题区域并嵌入笔记。图裁不出来时正文照常写入，'
-        + '只在段末标「待补充图示」——不会因为配图失败而丢掉这一段的笔记。')
+        + '原因只写入诊断，不会因为配图失败而改动或丢掉这一段的笔记。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.visualAssets).onChange(async (value) => {
         this.plugin.settings.visualAssets = value;
         await this.plugin.saveData(this.plugin.settings);
@@ -619,13 +619,29 @@ class VMSettingTab extends PluginSettingTab {
     new Setting(sectionContainer)
       .setName('个人学习：允许来源不明的图')
       .setDesc('打开后，许可未知的外部图片也会写入笔记，但强制带上来源链接与「许可待核实」标记。'
-        + '仅用于个人复习；对外分享或发表时请关掉。')
+        + '默认关闭；当前计划只自动采用许可白名单站点。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.imageSearchPersonalStudy).onChange(async (value) => {
         this.plugin.settings.imageSearchPersonalStudy = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
         notifyVisualRuntimeReload();
       }));
+
+    new Setting(sectionContainer)
+      .setName('外部图片策略')
+      .setDesc('白名单模式只自动采用 Wikimedia Commons、OpenStax、NASA/NOAA 等可核验来源；'
+        + '个人学习模式才允许未知许可图片，关闭则完全不用外网图。')
+      .addDropdown((d) => d
+        .addOption('whitelist', '许可白名单（推荐）')
+        .addOption('personal-study', '个人学习放宽')
+        .addOption('off', '关闭外部图片')
+        .setValue(this.plugin.settings.externalImagePolicy || 'whitelist')
+        .onChange(async (value) => {
+          this.plugin.settings.externalImagePolicy = value;
+          await this.plugin.saveData(this.plugin.settings);
+          renderVisualStatus();
+          notifyVisualRuntimeReload();
+        }));
     renderVisualStatus();
 
     section('capture', '播放与采集', false, 'play-circle');
@@ -812,7 +828,7 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('上下文策略')
-      .setDesc('标题树始终附带；这里只控制最近原文回传段数。')
+      .setDesc('默认传整篇目标笔记与标题树；只有预算不足时才自动收缩，实际策略会写入任务账本。')
       .addDropdown((d) => {
         for (const option of CONTEXT_STRATEGIES) d.addOption(option.id, option.label);
         d.setValue(normalizeContextStrategy(this.plugin.settings.contextStrategy));
@@ -822,6 +838,28 @@ class VMSettingTab extends PluginSettingTab {
           await this.plugin.saveData(this.plugin.settings);
         });
       });
+
+    new Setting(sectionContainer)
+      .setName('检查点整理段数')
+      .setDesc('累计达到该段数后，只用已有段落做整篇分组和排序；发现手写或来源不明内容时自动跳过。')
+      .addSlider((slider) => slider
+        .setLimits(0, 20, 1)
+        .setValue(Number(this.plugin.settings.autoRollupEverySegments) || 0)
+        .setDynamicTooltip()
+        .onChange(async (value) => {
+          this.plugin.settings.autoRollupEverySegments = value;
+          await this.plugin.saveData(this.plugin.settings);
+        }));
+
+    new Setting(sectionContainer)
+      .setName('章节边界提前整理')
+      .setDesc('新章节出现且距上次整理已有若干段时允许提前整理；整理仍只移动插件生成的已有段落。')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.autoRollupAtSection === true)
+        .onChange(async (value) => {
+          this.plugin.settings.autoRollupAtSection = value;
+          await this.plugin.saveData(this.plugin.settings);
+        }));
 
     const budgetHost = sectionContainer.createDiv({ cls: 'setting-item-description vm-token-budget' });
     const renderTokenBudget = () => {

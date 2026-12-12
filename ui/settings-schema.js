@@ -104,8 +104,8 @@ const STYLES = [
 /** 策略 id 列表归 domain/follow-context；标签里的段数/整篇是界面文案，改 nearParagraphs 时必须同步。 */
 const CONTEXT_STRATEGY_LABELS = {
   compact: '精简 — 最近 2 段',
-  balanced: '平衡 — 最近 5 段（推荐）',
-  full: '完整 — 整篇（受字符预算限制）',
+  balanced: '平衡 — 最近 5 段',
+  full: '完整 — 整篇（推荐，预算不足时收缩）',
 };
 
 const CONTEXT_STRATEGIES = STRATEGY_LIST.map((id) => ({
@@ -132,6 +132,7 @@ const DEFAULTS = {
   withImages: true,
   // 上下文
   contextStrategy: DEFAULT_CONTEXT_STRATEGY,
+  contextStrategyMigratedFullV1: false,
   // 百分比是相对于官方可用输入容量/输出上限；输入容量先为最大输出上限留足空间。
   inputBudgetPercent: 100,
   outputBudgetPercent: 100,
@@ -187,6 +188,20 @@ const DEFAULTS = {
   imageSearchByImage: false,
   /** 个人学习自用：允许许可未知的图进笔记（强制带来源与待核实标记）。 */
   imageSearchPersonalStudy: false,
+  // 外网图片只从可核验许可的站点自动采纳。个人学习放宽必须显式改设置。
+  externalImagePolicy: 'whitelist',
+  externalImageWhitelist: [
+    'commons.wikimedia.org',
+    'upload.wikimedia.org',
+    'openstax.org',
+    'nasa.gov',
+    'noaa.gov',
+  ],
+  // 整篇检查点整理：累计段数或章节边界触发，不逐段重写。
+  autoRollupEverySegments: 6,
+  autoRollupAtSection: true,
+  minSegmentsBeforeSectionRollup: 3,
+  noteRollupState: {},
   // 内部
 };
 

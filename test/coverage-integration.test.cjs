@@ -42,7 +42,7 @@ const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibil
 const HANDWRITTEN = '  这一段是手写的，任何自动写入都必须原样保留。\n';
 const noteHead = () => `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${HANDWRITTEN}`;
 
-function makeHarness({ initialNote = noteHead(), contextStrategy = 'balanced' } = {}) {
+function makeHarness({ initialNote = noteHead(), contextStrategy = 'balanced', inputBudgetTokens = null } = {}) {
   const notes = new Map([[NOTE, initialNote]]);
   let jobText = null;
   let coverageText = null;
@@ -76,6 +76,7 @@ function makeHarness({ initialNote = noteHead(), contextStrategy = 'balanced' } 
     audio: audioEvidence,
     parser: parserLib, retry: retryLib, prompt: promptLib,
     getContextStrategy: () => contextStrategy,
+    getInputBudgetTokens: () => inputBudgetTokens,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
     // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
@@ -396,6 +397,57 @@ test('上下文策略真的改变回传正文段数（compact 2 / balanced 5 / f
   const full = await run('full');
   assert.ok(full.msg.includes('NEAR-1'), 'full 应带整篇正文');
   assert.equal(full.job.contextPolicy.paragraphs, 7);
+});
+
+test('full 只在模型输入预算不足时收缩，并把实际降级策略写进账本', async () => {
+  const paragraphs = Array.from({ length: 24 }, (_, index) => (
+    `BUDGET-${index + 1} ${'这是一段需要保留的完整上下文。'.repeat(30)}`
+  ));
+  const note = `---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${paragraphs.join('\n\n')}\n`;
+  const h = makeHarness({
+    initialNote: note,
+    contextStrategy: 'full',
+    inputBudgetTokens: 1800,
+  });
+  const seen = [];
+  h.coordinator.model = {
+    name: 'capture',
+    generate: async (request) => {
+      seen.push(request.message);
+      return {
+        raw: JSON.stringify({
+          section: { action: 'continue', sectionId: 's' },
+          markdown: 'x',
+          evidenceRefs: ['sub-001'],
+        }),
+        finishReason: 'stop',
+      };
+    },
+  };
+  const ing = await h.coordinator.ingest({
+    jobId: 'job:budget',
+    courseId: 'c',
+    sessionId: 's',
+    segmentId: 'g:budget',
+    media,
+    targetPath: NOTE,
+    range: { startMs: 0, endMs: 30000 },
+    samples: [],
+    subtitles: [{ id: 'sub-001', startMs: 0, endMs: 30000, text: '讲' }],
+    nowMs: 0,
+  });
+  const result = await h.coordinator.process(ing.job.jobId, {});
+  assert.equal(result.ok, true, `${result.status} ${result.reason || ''}`);
+  const job = await h.jobStore.get(ing.job.jobId);
+  assert.equal(job.contextStrategy, 'full', '用户请求的仍是 full');
+  assert.equal(job.contextStrategyEffective, 'full-input-budget-capped');
+  assert.equal(job.contextPolicy.requestedStrategy, 'full');
+  assert.equal(job.contextPolicy.budgetLimited, true);
+  assert.equal(job.contextPolicy.inputBudgetTokens, 1800);
+  assert.ok(job.contextPolicy.estimatedInputTokens > 0);
+  assert.ok(job.contextPolicy.paragraphs < 24, '超预算时才允许减少段落');
+  assert.ok(seen[0].includes('BUDGET-24'), '收缩时优先保留最近正文');
+  assert.ok(!seen[0].includes('BUDGET-1 '), '最早正文应在预算不足时被裁掉');
 });
 
 test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', async () => {

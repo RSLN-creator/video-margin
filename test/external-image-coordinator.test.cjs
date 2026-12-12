@@ -205,6 +205,54 @@ test('未声明尺寸的候选不因缺字段被淘汰', async () => {
   assert.equal(result.ok, true, '无法证明过小的候选应放行，而不是因缺字段丢弃');
 });
 
+test('白名单策略在许可判断前拒绝非许可站点', async () => {
+  const { store } = memAssetStore();
+  const provider = fakeProvider([candidate()]);
+  const downloader = fakeDownloader();
+  const coordinator = createExternalImageCoordinator({
+    searchProvider: provider,
+    downloader,
+    assetStore: store,
+    allowedHosts: ['commons.wikimedia.org'],
+  });
+  const result = await coordinator.resolve(ARGS);
+  assert.equal(result.ok, false);
+  assert.equal(result.rejected[0].code, REJECT_CODE.SOURCE_NOT_WHITELISTED);
+  assert.equal(downloader.calls.length, 0);
+});
+
+test('白名单站点通过后仍检查真实尺寸和视觉质量', async () => {
+  const { store } = memAssetStore();
+  const coordinator = createExternalImageCoordinator({
+    searchProvider: fakeProvider([candidate({
+      pageUrl: 'https://commons.wikimedia.org/wiki/File:PN.png',
+    })]),
+    downloader: fakeDownloader(),
+    assetStore: store,
+    allowedHosts: ['wikimedia.org'],
+    probeImageSize: () => ({ width: 1200, height: 800 }),
+    judge: async () => ({ ok: false, reason: '含网站水印' }),
+  });
+  const result = await coordinator.resolve(ARGS);
+  assert.equal(result.ok, false);
+  assert.equal(result.rejected[0].code, REJECT_CODE.QUALITY_REJECTED);
+  assert.match(result.rejected[0].reason, /水印/);
+});
+
+test('真实尺寸低于下限时即使提供方未声明尺寸也拒绝', async () => {
+  const { store, files } = memAssetStore();
+  const coordinator = createExternalImageCoordinator({
+    searchProvider: fakeProvider([candidate({ width: 0, height: 0 })]),
+    downloader: fakeDownloader(),
+    assetStore: store,
+    probeImageSize: () => ({ width: 100, height: 80 }),
+  });
+  const result = await coordinator.resolve(ARGS);
+  assert.equal(result.ok, false);
+  assert.equal(result.rejected[0].code, REJECT_CODE.TOO_SMALL);
+  assert.equal(files.size, 0);
+});
+
 test('下载失败进 rejected，不影响其他候选', async () => {
   const bad = candidate({ imageUrl: 'https://cdn.example.com/bad.png' });
   const good = candidate({ imageUrl: 'https://cdn.example.com/good.png', pageUrl: 'https://example.com/good' });
