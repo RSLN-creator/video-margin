@@ -143,7 +143,7 @@ async function ensureFolder(app, folder) {
   }
 }
 
-async function prepareRun({ url, note, interval, at, startAt }) {
+async function prepareRun({ url, note, interval, at, startAt, rate, adaptive }) {
   const p = app.plugins.plugins['video-margin'];
   if (!p) throw new Error('video-margin 未加载');
   if (!await app.plugins.isEnabled?.('video-margin')) {
@@ -160,8 +160,13 @@ async function prepareRun({ url, note, interval, at, startAt }) {
   if (!key) throw new Error('无法识别当前视频');
 
   const previousInterval = p.settings.recordIntervalSec;
+  const previousAdaptive = p.settings.adaptiveInterval;
   if (Number.isFinite(interval) && interval > 0) {
     p.settings.recordIntervalSec = Math.max(5, Math.round(interval));
+    await p.saveData(p.settings);
+  }
+  if (typeof adaptive === 'boolean' && p.settings.adaptiveInterval !== adaptive) {
+    p.settings.adaptiveInterval = adaptive;
     await p.saveData(p.settings);
   }
 
@@ -200,7 +205,7 @@ async function prepareRun({ url, note, interval, at, startAt }) {
 
   const guest = view.containerEl.querySelector('webview');
   const play = await guest.executeJavaScript(
-    `(async()=>{const v=document.querySelector('video');if(!v)return {ok:false};v.muted=true;${Number.isFinite(startAt) && startAt >= 0 ? `v.currentTime=${startAt};` : ''}await v.play();return {ok:true,current:v.currentTime,duration:v.duration,paused:v.paused}})()`,
+    `(async()=>{const v=document.querySelector('video');if(!v)return {ok:false};v.muted=true;${Number.isFinite(rate) && rate > 0 ? `v.playbackRate=${rate};` : ''}${Number.isFinite(startAt) && startAt >= 0 ? `v.currentTime=${startAt};` : ''}await v.play();return {ok:true,current:v.currentTime,duration:v.duration,paused:v.paused,rate:v.playbackRate}})()`,
     true,
   );
   return {
@@ -219,6 +224,7 @@ async function prepareRun({ url, note, interval, at, startAt }) {
     },
     targetPath,
     previousInterval,
+    previousAdaptive,
     beforeJobs: [...beforeJobs],
     beforeText,
     play,
@@ -289,7 +295,7 @@ async function readRunState({ leafId, beforeJobs, targetPath }) {
   };
 }
 
-async function stopRun({ leafId, previousInterval }) {
+async function stopRun({ leafId, previousInterval, previousAdaptive }) {
   const plugin = app.plugins.plugins['video-margin'];
   const session = plugin.sessions.get(leafId);
   if (session?.enabled) plugin.stop(session);
@@ -304,6 +310,10 @@ async function stopRun({ leafId, previousInterval }) {
     plugin.settings.recordIntervalSec = previousInterval;
     await plugin.saveData(plugin.settings);
   }
+  if (plugin.settings.adaptiveInterval !== previousAdaptive) {
+    plugin.settings.adaptiveInterval = previousAdaptive;
+    await plugin.saveData(plugin.settings);
+  }
 }
 
 (async () => {
@@ -312,6 +322,8 @@ async function stopRun({ leafId, previousInterval }) {
   const note = arg('note', '');
   const interval = numberArg('interval', NaN);
   const startAt = numberArg('at', NaN);
+  const rate = Math.max(0.25, Math.min(4, numberArg('rate', 1)));
+  const adaptive = boolArg('adaptive', null);
   const segments = Math.max(1, numberArg('segments', 2));
   const timeoutMs = Math.max(10000, numberArg('timeout', 180000));
   const settleTimeoutMs = Math.max(10000, numberArg('settle-timeout', 90000));
@@ -333,7 +345,7 @@ async function stopRun({ leafId, previousInterval }) {
     const prepareSource = [openCourse, waitForVideo, ensureFolder, prepareRun]
       .map((fn) => fn.toString())
       .join('\n');
-    prepared = await cdp.evaluate(`(()=>{const sleep=(ms)=>new Promise((resolve)=>setTimeout(resolve,ms));${prepareSource};return prepareRun(${JSON.stringify({ url, note, interval, startAt })})})()`);
+    prepared = await cdp.evaluate(`(()=>{const sleep=(ms)=>new Promise((resolve)=>setTimeout(resolve,ms));${prepareSource};return prepareRun(${JSON.stringify({ url, note, interval, startAt, rate, adaptive })})})()`);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       finalState = await cdp.evaluate(`(${readRunState.toString()})(${JSON.stringify({
@@ -364,6 +376,7 @@ async function stopRun({ leafId, previousInterval }) {
       await cdp.evaluate(`(${stopRun.toString()})(${JSON.stringify({
         leafId: prepared.leafId,
         previousInterval: prepared.previousInterval,
+        previousAdaptive: prepared.previousAdaptive,
       })})`).catch(() => null);
       const settleDeadline = Date.now() + settleTimeoutMs;
       while (true) {
@@ -421,6 +434,8 @@ async function stopRun({ leafId, previousInterval }) {
     noteKey: prepared?.noteKey || null,
     play: prepared?.play || null,
     startAttempts: prepared?.startAttempts || [],
+    playbackRate: rate,
+    adaptiveInterval: adaptive,
     expectedSegments: segments,
     committed,
     settled,
@@ -450,6 +465,8 @@ async function stopRun({ leafId, previousInterval }) {
       committed,
       settled: result.settled,
       settleTimeoutMs,
+      playbackRate: result.playbackRate,
+      adaptiveInterval: result.adaptiveInterval,
       pendingJobIds: result.pendingJobs.map((job) => job.id),
     },
     video: result.video,
