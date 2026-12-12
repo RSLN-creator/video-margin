@@ -11,6 +11,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { MediaAdapter } = require('../adapters/obsidian-media');
+const { assertSerializable } = require('../infrastructure/job-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 test('MediaAdapter diagnostics retain the latest 50 entries per category', () => {
@@ -66,6 +67,24 @@ test('未登记的诊断桶不落盘，避免自由形状悄悄混进导出文�
   const media = new MediaAdapter({});
   media.recordDiagnostic('anythingElse', { url: 'https://example.com/secret' });
   assert.equal(media.diagnostics().anythingElse, undefined);
+});
+
+test('videoMeta 的评论兼容字段不共享引用，可安全写进 Job', async () => {
+  const media = new MediaAdapter({});
+  media.biliParams = async () => ({
+    aid: 1,
+    partition: '知识',
+    uploader: '测试 UP',
+    description: '简介',
+    partTitle: 'P1',
+  });
+  media.hotComments = async () => [{ text: '观众补充', likes: 12 }];
+  const meta = await media.videoMeta({}, {});
+
+  assert.deepEqual(meta.comments, meta.hotComments);
+  assert.notEqual(meta.comments, meta.hotComments);
+  assert.notEqual(meta.comments[0], meta.hotComments[0]);
+  assert.doesNotThrow(() => assertSerializable(meta));
 });
 
 test('debugDump exports MediaAdapter diagnostics to _vm-debug.json', async () => {

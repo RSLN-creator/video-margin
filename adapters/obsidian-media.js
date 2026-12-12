@@ -712,13 +712,19 @@ class MediaAdapter {
       } catch (_) {
         comments = [];
       }
+      // Job 的序列化检查把共享对象引用判为循环引用。comments 与 hotComments
+      // 是兼容别名，不能指向同一个数组/条目；各写一份纯数据副本。
+      const copyComments = () => comments.map((row) => ({
+        text: String(row?.text || ''),
+        likes: Number(row?.likes) || 0,
+      }));
       return {
         partition: params.partition || '',
         uploader: params.uploader || '',
         description: params.description || '',
         partTitle: params.partTitle || '',
-        comments,
-        hotComments: comments,
+        comments: copyComments(),
+        hotComments: copyComments(),
       };
     } catch (error) {
       this.recordDiagnostic('metaWarnings', { field: 'video-meta', error });
