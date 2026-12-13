@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * S6-D 补充验证：提示词改动后，模型会不会**自然**提出配图需求。
+ * Additional S6-D validation: after the prompt change, will the model **naturally** request supporting images?
  *
- * 为什么必须有这一步：
- *   79 个真实任务里 visualRequests 出现 0 次，日志是 skipped-no-request。
- *   这不是接线问题（桥 enabled、帧证据都在），而是模型从不请求。
- *   靠单测只能守住"提示词里有没有那段话"，守不住"模型读了会不会照做"。
+ * Why this step is necessary:
+ *   Across 79 real tasks, `visualRequests` appeared zero times, and the log reported `skipped-no-request`.
+ *   This was not a wiring problem (the bridge was enabled and frame evidence was present); the model simply never made a request.
+ *   Unit tests can verify that the prompt contains the relevant instruction, but cannot establish whether the model follows it.
  *
- * 做法：直接用真实 DeepSeek + 真实提示词 + 一段**带板书截图**的证据，
- * 看返回的 JSON 里有没有 visualRequests。不构造假 draft，不注入倾向。
+ * Method: use the real DeepSeek model, the real prompt, and evidence containing a **board screenshot**,
+ * then inspect whether the returned JSON contains `visualRequests`. Do not construct a fake draft or inject a bias.
  *
- * 用法：node tools/visual-request-live.cjs [--model deepseek-flash] [--runs 3]
- * 密钥：环境变量 DEEPSEEK_API_KEY，或 ~/.dsh/.credentials.yaml 的同名项。
+ * Usage: `node tools/visual-request-live.cjs [--model deepseek-flash] [--runs 3]`
+ * Credential source: the `DEEPSEEK_API_KEY` environment variable or the same key in `~/.dsh/.credentials.yaml`.
  */
 
 const fs = require('node:fs');
@@ -69,7 +69,7 @@ function post(body, { apiKey, model, timeoutMs = 120000 } = {}) {
   });
 }
 
-/** 一张真实的板书截图（隔离库里已有的课程帧）。 */
+/** A real board screenshot from a course frame already stored in the isolated vault. */
 function pickFrameB64() {
   const dir = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault\\Video Notes\\_assets';
   if (!fs.existsSync(dir)) return null;
@@ -149,9 +149,9 @@ async function main() {
           },
         ],
         temperature: 0.3,
-        // 上限必须够：真实课堂段落常写到 3–5k token，
-        // 设 3000 会频繁 finish_reason=length，截断的 JSON 一律解析失败，
-        // 于是"模型没请求配图"与"响应被截断"会混成同一个假结论（实测踩过）。
+        // The output budget must be large enough: real lecture segments often require 3,000–5,000 tokens.
+        // A limit of 3,000 often produces `finish_reason=length`; truncated JSON always fails parsing,
+        // causing a false conclusion that the model did not request images when the response was actually truncated. This has been observed in practice.
         max_tokens: resolveModelRequestConfig({ task: 'goldenVisual' }).maxTokens,
       }, { apiKey, model });
       raw = resp?.choices?.[0]?.message?.content ?? null;
@@ -164,8 +164,8 @@ async function main() {
 
     let parsed = null;
     if (raw) {
-      // 只做"有没有 visualRequests"的判断，不走契约校验：
-      // 这一条要的是模型的意图，不是产物的合法性。
+      // Check only whether `visualRequests` exists; do not run contract validation.
+      // This test is about the model's intent, not the validity of the generated artifact.
       try {
         const text = String(raw).trim().replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/, '');
         parsed = JSON.parse(text);
