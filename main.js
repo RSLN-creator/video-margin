@@ -2282,13 +2282,16 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 后台生成泵：从持久账本取到期任务，逐个生成并提交。
+   * Background generation pump: read due jobs from the persistent ledger, then
+   * generate and commit them one at a time.
    *
-   * 与采集完全解耦：它按账本（磁盘）而不是按内存队列工作，
-   * 因此插件重启、跟随停止、页面关闭都不会让它"忘掉"未写完的段。
+   * This pump is fully decoupled from capture. It works from the disk-backed ledger,
+   * not an in-memory capture queue, so plugin reloads, stopped follow sessions, and
+   * closed media views do not lose unfinished segments.
    *
-   * 单并发且幂等：同一时刻只有一个泵在跑；重复调用只是等同一个 Promise。
-   * 失败不抛给采集侧——采集已经成功，生成失败是另一件事，由任务状态记录。
+   * It is single-concurrency and idempotent: only one pump runs at a time, and
+   * concurrent calls await the same Promise. Failures do not propagate into capture;
+   * capture already succeeded, while generation outcome is recorded on the job.
    */
   pumpGeneration(signal = null) {
     if (!this.pipeline2) return null;
@@ -2325,21 +2328,22 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 一段笔记落笔成功后的收尾：每日笔记关联与朗读。
+   * Run post-commit side effects after a segment is written: daily-note linking and TTS.
    *
-   * 这两项功能原先只挂在旧 `generateSegment` 上，删除旧分支时必须先迁过来，
-   * 否则"删掉旧代码"会顺带删掉用户实际在用的功能。
+   * These operations previously lived only in the legacy generateSegment path. Move
+   * them before removing that path so the migration does not silently remove features
+   * users already rely on.
    *
-   * 两条共同约束：
-   *   - **不阻塞**：两者都是副作用，失败了不该让"这段已写入"变成失败；
-   *   - **留痕**：失败要提示，不能静默——否则用户以为设置没生效。
+   * Both side effects are non-blocking: their failure must not turn a committed note
+   * into a failed job, but each failure must remain visible to the user.
    */
 
   /**
-   * 字幕到手后预生成课程大纲（不等待、失败不影响跟随）。
+   * Prime the course outline after the full subtitle set is available.
    *
-   * 生成时才读转写档案，而档案只有处理过的段；不在这里提前规划，
-   * 第一段永远没有大纲。
+   * Planning during segment generation would use only the transcript ranges already
+   * processed, leaving the first segment without a course-wide outline. Start planning
+   * here without waiting; failure must not block follow.
    */
   primeCourseOutline(binding) {
     const coordinator = this.pipeline2?.coordinator;
@@ -2413,19 +2417,18 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 把刚写入的一段滚进视野，**但不抢焦点**。
+   * Scroll the newly written segment into view without stealing focus.
    *
-   * 为什么是硬约束而不是偏好：跟随期间用户很可能正在视频里操作（拖进度、
-   * 选集），或正在另一个分栏里读别的东西。任何 setActiveLeaf / focus()
-   * 都会把光标从用户手上夺走——打字打到一半跳走，比"没自动滚"糟得多。
+   * During follow, the user may be operating the video (seeking or changing parts) or
+   * reading another pane. Calling setActiveLeaf() or focus() would steal the keyboard
+   * from the user, which is worse than not auto-scrolling.
    *
-   * 因此只用源码模式编辑器自己的滚动接口，不碰 activeLeaf：
-   *   - 编辑器所在叶子不是活动叶子时，**完全不动它**（用户没在看，滚了也是白滚）；
-   *   - 判断"用户是否在上翻"要看**真实滚动位置**，不能只看光标：
-   *     插件追加内容不移动光标，用户滚到顶部读旧内容时光标仍在末尾——
-   *     只判光标会把他从顶部拽回底部；反过来，从没点过这篇笔记时光标停在
-   *     第 0 行，正文一长就永远不滚（静默失效）。
-   *   - 阅读模式没有可靠的"滚到某段"接口，此处直接跳过，不做半成品。
+   * Use only the source-mode editor's own scroll API and never change activeLeaf:
+   * - Do nothing when the editor leaf is not active.
+   * - Detect manual upward scrolling from the actual viewport position, not only the
+   *   cursor. Appending text does not move the cursor, and users may read older content
+   *   while the cursor remains at the end.
+   * - Reading mode has no reliable "scroll to this line" API, so skip it.
    */
   revealLatestSegment(file, signal) {
     if (signal?.aborted || this.unloading) return;
@@ -2468,11 +2471,11 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 与链路无关的来源标签。
+   * Return a source label that distinguishes transcript evidence from other capture
+   * sources. ASR is evidence like a screenshot, but less reliable than native subtitles.
    *
-   * 转写必须在这里体现：它和截图一样是"有证据"，但可靠度低于字幕。
-   * 若只说"截图"，用户会以为这段没有任何声音依据，从而怀疑漏记；
-   * 若混进"字幕"，又会把机器转写误当成老师原话。
+   * Labeling it only as a screenshot would hide that speech evidence exists; labeling
+   * it as subtitles would incorrectly imply the text came directly from the instructor.
    */
   evidenceLabel(segment, bundle) {
     const hasText = Boolean(bundle?.subtitles?.length);
@@ -2652,13 +2655,17 @@ class VideoMarginPlugin extends Plugin {
 
   /** 整理：让模型重写全部受管条目（去重、统一结构）。由用户手动触发。 */
   /**
-   * 整理：让模型合并去重「本插件自己写的」条目。
+   * Reorganize only entries owned by this plugin in the current note.
    *
-   * 安全边界（这是最容易静默毁数据的操作，所以规则写死）：
-   *   - 只处理拥有旧标记或唯一匹配账本摘要的条目
-   *   - MX 手动截图块、任何手写段落、标题、frontmatter 一律不动
-   *   - 先把受管块摘掉，再把整理结果按时间插回，而不是整段替换
-   *   - 改之前备份到插件目录，失败可回滚
+   * User-triggered operation. Never ask the model to rewrite the entire note.
+   *
+   * Safety boundary:
+   * - Process only entries with a legacy ownership marker or a unique matching ledger digest.
+   * - Preserve MX manual screenshot blocks, handwritten paragraphs, headings, and frontmatter.
+   * - Remove the managed blocks first, then insert the reorganized result by timestamp;
+   *   never replace the surrounding note.
+   * - Back up the original note under the plugin directory before writing so the user
+   *   can roll back if anything goes wrong.
    */
   async tidy(s) {
     const view = s.view;
@@ -2757,8 +2764,11 @@ ${payload}`;
   }
 
   /**
-   * 把整理结果写回：先摘掉原受管块，再把新内容按时间逐条插回。
-   * 中间的手写内容、MX 截图、标题全部原地保留。
+   * Write the reorganized managed content back into the note.
+   *
+   * Remove only the original plugin-owned blocks, then insert the new entries in
+   * timestamp order. Preserve handwritten content, MX screenshots, and headings in
+   * their original positions.
    */
   applyTidy(raw, managed, cleaned) {
     // 摘掉受管块（只删这些块自己的行）
@@ -2804,11 +2814,11 @@ ${payload}`;
   /* ---------------- 复习卡（Issue #16） ---------------- */
 
   /**
-   * 复习卡的落地位置：与课程笔记同目录，文件名加后缀。
+   * Store review cards in a separate file beside the course note, using a filename suffix.
    *
-   * 为什么独立文件而不是写进笔记正文（note/cards.js 的硬约束，这里遵守）：
-   * Spaced Repetition 版式会把全文里孤立的一行 `?` 当作问答分隔符。
-   * 卡片混进正文，等于让笔记里每个问句都变成一张卡的分隔线。
+   * Do not put card content in the course note body. The Spaced Repetition plugin uses
+   * a standalone line containing `?` as a question/answer separator; embedding cards
+   * in the course note would turn ordinary questions in the prose into card separators.
    */
   reviewCardsPath(file) {
     const dir = file.parent?.path && file.parent.path !== '/' ? `${file.parent.path}/` : '';
@@ -2817,30 +2827,29 @@ ${payload}`;
   }
 
   /**
-   * 这个文件是不是"复习卡"本身（而不是课程笔记）。
+   * Determine whether a file is already a review-card file rather than a course note.
    *
-   * 为什么必须判断：用户打开复习卡看完、再点一次「生成复习卡」是很自然的动作，
-   * 那时活动文件就是卡片文件。若不拦，会对卡片文件再生成一次卡片，
-   * 得到「… · 复习卡 · 复习卡.md」——而且里面有 `?` 分隔符，
-   * 下一次会被当成分隔符密集的脏笔记继续放大。
+   * Users may naturally open a card file and invoke "Generate Review Cards" again.
+   * Prevent this from creating a doubled suffix and treating every existing `?`
+   * separator as course-note content.
    *
-   * 判据用后缀而不是"文件内容里有没有 #flashcards"：后者在用户手写
-   * 一篇带该标签的笔记时会误判，而文件命名规则是本插件自己定的。
+   * Check the plugin-owned filename suffix rather than searching for #flashcards in
+   * the body, since a user may add that tag to an ordinary note.
    */
   isReviewCardsFile(file) {
     return / · 复习卡$/.test(String(file?.basename || ''));
   }
 
   /**
-   * 复习卡命令作用在哪个笔记上。
+   * Resolve the course note targeted by a review-card command.
    *
-   * 三条来源，按"用户此刻在看什么"排序：
-   *   1. 当前活动的 Markdown 文件 —— 最符合直觉：用户打开课程笔记正文来复习；
-   *   2. 当前活动的媒体视图所绑定的笔记 —— 正在看视频时也能直接生成；
-   *   3. 都没有 → 返回 null，命令不出现在面板里（而不是点了没反应）。
+   * Consider the user's current context in this order:
+   * 1. The active Markdown file, which is the natural source when the user is reviewing a course note.
+   * 2. The note bound to the active media view, allowing generation while watching a video.
+   * 3. Return null when neither exists, so the command is hidden rather than appearing inert.
    *
-   * 为什么必须把 1 放在最前：真机验证时发现 `when()` 只认媒体视图，
-   * 而复习卡恰恰是在"看笔记"时用的，于是命令在最该出现的时刻消失。
+   * Prefer the active Markdown note: the shared when() predicate only recognizes media
+   * views, but review cards are commonly generated while the user is reading a note.
    */
   reviewTargetFile() {
     const active = this.app.workspace.getActiveFile?.();
@@ -2888,10 +2897,11 @@ ${payload}`;
   }
 
   /**
-   * 课程完成：判定 → 写 frontmatter → 提示下次复习。
+   * Determine course completion, update frontmatter, and notify the user about the next review.
    *
-   * 不把“视频播完”直接当完成：观看覆盖率、队列清空、无失败任务都要满足；
-   * 手动确认只放宽“必须自然播完”，不放宽覆盖率和任务状态。
+   * Do not treat video playback reaching the end as sufficient. Completion also requires
+   * adequate coverage, an empty queue, and no failed jobs. Manual confirmation may waive
+   * the requirement to finish playback naturally, but never waives coverage or job-state checks.
    */
   async markCourseComplete(file, { manual = false, quiet = false } = {}) {
     const result = await this.evaluateCourseCompletion(file, { manual });
@@ -2909,7 +2919,10 @@ ${payload}`;
     return result;
   }
 
-  /** 原子写 frontmatter；只覆盖本插件拥有的字段，保留用户属性与标签。 */
+  /**
+   * Update frontmatter atomically, changing only fields owned by this plugin and
+   * preserving user properties and tags.
+   */
   async writeCourseFrontmatter(file, result) {
     const fileManager = this.app.fileManager;
     if (!fileManager?.processFrontMatter) throw new Error('当前 Obsidian 不支持写入笔记属性');
@@ -2936,15 +2949,16 @@ ${payload}`;
   }
 
   /**
-   * 自然播完后的收尾：等**落盘**落定再判完成。
+   * Finalize a naturally completed playback only after capture persistence has settled.
    *
-   * 调用时机由 FollowSession.whenIdle() 保证：进入这里时最后一段的 persist()
-   * 已经完成（成功或明确失败），因此 JobStore 里看得见它。这不是"等久一点"，
-   * 而是等一个语义明确的状态——旧实现靠 queueMicrotask + 轮询，会漏掉
-   * 仍在持久化中的最后一段。
+   * FollowSession.whenIdle() guarantees the last segment's persist() has reached a
+   * terminal state (success or explicit failure), so it is visible in JobStore.
+   * This is a semantic barrier, not an arbitrary delay. The previous queueMicrotask
+   * and polling approach could miss a final segment that was still being persisted.
    *
-   * outcome.stalled 说明落盘失败、队列里还压着段：这时不能写完成，
-   * 也不能说"都写完了"，必须把失败原因交给用户。
+   * If outcome.stalled is true, persistence failed and work remains queued. Do not
+   * write completion metadata or tell the user all notes are finished; report the
+   * actual failure reason instead.
    */
   async handleFollowEnded(follow, snapshot, outcome = null) {
     const file = follow?.binding?.file;
@@ -2985,13 +2999,14 @@ ${payload}`;
   }
 
   /**
-   * 从复习卡反查它对应的课程笔记。
+   * Resolve the course note associated with a review-card file.
    *
-   * 两个来源，都只用**卡片文件里已有的确定性信息**：
-   *   1. 卡片正文里的 `> 来源笔记：[[路径]]`（buildCardsFile 写的）；
-   *   2. 文件名后缀：`X · 复习卡.md` → `X.md`（同目录）。
+   * Use only deterministic information already stored in the card file:
+   * 1. The `> Source note: [[path]]` reference written by buildCardsFile().
+   * 2. The filename suffix, mapping `X · Review Cards.md` back to `X.md` in the same folder.
    *
-   * 反查不到就返回 null，让命令不出现——而不是把卡片文件本身当成课程笔记。
+   * Return null when neither source resolves. Never treat the card file itself as the
+   * course note.
    */
   reviewCardsSourceOf(cardsFile) {
     const dir = cardsFile.parent?.path && cardsFile.parent.path !== '/' ? `${cardsFile.parent.path}/` : '';
@@ -3003,15 +3018,16 @@ ${payload}`;
   }
 
   /**
-   * 从课程笔记正文重建课程上下文，再生成复习卡。
+   * Rebuild course context from the course-note Markdown body before generating cards.
    *
-   * 为什么从**正文**重建而不是读内存里的索引：
-   * 生产链路（coordinator.generateAndCommit）本来就不维护长期 context 实例，
-   * 它每次都 `rebuildFromMarkdown(rawSnapshot)`。复习卡若读内存索引，
-   * 会与笔记正文成为两个事实来源——重启后索引为空，用户会看到"卡没了"。
-   * 正文才是权威数据，这里跟它对齐。
+   * Do not use an in-memory index: the production coordinator rebuilds context from
+   * rawSnapshot on every generation and does not retain a long-lived context instance.
+   * Using a separate in-memory source here would create two authorities; after restart,
+   * the index could be empty while the note still contains all course content.
    *
-   * @param {TFile} file 目标课程笔记（由 reviewTargetFile 解析，不在这里猜）
+   * The Markdown body is the source of truth.
+   *
+   * @param {TFile} file Target course note resolved by reviewTargetFile(); do not guess a path.
    */
   async makeReviewCards(file) {
     try {
@@ -3025,16 +3041,16 @@ ${payload}`;
       // Markdown-rebuilt concept/formula/example IDs remain stable per course.
       const context = rebuildContextFromMarkdown(raw, { courseId });
       /*
-       * 卡片只引用 Vault 中真实存在的本地图片，坏链接不进入复习材料。
+       * Review cards may reference only local image files that exist in the current Vault.
        *
-       * 关键：`![[某图.png]]` 是 Obsidian 的**短链接**，不是路径。
-       * 图片常常放在 `assets/` 之类的子目录里，此时
-       * `getAbstractFileByPath('某图.png')` 返回 null，所有图都会被这里过滤掉——
-       * 真机实测就是这样：笔记里有 `![[vm-test-board.png]]`，
+       * An Obsidian embed such as ![[figure.png]] is a wikilink, not a filesystem path.
+       * Images often live in subfolders such as assets/.
+       * getAbstractFileByPath('figure.png') may return null because the link path must be resolved relative to the source note.
+       * A real run reproduced this: the note contained an image embed, but the generated card file had no image links.
        * 生成的卡片文件里一条嵌入都没有，而 `imagePaths` 在重建阶段是好的。
        *
-       * 正确做法是用链接解析 API：`getFirstLinkpathDest(linkpath, sourcePath)`
-       * 会按 Obsidian 自己的规则（同目录优先、再全库按名匹配）找到真实文件。
+       * Resolve embeds with getFirstLinkpathDest(linkpath, sourcePath), which follows Obsidian's own link-resolution rules.
+       * This checks the source folder first and then resolves matching files across the Vault.
        * 解析成功后把路径换成**真实相对路径**，卡片里写的嵌入才点得开。
        */
       const resolveImage = (candidate) => {
