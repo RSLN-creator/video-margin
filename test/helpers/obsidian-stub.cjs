@@ -1,24 +1,24 @@
 'use strict';
 
 /**
- * Node 测试用的 `obsidian` 替身。
+ * A test stub for `obsidian` in Node.
  *
- * 为什么需要（Issue #19）：插件代码按职责拆成模块后，测试要能 `require('../ui/settings-tab')`
- * 这样**真实模块**。而 Obsidian 只在 Electron 里存在，Node 里没有这个包——
- * 于是任何间接 `require('obsidian')` 都会把测试炸掉，逼着大家回头去"读源码文本"。
- * 这里用 `Module._load` 钩子把 `obsidian` 解析成替身，真实模块就能原样加载。
+ * Why this is needed (Issue #19): after splitting the plugin by responsibility, tests must be able to `require('../ui/settings-tab')`
+ * and load the **real module**. Obsidian exists only inside Electron; the package is unavailable in Node.
+ * Any indirect `require('obsidian')` would therefore crash the test and force tests back to inspecting source text.
+ * This stub intercepts `Module._load` and resolves `obsidian` to a test double, allowing the real modules to load unchanged.
  *
- * 设计原则：替身只提供**方法签名**，不模拟行为。
- * 需要断言行为的地方（例如设置页真的挂上了控件）由调用方注入自己的录制器，
- * 见 `installObsidianStub({ Setting })`。缺方法会立刻抛错，而不是静默放过。
+ * Design principle: the stub provides **method signatures only**; it does not simulate behavior.
+ * Callers inject their own recorders when they need to assert behavior, such as whether the settings page actually attaches controls.
+ * See `installObsidianStub({ Setting })`. Missing methods throw immediately instead of being silently ignored.
  */
 
 const Module = require('node:module');
 
-/** 一个足够宽的空实现：不吞调用，也不假装有效果。 */
+/** A permissive no-op that neither swallows calls nor pretends to produce effects. */
 function noop() {}
 
-/** 基类：只记录构造参数，其余交给调用方按需覆写。 */
+/** Base class that records constructor arguments and leaves other behavior to caller overrides. */
 class StubBase {
   constructor() {
     this.app = {};
@@ -110,7 +110,7 @@ function makeStub(overrides = {}) {
   };
 }
 
-/** 一个够用的假元素：记录子节点、class、文本。 */
+/** A minimal mock element that records children, classes, and text. */
 function makeEl(tag = 'div') {
   const el = {
     tagName: String(tag).toUpperCase(),
@@ -180,9 +180,9 @@ let installed = false;
 let originalLoad = null;
 
 /**
- * 安装替身。
- * @param {object} overrides 覆盖替身里的某个类（例如注入设置页录制器）
- * @returns {() => void} 卸载函数
+ * Install the stub.
+ * @param {object} overrides Override a stub class, for example to inject a settings-page recorder.
+ * @returns {() => void} A function that uninstalls the stub.
  */
 function installObsidianStub(overrides = {}) {
   const stub = makeStub(overrides);
@@ -200,7 +200,7 @@ function installObsidianStub(overrides = {}) {
   };
 }
 
-/** 从 require 缓存里清掉本仓库模块，让下一次 require 拿到干净实例。 */
+/** Remove repository modules from the `require` cache so the next load gets a clean instance. */
 function purgeRepoModules(root) {
   const prefix = String(root).toLowerCase();
   for (const key of Object.keys(require.cache)) {
@@ -209,13 +209,13 @@ function purgeRepoModules(root) {
 }
 
 /**
- * 临时提供全局 `document` / `window`。
+ * Temporarily provide global `document` and `window` objects.
  *
- * 为什么需要：插件的 `onunload()` 会清掉自己挂到 DOM 上的面板
- * （`document.querySelectorAll('.vm-panel')`）。在 Obsidian 里那是真实存在的，
- * 在 Node 里没有——于是一个"卸载时不该拆别人的叶子"的行为测试，
- * 会因为缺 DOM 而测不成。这里只补最小形状，并在回调结束后原样还原，
- * 不把假的 DOM 泄漏给其他测试文件。
+ * Why this is needed: the plugin's `onunload()` removes panels that it attached to the DOM
+ * (using `document.querySelectorAll('.vm-panel')`). These elements exist in Obsidian,
+ * but not in Node. A behavior test ensuring that unload does not remove another plugin's leaf
+ * would otherwise fail because the DOM is missing. Provide only the minimal DOM shape and restore the globals after the callback,
+ * preventing the fake DOM from leaking into other test files.
  */
 function withGlobalDom(fn) {
   const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
