@@ -8,7 +8,7 @@
  *
  * Data flow:
  *   sample → buildEvidenceMessages(sample, promptLib) → { system, message }
- *   → 调用方决定发给谁（真实模型 / 离线快照）
+ *   → The caller decides where to send it (a real model or an offline snapshot).
  *
  * Non-negotiable constraints:
  *   - Build messages with the real modules, never hand-assembled strings. Otherwise the
