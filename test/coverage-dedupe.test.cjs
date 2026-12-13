@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 课程覆盖去重：正反样本。
+ * Course-coverage deduplication: positive and negative cases.
  *
- * 这是本轮最容易犯错的地方——判重过宽会丢内容，判重过窄会重复写。
- * 因此正样本（必须判重）与反样本（必须判不重）都要逐条验证。
+ * This is an easy place to make mistakes: overly broad deduplication loses content; overly narrow deduplication writes duplicates.
+ * Verify every positive case (must deduplicate) and negative case (must not deduplicate).
  *
- * 阈值依据实测：同一逻辑位置跨轮重叠率 95.75%–100%，见 docs/p2-replay-measurement.md。
+ * Thresholds are based on measurements: overlap across repeated runs at the same logical position was 95.75%–100%; see `docs/p2-replay-measurement.md`.
  */
 
 const assert = require('node:assert/strict');
@@ -36,11 +36,11 @@ const rec = (startMs, endMs, over = {}) => ({
 
 test('重叠率用 min(duration) 归一，短段落在长段内即为 1', () => {
   assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 0, endMs: 30000 }), 1);
-  // 完全包含：短段被长段覆盖
+  // Full containment: the shorter segment is covered by the longer one.
   assert.equal(overlapRatio({ startMs: 10000, endMs: 20000 }, { startMs: 0, endMs: 30000 }), 1);
-  // 相邻不重叠
+  // Adjacent intervals do not overlap.
   assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 30000, endMs: 60000 }), 0);
-  // 一半重叠
+  // Fifty-percent overlap.
   assert.equal(overlapRatio({ startMs: 0, endMs: 30000 }, { startMs: 15000, endMs: 45000 }), 0.5);
 });
 
@@ -57,7 +57,7 @@ test('相邻段判定：间隔 1s 内算连续', () => {
 });
 
 test('正样本：同一段重播（抖动 ±2s）必须判为已覆盖', () => {
-  // 实测 P95 抖动 2299ms，这里用最坏情况构造
+  // Measured P95 jitter was 2,299 ms; use a worst-case fixture here.
   const records = [rec(300000, 330000)];
   for (const drift of [-2000, -1000, 0, 500, 1000, 2000]) {
     const d = findCovering({ segment: seg(300000 + drift, 330000 + drift), records });
@@ -143,7 +143,7 @@ test('非法或零长度区间不产生增量时间片', () => {
 
 test('部分重叠判 partial，保留新增内容而不是丢弃', () => {
   const records = [rec(300000, 330000)];
-  // 只重叠一半
+  // Only half overlaps.
   const d = findCovering({ segment: seg(315000, 345000), records });
   assert.equal(d.status, 'partial');
   assert.ok(d.ratio > 0 && d.ratio < DEFAULT_THRESHOLD);
@@ -190,14 +190,14 @@ test('覆盖记录按起点排序，覆盖多个已提交段后仍能正确判�
     records = appendCoverage(records, { media: MEDIA, targetPath: NOTE, range: { startMs: s, endMs: e }, jobId: `j-${s}` });
   }
   assert.deepEqual(records.map((r) => r.startMs), [0, 30000, 60000]);
-  // 第二段重播
+  // Replay the second segment.
   const d = findCovering({ segment: seg(30200, 60700), records });
   assert.equal(d.status, 'covered');
 });
 
 test('失败任务不写覆盖：只有 append 调用才算，未提交就查不到', () => {
   const records = [];
-  // 一个从未 append 的片段（模拟 BLOCKED）
+  // A segment that was never appended (simulating `BLOCKED`).
   const d = findCovering({ segment: seg(300000, 330000), records });
   assert.equal(d.status, 'new', '未提交的片段不得被视为已覆盖');
 });
@@ -214,14 +214,14 @@ test('coveredRanges 只返回同课程同笔记的区间', () => {
 });
 
 /* ------------------------------------------------------------------------ */
-/* 归一口径的漏洞：比例过阈值 ≠ 没有新内容                                    */
+/* Normalized-ratio gap: exceeding the overlap threshold does not mean there is no new content */
 /* ------------------------------------------------------------------------ */
 /*
- * 真机暴露的问题：重叠率是 intersection / min(duration)，是**比例**。
- * 对 30 秒窗口，0.90 意味着 3 秒内容可以判为"已覆盖"而永久丢掉。
- * 而实测重播抖动最大 2382ms —— 3 秒的新增量与抖动同量级，
- * 单看比例无法区分"抖了一下"和"多讲了三秒"。
- * 因此 covered 必须同时要求"未覆盖量"足够小。
+ * Real-device testing exposed a flaw: overlap is `intersection / min(duration)`, a **ratio**.
+ * For a 30-second window, a ratio of 0.90 can classify three seconds of new content as already covered and permanently discard it.
+ * The maximum measured replay jitter was 2,382 ms, putting three seconds of new content in the same range as normal jitter.
+ * The ratio alone cannot distinguish a small timing fluctuation from three seconds of additional instruction.
+ * Therefore, `covered` must also require the amount of uncovered time to be sufficiently small.
  */
 
 test('未覆盖量按并集计算，相接的多条记录不产生假缺口', () => {
@@ -232,7 +232,7 @@ test('未覆盖量按并集计算，相接的多条记录不产生假缺口', ()
 });
 
 test('反样本：比例达标但新增 3 秒尾部必须判 partial，不能吞掉', () => {
-  // 重叠率 27000/30000 = 0.90，恰好等于阈值；但确实是回拖后多讲了 3 秒
+  // Overlap is 27,000 / 30,000 = 0.90, exactly the threshold, but the user actually added three seconds of instruction after seeking backward.
   const records = [rec(300000, 330000)];
   const d = findCovering({ segment: seg(297000, 327000), records });
   assert.equal(d.status, 'partial', '有 3 秒未覆盖内容时不能判已覆盖');
@@ -241,7 +241,7 @@ test('反样本：比例达标但新增 3 秒尾部必须判 partial，不能吞
 });
 
 test('正样本：实测最大抖动 +2382ms 仍判 covered（阈值必须覆盖真实重播）', () => {
-  // 依据 docs/p2-replay-measurement.md 的实测最大值
+  // Use the measured maximum in `docs/p2-replay-measurement.md`.
   const records = [rec(300000, 330000)];
   const d = findCovering({ segment: seg(302382, 332382), records });
   assert.equal(d.status, 'covered', `未覆盖量 ${d.uncoveredMs}ms 在容差内，应判已覆盖`);
