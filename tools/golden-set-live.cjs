@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * Golden Set 真实模型对照。
+ * Golden Set comparison against a real model.
  *
- * 与 tools/golden-set-report.cjs 的分工：
- *   后者只**构建**请求体（不联网，可单测）；
- *   本脚本真正调用 DeepSeek，把返回值交给 note-quality-rubric 评分。
- *   报告里必须区分"请求构建正确"与"模型实际写得好不好"——前者已被单测覆盖，
- *   后者只有真跑才知道。
+ * Responsibilities relative to `tools/golden-set-report.cjs`:
+ *   The report script only **builds** request bodies; it does not access the network and can be unit-tested.
+ *   This script calls DeepSeek and scores the response with `note-quality-rubric`.
+ *   Reports must distinguish correct request construction from actual model output quality. Unit tests cover the former;
+ *   only a live run can establish the latter.
  *
- * 用法：
+ * Usage:
  *   node tools/golden-set-live.cjs [--limit N] [--out path] [--model deepseek-flash]
  *
- * 密钥来源：环境变量 DEEPSEEK_API_KEY，或 ~/.dsh/credentials.yaml 里的同名项。
- * 密钥不打印、不落盘、不进报告。
+ * Credential sources: the `DEEPSEEK_API_KEY` environment variable or the same key in `~/.dsh/credentials.yaml`.
+ * Never print, persist, or include the key in reports.
  */
 
 const fs = require('node:fs');
@@ -40,7 +40,7 @@ function parseArgs(argv) {
   return args;
 }
 
-/** 从凭据库读 key。只读自己的项，不做任何模糊匹配。 */
+/** Read the API key from the credential store. Access only the exact key; do not fuzzy-match. */
 function readKey() {
   if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY.trim();
   const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
@@ -63,8 +63,8 @@ async function callModel({ key, model, system, message, signal }) {
         { role: 'system', content: system },
         { role: 'user', content: message },
       ],
-      // 输出预算来自统一配置（ai/model-request-config 的 golden 档位），
-      // 与生产链路同源：改预算只改那一处，评测才不会悄悄用另一套数字。
+      // The output budget comes from the shared `golden` profile in `ai/model-request-config`,
+      // matching production. Keeping one source of truth prevents evaluation from silently using a different budget.
       max_tokens: resolveModelRequestConfig({ task: 'golden' }).maxTokens,
       stream: false,
       thinking: { type: 'disabled' },
@@ -91,7 +91,7 @@ async function callModel({ key, model, system, message, signal }) {
   };
 }
 
-/** 从响应里取 markdown 正文：真实链路要求 JSON 外壳，所以这里也要按 JSON 解析。 */
+/** Extract the Markdown body from the response. Production requires a JSON wrapper, so parse JSON here as well. */
 function extractMarkdown(text) {
   const raw = String(text || '').trim();
   if (!raw) return { ok: false, reason: '模型返回为空' };
@@ -103,18 +103,18 @@ function extractMarkdown(text) {
     if (typeof markdown === 'string' && markdown.trim()) return { ok: true, markdown };
     return { ok: false, reason: 'JSON 里没有 markdown 字段' };
   } catch (error) {
-    // 截断的 JSON 必须判失败，不能"尽力取点内容"——那会把残缺当成品评分
+    // Truncated JSON must fail. Do not salvage partial text and score an incomplete response as a finished result.
     return { ok: false, reason: `返回不是合法 JSON：${error.message}` };
   }
 }
 
 /**
- * 汇总机器可查的事实，而不是编一个"总分"。
+ * Summarize machine-checkable facts instead of inventing an overall score.
  *
- * 七维质量（事实/逻辑/教学/例题/连续性/表达/公式）里只有两项部分可机检，
- * 其余四项明确标注 machineCheckable:false——它们需要人读。给一个数字总分
- * 会让"提示词跑通了"被误读成"教学质量达标"，这正是规范 §6.2 第 9 条禁止的
- * "把未完成伪装成成功"。
+ * Of the seven quality dimensions (factual accuracy, logic, teaching, examples, continuity, expression, and formulas), only two are partly machine-checkable.
+ * Four others are explicitly marked `machineCheckable: false` because they require human review. A single numeric score
+ * could make "the prompt ran successfully" look like "teaching quality passed," which is the behavior prohibited by rule 9 in §6.2 of the project standards:
+ * "presenting incomplete work as success."
  */
 function summarise(results) {
   const total = results.length || 1;
@@ -131,7 +131,7 @@ function summarise(results) {
     totalPendingChecks: sum((r) => r.evaluation?.machine?.pendingChecks),
     averageChars: Math.round(sum((r) => r.evaluation?.machine?.chars) / total),
     averageLongestParagraph: Math.round(sum((r) => r.evaluation?.machine?.longestParagraph) / total),
-    /** 机器判不了的部分：必须由人读，这里只如实列出维度名。 */
+    /** Dimensions that cannot be judged automatically; list them honestly for human review. */
     humanOnlyDimensions: NOTE_QUALITY_DIMENSIONS.filter((d) => d.machineCheckable === false).map((d) => d.label),
   };
 }
@@ -204,8 +204,8 @@ async function main() {
     failed: results.length - scored.length,
     averageDimensions: summarise(scored.map((r) => r)),
     results,
-    // 诚实声明：这次跑的是**合成样本**，不是真实课程片段。
-    // 它能证明提示词在真实模型上能产出合格结构，不能证明真实课堂上的教学质量。
+    // Disclose that this run uses **synthetic samples**, not real course segments.
+    // It can show that the prompt produces a valid structure with a real model, but it cannot establish teaching quality on actual classroom material.
     disclosure: [
       '样本来自 ai/golden-set.js 的构造样本，不是真实课程录制片段。',
       '样本里的截图只有路径占位，模型没有看到任何像素。',
