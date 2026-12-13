@@ -2,7 +2,7 @@
 
 **Snapshot date:** 2026-12-12 (America/Los_Angeles)  
 **Repository:** [RSLN-creator/video-margin](https://github.com/RSLN-creator/video-margin)  
-**Snapshot commit:** `2f2003ada37771a5c9f6782354cdfad71d7c60d4`  
+**Reviewed main commit:** `70ad34f0c739e182e41e2b81abc19d4ee38af41f`  
 **Plugin version:** `0.4.12`  
 **Product gate:** [Issue #233](https://github.com/RSLN-creator/video-margin/issues/233)
 
@@ -33,7 +33,10 @@ The following results are recorded in the repository’s real-run manifests, scr
 - A **10.86-minute** STEM run using prompt **3.19.0** recorded 6/6 committed jobs, settled state, 0 failed jobs, 11 level-2/3 headings, and 5 real classroom screenshots.
 - A separate **21.87-minute** STEM run recorded 11 committed jobs and settled state. Its earlier prompt version still showed repeated content and weak section hierarchy; it is not proof that the current prompt is already satisfactory.
 - The settings baseline audit recorded 30 screenshots and 0 failing panels across its tested viewport/theme matrix.
-- The latest push workflow for the snapshot commit completed successfully (GitHub Actions run **49018152332**, workflow `verify`). The workflow runs the Core suite as a blocking step; Future feature tests are configured as non-blocking diagnostics.
+- The baseline push workflow for the pre-audit main commit completed successfully (GitHub Actions run **49018152332**, workflow `verify`).
+- Final review PR [#265](https://github.com/RSLN-creator/video-margin/pull/265) was merged as `70ad34f`; its GitHub Actions run **49085570635** passed all checks: Core 1681/1681, Future 51/51, documentation gate, architecture boundaries, replay-stat consistency, and build.
+- Documentation PR [#264](https://github.com/RSLN-creator/video-margin/pull/264) passed a follow-up verification run **49085663640** after the README gained the dynamic test-count command. The initial run failed only because that required command was missing; the corrected run passed.
+- Future feature tests are configured as non-blocking diagnostics in the CI workflow.
 
 ## Known limitations and unresolved evidence
 
@@ -52,7 +55,7 @@ The current design direction is sound:
 - Heuristics such as repetition detection and quality rubrics should remain diagnostic. They must not silently rewrite, delete, or impose a fixed note template.
 - Extra agents, multi-pass critics, fixed note schemas, and additional persistent ledgers should not enter the MVP unless real samples demonstrate a measurable user benefit that outweighs complexity, cost, and latency.
 
-One concrete correctness issue identified in the final review is the heading-depth normalization in `note/markdown-assembler.js`: the current implementation moves every generated heading shallower than H3 to H3, collapsing parent/child relationships. This is tracked in Issue #262 and is being corrected as a focused patch while retaining the managed-note boundary.
+Two concrete correctness issues were corrected in the final review. First, `note/markdown-assembler.js` now shifts the generated heading tree uniformly so the model's parent/child hierarchy is preserved inside the managed note section; headings are clamped at Markdown H6. Second, the real-playback acceptance tools no longer contain machine-specific Obsidian/Vault paths, and the driver now requires an exact absolute Vault path that matches the active Obsidian `FileSystemAdapter.basePath`. These changes are merged in PR #265 (`70ad34f`) and pass CI. The real Obsidian Desktop automation path still requires a human-run check in the intended isolated environment.
 
 ## Human acceptance checklist
 
