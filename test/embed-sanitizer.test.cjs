@@ -20,7 +20,7 @@ const PREFIX = 'Video Notes/_assets';
 /** Default existence check: only sha256-* files under the asset directory are considered present. */
 const assetExists = async (p) => /^Video Notes\/_assets\/[^/]+\/sha256-[0-9a-f]{8,}\.(png|jpg|jpeg|webp|gif)$/i.test(p);
 
-/* ---------------- 路径穿越（最危险） ---------------- */
+/* ---------------- Path traversal (highest risk) ---------------- */
 
 test('路径穿越的引用必须被移除', async () => {
   const md = '正常推导。\n\n![[../../Secret/凭据笔记.md]]\n\n继续。';
@@ -39,7 +39,7 @@ test('多级穿越与反斜杠穿越都要拦', async () => {
   }
 });
 
-/* ---------------- 绝对路径与 URL ---------------- */
+/* ---------------- Absolute paths and URLs ---------------- */
 
 test('绝对路径不得被接受', async () => {
   for (const target of ['/etc/passwd.png', 'C:\\Windows\\a.png', 'D:/a.png']) {
@@ -56,7 +56,7 @@ test('网络图片与 data URL 不得写进正文', async () => {
   }
 });
 
-/* ---------------- 前缀与类型 ---------------- */
+/* ---------------- Prefixes and types ---------------- */
 
 test('资产目录之外的库内文件不得被嵌入', async () => {
   const result = await sanitizeEmbeds('![[Private/diary.md]]', { assetPrefix: PREFIX, exists: async () => true });
@@ -72,7 +72,7 @@ test('SVG 与可执行类型一律拒绝（脚本载体）', async () => {
   }
 });
 
-/* ---------------- 存在性 ---------------- */
+/* ---------------- Existence checks ---------------- */
 
 test('指向不存在资产的引用被移除（规范 §5.3 禁止坏链接）', async () => {
   const result = await sanitizeEmbeds(
@@ -109,7 +109,7 @@ test('谓词只"无法给答案"时不得误杀合法图', async () => {
   }
 });
 
-/* ---------------- 合法引用必须放行 ---------------- */
+/* ---------------- Valid references must be accepted ---------------- */
 
 test('资产目录下真实存在的位图必须保留', async () => {
   const good = 'Video Notes/_assets/BV1xx/sha256-0123456789abcdef.png';
@@ -137,7 +137,7 @@ test('标准 Markdown 图片形态也过同样检查', async () => {
   assert.equal(badResult.markdown.includes('secret'), false);
 });
 
-/* ---------------- 混合与边界 ---------------- */
+/* ---------------- Mixed cases and boundaries ---------------- */
 
 test('混合正文：只移除非法引用，其余一字不动', async () => {
   const good = 'Video Notes/_assets/BV1xx/sha256-0123456789abcdef.png';
@@ -201,7 +201,7 @@ test('代码块内的图片语法同样被处理（不做例外）', async () =>
   assert.equal(result.markdown.includes('../../Secret'), false);
 });
 
-/* ---------------- 默认拒绝：认不出的语法也不能放过（第二轮盲评） ---------------- */
+/* ---------------- Default deny: reject unrecognized syntax too (second blind review) ---------------- */
 
 test('路径含空格时不能在检测中"消失"（上一版加个空格就能绕过）', async () => {
   // The previous Markdown regex used `[^)\s]+` and failed to match the entire embed when a path contained a space,
@@ -316,7 +316,7 @@ test('多条混合形态并存时全部处理', async () => {
   assert.ok(result.markdown.includes('正文。'));
 });
 
-/* ---------------- 调用链级：过滤判据本身（第一轮审查的 P1-1） ---------------- */
+/* ---------------- Call-chain level: verify the filtering predicate itself (review round 1, P1-1) ---------------- */
 
 test('hasEmbedSyntax 认得出 HTML 嵌入，不只看 Markdown 图片语法', () => {
   // The previous caller checked only `markdown.includes('![')`,
