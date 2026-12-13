@@ -347,7 +347,7 @@ class MediaAdapter {
         staleWhy: String(data?.why || ''),
       };
     } catch (_) {
-      Return null when identity cannot be read; callers must treat it as unverifiable rather than guess.
+      // Return null when identity cannot be read; callers must treat it as unverifiable rather than guess.
       return null;
     }
   }
