@@ -236,7 +236,7 @@ function collectAddedLines(diff) {
 function findAddedNonEnglishComments(baseRef) {
   const diff = execFileSync('git', [
     'diff', '--no-ext-diff', '--unified=0', baseRef + '...HEAD', '--', '*.js', '*.cjs',
-  ], { encoding: 'utf8' });
+  ], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   const addedLines = collectAddedLines(diff);
   const findings = [];
   for (const [path, lineSet] of addedLines) {
