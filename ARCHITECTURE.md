@@ -1,14 +1,15 @@
 # Video Margin 2.0 · 系统架构
 
-> 本文是 2.0 的架构契约。任何实现决策与本文冲突时，先改本文再改代码。
-> 历史验收记录在 [`acceptance-log.md`](acceptance-log.md)，不再追加到本文。
+> 本文定义模块边界与架构约束，不是当前产品状态仪表盘。
+> §1.2 与 §1.3 的实现状态表是历史架构盘点快照，不代表 2026-12-12 的真实验收状态；当前能力、未完成项和人工验收门禁以 [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) 为准。
+> 历史验收记录在 [`docs/README.md`](docs/README.md) 中索引，不再追加到本文。
 
 ## 0. 基线
 
 | 项 | 值 |
 | --- | --- |
-| Git 基线 | `0effa368d2a333b025ae48d0c16364c2e39fe12e`（与 `origin/main` 一致） |
-| 落地版本 | 0.4.12 |
+| 历史架构迁移基线 | `0effa368d2a333b025ae48d0c16364c2e39fe12e`（仅用于追溯迁移起点，不是当前 `main`） |
+| 插件版本字段 | 以 `manifest.json` 为准；当前状态快照见 [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) |
 | 运行时 | Obsidian Desktop 1.7.2+，Electron / Chromium |
 | 语言与构建 | CommonJS + esbuild（`build.cjs`），不引入 React、向量库、自建播放器 |
 | 测试 | `npm run test:core` 是发布门槛，`test:future` 不计入门槛。两者的项数与测试文件数一律以 `node tools/test-counts.cjs` 的实测输出为准——本文不写具体数字，因为手抄值会随测试增长漂移（曾漏算一整组），且 CI 会拦手抄 |
