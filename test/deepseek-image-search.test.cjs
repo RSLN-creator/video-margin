@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * DeepSeek 图片搜索适配器的测试。
+ * Tests for the DeepSeek image-search adapter.
  *
- * 这些用例守三件事：
- *   1. 它是"以图搜图"，不假装能按关键词搜；
- *   2. 官方明说 image_url 不可靠，模块必须如实转达这一点，不能当可信地址；
- *   3. 模型没发起搜索时，不能报成"没搜到图"。
+ * These tests protect three behaviors:
+ *   1. This is reverse-image search; do not pretend it supports keyword search.
+ *   2. The official documentation states that `image_url` is unreliable. The adapter must preserve that warning and must not treat the URL as trusted.
+ *   3. When the model does not issue a search, do not report that no images were found.
  */
 
 const assert = require('node:assert/strict');
@@ -21,7 +21,7 @@ const { SEARCH_CODE } = require('../adapters/image-search-provider');
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-/** 造一个返回固定响应的模型替身。 */
+/** Create a model stub that returns a fixed response. */
 function fakeModel({ response = null, error = null, hasKey = true } = {}) {
   return {
     calls: [],
@@ -35,7 +35,7 @@ function fakeModel({ response = null, error = null, hasKey = true } = {}) {
   };
 }
 
-/** 官方文档形状的响应：image_search 结果在 server_tool_calls[].calls[] 里。 */
+/** Response shaped like the official documentation: `image_search` results are in `server_tool_calls[].calls[]`. */
 function imageSearchResponse(items) {
   return {
     choices: [{
@@ -61,7 +61,7 @@ function imageSearchResponse(items) {
   };
 }
 
-/* ---------------- 结果抽取 ---------------- */
+/* ---------------- Result extraction ---------------- */
 
 test('从嵌套两层结构里抽出图片搜索结果', () => {
   const { items, steps, kinds } = extractImageSearchItems(imageSearchResponse([
@@ -101,7 +101,7 @@ test('失败的调用结果不采纳', () => {
   assert.equal(extractImageSearchItems(message).items.length, 0);
 });
 
-/* ---------------- 接口形态 ---------------- */
+/* ---------------- API shape ---------------- */
 
 test('明确标注不支持关键词搜图，且不提供 search()', () => {
   const provider = createDeepSeekImageSearch({ model: fakeModel({ response: imageSearchResponse([]) }) });
@@ -140,7 +140,7 @@ test('没有密钥时报 NOT_CONFIGURED 而不是发请求', async () => {
   assert.equal(model.calls.length, 0);
 });
 
-/* ---------------- 请求构造 ---------------- */
+/* ---------------- Request construction ---------------- */
 
 test('请求声明 deepseek_web_search 且带图，不声明 read_url', async () => {
   const model = fakeModel({ response: imageSearchResponse([{ url: 'https://a.com', image_url: 'https://a.com/i.png' }]) });
@@ -154,7 +154,7 @@ test('请求声明 deepseek_web_search 且带图，不声明 read_url', async ()
   const content = body.messages[0].content;
   assert.ok(content.some((c) => c.type === 'image_url'), '必须带参考图');
   assert.ok(content.some((c) => c.type === 'text' && c.text.includes('反相比例运算电路')), '主题线索要进消息');
-  // 不能声明 read_url：那会把 token 花在抓正文上
+  // Do not declare `read_url`; it would spend tokens fetching page content.
   assert.equal(JSON.stringify(body).includes('deepseek_read_url'), false);
 });
 
@@ -167,7 +167,7 @@ test('不传 topic 时也能构造合法请求', async () => {
   assert.equal(text.includes('这张图属于'), false, '没有主题就不该塞空括号');
 });
 
-/* ---------------- 成功路径 ---------------- */
+/* ---------------- Success path ---------------- */
 
 test('成功时返回统一形状，并显式转达"地址不可靠"', async () => {
   const model = fakeModel({
@@ -186,11 +186,11 @@ test('成功时返回统一形状，并显式转达"地址不可靠"', async () 
   assert.equal(item.pageUrl, 'https://example.com/page');
   assert.equal(item.title, '反相放大电路');
   assert.equal(item.author, '示例站');
-  // 官方不给许可：必须留空，不能编一个
+  // The official response provides no license; leave it empty and do not invent one.
   assert.equal(item.licenseText, '');
-  // 尺寸未知就是 0，不能猜
+  // Unknown dimensions must remain zero; do not guess.
   assert.equal(item.width, 0);
-  // 这条警告必须存在，否则调用方可能直接把 URL 写进笔记
+  // This warning must be present; otherwise the caller might write the URL directly into the note.
   assert.ok(Array.isArray(result.warnings));
   assert.ok(result.warnings.some((w) => w.includes('仅供展示')));
   assert.ok(result.warnings.some((w) => w.includes('安全下载层')));
@@ -208,7 +208,7 @@ test('limit 只截断结果，不改请求内容', async () => {
   assert.equal(result.results.length, 2);
 });
 
-/* ---------------- 失败语义 ---------------- */
+/* ---------------- Failure semantics ---------------- */
 
 test('模型没发起任何搜索时，不能说成"没搜到图"', async () => {
   const model = fakeModel({
