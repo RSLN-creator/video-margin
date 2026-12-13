@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 身份抖动：站内跳到另一支视频时，URL 与播放器会交替读到新旧身份。
+ * Identity flapping: when in-page navigation switches to another video, the URL and player can alternate between old and new identities.
  *
- * 真实现象（正式库 job-store）：同一段媒体时间同时出现两支视频的片段，
- * 时间范围重叠，最终写成两篇笔记；用户看到的是"跟错视频""找不到笔记"。
- * 这里守的是：交替序列不结算、不重绑；单次切换照常立刻生效。
+ * Observed in the production job store: segments from two different videos appeared within the same media-time range,
+ * with overlapping time ranges, and were written into two notes. Users experienced this as following the wrong video or being unable to find the note.
+ * Enforce this rule: do not settle or rebind during an alternating identity sequence; a stable single switch should still take effect immediately.
  */
 
 const assert = require('node:assert/strict');
