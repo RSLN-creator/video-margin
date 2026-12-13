@@ -1,34 +1,34 @@
 'use strict';
 
 /**
- * 设置页「跟随链路」区块的视图模型。
+ * View model for the settings page's follow-pipeline section.
  *
- * 这个模块是什么：把插件的链路运行状态翻译成设置页要显示的一行状态、解释文字和
- * 一组真实可执行的操作。它不碰 Obsidian API，也不渲染 DOM。
+ * This module converts the plugin's pipeline state into a status line, explanatory text, and
+ * a set of real actions for the settings view. It does not call Obsidian APIs or render DOM.
  *
- * 为什么必须单独成模块（F-06）：设置页曾经有一个「启用 2.0 链路」开关，
- * 说明写"关闭时完全走旧链路"。旧链路写入口删除后，那句话已经不成立——
- * 关掉开关的结果不是"回到旧做法"，而是跟随一段都写不进来。
- * 这类谎言无法靠单个函数修掉，因为判断分散在渲染代码里；把它收成一个
- * 纯函数后，测试才能对"用户会看到什么"断言，而不是对 main.js 某行文本断言。
+ * Why this is a separate module (F-06): the settings view used to expose an "enable 2.0 pipeline" switch
+ * whose description claimed that disabling it would restore the legacy pipeline. After the legacy write path was removed, that claim became false:
+ * disabling the switch no longer restored an old behavior; it prevented every follow segment from being written.
+ * This could not be fixed reliably in one function because the logic was scattered through rendering code. Consolidating it into a
+ * pure function lets tests assert what users actually see instead of checking one line of text in main.js.
  *
- * 不可违反的约束：
- *   - 这里**不产生**任何"是否启用链路"的可切换项。产品只有一条写入链路。
- *   - 状态文案只能来自真实运行状态；认不出的状态如实说"未知"，
- *     不能默认说"已启用"——那会让用户以为跟随在写笔记。
- *   - 正式库未授权是安全边界，不是故障：文案要区分"没授权"与"装配失败"。
+ * Invariants:
+ * - Do not create a toggle for enabling or disabling the pipeline; the product has one write path.
+ * - Status text must reflect actual runtime state. Report unrecognized states as unknown,
+ *   rather than defaulting to enabled and implying that follow mode is writing notes.
+ * - An unauthorized production vault is a safety boundary, not an error; distinguish it from assembly failure.
  */
 
 const LINK_KIND = Object.freeze({
-  /** 插件刚加载，还没走到装配完成。 */
+  /** The plugin has loaded, but assembly has not completed yet. */
   PENDING: 'pending',
-  /** 已装配，跟随能写笔记。 */
+  /** Assembly is complete and follow mode can write notes. */
   READY: 'ready',
-  /** 正式库被标记但未显式授权：安全边界，跟随不会写笔记。 */
+  /** The production vault is marked as such but not explicitly authorized; follow mode will not write notes. */
   UNAUTHORIZED: 'unauthorized',
-  /** 装配抛错。 */
+  /** Assembly threw an error. */
   FAILED: 'failed',
-  /** 状态字段缺失或取值不认识。 */
+  /** The status field is missing or contains an unrecognized value. */
   UNKNOWN: 'unknown',
 });
 
@@ -41,17 +41,17 @@ const SCOPE_LABEL = Object.freeze({
 });
 
 /**
- * 所有合法的 kind 取值。
+ * All valid kind values.
  *
- * 为什么不写成 `Object.hasOwn(LINK_KIND, kind.toUpperCase())`：
- * 那个写法依赖"键大写、值小写"这个巧合，任何一个键改了名就会静默失效
- * 并把所有状态判成 unknown——而 unknown 的文案是"跟随可能不会写入笔记"，
- * 恰好是最吓人的那一条。改成按值集合判断，键名怎么改都不会失准。
+ * Do not use `Object.hasOwn(LINK_KIND, kind.toUpperCase())` here:
+ * it relies on the coincidence that keys are uppercase and values lowercase. Renaming a key would silently break the check
+ * and classify every state as unknown, whose user-facing message warns that follow mode may not write notes.
+ * That is the most alarming message. Comparing against the set of values remains correct even when keys are renamed.
  */
 const VALID_KINDS = new Set(Object.values(LINK_KIND));
 
 /**
- * 把链路状态翻译成设置页可显示的一段文字。
+ * Convert pipeline state into text that the settings view can display.
  *
  * @param {{kind?:string, detail?:string, scope?:string}|null|undefined} link
  * @param {{vaultName?:string}} [context]
@@ -113,11 +113,11 @@ function describePipelineLink(link, { vaultName = '' } = {}) {
 }
 
 /**
- * 组装整块「跟随链路」的视图模型。
+ * Build the complete view model for the follow-pipeline section.
  *
- * `actions` 里只允许真实存在的操作：它们由 main.js 按 effect 分派到
- * `drainPipeline2()` 与 `stop(session)`。这里不提供"启用/关闭链路"这类动作，
- * 因为代码里没有第二个写入口可以切过去。
+ * `actions` may contain only operations that actually exist. main.js dispatches them by effect to
+ * `drainPipeline2()` and `stop(session)`. Do not expose enable/disable actions here
+ * because there is no second write path to switch to.
  *
  * @param {{link?:object, vaultName?:string, activeFollows?:number}} input
  */
@@ -128,7 +128,7 @@ function pipelineSettingsView({ link = null, vaultName = '', activeFollows = 0 }
 
   return {
     heading: '跟随链路',
-    /** 区块内只有只读状态与操作按钮，没有"是否启用链路"的开关。 */
+    /** The section contains read-only status and action buttons, not a pipeline enable/disable switch. */
     readOnly: true,
     statusLabel: '当前状态（只读）',
     status,
