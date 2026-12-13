@@ -262,9 +262,9 @@ class MediaAdapter {
     this.biliPlayedCidCache ||= new WeakMap();
 
     let info = await this.biliPlayedCid(view);
-    When page state disagrees with playback, wait briefly and read it again.
-    Observed part-switch windows are about 1.5 seconds; a short wait is usually enough to stabilize identity.
-    This is safer than recording a sample under a stale identity.
+    // When page state disagrees with actual playback, wait briefly and read it again.
+    // Observed part-switch windows are about 1.5 seconds; a short wait usually stabilizes the media identity.
+    // This is safer than recording a sample with a stale identity.
     const deadline = Date.now() + PART_STABLE_WAIT_MS;
     while (info && info.stale && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 120));
