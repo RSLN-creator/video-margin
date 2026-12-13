@@ -809,7 +809,7 @@ function createImageDownloader({
   }
 
   /**
-   * 重定向响应体不参与判定，但必须释放，否则连接池会被慢慢占满。
+   * Redirect response bodies are not used for classification but must be released to avoid exhausting the connection pool.
    * 释放失败不影响本次下载结果，但要留痕（不静默吞掉）。
    */
   async function discardBody(response) {
