@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 以图搜图链路测试（DeepSeek 官方 image_search 接入协调层）。
+ * Tests for the reverse-image-search flow through the DeepSeek `image_search` integration coordinator.
  *
- * 守三件事：
- *   1. 关键词搜图与以图搜图是两条不同入口，混用要明确报错；
- *   2. 官方 image_url 不可靠，每条候选都要实际下载校验，不能直接当资产；
- *   3. 没接以图搜图能力时不做外部补充，而不是假装做了。
+ * Protect three behaviors:
+ *   1. Keyword search and reverse-image search are distinct entry points; mixing them must produce an explicit error.
+ *   2. The official `image_url` is not reliable. Download and validate every candidate instead of treating the URL as an asset.
+ *   3. When reverse-image search is unavailable, do not add external results or pretend that the capability ran.
  */
 
 const assert = require('node:assert/strict');
@@ -36,7 +36,7 @@ function memAssetStore() {
   return { store, files };
 }
 
-/** 关键词搜图替身：resolve() 需要它才能构造协调器。 */
+/** Keyword-search stub required by `resolve()` to construct the coordinator. */
 function fakeTextProvider() {
   return {
     async search() { return { ok: false, code: 'EMPTY', reason: '本用例不走关键词搜图' }; },
@@ -82,7 +82,7 @@ function fakeDownloader({ failUrls = new Set() } = {}) {
   };
 }
 
-/** DeepSeek 风格候选：有 imageUrl 与 pageUrl，但**没有许可信息**。 */
+/** DeepSeek-style candidate with `imageUrl` and `pageUrl`, but **no license metadata**. */
 function dsCandidate(overrides = {}) {
   return {
     title: '共射放大电路',
@@ -105,8 +105,8 @@ function build({ imageProvider = null, results = [dsCandidate()], downloader = f
     imageSearchProvider: imageProvider,
     downloader,
     assetStore: store,
-    // 测试里显式把许可判为可用，以便验证链路本身；
-    // 真实场景下 DeepSeek 不返回许可，会落到 unknown 并被拒（另有用例守这一点）。
+    // The test explicitly marks the license as acceptable so it can verify the flow itself.
+    // In real usage, DeepSeek does not return license data, so the status remains `unknown` and is rejected; another test protects this behavior.
     license: {
       classifyLicense: () => ({ status: 'open', normalized: 'CC0', requiresAttribution: false, note: '测试注入' }),
       isUsableForNote: () => ({ ok: true, reason: '' }),
@@ -116,7 +116,7 @@ function build({ imageProvider = null, results = [dsCandidate()], downloader = f
 
 const ARGS = { courseKey: 'BV1xx', topicKey: 'topic:ce', imageDataUrl: REF_IMAGE, limit: 3 };
 
-/* ---------------- 未接入 ---------------- */
+/* ---------------- Capability unavailable ---------------- */
 
 test('未接入以图搜图时明确说不做，而不是假装搜过', async () => {
   const coordinator = build({ imageProvider: null });
@@ -126,7 +126,7 @@ test('未接入以图搜图时明确说不做，而不是假装搜过', async ()
   assert.equal(result.assets.length, 0);
 });
 
-/* ---------------- 入参校验 ---------------- */
+/* ---------------- Input validation ---------------- */
 
 test('缺参考图时拒绝（这条链路只能以图搜图）', async () => {
   const provider = fakeImageProvider({ results: [dsCandidate()] });
@@ -153,7 +153,7 @@ test('缺 courseKey 或 topicKey 时拒绝', async () => {
   assert.equal(provider.calls.length, 0);
 });
 
-/* ---------------- 成功路径 ---------------- */
+/* ---------------- Success path ---------------- */
 
 test('以图搜图成功：候选经下载校验后落盘为外部资产', async () => {
   const { store, files } = memAssetStore();
@@ -169,10 +169,10 @@ test('以图搜图成功：候选经下载校验后落盘为外部资产', async
   assert.equal(asset.source, VISUAL_SOURCE.EXTERNAL, '外部图片必须标 external，不能混进视频裁切');
   assert.match(asset.path, /^Video Notes\/_assets\/BV1xx\/.+\.png$/);
   assert.equal(asset.sha256.length, 64);
-  // 来源追溯是外部图片的硬前提
+  // Source traceability is mandatory for external images.
   assert.equal(asset.provenance.pageUrl, 'https://example.edu/course/ce');
   assert.equal(asset.provenance.provider, 'deepseek-image-search');
-  // 真的下载过，不是直接把 URL 当资产
+  // The image must actually be downloaded; a URL alone is not an asset.
   assert.deepEqual(downloader.calls, ['https://cdn.example.edu/ce.png']);
   assert.equal(files.size, 1);
 });
@@ -213,10 +213,10 @@ test('同一候选重复解析走幂等，不重复下载', async () => {
   assert.equal(downloader.calls.length, 1, '第二次不该再下载');
 });
 
-/* ---------------- 许可默认拒绝 ---------------- */
+/* ---------------- License default-deny behavior ---------------- */
 
 test('DeepSeek 不返回许可信息时，按默认拒绝处理（不下载）', async () => {
-  // 用真实许可判定（不注入），验证"没有许可文本"会落到 unknown 而被拒
+  // Use the real license classifier (without injection) to verify that missing license text becomes `unknown` and is rejected.
   const provider = fakeImageProvider({ results: [dsCandidate()] });
   const downloader = fakeDownloader();
   const { store } = memAssetStore();
@@ -233,7 +233,7 @@ test('DeepSeek 不返回许可信息时，按默认拒绝处理（不下载）',
   assert.ok(result.rejected.length > 0);
 });
 
-/* ---------------- 失败语义 ---------------- */
+/* ---------------- Failure semantics ---------------- */
 
 test('图片搜索失败时转述提供方原因，不吞成"没找到"', async () => {
   const provider = fakeImageProvider({
