@@ -56,7 +56,7 @@ function cues(lines, startMs = 0, stepMs = 6000) {
 }
 
 const GOLDEN_SAMPLES = [
-  /* ---------------- 电磁场：真实课程（来自用户本机笔记 P3） ---------------- */
+  /* ---------------- Electromagnetic fields: real-course sample (from local note P3) ---------------- */
   {
     key: 'em-gauss-dielectric',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
@@ -82,7 +82,7 @@ const GOLDEN_SAMPLES = [
   {
     key: 'em-boundary-conditions',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // The concepts come from a real note, but captions are rewritten around those concepts; they are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '静电场的边界条件',
@@ -142,7 +142,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['侧面通量 E·2πrL', '上下底面通量为零', '包围电荷 ρ_l L'],
   },
 
-  /* ---------------- 恒定电流：真实课程（P4） ---------------- */
+  /* ---------------- Constant current: real-course sample (P4) ---------------- */
   {
     key: 'em-current-density',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
@@ -184,7 +184,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['连续性方程来自电荷守恒', '恒定条件下退化为 ∇·J=0'],
   },
 
-  /* ---------------- 模拟电子技术：真实课堂形态（构造证据，覆盖学科） ---------------- */
+  /* ---------------- Analog electronics: realistic classroom format (synthetic evidence covering the subject) ---------------- */
   {
     key: 'ae-opamp-virtual-short',
     categories: [CATEGORIES.ANALOG_ELECTRONICS, CATEGORIES.FORMULA_DERIVATION],
@@ -263,7 +263,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['先假设截止再验证', '恒压降模型的 0.7V'],
   },
 
-  /* ---------------- 电路分析 ---------------- */
+  /* ---------------- Circuit analysis ---------------- */
   {
     key: 'ca-kcl-kvl',
     categories: [CATEGORIES.CIRCUIT_ANALYSIS, CATEGORIES.BLACKBOARD_EXAMPLE],
@@ -322,7 +322,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['功率不能叠加', '功率需先求总电压电流'],
   },
 
-  /* ---------------- 数学公式与推导 ---------------- */
+  /* ---------------- Mathematical formulas and derivations ---------------- */
   {
     key: 'math-partial-derivative',
     categories: [CATEGORIES.FORMULA_DERIVATION],
@@ -378,7 +378,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['佩亚诺只给阶，拉格朗日可估误差'],
   },
 
-  /* ---------------- 板书例题 ---------------- */
+  /* ---------------- Worked examples from board notes ---------------- */
   {
     key: 'bb-integral-by-parts',
     categories: [CATEGORIES.BLACKBOARD_EXAMPLE, CATEGORIES.FORMULA_DERIVATION],
@@ -450,7 +450,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['代数余子式的符号规则'],
   },
 
-  /* ---------------- 图形与实验讲解 ---------------- */
+  /* ---------------- Figures and experimental explanations ---------------- */
   {
     key: 'de-multisim-common-emitter',
     categories: [CATEGORIES.DIAGRAM_AND_EXPERIMENT, CATEGORIES.ANALOG_ELECTRONICS],
