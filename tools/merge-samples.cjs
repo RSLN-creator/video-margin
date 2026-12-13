@@ -1,20 +1,20 @@
 'use strict';
 
 /**
- * 章节归并 / 增量写作的 6 类样本验证（真实模型，真实证据）。
+ * Validate six chapter-merge and incremental-writing scenarios using a real model and real evidence.
  *
- * 这个脚本是什么：对每一类"相邻片段"场景，构造**真实的课程证据**
- * （字幕 + 已写入的笔记正文），走真实协调器（ingest → process → Markdown 组装），
- * 再把最终落进笔记的 Markdown 取出来判定。判的是 Markdown，不是模型原始输出。
+ * This script constructs real course evidence for each adjacent-segment scenario
+ * (subtitles plus previously committed note content), runs the real coordinator through ingest -> process -> Markdown assembly,
+ * and evaluates the Markdown that is ultimately written to the note. The subject of evaluation is the committed Markdown, not raw model output.
  *
- * 为什么必须判 Markdown：模型输出正确但组装/合并环节丢内容，用户看到的仍是坏的。
- * 任务要求第 7 条明确"最终验收的是写入后的 Markdown"。
+ * Evaluate Markdown because correct model output is still a failure when assembly or merging drops content before the user sees it.
+ * Acceptance requirement 7 explicitly defines the written Markdown as the final artifact to review.
  *
- * 关键设计——"已写入的正文"是从真实 E1 笔记里取的，不是我编的：
- *   用真实前文才可能复现"模型看到前文后是否续写"这个真实条件。
+ * Key design: the previously written body is taken from a real E1 course note rather than fabricated:
+ * Only real prior content can reproduce the condition in which the model must continue after reading an existing note.
  *
- * 用法：
- *   $env:DEEPSEEK_API_KEY = key        # 或 --key 读取凭据文件
+ * Usage:
+ *   $env:DEEPSEEK_API_KEY = key        # or use --key to read from a credentials file
  *   node tools/merge-samples.cjs [--repeat 2]
  */
 
@@ -70,7 +70,7 @@ function postJson(url, body, headers, timeoutMs = 120000) {
   });
 }
 
-/** 与 main.js 的 ModelAdapter 行为对齐：deepseek-chat，可选图片。 */
+/** Match main.js ModelAdapter behavior: use deepseek-chat, with optional image input. */
 function makeModel(apiKey) {
   let calls = 0;
   return {
@@ -80,7 +80,7 @@ function makeModel(apiKey) {
       calls += 1;
       const content = [{ type: 'text', text: message }];
       for (const img of images) {
-        // 这里不传图：样本靠字幕证据即可复现；图片另行在真实实播里验证
+        // Do not attach images here: the scenario is reproducible from subtitle evidence; images are validated separately during real playback.
         void img;
       }
       const body = {
@@ -119,17 +119,17 @@ const media = createMediaFingerprint({
 const HANDWRITTEN = '  （手写基线：这是用户自己写的内容，AI 不得改动。）\n';
 
 /**
- * "已写入的前文"从哪来：先跑一个**前置片段**，用它真实生成的结果当前文。
+ * Build the previously written context by processing a prerequisite segment first and using its actual generated output.
  *
- * 踩过的坑：最初拿 E1 笔记里的一节当固定前文，结果要么主题对不上
- * （例题 vs 高斯定理），要么干脆没有例题那一节——上下文与证据牛头不对马嘴时，
- * 模型只能新建章节，测出来的是"实验条件错了"，不是归并能力。
+ * A previous approach used a fixed section from the E1 note as context. Its topic often did not match
+ * the target (for example, an example problem versus Gauss's law), or the note did not contain an example section at all.
+ * When context and evidence were unrelated, the model could only create a new section; the test measured a bad setup rather than merge behavior.
  *
- * 正确做法是两段串起来跑：第一段正常生成并写入，第二段在前文基础上生成。
- * 这正是真实跟随的行为：相邻片段本来就该以前一段的结果为上下文。
+ * Run two segments sequentially: generate and commit the first, then generate the second using the first segment's output as context.
+ * This matches real follow mode, where adjacent segments use the preceding segment's result as context.
  */
 const PRIOR = {
-  // 例题2 的开场：选面 + 算通量（真实课堂顺序）
+  // Opening of example problem 2: choose a surface, then calculate flux (actual classroom order).
   example: [
     { id: 'sub-001', startMs: 96000, endMs: 101000, text: '我们看一个例题' },
     { id: 'sub-002', startMs: 101000, endMs: 106000, text: '求无限长均匀带电直线的电场' },
@@ -140,7 +140,7 @@ const PRIOR = {
     { id: 'sub-007', startMs: 128000, endMs: 134000, text: '上下底面通量是零' },
     { id: 'sub-008', startMs: 134000, endMs: 140000, text: '侧面是E乘上2派r乘上L' },
   ],
-  // 高斯定理的积分与微分形式
+  // Integral and differential forms of Gauss's law.
   gauss: [
     { id: 'sub-001', startMs: 120000, endMs: 126000, text: '电场的高斯定律' },
     { id: 'sub-002', startMs: 126000, endMs: 132000, text: '积分形式就是电场的面积分等于电荷除以epsilon0' },
@@ -191,15 +191,15 @@ function makeHarness({ apiKey, initialNote, legacy = false }) {
   });
 
   /**
-   * A/B 对照：把"上下文是否真的送进提示词"退回修复前的行为。
+   * A/B comparison: restore the pre-fix behavior in which context was not passed into the prompt.
    *
-   * 修复前的事实：generateAndCommit 只有在调用方传了 courseContext 时才构建
-   * contextView，而生产链路从不传 → contextView 恒为空串 → 模型看不到
-   * "已写入的正文"和"已有章节清单"。
+   * Before the fix, generateAndCommit built contextView only when the caller supplied courseContext.
+   * The production path never supplied it, so contextView was always empty and the model could not see
+   * the previously written note body or the existing section list.
    *
-   * 这里不复制一份旧代码，而是直接拦在 buildContextView 上返回空串，
-   * 保证 A 组（修复后）与 B 组（修复前）走的是同一份 pipeline，
-   * 唯一差别就是上下文有没有进提示词。否则比出来的可能是别的差异。
+   * Do not duplicate the old implementation. Intercept buildContextView and return an empty string instead,
+   * ensuring the fixed (A) and pre-fix (B) cases use the same pipeline
+   * and differ only in whether context reaches the prompt. Otherwise, the comparison could measure unrelated changes.
    */
   if (legacy) {
     coordinator.context = {
@@ -233,11 +233,11 @@ function ingestInput(range, subtitles, { jobId } = {}) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 每个样本 = 一个"第二段"。前文来自真实 E1 笔记。
- * 期望值写成可判定的结构：
- *   expectNewSection: 是否**允许/应当**新建章节
- *   mustKeep: 必须出现在正文里的关键词（新知识不能丢）
- *   mustNotDuplicate: 不应再完整重复的内容（旧知识不该复述）
+ * Each sample represents a second segment; its prior context comes from the real E1 course note.
+ * Express expected outcomes as machine-checkable fields:
+ *   expectNewSection: whether creating a new section is allowed or expected.
+ *   mustKeep: keywords that must appear in the body so new knowledge is not lost.
+ *   mustNotDuplicate: content that must not be repeated in full because existing knowledge should not be restated.
  */
 const SAMPLES = [
   {
@@ -345,17 +345,17 @@ const SAMPLES = [
 /* 判定                                                                */
 /* ------------------------------------------------------------------ */
 
-/** 干净的起手笔记：只有 frontmatter、随堂笔记标题和一行手写内容。 */
+/** Create a clean starting note with only frontmatter, the lesson-note heading, and one handwritten line. */
 function baseNote() {
   return `---\nvideo: BV1Jc6TYoEzQ\n---\n\n## 随堂笔记\n\n${HANDWRITTEN}`;
 }
 
-/** 一组字幕 → 片段区间。 */
+/** Convert a subtitle group into a segment interval. */
 function rangeOf(cues) {
   return { startMs: cues[0].startMs, endMs: cues[cues.length - 1].endMs };
 }
 
-/** 从最终 Markdown 取出随堂笔记正文。 */
+/** Extract the lesson-note body from the final Markdown. */
 function bodyOf(markdown) {
   const lines = String(markdown || '').split('\n');
   const start = lines.findIndex((l) => /^#{1,6}\s+随堂笔记\s*$/.test(l.trim()));
@@ -363,7 +363,7 @@ function bodyOf(markdown) {
   return lines.slice(start + 1).join('\n');
 }
 
-/** 把 LaTeX 写法折回可比较的文本：\varepsilon_0 / \varepsilon _{0} → epsilon0 等。 */
+/** Normalize LaTeX notation for comparison, such as \varepsilon_0 and \varepsilon _{0} to epsilon0. */
 function normalizeForMatch(text) {
   return String(text || '')
     .replace(/\\varepsilon/g, 'epsilon')
@@ -372,8 +372,8 @@ function normalizeForMatch(text) {
     .replace(/\\pi/g, 'pi')
     .replace(/\\varphi/g, 'phi')
     .replace(/\\phi/g, 'phi')
-    .replace(/\\[a-zA-Z]+/g, ' ') // 其余命令去掉，避免干扰
-    // 下标/上标的写法差异不影响"是否写了这个符号"：\varepsilon_0 与 epsilon0 是同一个
+    .replace(/\\[a-zA-Z]+/g, ' ') // Remove other commands so they do not affect text comparison.
+    // Subscript and superscript formatting does not change symbol identity; \varepsilon_0 and epsilon0 represent the same symbol.
     .replace(/[{}$\\]/g, ' ')
     .replace(/[_^]\s*/g, '')
     .replace(/\s+/g, '')
@@ -381,21 +381,21 @@ function normalizeForMatch(text) {
 }
 
 /**
- * 判定一次样本的结果，返回结构化结论（不抛错）。
+ * Evaluate one sample and return a structured result without throwing.
  *
- * 关于"重复旧内容"的判定口径：要求是"不重复**完整**解释"，
- * 允许一句极短的衔接（如"仍然是求…，第一步仍然是选面，选圆柱面"）。
- * 所以这里不按关键词一刀切，而是按**新增正文里来自前文的关键词密度**判断：
- * 只出现一两次属于正常衔接，成段复述才算缺陷。
+ * For duplicate-content detection, the requirement is to avoid repeating a complete explanation,
+ * while allowing a brief transition sentence that reconnects the current segment to the earlier reasoning.
+ * Do not reject individual shared keywords. Measure the density of prior-context keywords in the newly added body instead:
+ * one or two occurrences are normal continuity; repeating a whole passage is the defect.
  */
 function judge(before, after, sample) {
   const beforeSections = assembler.existingSections(before);
   const afterSections = assembler.existingSections(after);
   const body = bodyOf(after);
   const guardMarkers = (after.match(/<!-- vm-guard:[^>]*-->/g) || []).length;
-  // F-01 之后"待核对"这两个字不再出现在正文（那是模型侧的占位语，已改口径）。
-  // 程序写入的降级说明改成 `> **公式已降级**：`，模型侧的疑点进折叠 callout。
-  // 两个出口分开计数：混成一个数会看不出"是护栏改的"还是"模型自己没把握"。
+  // After F-01, the legacy uncertainty placeholder is no longer written into the note body.
+  // Program-generated formula downgrades use an inline blockquote, while model uncertainty is rendered in a collapsed callout.
+  // Count the two outputs separately so reports can distinguish a guard rewrite from uncertainty expressed by the model.
   const pendingNotes = (after.match(/^> \*\*公式已降级\*\*：/gm) || []).length;
   const uncertainBlocks = (after.match(/^> \[!question\]- 待核实$/gm) || []).length;
   const handKept = after.includes(HANDWRITTEN.trim());
@@ -405,10 +405,10 @@ function judge(before, after, sample) {
   const addedNorm = normalizeForMatch(added);
   const bodyNorm = normalizeForMatch(body);
 
-  // 关键词命中按归一化文本比较（模型用 \varepsilon_0，不能字面比 epsilon0）
+  // Compare keyword hits against normalized text; the model may use \varepsilon_0 rather than the literal form epsilon0.
   const mustKeepMissing = sample.mustKeep.filter((k) => !bodyNorm.includes(normalizeForMatch(k)));
 
-  // 重复判定：关键词在新增段落里密集出现（>=3 次）才认为是成段复述
+  // Treat repeated content as duplication only when prior-context keywords are dense in the new passage (at least three hits).
   const duplicateCounts = {};
   for (const k of sample.mustNotDuplicate || []) {
     const needle = normalizeForMatch(k);
@@ -474,8 +474,8 @@ function readKey() {
   for (const sample of SAMPLES) {
     if (only && !sample.id.includes(only)) continue;
     for (let run = 1; run <= repeat; run += 1) {
-      // 两段串跑：先让前置片段真实生成并写入，再用它的结果当前文跑目标片段。
-      // 这才是真实跟随的形状；固定前文会引入"上下文与证据无关"的假失败。
+      // Run both segments sequentially: generate and commit the prerequisite first, then use its result as context for the target.
+      // This matches real follow mode; fixed context could create false failures when it is unrelated to the evidence.
       const h = makeHarness({ apiKey, initialNote: baseNote(), legacy });
       const prior = PRIOR[sample.prior || 'example'];
       let priorStatus = 'skipped';
@@ -529,7 +529,7 @@ function readKey() {
     }
   }
 
-  // 汇总
+  // Summary.
   console.log('\n=== 汇总 ===');
   const bySample = new Map();
   for (const r of results) {
