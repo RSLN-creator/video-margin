@@ -1,32 +1,34 @@
 'use strict';
 
 /**
- * 外部图片协调层：把"搜索 → 筛许可 → 下载 → 落盘 → 建资产"串成一条可失败、可解释的链路。
+ * Coordinate the external-image pipeline: search, license validation, download, persistence, and asset creation.
  *
- * 这个模块是什么：Q3 的唯一入口。它把三个能力拼在一起——
- * adapters/image-search-provider（找候选）、domain/image-license（判能不能用）、
- * adapters/image-download（拿到可信字节），最后交给 infrastructure/asset-store 落盘，
- * 并产出 contracts.createVisualAsset 认可的资产对象。
+ * This is the only Q3 entry point. It composes three capabilities:
+ * - adapters/image-search-provider finds candidate images.
+ * - domain/image-license decides whether a candidate can be used.
+ * - adapters/image-download retrieves and validates trusted bytes.
+ * It then persists the image through infrastructure/asset-store and creates an asset accepted by
+ * contracts.createVisualAsset().
  *
- * 关键数据流：
- *   resolve({courseKey, topicKey, query, limit, signal})
- *     → searchProvider.search()                     ← 全批失败则直接返回
- *     → 逐条：classifyLicense → isUsableForNote → 尺寸下限 → 声明 MIME
- *     → downloader.download()                       ← 逐条独立失败，不拖垮整批
- *     → assetStore.saveVisual()                     ← 真实落盘才继续
- *     → createVisualAsset({source:'external', ...})
- *     → {ok, assets, rejected}
+ * Data flow:
+ * resolve({ courseKey, topicKey, query, limit, signal })
+ * -> searchProvider.search() (fail the whole request only when all query batches fail)
+ * -> validate each candidate: license, usability, minimum size, and declared MIME
+ * -> downloader.download() (candidate failures remain isolated)
+ * -> assetStore.saveVisual() (continue only after bytes are persisted)
+ * -> createVisualAsset({ source: 'external', ... })
+ * -> { ok, assets, rejected }
  *
- * 不可违反的约束：
- *   - **搜索成功 ≠ 图片可用**。只有走完下载和落盘的结果才算资产；
- *     任何停在 URL 阶段的候选都进 rejected，绝不当作可用结果返回。
- *   - **未落盘不得引用**。assetStore.saveVisual 抛错（含配额超限）时，
- *     该候选进 rejected，不产生资产对象——笔记里不能出现指向不存在文件的链接。
- *   - **许可不可用即淘汰**。unknown（找不到许可）一律不进笔记，需要人工确认；
- *     这是与 domain/image-license 约定好的默认拒绝，本层不许放宽。
- *   - **幂等**。visualId 由 `courseKey + topicKey + imageUrl` 稳定推导，
- *     同一候选重复解析复用同一资产，不重复下载也不产生第二份文件。
- *   - 不静默吞错：每一处失败都写进 rejected 并可经 onState 上报。
+ * Invariants:
+ * - Search success does not mean an image is usable. Only candidates that pass download and persistence become assets.
+ *   URL-only candidates remain in `rejected` and must never be returned as usable images.
+ * - Never reference an image that was not persisted. A save failure, including quota exhaustion, rejects the
+ *   candidate and creates no asset, preventing broken links in the note.
+ * - Unusable or unknown licenses are rejected by default and require human review; this layer must not weaken
+ *   the policy defined by domain/image-license.
+ * - `visualId` is derived from `courseKey + topicKey + imageUrl`, so repeated resolution reuses the same asset
+ *   without another download or duplicate file.
+ * - Failures must not be swallowed silently: each failure is returned in `rejected` and may be reported via onState.
  */
 
 const { createHash } = require('node:crypto');
@@ -39,16 +41,15 @@ const {
 const licenseLib = require('../domain/image-license');
 
 /**
- * 尺寸下限。
+ * Minimum dimensions accepted for an external image.
  *
- * 320×200 的依据：笔记正文宽度约 700–900 px，图片缩到正文宽度时
- * 320 px 的原图仍有约 45% 缩放余量，线稿与示意图的文字还读得出来；
- * 更小的图（缩略图、图标、avatar）放进笔记只会是一片模糊。
- * 高度 200 过滤掉横幅条与装饰性按钮图。
+ * The 320x200 minimum is based on a note body width of roughly 700–900 px. At 320 px source width, a diagram
+ * retains about 45% scaling margin while its lines and labels remain readable. Smaller thumbnails, icons, and
+ * avatars become blurry in the note. A 200 px minimum height also rejects banner strips and decorative controls.
  */
 const DEFAULT_MIN_SIZE = Object.freeze({ width: 320, height: 200 });
 
-/** 声明为这些类型的一定不是可保存位图，早期淘汰以省一次下载。 */
+/** Declared MIME types that cannot be saved as bitmap images; reject them before downloading. */
 const REJECTED_DECLARED_MIME = Object.freeze([
   'image/svg+xml', 'text/html', 'text/plain', 'application/json',
   'application/xhtml+xml', 'text/xml', 'application/xml',
@@ -71,7 +72,7 @@ const REJECT_CODE = Object.freeze({
   BAD_INPUT: 'BAD_INPUT',
 });
 
-/** visualId：来源三方确定，任何一项变化都必须是新资产，否则笔记里会指向错图。 */
+/** Build a visualId from the three source identifiers; changing any one must create a distinct asset. */
 function visualIdFor({ courseKey, topicKey, imageUrl }) {
   const digest = createHash('sha256')
     .update(`${courseKey}\u0000${topicKey}\u0000${imageUrl}`)
@@ -80,17 +81,18 @@ function visualIdFor({ courseKey, topicKey, imageUrl }) {
 }
 
 /**
- * 从搜索结果里取一个合法的视觉类别。
- * 类别只影响笔记里的展示归类，不参与安全判定，因此非法值退回 OTHER 而不是报错。
+ * Normalize a visual category from a search result.
+ *
+ * Category affects note presentation only, not security decisions. Invalid values therefore fall back to OTHER
+ * instead of rejecting the candidate.
  */
 function safeKind(kind) {
   return Object.values(VISUAL_KIND).includes(kind) ? kind : VISUAL_KIND.OTHER;
 }
 
 /**
- * Search providers cap one query at 128 characters. A white-label host list can
- * exceed that by itself, so emit a small number of bounded site-scoped queries
- * instead of sending one invalid request.
+ * Search providers cap one query at 128 characters. A host whitelist can exceed that limit by itself, so split
+ * the whitelist into a small number of bounded site-scoped queries instead of sending an invalid request.
  */
 function whitelistSearchQueries(text, whitelist, maxChars = MAX_SEARCH_QUERY_CHARS) {
   const query = String(text || '').trim();
@@ -123,23 +125,23 @@ function whitelistSearchQueries(text, whitelist, maxChars = MAX_SEARCH_QUERY_CHA
 
 /**
  * @param {object} deps
- * @param {object} deps.searchProvider 实现 search() 的提供方
- * @param {object} deps.downloader 实现 download() 的下载器
- * @param {object} deps.assetStore 提供 saveVisual() 的存储
- * @param {object} [deps.license] 许可判定模块（默认 domain/image-license）
- * @param {(state:object) => void} [deps.onState] 进度上报，异常不得中断解析
- * @param {object} [deps.minSize] 覆盖尺寸下限
+ * @param {object} deps.searchProvider Provider implementing search().
+ * @param {object} deps.downloader Downloader implementing download().
+ * @param {object} deps.assetStore Storage implementing saveVisual().
+ * @param {object} [deps.license] License classifier; defaults to domain/image-license.
+ * @param {(state:object) => void} [deps.onState] Progress callback; callback errors must not interrupt resolution.
+ * @param {object} [deps.minSize] Overrides for minimum image dimensions.
  */
 function createExternalImageCoordinator({
   searchProvider,
-  // 以图搜图是**独立可选**能力：它来自 DeepSeek 联网工具的 image_search，
-  // 与关键词搜图不是同一条 API。不给就不做以图搜图，关键词搜图照常工作。
+  // Reverse image search is an independent optional capability supplied by DeepSeek's image_search tool.
+  // It is a different API from keyword search; without a provider, keyword search remains available.
   imageSearchProvider = null,
   downloader,
   assetStore,
   license = licenseLib,
-  // 个人学习自用：允许许可未知的图进入笔记（仍强制带来源与待核实标记）。
-  // 默认 false，必须由设置显式开启。
+  // Personal-study mode may allow images with unknown licenses, but still requires attribution and a review marker.
+  // It defaults to false and must be explicitly enabled in settings.
   personalStudy = false,
   onState = null,
   minSize = {},
@@ -162,10 +164,10 @@ function createExternalImageCoordinator({
   const whitelist = (Array.isArray(allowedHosts) ? allowedHosts : [])
     .map((host) => String(host || '').trim().toLowerCase())
     .filter(Boolean);
-  /** visualId → {asset, rejected}：同一进程内重复解析不再下载。 */
+  /** Map visualId to { asset, rejected } so repeated resolution in one process does not download again. */
   const resolved = new Map();
 
-  /** 状态上报不能反噬主流程，但必须留痕（用户配置的回调可以是任意代码）。 */
+  /** Report progress without allowing arbitrary user callbacks to break the main pipeline; retain callback errors for diagnostics. */
   const stateErrors = [];
   function report(state) {
     if (typeof onState !== 'function') return;
@@ -181,9 +183,10 @@ function createExternalImageCoordinator({
     return { result, code, reason };
   }
 
-  /**
-   * 把一条搜索结果处理成资产。返回 `{ok:true, asset}` 或 `{ok:false, rejected}`。
-   */
+/**
+ * Resolve one search result into a persisted asset.
+ * Returns `{ ok: true, asset }` or `{ ok: false, rejected }`.
+ */
   async function resolveOne({ result, courseKey, topicKey, kind, query = '', signal }) {
     if (whitelist.length) {
       let host = '';
@@ -196,16 +199,16 @@ function createExternalImageCoordinator({
         };
       }
     }
-    // ---- 1. 许可：unknown 与 restricted 都不可用，且原因必须可分辨 ----
+    // 1. License: unknown and restricted candidates are both unusable, but retain distinct rejection reasons.
     const license = licenseJudge.classifyLicense({
       licenseName: result.licenseText,
       licenseUrl: result.licenseUrl,
       pageUrl: result.pageUrl,
       attribution: result.author,
     });
-    // personalStudy：用户明确这是个人学习自用的笔记，允许"许可未知"的图进入，
-    // 但强制带来源与待核实标记（见 domain/image-license 的注释）。
-    // 明确禁止再利用（restricted）的仍然拒绝——那不是"不知道"，是"说了不行"。
+    // Personal-study mode allows a candidate with an unknown license only when explicitly enabled.
+    // Such assets still require source attribution and a review marker (see domain/image-license).
+    // Restricted assets remain rejected: an explicit reuse prohibition is not the same as missing information.
     const usable = licenseJudge.isUsableForNote(license, { personalStudy });
     if (!usable.ok) {
       const code = license.status === licenseLib.LICENSE_STATUS.RESTRICTED
@@ -214,7 +217,7 @@ function createExternalImageCoordinator({
       return { ok: false, rejected: reject(result, code, `${usable.reason}（${license.note}）`) };
     }
 
-    // ---- 2. 尺寸下限：只看提供方声明的像素，未声明时不拦（无法证伪） ----
+    // 2. Minimum dimensions: use provider-declared pixels only; do not reject when dimensions are absent because the claim cannot be disproved.
     const declaredWidth = Number(result.width) || 0;
     const declaredHeight = Number(result.height) || 0;
     if (declaredWidth > 0 && declaredHeight > 0 && (declaredWidth < minWidth || declaredHeight < minHeight)) {
@@ -228,7 +231,7 @@ function createExternalImageCoordinator({
       };
     }
 
-    // ---- 3. 声明的 MIME：只用来淘汰"肯定不是位图"的候选，不作为可信证据 ----
+    // 3. Declared MIME: reject candidates known not to be bitmaps, but do not treat the declaration as trusted evidence.
     const declaredMime = String(result.mime || '').trim().toLowerCase();
     if (declaredMime && REJECTED_DECLARED_MIME.includes(declaredMime)) {
       return {
@@ -239,7 +242,7 @@ function createExternalImageCoordinator({
 
     const visualId = visualIdFor({ courseKey, topicKey, imageUrl: result.imageUrl });
 
-    // ---- 4. 下载：真实 MIME 由下载器嗅探，这里不信任何声明 ----
+    // 4. Download: the downloader sniffs the actual MIME type; do not trust upstream declarations.
     const fetched = await downloader.download({ url: result.imageUrl, signal });
     if (!fetched.ok) {
       return {
@@ -286,7 +289,7 @@ function createExternalImageCoordinator({
       }
     }
 
-    // ---- 5. 落盘：失败（含配额超限）不产生资产 ----
+    // 5. Persistence: a failed save, including quota exhaustion, must not produce an asset.
     let saved;
     try {
       saved = await assetStore.saveVisual({
@@ -308,7 +311,7 @@ function createExternalImageCoordinator({
       };
     }
 
-    // ---- 6. 建资产：来源与许可是 createVisualAsset 的硬性前提 ----
+    // 6. Create the asset only after provenance and license data are available.
     let asset;
     try {
       asset = createVisualAsset({
@@ -347,18 +350,18 @@ function createExternalImageCoordinator({
     return { ok: true, asset, reused: Boolean(saved.reused) };
   }
 
-  /**
-   * 解析并落盘一个主题的外部图片。
-   *
-   * @param {object} args
-   * @param {string} args.courseKey 库内子目录（与截图同体系）
-   * @param {string} args.topicKey 主题稳定键
-   * @param {string} args.query 检索词
-   * @param {number} [args.limit]
-   * @param {string} [args.kind] 目标视觉类别
-   * @param {AbortSignal} [args.signal]
-   * @returns {Promise<{ok:boolean, assets:Array, rejected:Array, reason?:string, provider?:string}>}
-   */
+/**
+ * Search for external images for one topic, validate candidates, and persist accepted assets.
+ *
+ * @param {object} args
+ * @param {string} args.courseKey Vault-relative directory key shared with captured frames.
+ * @param {string} args.topicKey Stable topic identifier.
+ * @param {string} args.query Search query.
+ * @param {number} [args.limit] Maximum number of candidates to request.
+ * @param {string} [args.kind] Target visual category.
+ * @param {AbortSignal} [args.signal] Cancellation signal.
+ * @returns {Promise<{ok:boolean, assets:Array, rejected:Array, reason?:string, provider?:string}>}
+ */
   async function resolve({ courseKey, topicKey, query, limit = 5, kind = VISUAL_KIND.OTHER, signal = null } = {}) {
     const key = String(courseKey ?? '').trim();
     const topic = String(topicKey ?? '').trim();
@@ -388,7 +391,7 @@ function createExternalImageCoordinator({
       const failures = outcomes.map((result) => `${result?.code || 'UNKNOWN'}: ${result?.reason || '提供方没有返回原因'}`);
       const reason = `搜索失败：${failures.join('；')}`;
       report({ phase: 'search-failed', topicKey: topic, reason });
-      // 搜索整体失败时没有任何候选可筛，这是"没找到"而不是"筛掉了"，必须区分
+      // If every search request fails, there are no candidates to filter. Preserve the distinction between search failure and an empty result set.
       return { ok: false, assets: [], rejected: [], reason };
     }
 
@@ -417,7 +420,7 @@ function createExternalImageCoordinator({
       }
 
       const visualId = visualIdFor({ courseKey: key, topicKey: topic, imageUrl: result.imageUrl });
-      // 幂等：同一候选已经解析成功过，直接复用，不再下载也不再落盘
+      // Idempotency: reuse a previously resolved candidate without downloading or persisting it again.
       if (resolved.has(visualId)) {
         const cached = resolved.get(visualId);
         if (cached.asset) {
@@ -441,7 +444,7 @@ function createExternalImageCoordinator({
     }
 
     if (assets.length === 0) {
-      // 全部被拒时 reason 必须说清"是因为许可/尺寸/下载"，不能只说"没有可用图片"
+      // When every candidate is rejected, explain whether license, size, or download constraints caused the failure.
       const summary = rejected.slice(0, 3).map((r) => r.code).join('、');
       const reason = `搜到 ${candidates.length} 条候选，全部不可用（${summary}${rejected.length > 3 ? ' 等' : ''}）；未写入笔记`;
       report({ phase: 'all-rejected', topicKey: topic, reason, rejected: rejected.length });
@@ -452,25 +455,26 @@ function createExternalImageCoordinator({
     return { ok: true, assets, rejected, provider: successful[0].provider };
   }
 
-  /**
-   * 以图搜图：用一张参考图检索等价/更清晰的外部图片。
-   *
-   * 为什么单独一个入口，而不是让 resolve 兼容两种入参：
-   * 关键词搜图与以图搜图是**两种不同的检索方式**，返回结果的可信度也不同
-   * （前者是"搜到相关图"，后者是"搜到同一张图的其它版本"）。
-   * 混成一个函数会让调用方以为可以随便传，而底层 API 根本不接受关键词。
-   *
-   * 与 resolve 共用后续全部环节：许可判定、下载、嗅探、落盘、造资产。
-   *
-   * @param {object} args
-   * @param {string} args.courseKey
-   * @param {string} args.topicKey
-   * @param {string} args.imageDataUrl 参考图（data URL）
-   * @param {string} [args.topic] 文字线索，帮助模型判断要找哪类图
-   * @param {number} [args.limit]
-   * @param {string} [args.kind]
-   * @param {AbortSignal} [args.signal]
-   */
+/**
+ * Search for equivalent or higher-quality external images using a reference image.
+ *
+ * Keep this as a separate entry point instead of overloading resolve(): keyword search and reverse image search
+ * are different operations with different result semantics. Keyword search finds related images; reverse search
+ * seeks alternate versions of the same image. Combining them would expose an input shape the underlying API
+ * does not support.
+ *
+ * Both entry points share the same downstream validation and persistence path: license checks, download, MIME
+ * sniffing, storage, and asset creation.
+ *
+ * @param {object} args
+ * @param {string} args.courseKey
+ * @param {string} args.topicKey
+ * @param {string} args.imageDataUrl Reference image as a data URL.
+ * @param {string} [args.topic] Text hint to help classify the requested image.
+ * @param {number} [args.limit] Maximum number of candidates.
+ * @param {string} [args.kind] Target visual category.
+ * @param {AbortSignal} [args.signal] Cancellation signal.
+ */
   async function resolveByImage({
     courseKey, topicKey, imageDataUrl, topicHint = '', limit = 5, kind = VISUAL_KIND.OTHER, signal = null,
   } = {}) {
@@ -513,8 +517,8 @@ function createExternalImageCoordinator({
       return { ok: false, assets: [], rejected: [], reason: '图片搜索没有返回候选' };
     }
 
-    // 官方明确说 image_url 可能失效，所以这里对每条候选都要实际下载校验；
-    // 失败的一条不能拖累其余，全部失败才报错。
+    // The provider documents that image_url values may be unavailable, so download and validate each candidate.
+    // A single failed candidate must not abort the remaining results; fail only when all candidates fail.
     const assets = [];
     const rejected = [];
     for (const result of candidates) {
@@ -553,7 +557,7 @@ function createExternalImageCoordinator({
     return { ok: true, assets, rejected, provider: searched.provider };
   }
 
-  /** 诊断用：本进程内已判定过的候选数与状态回调异常。不参与业务判定。 */
+/** Diagnostic counters for resolved candidates and progress-callback errors; not used for business decisions. */
   function stats() {
     let accepted = 0;
     let denied = 0;
