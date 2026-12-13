@@ -1,17 +1,19 @@
 'use strict';
 /*
- * Video Margin — 视频随堂笔记
+ * Video Margin — video lesson notes
  *
- * 底座（已实测，2026-11-30）：
- *   B 站视频在 Obsidian 里是 <webview>，其 webContents 可通过 @electron/remote 拿到，
- *   wc.capturePage() 能在 ~92ms 内截到 1381×1529 的画面，且不暂停播放。
- *   这绕开了 iframe 跨域与 shadow DOM，是唯一真正"应用内 + 不打断"的取帧方式。
- *   本地视频回落 canvas.drawImage。
+ * Tested capture baseline (2026-11-30):
+ * - Bilibili videos are hosted in Obsidian webviews. Their webContents can be
+ *   accessed through @electron/remote.
+ * - wc.capturePage() captures a 1381x1529 frame in about 92 ms without pausing playback.
+ * - This avoids iframe cross-origin restrictions and shadow DOM access. It is the
+ *   supported in-app capture path that does not interrupt playback.
+ * - Local videos use canvas.drawImage as the fallback.
  *
- * 分层：
- *   logic.js        纯函数（时间轴、条目解析、WAV 编码）— 可独立测
- *   adapters/       capture / media(MX) / model(DeepSeek) — 各管一件事
- *   main.js         插件壳：会话、UI、调度
+ * Module boundaries:
+ * - logic.js: pure timeline, item-parsing, and WAV-encoding functions.
+ * - adapters/: host integrations for capture, media (MX), and model (DeepSeek).
+ * - main.js: plugin lifecycle, sessions, UI, and scheduling.
  */
 
 const { Plugin, Setting, Notice, MarkdownView, Modal, requestUrl } = require('obsidian');
@@ -58,29 +60,34 @@ const { CoverageAuditModal } = require('./ui/coverage-audit-modal');
 const { resolveModelRequestConfig } = require('./ai/model-request-config');
 const { estimateInputTokens } = require('./ai/model-capabilities');
 
-/* ============================ 常量 ============================ */
+/* ============================ Constants ============================ */
 
 /**
- * checking 状态的最长存活时间。
+ * Maximum time a session may remain in the checking state.
  *
- * 选择器若没真正弹出或没 settle，`start()` 会挂在 await 上，
- * 状态永远停在 checking。超过这个时间就允许用户再次点击重试，
- * 而不是让"检查中…"变成不可恢复的死状态。
+ * If the selector never opens or the probe never settles, start() can remain
+ * suspended and the session would stay in checking forever. Expire the state so
+ * the user can retry instead of leaving an unrecoverable "checking" status.
  *
- * 取值依据：正常启动链路（preflight + probe + 绑笔记）最慢也在数秒内，
- * probe 自身超时 5s；留到 20s 足以覆盖慢网，又不会让用户等太久。
+ * The normal startup path (preflight, probe, and note binding) takes seconds.
+ * The probe itself times out after five seconds; twenty seconds covers slow
+ * connections without making users wait unnecessarily.
  */
 const START_CHECKING_TIMEOUT_MS = 20000;
 
 /**
- * Fairy H.D.D 眼睛图标（绝区零）。
+ * Fairy H.D.D eye icon.
  *
- * 素材：dsh-fairy-zzz-for-jediliu（MIT, Copyright 2026 Chengzhibense），
- *       https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
- * 上游 Fairy-DSH 为 Apache-2.0；Fairy / 绝区零 的角色与商标归原权利人。
- * 这里只保留眼睛几何与配色，去掉背景矩形与光晕，交给 CSS 控制开合。
+ * Asset: dsh-fairy-zzz-for-jediliu (MIT, Copyright 2026 Chengzhibense):
+ * https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
+ * The upstream Fairy-DSH project is Apache-2.0. Fairy and Zenless Zone Zero
+ * character names and trademarks remain the property of their respective owners.
  *
- * 同一页可能有多个工具栏，gradient id 必须带后缀，否则互相覆盖。
+ * This adaptation keeps the eye geometry and colors, removes the background
+ * rectangle and glow, and lets CSS control the open/closed states.
+ *
+ * Multiple toolbars may exist on one page, so every gradient ID must include
+ * a suffix to avoid collisions.
  */
 function fairyEye(suffix) {
   const sfx = String(suffix || 'x');
@@ -139,16 +146,16 @@ function fairyEye(suffix) {
 </svg>`;
 }
 
-/* ============================ 适配器：截图 ============================ */
+/* ============================ Frame-capture adapter ============================ */
 
 /**
- * 帧捕获。三条路，按优先级：
- *  1. webview 的 webContents.capturePage()  —— B 站/在线视频，不打断播放
- *  2. <video> + canvas                      —— 本地文件
- *  3. 放弃，返回空
+ * Capture a video frame using these sources in priority order:
+ * 1. webview webContents.capturePage() for Bilibili/online video without interrupting playback.
+ * 2. video element plus canvas for local files.
+ * 3. Return null when neither source is available.
  */
 
-/* ============================ 插件 ============================ */
+/* ============================ Plugin ============================ */
 
 class VideoMarginPlugin extends Plugin {
   async onload() {
@@ -166,9 +173,9 @@ class VideoMarginPlugin extends Plugin {
     }
     this.settings.noteBindings = Object.assign(Object.create(null), this.settings.noteBindings);
     this.unloading = false;
-    // 开关是运行时状态，不持久化：重载插件不该自己开始烧 API
+    // Follow-enabled state is runtime-only; reloading the plugin must not start API usage automatically.
     delete this.settings.enabled;
-    // 旧版默认提示词（“记录者”或“老师讲/学生记”）没有真正的笔记结构，用户没改过就静默升级
+    // Silently upgrade legacy built-in prompts when the user has not customized them; they do not define a usable note structure.
     const oldPrompt = String(saved?.prompt || '');
     const legacyPrompt =
       [LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT].includes(oldPrompt);
