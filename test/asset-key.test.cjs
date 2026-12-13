@@ -25,7 +25,7 @@ test('库内视频路径不产生层级（斜杠被压平）', () => {
 });
 
 test('中文被保留（不能把中文课都挤进同一个目录）', () => {
-  // Previous defect:用 `[^\w.-]` normalization replaced the entire CJK course title with underscores.
+  // Previous defect: normalization with a pattern that excluded CJK characters replaced the entire course title with underscores.
   // A CJK-titled course directory became `vault_.mp4`, causing all such courses to share one directory.
   const a = courseAssetKey('vault:课程/电磁场.mp4');
   const b = courseAssetKey('vault:课程/模拟电子.mp4');
