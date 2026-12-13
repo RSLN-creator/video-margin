@@ -1,32 +1,36 @@
 'use strict';
 
 /**
- * 裁剪适配器：把"归一化区域"变成一张真实可落盘的图片字节。
+ * Frame-cropping adapter: convert a normalized region into image bytes that can be
+ * safely persisted.
  *
- * 这个模块是什么：`application/visual-asset-coordinator.js` 要的 `cropper.crop()`
- * 的唯一实现。它把「一帧字节 + 像素矩形」变成「裁好的图片字节 + 真实 MIME」。
+ * This is the sole implementation of the `cropper.crop()` dependency required by
+ * `application/visual-asset-coordinator.js`. It converts frame bytes and a pixel
+ * rectangle into cropped image bytes with a verified MIME type.
  *
- * 关键数据流：
- *   {buffer, rect, mime}
- *     → 优先用注入的平台解码能力（Obsidian 的 canvas，能解 JPEG/PNG/WebP）
- *     → 没有注入时走内置纯 JS PNG 解码（Node 侧与测试可用，无第三方依赖）
- *     → 按 rect 取像素 → 编码 PNG → 返回 {buffer, mime:'image/png'}
+ * Data flow:
+ *   { buffer, rect, mime }
+ *     -> use injected platform decoding first (Obsidian canvas supports JPEG/PNG/WebP)
+ *     -> otherwise use the built-in pure-JavaScript PNG decoder
+ *     -> crop pixels and encode PNG
+ *     -> { buffer, mime: 'image/png' }
  *
- * 不可违反的约束：
- *   - **解码失败必须报错，不得返回原图**。返回原图会让"裁剪失败"变成
- *     "裁出来是一整帧"，而调用方无法区分，最终把整屏截图当成示意图写进笔记。
- *   - 矩形必须夹在图片范围内：越界像素在 canvas 上表现为透明/黑边，
- *     在纯 JS 里表现为越界读写。夹取后若已无有效区域，报错而不是裁出 0×0。
- *   - 只支持能被 `asset-store.sniffImageMime` 认出的格式；不产出动图。
- *   - 输出统一为 PNG：裁剪后的图要无损保留细笔划（公式、线稿），
- *     JPEG 在文字边缘会产生振铃，二次压缩后更明显。
- *   - 平台能力只接受**函数注入**，不接受 settings 里的函数引用：
- *     设置对象要能序列化，函数只能由适配器层创建后注入。
+ * Invariants:
+ * - Decoding failures must throw; never return the original frame as a crop. Doing so
+ *   would disguise a failed crop as a successful full-frame result.
+ * - Clamp rectangles to image bounds. Reject rectangles with no remaining area rather
+ *   than returning an empty crop.
+ * - Accept only formats recognized by asset-store.sniffImageMime; animated formats
+ *   are not produced.
+ * - Always encode PNG to preserve fine strokes such as formulas and line art. JPEG
+ *   ringing artifacts are especially visible after a second compression.
+ * - Inject platform capabilities as functions at runtime. Never store function
+ *   references in settings, which must remain serializable.
  */
 
 const zlib = require('node:zlib');
 
-/** 失败码。调用方据此决定"跳过这张"还是"整段视觉能力不可用"。 */
+/** Failure codes used by callers to decide whether to skip one image or disable visual processing for the segment. */
 const CROP_CODE = Object.freeze({
   EMPTY_INPUT: 'EMPTY_INPUT',
   BAD_RECT: 'BAD_RECT',
@@ -36,7 +40,7 @@ const CROP_CODE = Object.freeze({
 });
 
 /* ------------------------------------------------------------------ */
-/* PNG 编解码（无第三方依赖）                                          */
+/* PNG encoding and decoding (no third-party dependencies) */
 /* ------------------------------------------------------------------ */
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -63,7 +67,7 @@ function pngChunk(type, data) {
   return Buffer.concat([length, typeBuffer, data, crcBuffer]);
 }
 
-/** 解 PNG 8 位真彩/灰度/VGA 到 RGBA。返回 null 表示不支持或数据损坏。 */
+/** Decode supported 8-bit PNG color types into RGBA; return null for unsupported or corrupt data. */
 function decodePng(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
   let offset = 8;
@@ -94,7 +98,7 @@ function decodePng(buffer) {
     offset = dataEnd + 4;
   }
   if (!header || !idat.length) return null;
-  // 只支持 8 位、非隔行：16 位与 Adam7 在帧截图里从不出现，硬支持反而增加出错面
+  // Support only 8-bit, non-interlaced PNGs. 16-bit and Adam7 frames are not expected here.
   if (header.bitDepth !== 8 || header.interlace !== 0) return null;
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[header.colorType];
   if (!channels) return null;
@@ -184,7 +188,7 @@ function paeth(a, b, c) {
   return c;
 }
 
-/** RGBA → PNG（过滤器全 0，压缩级别 6）。 */
+/** Encode RGBA pixels as PNG using filter type 0 and compression level 6. */
 function encodePng({ width, height, data }) {
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
@@ -209,14 +213,14 @@ function encodePng({ width, height, data }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 裁剪                                                                */
+/* Cropping */
 /* ------------------------------------------------------------------ */
 
-/** 把矩形夹进图片范围；夹完没面积就返回 null。 */
+/** Clamp a rectangle to the image bounds; return null when no area remains. */
 function clampRect(rect, width, height) {
-  // 起点必须落在图内**且**矩形本身要覆盖到图内。
-  // 只夹起点会漏掉"整个矩形都在图片右侧/下方"的情况：起点被夹到边界上，
-  // 于是算出一个贴着边界的 1px 条带，调用方会把它当成合法裁剪结果。
+  // Require the original rectangle to overlap the image before clamping its origin.
+  // Clamping only the origin would turn a rectangle fully outside the right or bottom
+  // edge into a misleading one-pixel strip.
   const rawX = Number(rect?.x) || 0;
   const rawY = Number(rect?.y) || 0;
   const rawW = Number(rect?.width ?? rect?.w) || 0;
@@ -233,7 +237,7 @@ function clampRect(rect, width, height) {
   return { x, y, width: w, height: h };
 }
 
-/** 从 RGBA 里取子矩形，返回新的 RGBA 缓冲。 */
+/** Copy a sub-rectangle from an RGBA image into a new buffer. */
 function cropRgba({ width, data }, rect) {
   const out = Buffer.alloc(rect.width * rect.height * 4);
   for (let y = 0; y < rect.height; y += 1) {
@@ -244,14 +248,14 @@ function cropRgba({ width, data }, rect) {
 }
 
 /**
- * 创建裁剪器。
+ * Create a frame cropper.
  *
  * @param {object} [options]
  * @param {(input:{buffer:Buffer,mime:string,rect:{x,y,width,height}}) => Promise<{width,height,data:Buffer}|null>} [options.decodeCrop]
- *   平台侧"解码并裁剪"能力（Obsidian 用 canvas 一次完成）。给了就走它，
- *   能覆盖 JPEG/WebP；不给就退回内置 PNG 解码。
+ *   Platform decode-and-crop capability (Obsidian uses canvas in one pass). When
+ *   provided, this path supports JPEG/WebP; otherwise the built-in PNG decoder is used.
  * @param {(input:{width,height,data:Buffer}) => Promise<Buffer>} [options.encode]
- *   平台侧编码能力（canvas.toBlob）。不给就用内置 PNG 编码。
+ *   Platform encoder (for example, canvas.toBlob); defaults to the built-in PNG encoder.
  * @param {(error:Error, stage:string) => void} [options.onWarning]
  */
 function createFrameCropper({ decodeCrop = null, encode = null, onWarning = null } = {}) {
@@ -261,9 +265,9 @@ function createFrameCropper({ decodeCrop = null, encode = null, onWarning = null
 
   /**
    * @param {object} input
-   * @param {Buffer} input.buffer 原帧字节
-   * @param {string} [input.mime] 原帧真实 MIME（由魔数嗅探得到）
-   * @param {{x:number,y:number,width:number,height:number}} input.rect 像素矩形
+   * @param {Buffer} input.buffer Original frame bytes
+   * @param {string} [input.mime] Detected MIME type of the original frame
+   * @param {{x:number,y:number,width:number,height:number}} input.rect Crop rectangle in pixels
    * @returns {Promise<{buffer:Buffer, mime:'image/png', crop:object}>}
    */
   async function crop({ buffer, mime = null, rect } = {}) {
@@ -279,16 +283,16 @@ function createFrameCropper({ decodeCrop = null, encode = null, onWarning = null
       throw error;
     }
 
-    // ---- 平台路径：一次完成解码 + 裁剪，能解 JPEG/WebP ----
+    // ---- Platform path: decode and crop in one pass, including JPEG/WebP ----
     if (typeof decodeCrop === 'function') {
       let decoded = null;
       try {
-        // 先按原矩形试一次：平台侧拿到的是原图尺寸，越界由它自己夹
+        // Pass the original rectangle first; the platform decoder knows the source dimensions and clamps internally.
         decoded = await decodeCrop({ buffer, mime, rect });
       } catch (error) {
-        // 平台能力自己坏了：报出去，然后**不**退回 PNG 解码——
-        // 这里回退会让"canvas 不可用"变成"看起来正常但只支持 PNG"，
-        // 用户遇到 JPEG 帧时仍然失败，却说不出原因。
+        // Report platform failures and do not silently fall back to PNG decoding.
+        // Such a fallback would hide an unavailable canvas capability and later fail
+        // on JPEG frames with a misleadingly narrow format limitation.
         warn(error, 'decode-crop');
         const wrapped = new Error(`平台解码裁剪失败：${error?.message || error}`);
         wrapped.code = CROP_CODE.DECODE_FAILED;
@@ -321,7 +325,7 @@ function createFrameCropper({ decodeCrop = null, encode = null, onWarning = null
       return { buffer: out, mime: 'image/png', crop: { x: 0, y: 0, width: decoded.width, height: decoded.height } };
     }
 
-    // ---- 内置路径：只支持 PNG，明确报不支持而不是猜 ----
+    // ---- Built-in path: PNG only; report unsupported formats explicitly ----
     const decoded = decodePng(buffer);
     if (!decoded) {
       const error = new Error(`${mime || '未知格式'} 帧需要平台解码能力才能裁剪（内置解码只支持 PNG）`);
