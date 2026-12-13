@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 章节标题兜底：模型给的标题没有信息量时，用正文首句/首个小标题补成可检索的标题。
+ * Section-title fallback: when the model's title carries no useful information, derive a searchable title from the first body sentence or first subheading.
  *
- * 为什么在装配层做：连续三版提示词（3.17.0 / 3.16.1 / 3.16.2）都没能把
- * "复习导入"这类弱标题稳定改掉，而标题是 `section.title` 与正文 `##` 两套机制并存。
- * 这里只做一件确定的事：弱标题 → 用正文里的信息补。
+ * Why this belongs in the assembly layer: three consecutive prompt versions (3.17.0 / 3.16.1 / 3.16.2) failed to reliably replace
+ * weak titles such as "Review introduction". Titles exist in two separate mechanisms: `section.title` and body-level `##` headings.
+ * This module performs one deterministic operation: replace a weak title with information already present in the body.
  *
- * 不可违反的约束：
- *   - 只改"明显没有信息量"的标题；有实质内容的标题一个字不动；
- *   - 推导出的标题必须来自正文（首个 `##` 或首句），不引入外部信息；
- *   - 不改变章节数量与归属，只替换标题文本。
+ * Non-negotiable constraints:
+ *   - Change only titles that are clearly uninformative; preserve every substantive title exactly.
+ *   - Derive the replacement only from the body (the first `##` heading or first sentence); do not introduce external information.
+ *   - Do not change the number or ownership of sections; replace only the title text.
  */
 
 const WEAK_TITLES = new Set([
@@ -22,8 +22,8 @@ function normalize(title) {
   return String(title || '').replace(/\s+/g, ' ').trim();
 }
 
-/** 标题是否"没有信息量"：常见弱标题，或去掉标点后不足 4 个字符。 */
-// "本段整理/本节记录"这类组合也属于空标题：前缀 + 通用后缀。
+/** Determine whether a title is uninformative: a common weak title or fewer than four characters after punctuation is removed. */
+// Combinations such as "section summary" or "notes for this section" are also empty titles: a prefix plus a generic suffix.
 const WEAK_PATTERN = /^(?:本段|本节|本课)?(?:整理|内容|笔记|记录|概要|回顾)$/;
 
 function isWeakTitle(title) {
@@ -34,7 +34,7 @@ function isWeakTitle(title) {
   return text.length < 4 && !text.includes('：');
 }
 
-/** 从正文里找可用标题：优先首个 2–4 级标题，其次首句。 */
+/** Find a usable title in the body: prefer the first level 2–4 heading, then fall back to the first sentence. */
 function deriveTitle(markdown) {
   const text = String(markdown || '');
   const heading = /^#{2,4}\s+(.+)$/m.exec(text);
