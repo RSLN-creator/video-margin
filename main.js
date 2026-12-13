@@ -2457,7 +2457,7 @@ class VideoMarginPlugin extends Plugin {
       }
       // Pass center=false to scroll only far enough to reveal the line; center=true would leave half a screen of blank space.
       // Scrolling does not move the cursor; this method never changes activeLeaf or explicitly focuses the editor.
-      // 从头到尾没有切换活动叶子、也没有主动聚焦。
+      // This method never changes the active leaf or explicitly focuses the editor.
       editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
     } catch (_) {
       // Scroll failures do not affect note persistence and should not interrupt the user.
@@ -2653,7 +2653,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** 整理：让模型重写全部受管条目（去重、统一结构）。由用户手动触发。 */
+  /** Manually reorganize all plugin-owned entries with deduplication and a consistent structure. */
   /**
    * Reorganize only entries owned by this plugin in the current note.
    *
@@ -3087,7 +3087,7 @@ ${payload}`;
         //
         // Still reconcile an existing card file: the course note may have been reorganized or edited so that none of the previous review units remain.
         // Remove stale cards rather than letting the user study material that no longer exists in the current note.
-        // 那 10 张是过期文件、当前逻辑其实一张都不该出。
+        // The ten existing cards were stale; the current note no longer contained any reviewable units.
         // Outdated cards can teach incorrect content and are worse than having no cards.
         const stale = this.app.vault.getAbstractFileByPath(this.reviewCardsPath(file));
         if (stale) {
@@ -3163,7 +3163,7 @@ ${payload}`;
    *
    * Do not guess the user's review plugin or command ID; Spaced Repetition/FSRS integrations may expose different commands.
    * A guessed command would produce a button that appears to do nothing.
-   * 并在提示里说清楚下一步交给哪个插件。
+   * Tell the user which review plugin should handle the next step.
    *
    @param {TFile} file Course note resolved by reviewTargetFile()
    */
@@ -3224,7 +3224,7 @@ ${payload}`;
     if (!result.ok) return result;
 
     // Clear the plaintext copy only after SecretStorage deletion or the legacy data.json fallback has succeeded.
-    // 才删除明文副本并持久化。
+    // Only then remove the plaintext copy and persist the updated settings.
     if (this.settings.apiKey || result.storage === 'settings') {
       this.settings.apiKey = '';
       await this.saveData(this.settings);
