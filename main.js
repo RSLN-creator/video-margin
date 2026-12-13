@@ -1027,7 +1027,7 @@ class VideoMarginPlugin extends Plugin {
     else s.follow?.stop();
     if (!s.follow?.draining) this.followers.delete(s.follow);
     cancelAnimationFrame(s.fitRaf);
-    s.runToken = (s.runToken || 0) + 1; // Invalidate an in-flight start or step.
+    s.runToken = (s.runToken || 0) + 1; // 作废在途的 start / step
     s.enabled = false;
     s.pending = false;
     s.stopFairy?.();
@@ -1142,9 +1142,9 @@ class VideoMarginPlugin extends Plugin {
     s.barWarp = warp;
     s.barLens = lens;
 
-    /* Main follow toggle: Fairy H.D.D eye icon. */
-       素材见 assets/fairy-eye.svg，来源 dsh-fairy-zzz-for-jediliu（MIT）。
-       关闭时眼睛合上（只有一圈外环 + 一道眼线），开启时睁开并有呼吸光圈。 */
+    /* Main follow toggle: Fairy H.D.D eye icon.
+       The SVG asset is assets/fairy-eye.svg, adapted from dsh-fairy-zzz-for-jediliu under the MIT license.
+       The eye closes when follow is off and opens with a breathing halo when follow is on. */
     const sw = document.createElement('button');
     sw.className = 'vm-rec';
     sw.type = 'button';
@@ -1501,7 +1501,7 @@ class VideoMarginPlugin extends Plugin {
    * The refraction layer has no video pixels beneath its sampling region.
    *
    * Apply this adjustment only to local video elements; webview content already fills its capture area.
-   * // A completed drain invocation does not imply that every queued job completed successfully.
+   // A completed drain invocation does not imply that every queued job completed successfully.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
@@ -1556,7 +1556,7 @@ class VideoMarginPlugin extends Plugin {
   reapplyStyle() {
     for (const s of this.sessions.values()) {
       if (!s.bar || !s.bar.isConnected) continue;
-      s.fitWidths = null; // Re-measure after theme fonts or CSS variables change.
+      s.fitWidths = null; // 主题字体 / CSS 变量变化后重新测量一次
       this.applyLayout(s);
       this.applyGlass(s);
       this.paint(s);
@@ -1789,202 +1789,201 @@ class VideoMarginPlugin extends Plugin {
     else this.start(s);
   }
 
-  /** Status-bar label: show the entry point when idle and 
-   * syncStatusBar() {
-   * const el = this.statusBarEl;
-   * if (!el) return;
-   * const active = [...(this.sessions instanceof Map ? this.sessions : new Map()).values()].find((item) => item.enabled);
-   * const anyView = this.allMediaViews().length > 0;
-   * if (active) {
-   * const runtime = classifyFollowSession(active, { intervalSeconds: this.settings.recordIntervalSec });
-   * const waiting = runtime.phase === 'waiting-first-capture';
-   * const degraded = ['sample-stalled', 'first-capture-timeout', 'degraded'].includes(runtime.phase);
-   * el.setText(waiting ? '等待首段 · 点此停止'
-   * : degraded ? '跟随需处理 · 点此停止'
-   * : runtime.phase === 'paused' ? '跟随暂停 · 点此停止'
-   * : '跟随中 · 点此停止');
-   * el.setAttribute('aria-label', `Video Margin：${runtime.reason}；点击停止`);
-   * el.dataset.state = 'on';
-   * } else if (anyView) {
-   * el.setText('Video Margin · 开始跟随');
-   * el.setAttribute('aria-label', 'Video Margin 已就绪，点击开始跟随');
-   * el.dataset.state = 'ready';
-   * } else {
-   * el.setText('Video Margin');
-   * el.setAttribute('aria-label', '打开 Video Margin 工作台');
-   * el.dataset.state = 'idle';
-   * }
-   * }
-   *
-   * Status-bar click behavior: stop when following, start when a media view is active, or open the workspace otherwise.
-   * statusBarClick() {
-   * const active = [...this.sessions.values()].find((item) => item.enabled);
-   * if (active) { this.stop(active); return; }
-   * const view = this.allMediaViews()[0] || null;
-   * if (view) {
-   * const session = this.sessionFor(view);
-   * if (session) { this.start(session); return; }
-   * }
-   * void this.activateHomeView();
-   * }
-   *
-   * rejectStart(s, result) {
-   * s.enabled = false;
-   * s.phase = result.code === 'nokey' ? 'nokey' : 'error';
-   * s.label = result.message;
-   * this.paint(s);
-   * new Notice(result.message);
-   * }
-   *
-   * async start(s) {
-   * // Prevent concurrent starts while checking so two calls cannot create separate FollowSession instances.
-   * //
-   * // The checking state must recover if a selector fails to open or never settles.
-   * // Otherwise the state remains stuck and every subsequent start attempt returns immediately.
-   * // Users experience this as an unresponsive plugin.
-   * // Expire the previous check after a bounded interval so the user can start again.
-   * if (s.phase === 'checking') {
-   * const age = Date.now() - (s.phaseAt || 0);
-   * if (age < START_CHECKING_TIMEOUT_MS) return;
-   * s.phase = 'idle';
-   * s.label = '';
-   * this.paint(s);
-   * }
-   * if (s.enabled || s.follow?.draining || s.choosingNote) return;
-   * const token = s.runToken = (s.runToken || 0) + 1;
-   * s.phase = 'checking';
-   * s.phaseAt = Date.now();
-   * s.label = '检查中…';
-   * this.paint(s);
-   * const view = s.view;
-   * const identify = () => {
-   * const meta = this.media.meta(view);
-   * return { key: this.media.identity(meta), meta };
-   * };
-   * try {
-   * // A season URL does not identify the currently playing Cheese episode.
-   * // Resolve it before creating a note; last_ep_id alone is only a resume hint.
-   * const initialMeta = this.media.meta(view);
-   * const initialVideoKey = L.videoKey(initialMeta?.video || '');
-   * if (initialVideoKey.startsWith('bilibili:cheese:')) {
-   * const resolved = await this.media.cheeseParams(view, initialMeta, initialVideoKey);
-   * if (token !== s.runToken) return;
-   * if (!resolved || resolved.cheese?.guessed) {
-   * return this.rejectStart(s, {
-   * message: '无法确认当前播放的付费课程集数。请打开明确的 /cheese/play/ep… 单集链接后再开始跟随，避免把其他集的内容写入同一篇笔记。',
-   * });
-   * }
-   * if (resolved.cheese.purchase !== 'purchased') {
-   * return this.rejectStart(s, {
-   * message: resolved.cheese.purchase === 'preview-only'
-   * ? 'B 站确认这集仅可试看，不能按完整课程生成笔记；购买后再开始跟随。'
-   * : 'B 站暂未确认这集已购买。为避免把试看内容误记为完整课程，请确认购买状态后重试。',
-   * });
-   * }
-   * }
-   * const base = L.preflightReason({
-   * hasKey: Boolean(this.model.key()), model: this.settings.model,
-   * withImages: this.settings.withImages, hasFile: true, hasView: view.containerEl.isConnected,
-   * });
-   * if (!base.ok) return this.rejectStart(s, base);
-   * const probe = await this.model.probe();
-   * if (token !== s.runToken) return;
-   * if (!probe.ok) return this.rejectStart(s, probe);
-   * const source = identify();
-   * // Note binding may open a separate picker. The toolbar should not continue to show
-   * checking while the picker is waiting for user input.
-   * // Determine whether this invocation will actually ask the user and show the matching status.
-   * const willAsk = this.needsNoteChoice(view, source.meta);
-   * if (willAsk) {
-   * s.phase = 'choosing';
-   * s.label = '请在上方选择笔记…';
-   * this.paint(s);
-   * }
-   * const binding = source.key && await this.bindSource(view, source, true);
-   * if (token !== s.runToken) return;
-   * // If the user closes the picker without selecting a note, return to retryable idle instead of leaving the session in choosing.
-   * if (!binding || identify().key !== source.key) {
-   * s.phase = 'idle';
-   * s.label = '已取消';
-   * this.paint(s);
-   * return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
-   * }
-   * // Each start action creates a new viewing session.
-   * //
-   * // A binding object is shared across segments and may retain a sessionId from the previous follow run.
-   * // Clear the old value before creating the new FollowSession; otherwise every new segment could inherit the previous session identity.
-   * // Reusing the old ID would attach the previous session identity to every new segment.
-   * // Clear the stale ID, create the session, then explicitly assign the new identity.
-   * if (binding) delete binding.sessionId;
-   * const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-   * const follow = new FollowSession({
-   * identify,
-   * bind: (next) => this.bindSource(view, next, true),
-   * snapshot: (force) => this.playerCapture.snapshot(view, {
-   * // When capture backpressure is active, stop sampling new frames rather than discarding already captured segments.
-   * // Keep the capture clock running so segment boundaries and the timeline remain accurate.
-   * frame: !follow.backpressured, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
-   * maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
-   * }, this.capture.contentsForCapture(view)),
-   * audio: (from, to) => this.playerCapture.audio(view, from, to),
-   * resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
-   * // Refresh the actual playing Bilibili part before sampling; the URL may lag by about 1.5 seconds during automatic part changes.
-   * // Without this refresh, new-part frames and subtitles could be attributed to the previous part.
-   * onBeforeSample: () => this.media.refreshPlayedPart(view),
-   * // Capture has one responsibility: turn evidence into a persisted job.
-   * //
-   * // The previous generate path combined capture, an immediate model request, and note writing.
-   * // A slow model request blocked capture, and a full queue could drop the segment.
-   * // The legacy queue had a 12-segment limit and rejected further captures as generation backlog.
-   * // Capture and generation are now decoupled: persistence is local and does not require a network request.
-   * // Model latency affects when the note is finished, not whether the segment has been safely recorded.
-   * //
-   * // Both persistence and generation still use the same coordinator; there is no second note-writing entry point.
-   * persist: (job) => this.persistSegment(job),
-   * report: (state) => {
-   * if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
-   * if (state.generating === false && follow.stopped) this.followers.delete(follow);
-   * },
-   *
-   * // ASR enablement is independent of which pipeline writes the note.
-   * //
-   * // Do not gate audio capture on pipeline selection; the previous condition disabled audio whenever pipeline 2.0 was active.
-   * // That left subtitle-free lessons with screenshots only, without notifying the user.
-   * // That would turn a capture limitation into product behavior without telling the user.
-   * // Subtitle-free lessons would silently degrade to screenshots even when the user enabled audio transcription.
-   * // Audio now enters EvidenceBundle for persistence and transcription, following the user's setting.
-   * speechEnabled: () => this.settings.asrFallback === true,
-   * intervalSeconds: () => this.settings.recordIntervalSec,
-   * adaptive: () => this.settings.adaptiveInterval,
-   * sessionId: followSessionId,
-   * // Retry Bilibili subtitle retrieval once before settling the segment so a transient failure does not leave the entire lesson without subtitles.
-   * onBeforeSettle: (binding) => this.ensureSubtitles(binding),
-   * onEnded: (snapshot, outcome) => { void this.handleFollowEnded(follow, snapshot, outcome); },
-   * });
-   * follow.binding = binding;
-   * this.followers.add(follow);
-   * s.follow = follow;
-   * s.enabled = true;
-   * s.startedAt = Date.now();
-   * s.lastSampleAttemptAt = null;
-   * s.lastReportAt = null;
-   * s.lastPersistAt = null;
-   * s.lastPersistMediaAt = null;
-   * s.lastPlaying = null;
-   * s.phase = 'waiting-first-capture';
-   * s.label = '已启动，等待首段';
-   * this.expandBar(s);
-   * this.paint(s);
-   * await this.openNoteFor(view, { file: binding.file });
-   * } catch (error) {
-   * if (token === s.runToken) {
-   * this.stop(s);
-   * this.rejectStart(s, { message: `启动失败：${this.short(error)}` });
-   * }
-   * }
-   * }
-   *
-   * /**
+  /** Show the status-bar entry point while idle and the stop action while following. */  syncStatusBar() {
+    const el = this.statusBarEl;
+    if (!el) return;
+    const active = [...(this.sessions instanceof Map ? this.sessions : new Map()).values()].find((item) => item.enabled);
+    const anyView = this.allMediaViews().length > 0;
+    if (active) {
+      const runtime = classifyFollowSession(active, { intervalSeconds: this.settings.recordIntervalSec });
+      const waiting = runtime.phase === 'waiting-first-capture';
+      const degraded = ['sample-stalled', 'first-capture-timeout', 'degraded'].includes(runtime.phase);
+      el.setText(waiting ? '等待首段 · 点此停止'
+        : degraded ? '跟随需处理 · 点此停止'
+          : runtime.phase === 'paused' ? '跟随暂停 · 点此停止'
+            : '跟随中 · 点此停止');
+      el.setAttribute('aria-label', `Video Margin：${runtime.reason}；点击停止`);
+      el.dataset.state = 'on';
+    } else if (anyView) {
+      el.setText('Video Margin · 开始跟随');
+      el.setAttribute('aria-label', 'Video Margin 已就绪，点击开始跟随');
+      el.dataset.state = 'ready';
+    } else {
+      el.setText('Video Margin');
+      el.setAttribute('aria-label', '打开 Video Margin 工作台');
+      el.dataset.state = 'idle';
+    }
+  }
+
+  /** Status-bar click behavior: stop when following, start when a media view is active, or open the workspace otherwise. */
+  statusBarClick() {
+    const active = [...this.sessions.values()].find((item) => item.enabled);
+    if (active) { this.stop(active); return; }
+    const view = this.allMediaViews()[0] || null;
+    if (view) {
+      const session = this.sessionFor(view);
+      if (session) { this.start(session); return; }
+    }
+    void this.activateHomeView();
+  }
+
+  rejectStart(s, result) {
+    s.enabled = false;
+    s.phase = result.code === 'nokey' ? 'nokey' : 'error';
+    s.label = result.message;
+    this.paint(s);
+    new Notice(result.message);
+  }
+
+  async start(s) {
+    // Prevent concurrent starts while checking so two calls cannot create separate FollowSession instances.
+    //
+    // The checking state must recover if a selector fails to open or never settles.
+    // Otherwise the state remains stuck and every subsequent start attempt returns immediately.
+    // Users experience this as an unresponsive plugin.
+    // Expire the previous check after a bounded interval so the user can start again.
+    if (s.phase === 'checking') {
+      const age = Date.now() - (s.phaseAt || 0);
+      if (age < START_CHECKING_TIMEOUT_MS) return;
+      s.phase = 'idle';
+      s.label = '';
+      this.paint(s);
+    }
+    if (s.enabled || s.follow?.draining || s.choosingNote) return;
+    const token = s.runToken = (s.runToken || 0) + 1;
+    s.phase = 'checking';
+    s.phaseAt = Date.now();
+    s.label = '检查中…';
+    this.paint(s);
+    const view = s.view;
+    const identify = () => {
+      const meta = this.media.meta(view);
+      return { key: this.media.identity(meta), meta };
+    };
+    try {
+      // A season URL does not identify the currently playing Cheese episode.
+      // Resolve it before creating a note; last_ep_id alone is only a resume hint.
+      const initialMeta = this.media.meta(view);
+      const initialVideoKey = L.videoKey(initialMeta?.video || '');
+      if (initialVideoKey.startsWith('bilibili:cheese:')) {
+        const resolved = await this.media.cheeseParams(view, initialMeta, initialVideoKey);
+        if (token !== s.runToken) return;
+        if (!resolved || resolved.cheese?.guessed) {
+          return this.rejectStart(s, {
+            message: '无法确认当前播放的付费课程集数。请打开明确的 /cheese/play/ep… 单集链接后再开始跟随，避免把其他集的内容写入同一篇笔记。',
+          });
+        }
+        if (resolved.cheese.purchase !== 'purchased') {
+          return this.rejectStart(s, {
+            message: resolved.cheese.purchase === 'preview-only'
+              ? 'B 站确认这集仅可试看，不能按完整课程生成笔记；购买后再开始跟随。'
+              : 'B 站暂未确认这集已购买。为避免把试看内容误记为完整课程，请确认购买状态后重试。',
+          });
+        }
+      }
+      const base = L.preflightReason({
+        hasKey: Boolean(this.model.key()), model: this.settings.model,
+        withImages: this.settings.withImages, hasFile: true, hasView: view.containerEl.isConnected,
+      });
+      if (!base.ok) return this.rejectStart(s, base);
+      const probe = await this.model.probe();
+      if (token !== s.runToken) return;
+      if (!probe.ok) return this.rejectStart(s, probe);
+      const source = identify();
+      // Note binding may open a separate picker. The toolbar should not continue to show 
+      checking while the picker is waiting for user input.
+      // Determine whether this invocation will actually ask the user and show the matching status.
+      const willAsk = this.needsNoteChoice(view, source.meta);
+      if (willAsk) {
+        s.phase = 'choosing';
+        s.label = '请在上方选择笔记…';
+        this.paint(s);
+      }
+      const binding = source.key && await this.bindSource(view, source, true);
+      if (token !== s.runToken) return;
+      // If the user closes the picker without selecting a note, return to retryable idle instead of leaving the session in choosing.
+      if (!binding || identify().key !== source.key) {
+        s.phase = 'idle';
+        s.label = '已取消';
+        this.paint(s);
+        return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
+      }
+      // Each start action creates a new viewing session.
+      //
+      // A binding object is shared across segments and may retain a sessionId from the previous follow run.
+      // Clear the old value before creating the new FollowSession; otherwise every new segment could inherit the previous session identity.
+      // Reusing the old ID would attach the previous session identity to every new segment.
+      // Clear the stale ID, create the session, then explicitly assign the new identity.
+      if (binding) delete binding.sessionId;
+      const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const follow = new FollowSession({
+        identify,
+        bind: (next) => this.bindSource(view, next, true),
+        snapshot: (force) => this.playerCapture.snapshot(view, {
+          // When capture backpressure is active, stop sampling new frames rather than discarding already captured segments.
+          // Keep the capture clock running so segment boundaries and the timeline remain accurate.
+          frame: !follow.backpressured, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
+          maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
+        }, this.capture.contentsForCapture(view)),
+        audio: (from, to) => this.playerCapture.audio(view, from, to),
+        resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
+        // Refresh the actual playing Bilibili part before sampling; the URL may lag by about 1.5 seconds during automatic part changes.
+        // Without this refresh, new-part frames and subtitles could be attributed to the previous part.
+        onBeforeSample: () => this.media.refreshPlayedPart(view),
+        // Capture has one responsibility: turn evidence into a persisted job.
+        //
+        // The previous generate path combined capture, an immediate model request, and note writing.
+        // A slow model request blocked capture, and a full queue could drop the segment.
+        // The legacy queue had a 12-segment limit and rejected further captures as generation backlog.
+        // Capture and generation are now decoupled: persistence is local and does not require a network request.
+        // Model latency affects when the note is finished, not whether the segment has been safely recorded.
+        //
+        // Both persistence and generation still use the same coordinator; there is no second note-writing entry point.
+        persist: (job) => this.persistSegment(job),
+        report: (state) => {
+          if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
+          if (state.generating === false && follow.stopped) this.followers.delete(follow);
+        },
+
+        // ASR enablement is independent of which pipeline writes the note.
+        //
+        // Do not gate audio capture on pipeline selection; the previous condition disabled audio whenever pipeline 2.0 was active.
+        // That left subtitle-free lessons with screenshots only, without notifying the user.
+        // That would turn a capture limitation into product behavior without telling the user.
+        // Subtitle-free lessons would silently degrade to screenshots even when the user enabled audio transcription.
+        // Audio now enters EvidenceBundle for persistence and transcription, following the user's setting.
+        speechEnabled: () => this.settings.asrFallback === true,
+        intervalSeconds: () => this.settings.recordIntervalSec,
+        adaptive: () => this.settings.adaptiveInterval,
+        sessionId: followSessionId,
+        // Retry Bilibili subtitle retrieval once before settling the segment so a transient failure does not leave the entire lesson without subtitles.
+        onBeforeSettle: (binding) => this.ensureSubtitles(binding),
+        onEnded: (snapshot, outcome) => { void this.handleFollowEnded(follow, snapshot, outcome); },
+      });
+      follow.binding = binding;
+      this.followers.add(follow);
+      s.follow = follow;
+      s.enabled = true;
+      s.startedAt = Date.now();
+      s.lastSampleAttemptAt = null;
+      s.lastReportAt = null;
+      s.lastPersistAt = null;
+      s.lastPersistMediaAt = null;
+      s.lastPlaying = null;
+      s.phase = 'waiting-first-capture';
+      s.label = '已启动，等待首段';
+      this.expandBar(s);
+      this.paint(s);
+      await this.openNoteFor(view, { file: binding.file });
+    } catch (error) {
+      if (token === s.runToken) {
+        this.stop(s);
+        this.rejectStart(s, { message: `启动失败：${this.short(error)}` });
+      }
+    }
+  }
+
+  /**
    * Predict whether this follow start will open the note picker.
    *
    * This affects only the toolbar label (checking vs. choose a note);
@@ -1994,7 +1993,7 @@ class VideoMarginPlugin extends Plugin {
    * this.plugin.app is the adapter-layer access pattern, not the plugin's own API.
    *
    * Using this.plugin.app throws a TypeError; the catch below would misclassify it as a failed prediction.
-   * This would throw a TypeError that the catch below would misclassify as a failed prediction.
+   This would throw a TypeError that the catch below would misclassify as a failed prediction.
    * The picker would be required while the toolbar remained stuck on the checking label.
    */
   needsNoteChoice(view, meta) {
@@ -2060,7 +2059,7 @@ class VideoMarginPlugin extends Plugin {
    * Retry subtitle retrieval only after a source has been bound.
    *
    * Initial subtitle retrieval runs once during bindSource(), but the Bilibili API can intermittently return no track, unrelated subtitles, or a timeout.
-   * The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
+   The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
    * Treating one failed attempt as permanent would make all later segments fall back to screenshots only.
    * Users would see a video with no subtitles even though the initial failure was transient.
    *
@@ -2099,7 +2098,7 @@ class VideoMarginPlugin extends Plugin {
     for (const view of this.media.allMediaViews?.() ?? []) {
       try {
         if (this.media.identity(this.media.meta(view)) === binding.key) return view;
-      } catch (_) { /* The view may be in the process of being destroyed. */ }
+      } catch (_) { /* 视图可能正在销毁 */ }
     }
     return null;
   }
@@ -2230,7 +2229,7 @@ class VideoMarginPlugin extends Plugin {
    * This method converts the segment, persists evidence (frames/audio), and enqueues the job.
    * pumpGeneration() later processes persisted jobs; slow generation only delays the note.
    *
-   * @returns {Promise<string>} Evidence-source label used by the UI
+   @returns {Promise<string>} Evidence-source label used by the UI
    */
   async persistSegment(job, signal) {
     if (!this.pipeline2) throw new Error(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
@@ -2984,7 +2983,7 @@ ${payload}`;
           return;
         }
         // When no jobs remain, waiting longer cannot change the outcome: insufficient coverage, reaching the end, or cancelled segments are deterministic results.
-        // These conditions are conclusive. Report the actual reason immediately instead of spinning for 60 seconds and then saying the task is still processing.
+        // 都是确定性结论，必须立刻把真实原因告诉用户，不能空转 60 秒后说“仍在处理”。
         // Capture persistence has settled; any remaining pending work belongs to the generation pump.
         if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
@@ -3165,7 +3164,7 @@ ${payload}`;
    * A guessed command would produce a button that appears to do nothing.
    * Tell the user which review plugin should handle the next step.
    *
-   * @param {TFile} file Course note resolved by reviewTargetFile()
+   @param {TFile} file Course note resolved by reviewTargetFile()
    */
   async openReviewCards(file) {
     try {
