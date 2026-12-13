@@ -1,44 +1,46 @@
 'use strict';
 
 /**
- * 采集到管道的桥：把 FollowSession 的片段翻译成 PipelineCoordinator.ingest 的入参。
+ * Bridge the capture layer to the pipeline by converting FollowSession segments into
+ * PipelineCoordinator.ingest inputs.
  *
- * 这个模块是什么：**纯转换**。不读磁盘、不发请求、不碰 Obsidian。
- * adapter 负责取数据，这里只负责把两种形状对齐，因此可以离线穷举测试。
+ * This module performs pure data conversion. It does not access disk, make requests,
+ * or depend on Obsidian. Adapters collect host data; this module aligns the two data
+ * shapes so the conversion can be exhaustively tested offline.
  *
- * 关键数据流：
- *   FollowSession.enqueue → { binding, from, to, page, audio }
- *     ↓ toSegment()
+ * Data flow:
+ *   FollowSession.enqueue -> { binding, from, to, page, audio }
+ *     -> toSegment()
  *   { jobId, courseId, sessionId, segmentId, media, targetPath, range,
  *     samples, subtitles, audio }
- *     ↓ coordinator.ingest()
- *   queued 任务（证据已落盘、目标已绑定）
+ *     -> coordinator.ingest()
+ *   queued job (evidence persisted and target bound)
  *
- * 不可违反的约束：
- *   - 时间单位统一为整数毫秒。旧链路用浮点秒，转换处必须显式取整，不得静默截断。
- *     整条链上只有 toMs() 这一个秒→毫秒的换算点：range、samples、subtitles 都经它。
- *   - 不丢证据：page 里的首/中/尾帧、字幕区间、音频都必须进 samples /
- *     subtitles / audio。**音频是这里最贵的证据**：截图可以重截，字幕可以重取，
- *     只有音频一旦错过就永远拿不回来。
- *   - 不猜目标：拿不到 binding.file.path 就返回 targetPath=null，交给 bindTarget，
- *     绝不回退到默认目录。
- *   - segmentId 必须由 sourceKey + 时间范围稳定推导，同一段重试得到同一个 ID。
+ * Invariants:
+ * - Time values are integer milliseconds. Convert legacy floating-point seconds
+ *   explicitly and round once through toMs(); range, samples, and subtitles share it.
+ * - Preserve all evidence: first/middle/last frames, subtitle intervals, and audio
+ *   must reach samples, subtitles, and audio. Audio is the least recoverable evidence.
+ * - Never guess a destination. If binding.file.path is unavailable, return a null
+ *   targetPath and let bindTarget resolve it; never fall back to a default directory.
+ * - Derive segmentId deterministically from sourceKey and the time range so retries
+ *   of the same segment receive the same ID.
  */
 
 const { segmentIdFor, normalizeTranscripts } = require('../contracts');
 
-/** 秒 → 整数毫秒。负值与 NaN 一律按 0 处理，不让坏数据污染契约。 */
+/** Convert seconds to integer milliseconds; normalize negative and non-finite values to zero. */
 function toMs(seconds) {
   const n = Number(seconds);
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.round(n * 1000);
 }
 
-/** 旧链路的视频源身份 → 2.0 的 media 指纹。 */
+/** Convert the legacy video source identity into the 2.0 media fingerprint. */
 function mediaFromBinding(binding, { durationMs = 0 } = {}) {
   const key = String(binding?.key || '');
   if (!key) throw new Error('binding.key 缺失，无法确定视频身份');
-  // 旧链路的 key 形如 `bilibili:BV1xx#p3` 或 `vault:课程/a.mp4`
+  // Legacy keys use forms such as `bilibili:BV1xx#p3` or `vault:course/video.mp4`.
   const provider = key.startsWith('vault:') ? 'vault' : 'bilibili';
   let videoId = null;
   let pageId = null;
@@ -56,18 +58,18 @@ function mediaFromBinding(binding, { durationMs = 0 } = {}) {
 }
 
 /**
- * page 上的候选帧 → samples（毫秒）。
+ * Convert candidate frames from the player page into timestamped samples.
  *
- * 旧链路用 firstImage / middle / lastImage 表达"这段里有哪几张画面"，
- * 顺序即时间顺序，去重后交给 ingest 的 selectFrames 再挑。
+ * The legacy page exposes firstImage, middle, and lastImage in playback order.
+ * Deduplicate them here; ingest later selects the final frame set.
  *
- * 单位必须在这里换：capture.js 的 playerSnapshot 用 `t: video.currentTime`（秒），
- * 而 ingest 的 samples[].t 与 bundle.frames[].atMs 一律按毫秒消费，
- * 并直接写进证据文本的时间戳。漏乘 1000 的话，第 24 秒的画面会被标成 00:00，
- * 与同一段的字幕（毫秒）错开约一千倍——模型照样能凭字幕写通，缺陷因此不可见。
+ * Convert units at this boundary: capture.js records video.currentTime in seconds,
+ * while ingest consumes samples[].t and bundle.frames[].atMs as milliseconds and
+ * writes those values into evidence timestamps. A missing factor of 1,000 can label
+ * a frame from the 24-second mark as 00:00 while subtitles remain correctly timed.
  *
- * 越界（超出 [startMs, endMs]）的帧直接丢弃，不允许它悄悄进入证据包：
- * 那说明采样与任务窗口已经不一致，宁可少一张图，也不要一张标错时间的证据。
+ * Drop frames outside [startMs, endMs]. An out-of-range frame means the capture
+ * sample and job window disagree; omit it rather than persist evidence with a false time.
  */
 function samplesFromPage(page, { startMs = null, endMs = null } = {}) {
   const frames = [page?.firstImage ?? page?.first, page?.middle, page?.lastImage ?? page?.last];
@@ -78,11 +80,11 @@ function samplesFromPage(page, { startMs = null, endMs = null } = {}) {
     const raw = Number(frame.t);
     if (!Number.isFinite(raw) || raw < 0) continue;
     const t = toMs(raw);
-    // 同一毫秒同一来源只留一次：重复截图不产生第二条证据
+    // Keep one sample per source and millisecond; duplicate screenshots are not new evidence.
     const key = `${t}:${frame.src || ''}`;
     if (seen.has(key)) continue;
     if (startMs !== null && endMs !== null) {
-      // 采样时刻在窗口外 = 采样与窗口不一致，宁可丢弃也不写错时间的证据
+      // The sample falls outside the segment window; discard it rather than mislabel its timestamp.
       if (t < startMs || t > endMs) continue;
     }
     seen.add(key);
@@ -92,9 +94,8 @@ function samplesFromPage(page, { startMs = null, endMs = null } = {}) {
 }
 
 /**
- * binding.cues（整门课的字幕）→ 落在 [from, to] 内的字幕区间。
- *
- * 只取与窗口有重叠的部分：完全落在窗口外的字幕不属于这段证据。
+ * Select subtitle cues from the course-level binding that overlap [from, to].
+ * Cues fully outside the segment window are not evidence for this segment.
  */
 function subtitlesInRange(cues, fromMs, toMsValue) {
   if (!Array.isArray(cues) || !cues.length) return [];
@@ -109,9 +110,9 @@ function subtitlesInRange(cues, fromMs, toMsValue) {
     if (endMs <= fromMs || startMs >= toMsValue) continue;
     i += 1;
     out.push({
-      // 稳定 ID：同一段重试时必须得到同一个 ID，否则提交幂等会失效
+      // Keep IDs stable across retries so commit idempotency remains valid.
       id: `sub-${String(i).padStart(3, '0')}-${startMs}`,
-      // 当前片段使用裁剪后的时间；课程档案另存原字幕时间，避免跨段重复时漂移。
+      // Use clipped times for this segment; the course archive keeps original cue times to avoid drift across segments.
       startMs: Math.max(startMs, fromMs),
       endMs: Math.min(endMs, toMsValue),
       sourceStartMs: startMs,
@@ -123,32 +124,33 @@ function subtitlesInRange(cues, fromMs, toMsValue) {
 }
 
 /**
- * 生成稳定 jobId。同一段（同一视频 + 同一时间范围）必须得到同一个 ID，
- * 这样重复处理是幂等的（enqueue 遇到已有 jobId 直接返回既有任务）。
+ * Build a stable jobId from the video and time range. Reprocessing the same segment
+ * is idempotent because enqueue returns the existing job when the ID is already present.
  */
 function jobIdFor(sourceKey, startMs, endMs) {
   return `job:${segmentIdFor(sourceKey, startMs, endMs)}`;
 }
 
 /**
- * 音频：`FollowSession` 交来的可能是 Promise（`job.audio` 由 `segmentAudio()` 返回，
- * 那是一个异步调用），也可能是已解析的对象。
+ * Normalize audio supplied by FollowSession. job.audio may be a Promise returned
+ * by the asynchronous segmentAudio() call or an already-resolved object.
  *
- * **这个 await 是必须的**：真机上 job.audio 是 Promise，桥接层若不解析，
- * `typeof audio === 'object'` 成立但没有 chunks/pcmBase64 → 判成"没有音频"，
- * 于是每一段都静默丢失语音证据，界面上只显示"音频=无"。
- * 这个坑在真实播放里复现过：无字幕本地视频 2 段 committed、0 段有音频。
+ * Resolve the Promise before inspecting its shape. In real playback, treating the
+ * Promise itself as an audio object made the bridge miss chunks and pcmBase64, which
+ * silently discarded speech evidence. The regression was observed on a local video
+ * without subtitles: two jobs committed, but neither contained audio.
  *
- * 转换目标：`{ pcmBase64, sampleRate, startMs, endMs, seconds }`。
- * 为什么不用旧形状的 chunks（float[][]）：
- *   序列化后体积是本体的 20 倍以上（每个浮点写成 "0.123456789"），
- *   既进不了 job-store，也不该在 IPC 上传。base64 的 Float32 字节是同一份数据的紧凑表示。
+ * Target shape: { pcmBase64, sampleRate, startMs, endMs, seconds }.
+ * Avoid the legacy float[][] chunk representation: JSON serialization can expand it
+ * by more than 20x and it is unsuitable for the job store or IPC. Base64-encoded
+ * Float32 bytes provide a compact representation of the same samples.
  *
- * 音频区间必须来自 chunk 自带的 start/end（播放位置），不能用片段区间顶替：
- * 环形缓冲只保留最近 90 秒，片段开头那段音频可能根本不存在。
+ * Derive the audio range from the chunks' own playback start/end values. Do not
+ * substitute the segment range: the ring buffer retains only its most recent 90 seconds,
+ * so audio from the start of a long segment may no longer exist.
  */
 async function audioFromJob(audio) {
-  // 先解析 Promise；解析失败按"没有音频"处理，但要能看出是失败而非本来没有
+  // Resolve the Promise first; a rejection means audio is unavailable, not that no audio was captured.
   let resolved = audio;
   if (resolved && typeof resolved.then === 'function') {
     try {
@@ -161,9 +163,8 @@ async function audioFromJob(audio) {
 
   const sampleRate = Math.max(1, Math.round(Number(resolved.sampleRate) || 16000));
 
-  // 新采集路径：capture.js 已在采集侧编码成 base64，区间也一并带回。
-  // 这条分支必须排在最前——它没有 chunks，若先要求 chunks 非空就会把
-  // 每一段新音频都判成"没有音频"。
+  // The current capture path already encodes PCM as base64 and includes its playback range.
+  // Handle it first because this representation does not contain legacy chunks.
   if (typeof resolved.pcmBase64 === 'string' && resolved.pcmBase64) {
     const startMs = Math.max(0, Math.round(Number(resolved.startMs) || 0));
     const endMs = Math.max(startMs, Math.round(Number(resolved.endMs) || startMs));
@@ -179,7 +180,7 @@ async function audioFromJob(audio) {
   const startMs = Math.max(0, Math.round(Math.min(...starts) * 1000));
   const endMs = Math.max(startMs, Math.round(Math.max(...ends) * 1000));
 
-  // 旧形状（chunks 为 float[]）：这里只接受可转换的，转不了就明说，不假装采到了。
+  // Accept the legacy float[] chunk shape only when it can be converted; never claim audio was captured when conversion fails.
   const values = [];
   for (const chunk of chunks) {
     const list = chunk?.values;
@@ -204,17 +205,17 @@ async function audioFromJob(audio) {
 }
 
 /**
- * 主转换：片段 → ingest 入参。
+ * Convert a FollowSession segment into PipelineCoordinator.ingest input.
  *
- * 是 async 的原因只有一个：`job.audio` 是 Promise（采集侧异步取音），
- * 必须在这里解析。其余转换仍是纯同步逻辑。
+ * This function is asynchronous only because job.audio may be a Promise; all other
+ * conversions remain synchronous.
  *
- * @param {object} job       FollowSession 产出的 { binding, from, to, page, audio }
+ * @param {object} job       FollowSession segment: { binding, from, to, page, audio }
  * @param {object} [options]
- * @param {number} [options.durationMs] 视频总时长（毫秒），用于媒体指纹
- * @param {number} [options.nowMs]      任务创建时间
- * @param {Array}  [options.transcripts] 已有转写（手工粘贴或上次转写结果）
- * @returns {Promise<object>} 可直接传给 coordinator.ingest 的入参
+ * @param {number} [options.durationMs] Total video duration in milliseconds, used by the media fingerprint
+ * @param {number} [options.nowMs]      Job creation timestamp
+ * @param {Array}  [options.transcripts] Existing transcripts, either pasted manually or returned by a prior transcription
+ * @returns {Promise<object>} Input ready for coordinator.ingest
  */
 async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts = [] } = {}) {
   const binding = job?.binding;
@@ -227,8 +228,8 @@ async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts 
   if (endMs <= startMs) throw new Error(`片段区间非法：${startMs} → ${endMs}`);
 
   const media = mediaFromBinding(binding, { durationMs });
-  // 分区/UP/简介：决定笔记按知识架构还是记录架构组织。取不到就是 null，
-  // 不能因为一次接口失败让整段失去证据。
+  // Category, uploader, and description inform note organization. Keep null on lookup
+  // failure; a metadata request failure must not discard the segment's other evidence.
   if (binding.videoMeta) {
     media.videoMeta = await Promise.resolve(binding.videoMeta).catch(() => null);
   }
@@ -244,13 +245,13 @@ async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts 
     sessionId: String(binding.sessionId || `session:${sourceKey}`),
     segmentId,
     media,
-    // 拿不到就留 null：由 bindTarget 补，绝不猜默认目录
+    // Leave this null when unavailable; bindTarget resolves the destination without guessing a default folder.
     targetPath: binding.file?.path ?? null,
     range: { startMs, endMs },
     samples,
     subtitles,
-    // 音频证据：有就带上，落盘与转写在 PipelineCoordinator 里做。
-    // 不再有 asrDropped 这种"记录能力被丢弃"的字段——能力已经接上了。
+    // Forward available audio evidence. PipelineCoordinator handles persistence and transcription.
+    // Do not use legacy asrDropped bookkeeping; the audio path is now integrated.
     audio: await audioFromJob(job.audio),
     transcripts: normalizeTranscripts(transcripts),
     nowMs,
