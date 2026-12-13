@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 视觉笔记的**用户入口**（Issue #17）。
+ * The **user-facing entry point** for visual notes (Issue #17).
  *
- * 真实缺陷不是"视觉功能没实现"：`application/visual-asset-coordinator.js`、
+ * The actual defect was not missing visual functionality: `application/visual-asset-coordinator.js`
  * `adapters/frame-layout.js`、`adapters/frame-cropper.js`、`note/visual-embedder.js`
- * 都在，`adapters/obsidian-pipeline.js` 也真的会按 `settings.visualAssets` 装配。
+ * already existed, and `adapters/obsidian-pipeline.js` assembled the path according to `settings.visualAssets`.
  *
- * 缺陷是**没有任何设置项能打开它**。`visualAssets` / `imageSearchText` /
- * `imageSearchByImage` / `imageSearchPersonalStudy` 四个字段长期只存在于 DEFAULTS，
- * 用户必须手改 `data.json` 才能用上自己买的功能。
+ * The defect was that **no setting could enable it**. The `visualAssets`, `imageSearchText`,
+ * `imageSearchByImage`, and `imageSearchPersonalStudy` fields existed only in `DEFAULTS`,
+ * forcing users to edit `data.json` manually to use a feature they had paid for.
  *
- * 测试方式：在 vm 里真跑 `VMSettingTab.display()`，断言渲染出来的设置项与控制项，
- * 而不是 grep 源码字符串——字符串在、控件没挂上，是这个项目已经踩过的坑。
+ * Test method: run `VMSettingTab.display()` in a VM and assert the rendered settings and controls,
+ * instead of grepping source strings. The project has already encountered the case where a string exists but the control was never attached.
  */
 
 const assert = require('node:assert/strict');
@@ -22,7 +22,7 @@ const { test } = require('node:test');
 
 const { render, ROOT } = require('./helpers/settings-sandbox.cjs');
 
-/** 按**绑定的 settings 字段**找开关，不按中文标题猜——标题可以改，绑定关系不能。 */
+/** Find toggles by their **bound settings fields**, not by display labels; labels can change, bindings must not. */
 function toggleFor(records, field) {
   return records.find((record) => record.controls.some((c) => c.kind === 'toggle' && c.field === field));
 }
@@ -48,9 +48,9 @@ test('MVP 视觉字段都有真实开关，实验能力不占据默认设置页'
 
 test('视觉区块有独立标题，用户能找到它', () => {
   const { container } = render();
-  // #21 把碎片分区收敛成 6 个主题，"视觉笔记"改名为"视觉素材"（内容不变）。
-  // 断言的是"用户能找到视觉相关设置"，所以按主题名或组内小标题都接受，
-  // 不把某个具体措辞固化成契约。
+  // Issue #21 consolidated scattered sections into six topics and renamed the visual-notes section to visual assets without changing its content.
+  // The assertion is that users can find visual settings, so either the topic name or a subsection heading is acceptable.
+  // Do not freeze a particular display phrase into the contract.
   const headings = container.findAll((el) => el.tagName === 'H3' || el.tagName === 'H4').map((el) => el.text);
   assert.ok(headings.some((h) => /视觉/.test(h)),
     `缺少视觉区块标题，实得：${JSON.stringify(headings)}`);
@@ -125,8 +125,8 @@ test('语义选框和以图搜图保留旧配置兼容，但不进入 MVP 设置
 test('本地裁图的说明承诺「配图失败不影响正文」', () => {
   const { records } = render();
   const record = toggleFor(records, 'visualAssets');
-  // 这是用户敢不敢开的关键：裁图是启发式的，必然有失败率。
-  // 说明里不提"失败时正文照写"，用户会以为开了可能丢笔记。
+  // This is critical to user trust: cropping is heuristic and will inevitably fail sometimes.
+  // Without explaining that the note body is preserved on failure, users may fear that enabling the feature could lose their notes.
   assert.match(record.desc, /待补充图示|不会因为配图失败|正文照常/, '说明必须交代配图失败的后果');
 });
 
@@ -196,8 +196,8 @@ test('外部搜图与许可设置的开启/关闭都提示重载后才会重建�
 });
 
 test('默认配置里视觉能力全部关闭（不偷偷开启后收费）', () => {
-  // 直接读真实 DEFAULTS 模块，而不是在测试里复述一份可能漂移的值，
-  // 也不是按源码切片去找它——切片在文件拆分后会静默失效（Issue #19）。
+  // Read the real `DEFAULTS` module instead of duplicating values in the test where they could drift,
+  // and do not locate it through fixed source slices, which silently break after file extraction (Issue #19).
   const { DEFAULTS } = require('../ui/settings-schema');
   for (const field of ['visualAssets', 'visualSemanticSelection', 'imageSearchText', 'imageSearchByImage', 'imageSearchPersonalStudy']) {
     assert.equal(DEFAULTS[field], false, `${field} 默认必须是 false`);
