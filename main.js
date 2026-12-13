@@ -1624,7 +1624,7 @@ class VideoMarginPlugin extends Plugin {
       if (video.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
       // The toolbar is always visible, so refraction cannot depend on pointer hover alone.
       // The default target is the toolbar; switch to the panel layer only while the panel is open.
-      // 面板打开时才切到面板层。
+      // Use the panel as the refraction target only while it is open; otherwise keep the toolbar as the target.
       const target = s.panel ? 'panel' : 'bar';
       const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
       if (!warp) return;
@@ -1646,7 +1646,7 @@ class VideoMarginPlugin extends Plugin {
            *
            * The previous overLight flag considered only the Obsidian theme, leaving dark text over dark video in light themes.
            * Dark text became nearly invisible over dark red video frames.
-           * 压在深红渐变上几乎看不见。
+           * This made the disabled label almost invisible when placed over a dark red video frame.
            *
            * A luminance threshold of 0.55 distinguishes dark backgrounds and switches to light text.
            * This threshold favors readable text over dark video imagery while avoiding low contrast on mid-tone backgrounds.
@@ -1913,7 +1913,7 @@ class VideoMarginPlugin extends Plugin {
       //
       // A binding object is shared across segments and may retain a sessionId from the previous follow run.
       // Clear the old value before creating the new FollowSession; otherwise every new segment could inherit the previous session identity.
-      // 而把旧身份继续用在所有新片段上（真机复现：重播 4 段仍用第一次的 sessionId）。
+      // Reusing the old ID would attach the previous session identity to every new segment.
       // Clear the stale ID, create the session, then explicitly assign the new identity.
       if (binding) delete binding.sessionId;
       const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1937,7 +1937,7 @@ class VideoMarginPlugin extends Plugin {
         // A slow model request blocked capture, and a full queue could drop the segment.
         // The legacy queue had a 12-segment limit and rejected further captures as generation backlog.
         // Capture and generation are now decoupled: persistence is local and does not require a network request.
-        // "什么时候写完笔记"，不影响"这段课有没有被记下来"。
+        // Model latency affects when the note is finished, not whether the segment has been safely recorded.
         //
         // Both persistence and generation still use the same coordinator; there is no second note-writing entry point.
         persist: (job) => this.persistSegment(job),
@@ -1950,8 +1950,8 @@ class VideoMarginPlugin extends Plugin {
         //
         // Do not gate audio capture on pipeline selection; the previous condition disabled audio whenever pipeline 2.0 was active.
         // That left subtitle-free lessons with screenshots only, without notifying the user.
-        // 但那等于把一个采集缺陷固化成产品行为：用户开了语音补充，界面不报错，
-        // 只是无字幕的课悄悄退化成纯截图，而课堂讲解是拿不回来的。
+        // That would turn a capture limitation into product behavior without telling the user.
+        // Subtitle-free lessons would silently degrade to screenshots even when the user enabled audio transcription.
         // Audio now enters EvidenceBundle for persistence and transcription, following the user's setting.
         speechEnabled: () => this.settings.asrFallback === true,
         intervalSeconds: () => this.settings.recordIntervalSec,
@@ -1985,25 +1985,25 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 这次启动跟随是否会弹出「选择笔记」。
+   * Predict whether this follow start will open the note picker.
    *
-   * 只用于把工具栏文案说清楚（"检查中…" vs "请选择笔记…"），
-   * 不改变选择逻辑本身——那由 noteFileFor 唯一决定。
+   * This affects only the toolbar label (checking vs. choose a note);
+   * noteFileFor() remains the single source of truth for note selection.
    *
-   * 这里是 **宿主插件** 的方法，所以要用 `this.app`，不是 `this.plugin.app`：
-   * 后者是适配器层（MediaAdapter）的写法。
+   * This method belongs to the host plugin, so use this.app rather than this.plugin.app.
+   * this.plugin.app is the adapter-layer access pattern, not the plugin's own API.
    *
-   * 真机后果（本条曾被 catch 静默吞掉）：写成 `this.plugin.app` 会抛
+   * Using this.plugin.app throws a TypeError; the catch below would misclassify it as a failed prediction.
    * TypeError，被下面那个 `catch` 当成"预判失败"返回 false，
-   * 于是明明要弹选择器，工具栏却一直显示"检查中…"——看起来就是插件卡死。
+   * The picker would be required while the toolbar remained stuck on the checking label.
    */
   needsNoteChoice(view, meta) {
     try {
       if (!this.media.identity(meta)) return false;
       const key = this.media.noteKey(meta);
       const app = this.app;
-      // settings.noteBindings 在旧配置里可能缺失；Object.hasOwn(undefined) 会抛错，
-      // 而这里只是个"要不要改文案"的预判，绝不能因此把启动流程打断。
+      // Legacy settings may not contain noteBindings; Object.hasOwn(undefined) would throw.
+      // This is only a label prediction and must never interrupt follow startup.
       const bindings = this.settings?.noteBindings || {};
       const hasExplicit = Object.hasOwn(bindings, key);
       if (hasExplicit && app.vault.getFileByPath(bindings[key] || '')?.extension === 'md') return false;
@@ -2015,15 +2015,15 @@ class VideoMarginPlugin extends Plugin {
           const fm = app.metadataCache.getFileCache(file)?.frontmatter;
           return this.media.noteKey({ video: fm?.video || fm?.media || fm?.src }) === key;
         });
-        // 与 noteFileFor 保持一致：没有候选、也不撞名时应当自动建，不打扰用户。
-        // 少了 notePathCollision 这一条，就会"文案说自动建、实际弹选择器"。
+        // Match noteFileFor(): create a note automatically when there are no candidates and no path collision.
+        // Without notePathCollision(), the toolbar could promise automatic creation while the code opens the picker.
         if (!exact.length && !this.media.notePathCollision(meta)) return false;
       }
       return true;
     } catch (_) {
-      // 预判失败就当作"不需要改文案"：宁可不提示，也不能让启动因为一句提示而失败。
-      // 但这条 catch 曾经掩盖了一个真 bug（this.plugin → TypeError），
-      // 所以把异常记下来，便于排查，不再完全静默。
+      // If prediction fails, keep the existing label rather than letting a cosmetic message interrupt startup.
+      // Record the exception because this catch once hid a real this.plugin/TypeError bug.
+      // Keep the failure visible to diagnostics instead of swallowing it silently.
       if (!this.needsNoteChoiceErrors) this.needsNoteChoiceErrors = [];
       this.needsNoteChoiceErrors.push(_);
       if (this.needsNoteChoiceErrors.length > 10) this.needsNoteChoiceErrors.shift();
@@ -2032,7 +2032,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async bindSource(view, { key, meta }, choose) {
-    // 新建笔记用接口标题：DOM 标题在站内跳转后会短暂停在上一支视频。
+    // Use the API title when creating a note; the DOM title may briefly belong to the previous video after in-site navigation.
     let chosenMeta = meta;
     if (this.media.noteTitleFor) {
       const apiTitle = await this.media.noteTitleFor(view, meta).catch(() => '');
@@ -2040,14 +2040,14 @@ class VideoMarginPlugin extends Plugin {
     }
     const file = await this.media.noteFileFor(view, { choose, meta: chosenMeta });
     if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
-    // 分区/UP/简介是"该写成知识笔记还是记录笔记"的依据，取不到不影响跟随。
+    // Category, uploader, and description help the model choose between explanatory and record-style note organization.
     binding.videoMeta = this.media.videoMeta ? this.media.videoMeta(view, meta) : Promise.resolve(null);
     binding.subtitles = (this.settings.useSubtitles ? this.media.cues(view, meta) : Promise.resolve([]))
       .then((cues) => {
         binding.cues = L.dedupeCues(cues);
         binding.subtitleStatus = cues.status || (binding.cues.length ? 'available' : 'empty');
         binding.subtitleAttemptedAt = Date.now();
-        // 整门课的字幕已经在手里：顺手把课程大纲规划出来，第一段就能用上。
+        // When the full course transcript is available, prime the course outline so the first segment can use it.
         this.primeCourseOutline(binding);
       }).catch(() => {
         binding.subtitleStatus = 'error';
@@ -2136,7 +2136,7 @@ class VideoMarginPlugin extends Plugin {
     // 1. Reused views do not rerun mount(), so do not rely on a one-time capture.
     // 2. A one-time sample becomes stale while playback continues.
     // Stale samples misalign the refracted edges with the current video image.
-    //      视频时间从 2.5s 走到 5.0s，折射像素却一点没变）。
+    // A real run showed playback advancing from 2.5 s to 5.0 s while the refraction pixels remained unchanged.
     //
     // Throttle to one sample every 500 ms and redraw only during playback.
     // A paused frame does not change; redrawing only wastes CPU and pixel-capture work.
@@ -2270,13 +2270,13 @@ class VideoMarginPlugin extends Plugin {
       return `需要处理 · ${status}`;
     }
 
-    // 目标笔记缺失时不猜路径：留在 persisted，由用户绑定
+    // Do not guess a destination when no note is bound; keep the job persisted until the user binds it.
     if (queued?.status === JOB_STATUS.PERSISTED) {
       new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');
     }
 
-    // 落盘后立刻让后台泵接手。泵与采集是两条独立的异步链：
-    // 泵慢只会让队列变长，不会顶住采集；队列本身在磁盘上，重启也还在。
+    // Start the background generation pump after persistence. Capture and generation are independent asynchronous paths.
+    // A slow pump increases the persisted queue but does not block capture; queued jobs survive plugin restarts.
     this.pumpGeneration(signal);
     return this.evidenceLabel(segment, bundle);
   }
