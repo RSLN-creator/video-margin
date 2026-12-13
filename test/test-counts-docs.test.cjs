@@ -1,21 +1,21 @@
 'use strict';
 
 /**
- * 文档口径门禁的回归测试。
+ * Regression tests for the documentation-count gate.
  *
- * 这个模块是什么：验证 `tools/test-counts.cjs --check-docs` 真的能拦住漂移，
- * 而不只是"脚本自己说自己能拦"。用真实的文件系统写临时文档根，
- * 只覆盖门禁的用户可观察行为——退出码与报出的文件行号。
+ * This module verifies that `tools/test-counts.cjs --check-docs` actually catches documentation drift,
+ * rather than merely trusting the script's own claim. Create a temporary documentation root on the real filesystem,
+ * and test only user-observable gate behavior: the exit code and reported file/line location.
  *
- * 关键数据流：
- *   临时目录（含 README/ARCHITECTURE/ACCEPTANCE + docs/g0-*.md）
- *   → 子进程跑 `--check-docs --counts <固定值> --docs-root <临时目录>`
- *   → 断言退出码与 stderr/stdout 里的定位信息。
+ * Data flow:
+ *   Temporary directory containing README, ARCHITECTURE, ACCEPTANCE, and `docs/g0-*.md`.
+ *   → Run `--check-docs --counts <fixed values> --docs-root <temporary directory>` in a child process.
+ *   → Assert the exit code and file/line details in stderr/stdout.
  *
- * 不可违反的约束：
- *   1. 绝不对真实仓库文档做写操作：改错再改回的做法在并发 CI 上会互相踩。
- *   2. 被测对象是真实的 CLI（子进程），不是把函数 require 进来重算一遍——
- *      后者证明不了"命令真的会退非 0"。
+ * Non-negotiable constraints:
+ *   1. Never write to real repository documentation; editing and reverting it can race with concurrent CI jobs.
+ *   2. Test the actual CLI in a child process, not a function imported and re-evaluated in-process.
+ *      The latter cannot prove that the command actually exits with a non-zero status.
  */
 
 const assert = require('node:assert/strict');
@@ -27,7 +27,7 @@ const { test } = require('node:test');
 
 const CLI = path.resolve(__dirname, '..', 'tools', 'test-counts.cjs');
 
-/** 固定计数，让断言不依赖本机真实测试项数。 */
+/** Use fixed counts so assertions do not depend on the actual test count on this machine. */
 const COUNTS = '53,887,28,59';
 
 const CLEAN_POINTER = '项数以 `node tools/test-counts.cjs` 为准。';
@@ -66,7 +66,7 @@ function makeDocsRoot(files) {
   return root;
 }
 
-/** 跑一次门禁；返回退出码与合并输出。不复用 shell，避免 Windows/Linux 差异。 */
+/** Run the gate and return its exit code and combined output. Do not reuse a shell, avoiding Windows/Linux differences. */
 function runCheckDocs(root) {
   try {
     const stdout = execFileSync(process.execPath, [
@@ -159,8 +159,8 @@ test('docs/g0-*.md 基线文档也在扫描范围内', () => {
 });
 
 test('docs/g1-*.md 等后续阶段文档同样在扫描范围内', () => {
-  // 真实缺口：门禁最初只认 g0-，于是新写的交付记录立刻成为下一个漂移源——
-  // 它同样会写测试数，却不受任何检查。这里守的就是"阶段前缀都要扫"。
+  // Original gap: the gate initially recognized only `g0-`, so newly written delivery records immediately became another source of drift.
+  // Those records also contain test counts but were not checked. This test ensures that every phase prefix is scanned.
   const root = makeDocsRoot({
     'README.md': CLEAN_DOC,
     'ARCHITECTURE.md': CLEAN_ARCH,
@@ -173,8 +173,8 @@ test('docs/g1-*.md 等后续阶段文档同样在扫描范围内', () => {
 });
 
 test('历史阶段记录（p2-/q3-/s6- 等）不扫，改它们等于篡改历史', () => {
-  // p2/q3/s6 是"当时的事实快照"，不随测试增长改写。
-  // 若把它们纳入门禁，唯一的修法就是改写历史数字——那是错的。
+  // `p2/q3/s6` are historical snapshots and must not be rewritten as the test suite grows.
+  // Including them in the gate would force historical counts to be rewritten, which is incorrect.
   const root = makeDocsRoot({
     'README.md': CLEAN_DOC,
     'ARCHITECTURE.md': CLEAN_ARCH,
@@ -188,7 +188,7 @@ test('历史阶段记录（p2-/q3-/s6- 等）不扫，改它们等于篡改历�
 });
 
 test('不带 --check-docs 时的输出形状保持不变', () => {
-  // 用固定的测量结果渲染，不跑真实测试：形状断言不该顺带跑一遍 940 项。
+  // Render with fixed measurements instead of running the real suite; a shape assertion must not also execute all 940 tests.
   const { formatSummary } = require('../tools/test-counts.cjs');
   const text = formatSummary({
     generatedAt: '2026-12-08T00:00:00.000Z',
