@@ -1,33 +1,37 @@
 'use strict';
 
 /**
- * Golden Set 运行器：把样本真正过一遍证据构建 + 提示词。
+ * Golden Set runner: pass each sample through the actual evidence builder and prompt.
  *
- * 这个模块是什么：把 ai/golden-set.js 的样本喂进真实的 evidence-builder
- * 与 follow-note 提示词，产出"这个样本实际会送进模型的消息"。
+ * This module feeds samples from `ai/golden-set.js` through the real `evidence-builder`
+ * and `follow-note` prompt to produce the exact messages that would be sent to the model.
  *
- * 关键数据流：
+ * Data flow:
  *   sample → buildEvidenceMessages(sample, promptLib) → { system, message }
  *   → 调用方决定发给谁（真实模型 / 离线快照）
  *
- * 不可违反的约束：
- *   - 只用真实模块构建消息，不用手拼字符串。手拼的话，对照结论不适用于真实链路。
- *   - 不在这里调模型。这一层不联网，才能被单测覆盖。
- *   - 缺失证据（如 frames 的 dataUrl）不得被伪造填上；构建不出来就报错。
- *   - **偏好注入位置必须与生产链路一致**（F-02）：都走 buildUserMessage，
- *     system 恒定。评测若从 system 注入偏好，两条链路对"同一份偏好"给出
- *     不同的请求体，对照结论就不再适用于生产——这正是 F-02 的成因。
+ * Non-negotiable constraints:
+ *   - Build messages with the real modules, never hand-assembled strings. Otherwise the
+ *     evaluation would not describe the production request path.
+ *   - Do not call the model here. Keeping this layer offline makes it unit-testable.
+ *   - Never fabricate missing evidence such as `frames.dataUrl`; fail when construction
+ *     is impossible.
+ *   - **Inject preferences at the same point as production** (F-02): both paths use
+ *     `buildUserMessage`, while the system message remains constant. Injecting preferences
+ *     into the system message during evaluation would create a different request body for
+ *     the same preference and invalidate the production comparison. This caused F-02.
  */
 
 const DEFAULT_PROMPT_LIB = require('./prompts/follow-note');
 const { buildSequence } = require('./evidence-builder');
 
 /**
- * 把一条 Golden 样本变成真实请求体。
+ * Convert one Golden sample into a production-shaped request body.
  *
- * frames 里的 path/sha256 只是占位：样本不需要真的读图，
- * 提示词里的画面标记由 evidenceId 决定。这一点必须写进返回的 warnings，
- * 否则报告会让人以为"模型真的看了图"。
+ * `path` and `sha256` in `frames` are placeholders; samples do not need to load actual
+ * images, and visual markers in the prompt are determined by `evidenceId`. This must be
+ * disclosed in the returned warnings, or the report could imply that the model actually
+ * inspected an image.
  */
 function buildEvidenceMessages(sample, { customPrompt = '', promptLib = DEFAULT_PROMPT_LIB } = {}) {
   if (!sample || typeof sample !== 'object') throw new Error('样本缺失');
@@ -35,12 +39,12 @@ function buildEvidenceMessages(sample, { customPrompt = '', promptLib = DEFAULT_
 
   const subtitles = Array.isArray(sample.subtitles) ? sample.subtitles : [];
   const frames = (Array.isArray(sample.frames) ? sample.frames : []).map((f) => ({
-    // evidenceId 决定提示词里的时间标记；缺它就无法渲染画面行
+    // `evidenceId` determines the timestamp marker in the prompt; without it, the visual-evidence line cannot be rendered.
     evidenceId: f.evidenceId,
     atMs: f.atMs,
     path: f.path,
     sha256: f.sha256,
-    // note 是样本自带的"这一帧上看到了什么"，只用于报告，不进提示词
+    // `note` describes what the sample says is visible in this frame; it is report-only and is not included in the prompt.
     note: f.note,
   }));
 
@@ -73,7 +77,7 @@ function buildEvidenceMessages(sample, { customPrompt = '', promptLib = DEFAULT_
     title: sample.title ?? '',
     rangeText: `${Math.round(range.startMs / 1000)}s – ${Math.round(range.endMs / 1000)}s`,
     speechGap: sample.speechGap ?? '',
-    // 偏好走用户消息，与生产链路同一位置（F-02）；system 因此保持恒定
+    // Preferences go in the user message, matching production (F-02); the system message therefore stays constant.
     customPrompt,
     outputLanguage,
   });
@@ -93,14 +97,15 @@ function buildEvidenceMessages(sample, { customPrompt = '', promptLib = DEFAULT_
   };
 }
 
-/** 批量构建，用于报告里列出"这次评估实际送出了什么"。 */
+/** Build a batch so the report can show exactly what this evaluation submitted. */
 function buildAll(samples, options = {}) {
   return samples.map((sample) => buildEvidenceMessages(sample, options));
 }
 
 /**
- * 计算请求体积。真实链路上限是 4000 输出 token，
- * 输入过长会挤压有效输出——这条要能在报告里看到，不能凭感觉。
+ * Estimate request size. The production path allows up to 4,000 output tokens, and an
+ * oversized input can squeeze out useful output. Report this explicitly rather than
+ * relying on intuition.
  */
 function requestStats(built) {
   const systemChars = built.system.length;
