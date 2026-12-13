@@ -1,29 +1,29 @@
 'use strict';
 
 /**
- * 课程上下文 → 复习单元。
+ * Course context -> review units.
  *
- * 这个模块是什么：把 `domain/course-context` 已经校验过的结构化增量
- * （概念 / 公式 / 例题）翻译成 `note/cards` 能渲染的单元清单。
+ * This module converts validated structured deltas from `domain/course-context`
+ * (concepts, formulas, and examples) into a study-unit list that `note/cards` can render.
  *
- * 为什么需要它（Issue #16）：`note/cards.js` 一直是"输入现成单元、输出卡片文件"
- * 的纯函数，但**没有任何生产路径给它喂单元**。它接收的 `units` 从来只有测试构造过。
- * 于是"复习卡"这件事在仓库里表现为：功能存在、测试通过、用户永远碰不到。
+ * Why it is needed (Issue #16): `note/cards.js` has always accepted ready-made units and produced card files, but
+ * **no production path supplied those units**. Its `units` input had only ever been constructed by tests.
+ * As a result, review cards existed in the code and passed tests, but users could never reach the feature.
  *
- * 关键数据流：
- *   每个已提交片段的 contextDelta（经 applyDelta 校验证据引用）
- *   → course-context 的 concepts / formulas / examples 累加索引
- *   → **本模块** toStudyUnits() → [{kind, name, definition, conditions, ...}]
- *   → note/cards.renderCards() → 独立复习卡文件 → 用户选定的复习插件
+ * Data flow:
+ *   contextDelta from each committed segment (with evidence references validated by applyDelta)
+ *   -> accumulated concepts / formulas / examples indexes in course-context
+ *   -> **this module** toStudyUnits() -> [{kind, name, definition, conditions, ...}]
+ *   -> note/cards.renderCards() -> standalone review-card file -> the user's chosen review plugin
  *
- * 不可违反的约束：
- *   - 只从**已校验**的上下文索引取单元。没有证据引用的条目在 applyDelta
- *     阶段就被丢弃了，这里不再二次"猜"内容。
- *   - 不发明内容。缺字段就留空，`cards.js` 会据此决定出不出输出卡；
- *     这里绝不为了"每种单元都能出两张卡"而编造适用条件或推导。
- *   - 单元的 name 必须稳定（同一概念跨片段只出一个单元），否则去重失效，
- *     用户的复习卡会随每次重新生成而膨胀。
- *   - 不依赖 Obsidian / DOM / 网络，可离线穷举。
+ * Invariants:
+ *   - Read units only from **validated** context indexes. Entries without evidence references are already discarded by applyDelta,
+ *     so this module must not guess or reconstruct their content.
+ *   - Do not invent content. Leave missing fields empty; `cards.js` uses them to decide whether an output card is warranted.
+ *     Never fabricate conditions or derivations just to produce two cards for every unit.
+ *   - Unit names must be stable so the same concept produces only one unit across segments; otherwise deduplication fails, and
+ *     the user's review deck grows every time it is regenerated.
+ *   - Do not depend on Obsidian, the DOM, or the network; keep the logic exhaustively testable offline.
  */
 
 const { UNIT_KIND } = require('../note/cards');
@@ -33,7 +33,7 @@ const FORMULA_KIND = 'formula';
 const CONCEPT_KIND = 'concept';
 const EXAMPLE_KIND = 'example';
 
-/** 概念名归一化：与 course-context 的去重口径一致（去空白、小写）。 */
+/** Normalize concept names using the same deduplication rules as course-context (trim whitespace and lowercase). */
 const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
 
 /** 章节路径的去重键：忽略编号前缀与副标题（只看"是不是同一节"）。 */
