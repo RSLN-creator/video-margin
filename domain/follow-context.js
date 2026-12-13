@@ -2,8 +2,8 @@
 
 /**
  * @role Context policy for follow mode: determine how much of the already-written body to send back instead of injecting the entire note on every request.
- * @flow Markdown → `## 随堂笔记` body → paragraphs → most recent N paragraphs (subject to a character budget) → `buildContextView`'s `recentBody` option → `contextView` in the prompt.
- * @invariant Read only the `## 随堂笔记` body. Exclude frontmatter, other sections, and `> [!...]` callouts from context.
+ * @flow Markdown → dedicated in-class-notes section body → paragraphs → most recent N paragraphs (subject to a character budget) → `buildContextView`'s `recentBody` option → `contextView` in the prompt.
+ * @invariant Read only the dedicated in-class-notes section body. Exclude frontmatter, other sections, and `> [!...]` callouts from context.
  * @boundary Pure module; no dependency on Obsidian, the DOM, or the network.
  */
 
@@ -57,7 +57,7 @@ function treeBudgetFor(value) {
 }
 
 /**
- * @role Extract the body of the `## 随堂笔记` section.
+ * @role Extract the body of the dedicated in-class-notes section.
  * @scope Exclude frontmatter and other user sections. Return an empty string if this section is absent; never fall back to the entire file.
  */
 function noteBody(markdown) {
