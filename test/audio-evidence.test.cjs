@@ -44,7 +44,7 @@ test('WAV 头声明的是真实样本长度，不是估算值', () => {
   assert.equal(wav.length, 44 + samples * 2);
   assert.equal(wav.readUInt32LE(24), 16000, 'sampleRate');
   assert.equal(wav.readUInt32LE(40), samples * 2, 'data 字节数');
-  // 时长 = data / (sampleRate * 2)
+  // Duration = data / (sampleRate * 2)
   assert.equal(wav.readUInt32LE(40) / (wav.readUInt32LE(24) * 2), 1);
 });
 
