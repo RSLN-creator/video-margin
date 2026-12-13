@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 一键跟随的真机验收（Issue #15 的主验收项）。
+ * Real-device acceptance test for one-click follow mode (the main acceptance item for Issue #15).
  *
- * 要验证的不是"函数能跑"，而是 issue 写下的那条产品标准：
- * **打开课程 → 点开始 → 正常看课 → 结束后笔记落到固定目录、名称符合规则。**
+ * The goal is not to prove that a function runs, but to validate the product requirement recorded in the issue:
+ * **Open a course → click Start → watch normally → after completion, the note is saved in the fixed folder with a compliant name.**
  *
- * 其中的关键子项都能在真实进程里查证，且不需要真实网络/模型：
- *   1. 没有匹配笔记时，按命名规则**自动建**并绑定（不再手选）；
- *   2. 命名规则真的生效（目录 + 模板 + 多P归属）；
- *   3. 同一个视频第二次跟随时**复用**同一篇笔记，不新建；
- *   4. 采到片段后**先落盘**（persist），生成由独立泵驱动；
- *   5. 队列满（模型慢）时**不丢段**，只背压。
+ * The key sub-requirements can be verified in a real process without real network or model calls:
+ *   1. When no matching note exists, automatically create and bind one using the naming rules; no manual selection.
+ *   2. Verify that naming rules are applied (folder, template, and per-part grouping).
+ *   3. On the second follow session for the same video, **reuse** the same note instead of creating another.
+ *   4. After capture, **persist first**; generation is driven by a separate pump.
+ *   5. When the queue is full because the model is slow, **do not lose segments**; apply backpressure.
  *
- * 第 4/5 项直接操作 FollowSession 与 coordinator，不依赖真实播放器：
- * 播放器采样属于 Host 适配，那一段已在 S9 真机探针里验过（工具栏跟随）。
+ * Items 4 and 5 operate directly on `FollowSession` and the coordinator, without depending on a real player.
+ * Player sampling belongs to the host adapter and was already verified by the S9 real-device probe (toolbar follow mode).
  *
- * 安全边界：只操作隔离库；产出的笔记与任务账本都在隔离库内。
+ * Safety boundary: operate only on the isolated vault; all generated notes and job ledgers remain inside it.
  */
 
 const path = require('node:path');
@@ -37,7 +37,7 @@ const BV = 'BV1Jc6TYoEzQ';
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  /* ---------- 1. 命名规则在真实设置下生效（含多P两种归属） ---------- */
+  /* ---------- 1. Naming rules work with real settings (both part-grouping modes) ---------- */
   const naming = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const s = p.settings;
@@ -67,11 +67,11 @@ const BV = 'BV1Jc6TYoEzQ';
   check('模板写错占位符时回退到标题（不产出语义不明的名字）',
     naming?.badTemplate === 'Video Notes/3. 高斯定理', naming?.badTemplate);
 
-  /* ---------- 2. 一键跟随：自动建笔记 + 第二次复用 ---------- */
+  /* ---------- 2. One-click follow: create a note automatically and reuse it next time ---------- */
   const auto = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const s = p.settings;
-    // 模拟"用户配置过一次固定目录与命名规则"，之后不再动它
+    // Simulate a user configuring the fixed folder and naming rules once, then leaving them unchanged.
     s.noteFolder = 'Video Notes';
     s.noteNameTemplate = '';
     s.noteGrouping = 'per-part';
@@ -81,37 +81,37 @@ const BV = 'BV1Jc6TYoEzQ';
     const meta = { video, title: '__e2e_自动建笔记', duration: 0 };
     const key = p.media.noteKey(meta);
 
-    // 清掉可能存在的旧绑定与文件，确保测的是"从零开始"
+    // Remove any existing bindings and files so the test starts from a clean state.
     delete s.noteBindings[key];
     const expected = p.media.noteTargetPath(meta) + '.md';
     const old = app.vault.getAbstractFileByPath(expected);
     if (old) await app.vault.delete(old);
 
-    // 第一次：没有匹配笔记 → 应当自动建（choose=true 时若无候选且允许自动建，不弹窗）
+    // First run: no matching note exists, so create one automatically. With `choose=true`, no dialog should appear when there are no candidates and automatic creation is allowed.
     const first = await p.media.noteFileFor(null, { choose: true, meta });
     await new Promise((r) => setTimeout(r, 300));
     const firstPath = first?.path ?? null;
     const boundAfterFirst = s.noteBindings[key] ?? null;
 
-    // 第二次（同一视频）：应当直接复用，不新建
+    // Second run for the same video: reuse the existing note without creating another.
     const second = await p.media.noteFileFor(null, { choose: true, meta });
     const secondPath = second?.path ?? null;
 
-    // 同一 BV 的不同分P 在 per-part 下必须是不同文件。
+    // Different parts of the same BV must use different files under per-part grouping.
     //
-    // 注意：noteTargetPath 是纯计算（不知道文件是否存在），
-    // 撞名时的 P 号补位发生在**建文件**那一刻（createMediaNote → disambiguatePartName）。
-    // 所以这里必须真的建出来看结果，而不是只算路径。
+    // Note that `noteTargetPath` is a pure calculation and does not know whether the file exists.
+    // A part-number suffix is added only when a collision is detected **during file creation** (`createMediaNote` → `disambiguatePartName`).
+    // The test must therefore create the files and inspect the result instead of calculating paths only.
     //
-    // 顺序要设计成"真的会撞名"：先用 P99 建出 __e2e_自动建笔记.md，
-    // 再用 P98 建同标题 —— 此时基础名已被占用，才走补 P 号那条路。
+    // Use an order that creates a real collision: first create `__e2e_auto-created-note.md` with P99,
+    // then create the same title with P98. The base name is now occupied, so the part-suffix path is exercised.
     const other = { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=98', title: '__e2e_自动建笔记', duration: 0 };
     const otherKey = p.media.noteKey(other);
     delete s.noteBindings[otherKey];
     const otherFile = await p.media.noteFileFor(null, { choose: true, meta: other });
     const otherPath = otherFile?.path ?? null;
 
-    // 清理
+    // Cleanup.
     for (const f of [firstPath, secondPath, otherPath]) {
       const node = f ? app.vault.getAbstractFileByPath(f) : null;
       if (node) await app.vault.delete(node);
@@ -129,13 +129,13 @@ const BV = 'BV1Jc6TYoEzQ';
   check('per-part 下不同分P是不同的笔记文件', auto?.otherPath !== auto?.expected,
     `P3=${auto?.expected} P4=${auto?.otherPath}`);
 
-  /* ---------- 3. 采集先落盘、生成独立驱动 ---------- */
+  /* ---------- 3. Persist capture first; drive generation independently ---------- */
   const pipeline = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const out = {
       hasPersist: typeof p.persistSegment === 'function',
       hasPump: typeof p.pumpGeneration === 'function',
-      // persist 里不得出现模型调用：这是"采集不被生成拖住"的结构保证
+      // No model call may occur in `persist`; this structurally guarantees that generation cannot block capture.
       persistCallsModel: /model\\.generate|coordinator\\.process/.test(p.persistSegment.toString()),
       pumpUsesDrain: /\\.drain\\(/.test(p.pumpGeneration.toString()),
     };
@@ -145,15 +145,15 @@ const BV = 'BV1Jc6TYoEzQ';
   check('落盘不调用模型（模型慢顶不住采集）', pipeline?.persistCallsModel === false, `callsModel=${pipeline?.persistCallsModel}`);
   check('生成泵走账本 drain（重启可续）', pipeline?.pumpUsesDrain === true, `usesDrain=${pipeline?.pumpUsesDrain}`);
 
-  /* ---------- 4. 队列水位：背压而非丢段 ---------- */
+  /* ---------- 4. Queue watermark: apply backpressure instead of dropping segments ---------- */
   const queue = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
-    // 用真实 FollowSession 类（bundle 内），构造一个永不完成的 persist 模拟"磁盘慢"
+    // Use the real bundled `FollowSession` class and a `persist` operation that never resolves to simulate a slow disk.
     const mod = p.constructor; // 只用来确认类存在；真正的 FollowSession 在 bundle 闭包里
     return { sessionCtor: typeof mod };
   })()`);
-  // FollowSession 在 bundle 闭包内不可直接构造；这一项在单测 follow-persist-queue 覆盖，
-  // 这里只确认真实插件上"背压"相关入口存在。
+  // `FollowSession` cannot be constructed directly from the bundle closure. The `follow-persist-queue` unit tests cover this behavior;
+  // this probe only confirms that the real plugin exposes the backpressure entry points.
   const backpressure = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const out = {};
