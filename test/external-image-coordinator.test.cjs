@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 外部图片协调层测试。
+ * Tests for the external-image coordinator.
  *
- * 守的是三条会"看起来成功、实际错"的边界：
- *   1. 搜索成功 ≠ 图片可用。停在 URL 阶段的候选绝不能当成资产返回。
- *   2. 未落盘不得引用。saveVisual 失败（含配额超限）时不产出资产对象，
- *      否则笔记里会出现指向不存在文件的链接。
- *   3. 许可 unknown 不进笔记。这是与 domain/image-license 的默认拒绝约定，
- *      协调层不许为了"多拿几张图"而放宽。
+ * Protect three boundaries where a result can look successful but still be wrong:
+ *   1. Search success does not imply an image is usable. A candidate that has only reached the URL stage must not be returned as an asset.
+ *   2. Never reference an asset before it is persisted. If `saveVisual` fails, including on quota limits, do not produce an asset object.
+ *      Otherwise the note would contain a link to a file that does not exist.
+ *   3. Unknown license status must not enter a note. This follows the default-deny contract in `domain/image-license`.
+ *      The coordinator must not relax this rule just to obtain more images.
  */
 
 const assert = require('node:assert/strict');
@@ -29,7 +29,7 @@ const PNG_BYTES = Buffer.from(
   'base64',
 );
 
-/** 一个可用的搜索结果。默认带 open 许可，各用例按需覆盖。 */
+/** A usable search result with an open license by default; individual cases override it as needed. */
 function candidate(overrides = {}) {
   return {
     title: 'PN 结示意图',
@@ -122,16 +122,16 @@ test('成功链路：搜索 → 许可可用 → 下载 → 落盘 → 资产对
   assert.match(asset.path, /^Video Notes\/_assets\/BV1xx\/.+\.png$/);
   assert.equal(asset.sha256.length, 64);
   assert.equal(asset.bytes, PNG_BYTES.length);
-  // 来源与许可是外部图片的硬前提，缺一个就不该走通
+  // Both source and license are mandatory prerequisites for external images; the flow must not succeed if either is missing.
   assert.equal(asset.provenance.pageUrl, 'https://example.com/pn-junction');
   assert.equal(asset.provenance.imageUrl, 'https://cdn.example.com/pn.png');
   assert.equal(asset.provenance.provider, 'testsrc');
   assert.equal(asset.provenance.author, '某大学');
   assert.equal(asset.license.status, 'open');
   assert.equal(asset.license.requiresAttribution, true);
-  // 字节必须真的落盘了，而不是只返回了一个路径
+  // The bytes must actually be persisted, not merely represented by a returned path.
   assert.ok(files.has(asset.path), '资产路径必须对应真实写入的文件');
-  // 生成的对象必须能过 contracts 的校验
+  // The produced object must pass validation in `contracts`.
   assert.doesNotThrow(() => createVisualAsset({
     visualId: asset.visualId,
     source: asset.source,
@@ -159,7 +159,7 @@ test('许可 unknown 的候选不进笔记', async () => {
   assert.equal(result.rejected.length, 1);
   assert.equal(result.rejected[0].code, REJECT_CODE.LICENSE_UNKNOWN);
   assert.match(result.reason, /全部不可用/);
-  // 关键：许可不过关时连下载都不该发生，省流量也避免留下无来源的字节
+  // Key invariant: do not download an image unless its license passes validation. This saves bandwidth and prevents retaining bytes with no acceptable source.
   assert.equal(downloader.calls.length, 0);
   assert.equal(files.size, 0);
 });
@@ -350,7 +350,7 @@ test('搜索整体失败时不被当成"筛选后为空"', async () => {
 });
 
 test('配额超限时该候选被拒，不产生资产对象', async () => {
-  // 配额设成 1 字节，任何图片都会超限
+  // Set the quota to one byte so every image exceeds it.
   const { store, files } = memAssetStore({ quotaBytes: 1 });
   const { coordinator } = buildCoordinator({ store });
   const result = await coordinator.resolve(ARGS);
@@ -358,7 +358,7 @@ test('配额超限时该候选被拒，不产生资产对象', async () => {
   assert.equal(result.assets.length, 0);
   assert.equal(result.rejected[0].code, REJECT_CODE.SAVE_FAILED);
   assert.match(result.rejected[0].reason, /配额/);
-  // 落盘失败就绝不能留下文件，也不能返回路径
+  // A persistence failure must leave no file and must not return a path.
   assert.equal(files.size, 0);
 });
 
@@ -374,7 +374,7 @@ test('幂等：同一 topicKey + imageUrl 重复解析复用同一资产，不�
   assert.equal(first.assets[0].visualId, second.assets[0].visualId);
   assert.equal(first.assets[0].assetId, second.assets[0].assetId);
   assert.equal(first.assets[0].path, second.assets[0].path);
-  // 第二次完全走缓存：不再下载，也不产生第二个文件
+  // The second request must use the cache entirely: no second download and no duplicate file.
   assert.equal(downloader.calls.length, 1, `实际下载 ${downloader.calls.length} 次`);
   assert.equal(files.size, 1);
 });
@@ -393,8 +393,8 @@ test('幂等键包含 courseKey 与 topicKey：不同课程同一张图得到不
 
 test('失败过的候选也被记住，重复解析不再重试', async () => {
   const { coordinator, downloader } = buildCoordinator({
-    // 名称与链接都清空，许可才真正落到 unknown；
-    // 只清名称而留着 default 的 CC 链接会被链接兜底识别成 open
+    // Clear both the name and link so the license status is genuinely `unknown`.
+    // Clearing only the name while retaining the default CC link would cause the URL fallback to classify it as open.
     results: [candidate({ licenseText: '', licenseUrl: '' })],
   });
   const first = await coordinator.resolve(ARGS);
@@ -421,7 +421,7 @@ test('缺少 courseKey / topicKey / query 时明确拒绝', async () => {
   const noQuery = await coordinator.resolve({ ...ARGS, query: '' });
   assert.equal(noQuery.ok, false);
   assert.match(noQuery.reason, /检索词/);
-  // 参数不合法时一次搜索请求都不该发出
+  // Invalid parameters must not trigger any search request.
   assert.equal(provider.calls.length, 0);
 });
 
@@ -461,7 +461,7 @@ test('取消信号在逐条处理中途生效', async () => {
     downloader,
   });
   const result = await coordinator.resolve({ ...ARGS, signal: controller.signal });
-  // 第一条已经处理完（下载成功），第二条应因取消而不再下载
+  // The first item has already completed successfully; cancellation must prevent downloading the second.
   assert.equal(downloader.calls.length, 1);
   assert.ok(result.rejected.some((r) => /取消/.test(r.reason)));
 });
