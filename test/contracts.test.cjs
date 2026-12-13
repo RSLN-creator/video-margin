@@ -98,7 +98,7 @@ test('草稿引用不存在的证据即拒绝', () => {
     section: { action: 'continue', sectionId: 'sec-1' },
     markdown: '正文',
     evidenceRefs: ['sub-999'],
-  }, { allowedEvidenceIds: allowed }), /References to nonexistent evidence./);
+  }, { allowedEvidenceIds: allowed }), /引用了不存在的证据/);
 
   assert.doesNotThrow(() => C.validateNoteDraft({
     section: { action: 'continue', sectionId: 'sec-1' },
