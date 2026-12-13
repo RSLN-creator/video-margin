@@ -16,15 +16,15 @@ function makeJob(id, overrides = {}) {
     media,
     range: { startMs: overrides.startMs ?? 0, endMs: overrides.endMs ?? 45000 },
     evidence: { subtitles: 3, frames: 2 },
-    // 入队之后的任务必然有目标笔记；这里给默认值，让用例专注于队列行为本身。
-    // "未绑定目标"的合法形态由 contracts 与 integration 的专项用例覆盖。
+    // A queued job must have a target note. Supply a default here so the test can focus on queue behavior.
+    // The valid form of an unbound target is covered by dedicated tests in `contracts` and `integration`.
     targetPath: '课程/数字逻辑.md',
     nowMs: 0,
     ...overrides,
   });
 }
 
-/** 内存文件系统：模拟原子写与备份。 */
+/** In-memory filesystem that simulates atomic writes and backups. */
 function memoryFs(initial = null) {
   const state = { text: initial, writes: 0, backups: 0 };
   return {
@@ -125,11 +125,11 @@ test('v1 账本迁移到独立 schema 版本，先备份且不搬运 notes', asy
   const fs = memoryFs(v1);
   const store = new JobStore(fs);
   const data = await store.load();
-  // 任务账本有自己的 schema 版本，与 contracts 的运行时版本解耦
+  // The job ledger has its own schema version, independent of the runtime version in `contracts`.
   assert.equal(data.schemaVersion, 1);
   assert.equal(data.migratedFromVersion, 1);
   assert.equal(fs.state.backups, 1, '迁移前必须备份');
-  // 笔记提交状态归 note-ledger.json，这里不复制内容，只留警示
+  // Note-commit state belongs in `note-ledger.json`. Do not duplicate that content here; retain only a warning.
   assert.equal(Object.hasOwn(data, 'notes'), false, '不得把 notes 搬进任务账本');
   assert.equal(data.containsLegacyNotes, true);
 });
@@ -145,15 +145,15 @@ test('迁移不产生 notes 字段——旧 NoteLedger 读自己的文件不会�
 });
 
 test('不支持的版本拒绝载入', async () => {
-  // 低于当前版本且没有迁移路径：明确拒绝，不猜测。
-  // 高于当前版本的走"回退保护"分支，由下面的专项用例覆盖。
+  // If the schema is older and no migration path exists, reject it explicitly; do not guess.
+  // A schema newer than the current version follows the rollback-protection branch, covered by a dedicated test below.
   const fs = memoryFs(JSON.stringify({ schemaVersion: 0, jobs: {} }));
   const store = new JobStore(fs);
   await assert.rejects(() => store.load(), /不支持的任务账本版本/);
 });
 
 /* ------------------------------------------------------------------ */
-/* schema 兼容策略：只增不减、未知字段保留、高版本拒绝                  */
+/* Schema compatibility: additive changes only, preserve unknown fields, reject newer versions */
 /* ------------------------------------------------------------------ */
 
 test('更高版本的账本拒绝载入，且文件不被重写——这是回退保护', async () => {
@@ -161,7 +161,7 @@ test('更高版本的账本拒绝载入，且文件不被重写——这是回�
   const fs = memoryFs(text);
   const store = new JobStore(fs);
   await assert.rejects(() => store.load(), /高于本插件支持/);
-  // 旧代码若"尽力解析"，会把新字段读丢后再写回旧形状，静默抹掉新状态
+  // If older code attempts a best-effort parse, it may discard new fields and write the old shape back, silently erasing newer state.
   assert.equal(fs.state.text, text, '拒绝读取时文件必须保持原样');
   assert.equal(fs.state.writes, 0, '不得发生任何写入');
 });
@@ -213,7 +213,7 @@ test('patch 只能改字段，不能绕过状态机改状态', async () => {
 test('patch 后仍走完整校验：缺目标路径的任务推不进 queued', async () => {
   const fs = memoryFs();
   const store = new JobStore(fs);
-  // 采集阶段允许没有目标路径，但进入队列时会被状态相关的必填约束拦下
+  // A target path may be absent during capture, but state-dependent required-field validation rejects the job when it enters the queue.
   await store.enqueue(makeJob('a', { targetPath: null }));
   await store.transition('a', JOB_STATUS.PERSISTED);
   await assert.rejects(
