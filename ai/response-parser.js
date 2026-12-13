@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 模型响应解析。
+ * Parse model responses.
  *
- * 这个模块是什么：把 DeepSeek 返回的内容解析成 contracts.validateNoteDraft
- * 认可的草稿；处理 JSON 围栏、截断、空响应。
+ * This module parses content returned by DeepSeek into a draft accepted by contracts.validateNoteDraft
+ * and handles JSON code fences, truncation, and empty responses.
  *
- * 关键数据流：原始 content 字符串 → parseDraft → 校验 → 交给 MarkdownAssembler。
+ * Data flow: raw content string -> parseDraft() -> validation -> MarkdownAssembler.
  *
- * 不可违反的约束：
- *   - 截断的 JSON 一律拒绝，不尝试"修补"后写入。
- *   - 解析失败返回结构化原因，由调用方决定重试或降级，不抛到 UI。
- *   - 不依赖 Obsidian。
+ * Invariants:
+ * - Reject truncated JSON. Never repair incomplete output and write it as if it were complete.
+ * - Return a structured parse failure so the caller can decide whether to retry or degrade; do not throw into the UI.
+ * - This module has no dependency on Obsidian.
  */
 
 const { validateNoteDraft, SECTION_ACTION } = require('../contracts');
 
-/** 去掉 ```json 围栏与前后空白。只处理一层围栏。 */
+/** Remove one layer of ```json fencing and trim surrounding whitespace. */
 function stripFence(raw) {
   let text = String(raw == null ? '' : raw).trim();
   const fenced = /^```(?:json|JSON)?\s*\n([\s\S]*?)\n?```\s*$/.exec(text);
@@ -25,8 +25,8 @@ function stripFence(raw) {
 }
 
 /**
- * 尝试从可能不完整的文本里取第一个完整 JSON 对象边界。
- * 只在明确需要判断"是否截断"时使用，返回值不代表可安全写入。
+ * Attempt to locate the first complete JSON object boundary in potentially incomplete text.
+ * Use this only to determine whether output may be truncated; the returned value is not proof that the content is safe to write.
  */
 function looksTruncated(raw) {
   const text = stripFence(raw);
@@ -47,9 +47,9 @@ function looksTruncated(raw) {
 }
 
 /**
- * 解析模型响应。
+ * Parse a model response.
  *
- * @param {string} raw 模型 content
+ * @param {string} raw Raw model content.
  * @param {object} [options]
  * @param {Set<string>} [options.allowedEvidenceIds]
  * @param {string} [options.finishReason]
@@ -75,13 +75,13 @@ function parseDraft(raw, options = {}) {
     return { ok: false, reason: 'INVALID_JSON', detail: error.message };
   }
 
-  // 兼容模型偶尔把整段包在 { note: {...} } 里
+  // Support models that occasionally wrap the draft in an outer { note: {...} } object.
   const candidate = parsed && typeof parsed === 'object' && parsed.note && typeof parsed.note === 'object'
     ? parsed.note
     : parsed;
 
-  // 兼容纯 Markdown 回退：模型没按 JSON 返回时，用启发式包装成草稿，
-  // 但 evidenceRefs 无法校验，因此必须在 options 中显式允许。
+  // Support a plain-Markdown fallback: when the model does not return JSON, wrap the text heuristically as a draft,
+  // but evidenceRefs cannot be validated, so the caller must explicitly enable this fallback in options.
   if (typeof candidate.markdown !== 'string' && typeof parsed === 'string') {
     return { ok: false, reason: 'INVALID_JSON', detail: '返回了纯文本' };
   }
@@ -107,8 +107,8 @@ function parseDraft(raw, options = {}) {
 }
 
 /**
- * 把纯 Markdown 响应包成草稿（降级路径）。
- * 只有当证据引用由调用方补齐时才允许，否则 evidenceRefs 为空会被校验拒绝。
+ * Wrap a plain-Markdown response as a draft (degraded path).
+ * Allow this only when the caller supplies evidence references; otherwise validation rejects the draft because evidenceRefs is empty.
  */
 function wrapPlainMarkdown(markdown, { sectionId, title, evidenceRefs }) {
   const body = String(markdown || '').trim();
