@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 纯黑帧判据：付费课程（SSP/DRM）在 canvas 里只会画出黑图。
+ * Pure-black frame detection: paid courses (SSP/DRM) may render only a black image into the canvas.
  *
- * 真机证据（2026-12-10 正式库，付费课程 ss136679049 第 4 集）：
- *   - 落盘帧 `bilibili_cheese_ep1658776@ss136679049/sha256-5d3e….jpg`
- *     1280×720，**5,666 字节，全黑**；
- *   - 同插件下普通视频帧 76–135 KB，画面正常。
- * 模型拿到黑图后照实写了「本段画面全黑」，整篇笔记充满"无法确认"。
+ * Real-device evidence (production vault, 2026-12-10; paid course `ss136679049`, episode 4):
+ *   - Persisted frame: `bilibili_cheese_ep1658776@ss136679049/sha256-5d3e….jpg`.
+ *     1280 × 720 pixels, **5,666 bytes, entirely black**.
+ *   - Ordinary video frames captured by the same plugin were 76–135 KB and rendered normally.
+ * After receiving the black image, the model accurately wrote "the frame is entirely black", leaving the note full of "cannot verify" statements.
  *
- * 判据用像素统计而不是文件大小：尺寸/质量一变，大小就漂。
+ * Use pixel statistics rather than file size; file size varies with dimensions and image quality.
  */
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { isBlankCanvas } = require('../capture');
 
-/** 造一个只有 getContext('2d') 的假 canvas：按 fill 回调绘制 24×24。 */
+/** Create a mock canvas exposing only `getContext('2d')`; draw a 24 × 24 image through the fill callback. */
 function fakeCanvas(fill) {
   const n = 24;
   const data = new Uint8ClampedArray(n * n * 4);
@@ -51,7 +51,7 @@ test('接近纯黑（编码噪声）仍判为 blank', () => {
 });
 
 test('有正常画面的帧不能被误判', () => {
-  // 深色背景 + 一处亮起（讲师头像/字幕），正是真实课堂帧的形态
+  // A dark background with one bright region (instructor avatar/captions) matches the appearance of an actual lecture frame.
   const withContent = fakeCanvas((i) => (i % 97 === 0 ? [230, 230, 230] : [28, 32, 40]));
   assert.equal(isBlankCanvas(withContent), false, '误判会让正常帧被丢掉，比漏判更糟');
 });
