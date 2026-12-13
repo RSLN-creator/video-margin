@@ -47,15 +47,15 @@ function suggestModalBase() {
 }
 
 /**
- * 分P身份不稳定时，单次采样前最多等待多久去等它稳定。
+ * Maximum wait before a sample when Bilibili part identity is temporarily unstable.
  *
- * 实测跳集窗口约 1.5 秒（视频先换、页面状态后跟）。采样间隔 500ms，
- * 若这一拍正好落在窗口里，等一小会儿通常就能拿到一致的身份。
- * 等不到也不算失败——由调用方按"身份不可信"处理，宁可少记一拍，
- * 也不要把证据写进错的分P。
+ * Real playback showed a part-switch window of about 1.5 seconds: the video changes
+ * before the page state catches up. With a 500 ms sampling interval, a short wait
+ * usually yields a consistent identity. If identity does not stabilize, the caller
+ * treats it as untrusted and skips the sample rather than misattributing evidence.
  *
- * 取值 1200ms：小于采样间隔的 2.5 倍，不会把采样拖到下一拍；
- * 同时足以跨过大部分窗口。
+ * The 1,200 ms limit is below 2.5 sampling intervals, avoiding a delay into the next
+ * sample while covering most observed part-switch windows.
  */
 const PART_STABLE_WAIT_MS = 1200;
 const MAX_DIAGNOSTIC_ITEMS = 50;
@@ -127,11 +127,11 @@ function diagnosticHost(value) {
 }
 
 /**
- * 把异常压成一个安全类别，不落原始 message 与 stack。
+ * Reduce an exception to a safe diagnostic category without storing its raw message or stack.
  *
- * 为什么必须这么做：`_vm-debug.json` 是给用户看的导出文件，原始 message
- * 里常常带着完整 URL、字幕地址甚至 cookie 名。诊断要能定位"是网络还是权限"，
- * 但不需要把私有地址一起交出去。
+ * The exported `_vm-debug.json` is user-shareable. Raw messages may contain full URLs,
+ * subtitle endpoints, or cookie names. Diagnostics should distinguish network and
+ * permission failures without exposing private addresses or session details.
  */
 function diagnosticError(error) {
   const message = String(error?.message || '').toLowerCase();
@@ -204,17 +204,11 @@ class MediaAdapter {
   }
 
   /**
-   * 扫描工作区里所有媒体视图（不只活动 leaf）。
+   * Find all media views in the workspace, not only the active leaf.
    *
-   * 这个方法的归属很重要：它必须挂在 MediaAdapter 上。
-   *
-   * 曾经只在 Plugin 上实现，而真正需要它的调用方是
-   * `viewOfBinding()`（字幕补取要按 binding 找到承载它的视图），
-   * 那里写的是 `this.media.allMediaViews()`。结果 `this.media` 上没有这个方法，
-   * 可选链让调用静默退化成空数组——补取永远找不到视图，
-   * 字幕就一直取不到，而界面上只表现为"今天没字幕"。
-   *
-   * 唯一的权威实现在这里；Plugin 侧只做转发，避免两套逻辑漂移。
+   * viewOfBinding() uses this method to locate the view associated with a binding during
+   * subtitle retrieval. Keep one authoritative implementation here; the plugin facade
+   * should only forward to it rather than maintain a duplicate implementation.
    */
   allMediaViews() {
     const out = [];
@@ -247,13 +241,12 @@ class MediaAdapter {
   }
 
   /**
-   * 刷新"正在播放的分P"缓存。
+   * Refresh the cache for the currently playing Bilibili part.
    *
-   * 为什么必须有这一步：`meta()` 是同步的，而读 cid 需要 executeJavaScript（异步）。
-   * 所以用「异步刷新缓存 + 同步读缓存」的分工：follow 在每次采样前调本方法，
-   * `meta()` 只读缓存。这样既不改动 meta() 的同步契约，又能拿到真实分P。
-   *
-   * 缓存按 webview 元素存，跳集后内容自然被覆盖，不需要显式失效。
+   * meta() is synchronous, while reading cid through executeJavaScript is asynchronous.
+   * Follow refreshes this cache before each sample and meta() reads only the cached value.
+   * This preserves meta()'s synchronous contract while exposing the actual part identity.
+   * Entries are keyed by the webview element and replaced naturally after a part switch.
    */
   async refreshPlayedPart(view) {
     const webview = view?.containerEl?.querySelector?.('webview');
@@ -285,23 +278,19 @@ class MediaAdapter {
   }
 
   /**
-   * 当前真实播放的分P（B 站）。
+   * Return the actual currently playing Bilibili part.
    *
-   * 为什么不能只信 URL：B 站是 SPA，自动跳集/点下一集时，
-   * 视频先换、URL 后换。实测时序（100ms 采样）：
+   * Do not trust the URL alone. Bilibili is a single-page application: during automatic
+   * part changes, the video changes before the URL. Measurements at 100 ms intervals
+   * showed a roughly 1.5-second window in which the frame and duration belonged to the
+   * new part while the URL still named the previous part. Sampling then would attach
+   * the new part's evidence to the previous part.
    *
-   *   dt=1248ms  hrefP=7  stateP=7  cid=旧   duration 已是新分P的 1486s
-   *   dt=1633ms  hrefP=8  stateP=8  cid=新
+   * Prefer identity exposed by the media page itself: each part has a unique cid
+   * available through __INITIAL_STATE__.cid or the part-list data-cid. Use the URL only
+   * as a fallback when cid is unavailable.
    *
-   * 也就是有约 **1.5 秒窗口**：画面和时长已经是 P8，URL 还写着 p=7。
-   * 插件若在这段时间采样，就会把 P8 的画面/字幕记到 P7 的身份下——
-   * 这正是"P4 自动跳 P5、笔记仍绑 P4"的真实机制。
-   *
-   * 因此身份必须由**媒体本身**证明：B 站每个分P有唯一 cid，
-   * 播放器页面里的 `__INITIAL_STATE__.cid`、分P列表的 `data-cid` 都能读到。
-   * URL 只用来在拿不到 cid 时兜底。
-   *
-   * @returns {Promise<{cid:number, part:number|null}|null>} 取不到返回 null（调用方按"无法核对"处理）
+   * @returns {Promise<{cid:number, part:number|null}|null>} Null means identity could not be verified.
    */
   async biliPlayedCid(view) {
     const webview = view?.containerEl?.querySelector?.('webview');
@@ -469,14 +458,15 @@ class MediaAdapter {
   }
 
   /**
-   * 笔记身份：决定"哪一段内容进哪一篇笔记"，与"是哪个视频"分开。
+   * Derive the note identity used to select the destination note. Keep it separate
+   * from the media identity that identifies the video itself.
    *
-   * per-part 时等于视频身份（每集一篇）；per-course 时抹掉分P（同课一篇）。
+   * In per-part mode, note identity equals video identity (one note per part). In
+   * per-course mode, the part suffix is removed (one note for the whole course).
    *
-   * 为什么必须分开：noteBindings 是按笔记身份存的。若沿用视频身份，
-   * per-course 模式下 P1 写入总笔记后，P2 会因为查不到自己的绑定而再建一篇，
-   * 于是"一个课程一篇"的规则在第二集就失效了——而且失败得很安静，
-   * 用户只会看到一门课又多了几个文件。
+   * noteBindings are keyed by note identity. Reusing video identity in per-course mode
+   * would cause each later part to miss the existing course-note binding and create
+   * another file, silently breaking the one-note-per-course setting.
    */
   noteKey(meta) {
     const key = this.identity(meta);
@@ -493,15 +483,13 @@ class MediaAdapter {
   }
 
   /**
-   * 找到（或按规则创建）这个视频该写的笔记。
+   * Find or create the destination note for the current video.
    *
-   * `meta` 缺省时从 `view` 推断；但**两者都没有时必须安全返回 null**，
-   * 不能让默认参数在 `view === null` 时去调 `this.meta(null)`——
-   * 那会在真机上抛 `Cannot read properties of null (reading 'getViewType')`。
-   * 命令面板、批量脚本、复习卡这类调用方未必有媒体视图。
+   * Infer meta from view when possible, but return null when both are unavailable.
+   * Do not call this.meta(null) through a default parameter: commands, batch scripts,
+   * and review-card actions may run without a media view.
    *
-   * @param {object|null} view 媒体视图；可以没有，此时必须显式传 meta
-   * @param {{choose?:boolean, meta?:object, force?:boolean}} [options]
+   * @param {object|null} view Media view; may be absent when meta is supplied explicitly
    */
   async noteFileFor(view, { choose = false, meta = null, force = false } = {}) {
     const resolved = meta || (view ? this.meta(view) : null);
@@ -571,15 +559,12 @@ class MediaAdapter {
   }
 
   /**
-   * 目标路径是否已被**别的课程**占用。
+   * Check whether the target path belongs to a different course.
    *
-   * 为什么不把"已被同一课程的另一分P占用"算成撞名：
-   * B 站同一门课的分集标题常常一样（P3、P4 都叫"第三章 恒定电流"），
-   * 于是 P4 的目标路径必然被 P3 占着。若把它当成撞名，用户每切换一集都会被弹窗问
-   * "要写进哪篇" —— 那不是谨慎，是把命名规则的缺口推给用户。
-   *
-   * 真正需要问用户的是"这个名字属于另一门课"：那才会写坏别人的笔记。
-   * 同一课程的分集由 createMediaNote 里的 P 号补位处理，不需要打扰用户。
+   * Different parts of the same Bilibili course may share a title. Treating that as a
+   * collision would prompt the user on every part switch. Ask only when the path
+   * belongs to another course; createMediaNote() distinguishes same-course parts
+   * with the part number.
    */
   notePathCollision(meta) {
     try {
@@ -650,13 +635,13 @@ class MediaAdapter {
   }
 
   /**
-   * B 站字幕。
+   * Retrieve Bilibili subtitles.
    *
-   * B 站播放器不用原生 <track>，字幕由它自己的图层渲染，所以读 `video.textTracks`
-   * 永远是空的 —— 之前的「本段无字幕」就是这么来的。正确来源是
-   * `x/player/v2` 的 `subtitle.subtitles[].subtitle_url`，再用会话 cookie 取 JSON。
-   * 走 webview 的 session.fetch，cookie 与用户实际登录态一致；未登录时接口返回空，
-   * 这时只能如实说“未取到”，不能冒充“没有字幕”。
+   * Bilibili renders subtitles in its own overlay rather than native <track> elements,
+   * so video.textTracks is empty. The supported source is x/player/v2
+   * subtitle.subtitles[].subtitle_url, followed by a JSON request using the webview
+   * session cookie. This preserves the user's login state. An empty response means
+   * subtitles were not retrieved; it does not prove the video has none.
    */
   async fetchJson(wc, url, webview, { preferWebview = false } = {}) {
     const fetchFromWebview = async () => {
@@ -737,11 +722,12 @@ class MediaAdapter {
   }
 
   /**
-   * 高赞评论（观众语境）。
+   * Retrieve highly liked comments as audience context.
    *
-   * 记录型视频的字幕常常只有歌词、口播碎片或解说，靠它写不出"这段在讲什么"。
-   * 评论里常有曲目名、版本号、剧情节点、梗的解释。它只用于**理解与释义**，
-   * 不能写成视频里发生的事实；拿不到就不注入，不影响生成。
+   * Record-style videos may contain only lyrics, short spoken fragments, or narration.
+   * Comments can clarify track names, versions, plot points, and community references.
+   * Use them only for interpretation, never as facts about what happened in the video.
+   * If comments are unavailable, omit them without blocking note generation.
    */
   async hotComments(view, meta = this.meta(view), { limit = 5, params = null } = {}) {
     try {
@@ -763,11 +749,12 @@ class MediaAdapter {
   }
 
   /**
-   * 视频元信息：分区、UP 主、简介、高赞评论。
+   * Retrieve video metadata: category, uploader, description, and highly liked comments.
    *
-   * 这些决定笔记该按哪种架构组织：知识区/科技区走知识笔记，
-   * 音乐/游戏/生活/影视走记录（时间线、版本、事件、观点）。
-   * 取不到时返回 null，不阻塞跟随——只是少了这层判断依据。
+   * Metadata helps the model choose an organization appropriate to the medium: knowledge
+   * and technology videos often benefit from explanatory notes, while music, games,
+   * lifestyle, and film may be better represented as timelines, versions, events, or
+   * viewpoints. Return null when unavailable; follow must continue without it.
    */
   async videoMeta(view, meta = this.meta(view)) {
     try {
@@ -800,11 +787,10 @@ class MediaAdapter {
   }
 
   /**
-   * 新建笔记时用接口标题，而不是页面 DOM 标题。
+   * Prefer the API title over the page DOM title when creating a note.
    *
-   * 真机缺陷：站内跳到下一支视频后立刻开始跟随，DOM 标题还停在上一支，
-   * 于是新视频被建成「上一支视频的名字 · P1」。接口标题才是权威。
-   * 拿不到就退回 DOM 标题，不阻塞。
+   * During in-site navigation, the DOM title may still belong to the previous video.
+   * Use the API title when available and fall back to the DOM title without blocking.
    */
   async noteTitleFor(view, meta = this.meta(view)) {
     const fallback = String(meta?.title || '').trim();
@@ -991,11 +977,11 @@ class MediaAdapter {
   }
 
   /**
-   * 当前视频的总时长（秒）。用于核对字幕跨度是否属于这个视频。
+   * Return the current video duration in seconds for subtitle-span validation.
    *
-   * 两个来源：库内播放器的 <video> 在视图 DOM 里；B 站在 webview 内部，外层查不到，
-   * 此时问接口要该分 P 的 duration。都取不到时返回 0，
-   * 调用方必须把 0 当作"无法核对"而不是"不匹配"。
+   * Local video duration comes from the view's video element. Bilibili video elements
+   * live inside the webview, so query the part API for its duration. Return zero when
+   * neither source is available; callers must treat zero as unverifiable, not a mismatch.
    */
   async videoDurationSeconds(view, meta) {
     try {
