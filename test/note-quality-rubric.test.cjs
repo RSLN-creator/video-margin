@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 学习笔记质量判据与 Golden Set 的测试。
+ * Tests for learning-note quality rules and the Golden Set.
  *
- * 这些测试守的是"判据本身可信"，不是"笔记好看"。
- * 判据一旦误判，后面所有质量结论都是假的——所以每条规则都要有正例与反例。
+ * These tests protect the reliability of the evaluation rules, not whether a note looks attractive.
+ * A false classification invalidates every downstream quality conclusion, so each rule needs both positive and negative examples.
  */
 
 const assert = require('node:assert/strict');
@@ -29,7 +29,7 @@ test('课堂转述句式必须被识别，并给出可定位的原文片段', ()
   const text = '老师首先介绍了高斯定理，然后进入例题 9。老师指出，由于球体具有对称性，因此可以选择球形高斯面。';
   const hits = findObserverNarration(text);
   assert.ok(hits.length >= 3, `应识别出多处转述，实得 ${hits.length}`);
-  // 片段必须包含命中词本身，否则报告里无法定位
+  // Include the matched phrase itself so reviewers can locate the finding in the report.
   assert.ok(hits.some((h) => h.text.includes('老师')), '片段必须包含命中的原文');
 });
 
@@ -43,7 +43,7 @@ test('直接讲知识的写法不得被误判为转述', () => {
 });
 
 test('"老师给出的条件"这类正常引用不算课堂转述', () => {
-  // 规范允许在必要处交代出处，不能因为出现"老师"就判违规
+  // The specification allows source attribution when needed; the mere presence of a teacher reference is not a violation.
   const text = '由题意，老师给出的边界条件是导体表面电位为零，因此可以把导体视为等势体。';
   assert.equal(findObserverNarration(text).length, 0);
 });
@@ -58,8 +58,8 @@ test('单处转述在允许额度内不判违规，超过才判', () => {
 /* ---------------- 片段级元叙述 ---------------- */
 
 test('真实笔记里的片段元叙述必须被识别（这条判据是实测逼出来的）', () => {
-  // 两篇真实笔记全文里一个"老师说"都没有，缺陷是这类句子。
-  // 只用旁观者句式去查会得出"没问题"的错误结论——本用例守的就是这个漏洞。
+  // Neither of the two real notes contained the literal phrase "the teacher says"; the defect was this broader class of narration.
+  // A detector limited to observer-style phrasing would incorrectly report no issue; this test protects against that blind spot.
   const text = [
     '由于当前视频片段仅为课程封面和导入，具体物理公式与推导尚未展开。',
     '**片段结论**',
@@ -210,7 +210,7 @@ test('对照汇总必须声明哪些维度不能机器判定', () => {
     report.summary.humanReviewRequired.some((s) => s.includes('事实准确性')),
     '事实准确性必须在人评清单里',
   );
-  // 机器分数只能作为筛子：候选的转述更少，但绝不能因此宣称质量更好
+  // Machine scores are only a screening tool: fewer observer-style phrases do not prove that a candidate is better.
   assert.ok(report.summary.candidateObserverTotal < report.summary.baselineObserverTotal);
   assert.ok(!('verdict' in report), '不得用机器汇总直接给出质量结论');
 });
@@ -244,16 +244,16 @@ test('每条样本必须自报来源，不许把构造样本冒充真实课堂',
       assert.ok(sample.subtitleProvenance, `${sample.key} 是构造样本，必须写清依据`);
     }
   }
-  // 2026-12-08 修正：初版有 6 条标 real-note 却实为构造（字幕是我重写的，
-  // 与课堂原话逐句比对命中 0）。盲评发现后全部改标 constructed。
-  // 现在不允许出现任何 real-note —— 本机没有第二份真实笔记可作证据源。
+  // Correction on 2026-12-08: six samples in the initial version were labeled real-note but were actually constructed; their subtitle text had been rewritten
+  // and had zero sentence-level matches with classroom speech. After blind review, all six were relabeled as constructed.
+  // No real-note samples are allowed here because this environment has no second independent real note as a source of evidence.
   assert.equal(provenanceSummary()['real-note'], undefined, 'real-note 必须为 0：当前没有真实字幕原文');
   assert.equal(provenanceSummary().constructed, GOLDEN_SAMPLES.length, '当前全部是构造样本，必须如实计数');
 });
 
 test('文档与代码必须一致地承认样本集达不到规范要求', () => {
-  // 规范 §2.8 要求"至少 24 个真实课程片段"。24/24 构造 ⇒ 字面不达标。
-  // 这条断言只守"代码侧的来源标记是诚实的"，文档是否写明由 q1 文档守。
+  // Specification section 2.8 requires at least 24 real course segments. Since all 24 samples are constructed, the literal requirement is not met.
+  // This assertion protects honest provenance labels in code; the Q1 documentation gate verifies that the limitation is disclosed in the docs.
   const summary = provenanceSummary();
   assert.equal(summary['real-course'], undefined, '没有 real-course 样本时不能凭空出现');
   const constructedRatio = summary.constructed / GOLDEN_SAMPLES.length;
@@ -302,20 +302,20 @@ test('请求体积可统计，用于判断是否挤压输出预算', () => {
   const stats = requestStats(built);
   assert.ok(stats.totalChars > 0);
   assert.equal(stats.totalChars, stats.systemChars + stats.messageChars);
-  // 系统提示词恒定，是缓存命中的前提
+  // The system prompt must remain stable for context-cache reuse.
   assert.equal(stats.systemChars, buildEvidenceMessages(GOLDEN_SAMPLES[1]).system.length);
 });
 
 /* ---------------- 正文占位语（F-01 的验收缺口） ---------------- */
 
 /*
- * 缺陷背景：F-01 把占位语指令从提示词删掉、把 "待核对"/"板书不清" 从
- * countPendingChecks 的 pattern 删掉——两处删除各自正确，合起来留下盲区：
- * 正文再出现占位语时没有任何机器判据会报。v2 §10 的门槛是"命中 0"，
- * 没有判据就守不住。这组用例守三件事：
- *   1) 旧占位语必须被报成违规（不是只统计）；
- *   2) 正确的 \cdots 留缺口与待核实 callout 不得被误伤；
- *   3) 剥 callout 的边界要准，否则正确实现会被自己的出口判成缺陷。
+ * Defect background: F-01 removed placeholder instructions from the prompt and removed review-placeholder phrases from
+ * the countPendingChecks patterns. Each removal was correct on its own, but together they created a blind spot:
+ * no machine rule would flag placeholder language reintroduced into the note body. Version 2 section 10 requires zero matches,
+ * which cannot be enforced without a detector. These tests protect three requirements:
+ * 1. Legacy placeholder language must be reported as a violation, not merely counted.
+ * 2. Valid `\cdots` gap markers and review callouts must not be flagged.
+ * 3. Callout stripping must use precise boundaries; otherwise a correct implementation could be rejected by its own review output.
  */
 
 test('正文出现旧占位语必须报违规，而不是只计入指标', () => {
@@ -325,7 +325,7 @@ test('正文出现旧占位语必须报违规，而不是只计入指标', () =>
   assert.ok(violation, '必须报 placeholder-text');
   assert.equal(violation.severity, 'major');
   assert.ok(result.machine.placeholderHits >= 2, `应命中至少 2 处，实得 ${result.machine.placeholderHits}`);
-  // 必须给出可定位的原文，否则无法判断误伤
+  // Include the exact source text so reviewers can identify false positives.
   assert.ok(violation.samples.length > 0, '必须带原文样本');
 });
 
@@ -343,8 +343,8 @@ test('正确的 \cdots 留缺口不算占位语', () => {
 });
 
 test('待核实 callout 里的"待核实/核对"不得被判成占位语', () => {
-  // 这是最容易误伤的一处：callout 是 F-01 新增的正确出口，
-  // 它天然含"待核实""核对"等词。不剥掉它，正确实现会被自己的出口判死。
+  // This is the most likely source of false positives: the callout is a valid output path introduced by F-01,
+  // and naturally contains review-related words. If it is not stripped, the checker will reject correct output because of its own callout.
   const withCallout = [
     '## 随堂笔记',
     '',
@@ -374,8 +374,8 @@ test('callout 之外的占位语仍要被抓到（剥 callout 不能变成全免
 });
 
 test('公式降级的行内说明不得被误判为占位语', () => {
-  // 程序写的 `> **公式已降级**：` 说的是"我们改过"，不是"模型没把握"。
-  // 它不含占位词，但会经过同一个正文扫描，必须确认不误伤。
+  // The program-generated formula-downgrade quote means that code rewrote the formula, not that the model was uncertain.
+  // It contains no placeholder phrase but passes through the same body scan, so verify that it is not flagged.
   const guarded = [
     '## 随堂笔记',
     '',
