@@ -102,7 +102,7 @@ const GOLDEN_SAMPLES = [
   {
     key: 'em-line-charge-field',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.BLACKBOARD_EXAMPLE],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Concepts come from real notes, but captions are rewritten around those concepts and are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '无限长直线电荷的电场（积分法）',
