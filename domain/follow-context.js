@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * @role 跟随阶段的上下文策略：决定回传多少"已写入正文"，而不是每次全量注入。
- * @flow Markdown → `## 随堂笔记` 正文 → 段落 → 最近 N 段（含字符预算）→ buildContextView 的 recentBody 选项（最终进入 prompt 的 contextView）。
- * @invariant 只读 `## 随堂笔记` 正文；frontmatter、其它小节与 `> [!...]` callout 不进入上下文。
- * @boundary 纯模块：不依赖 Obsidian、DOM、网络。
+ * @role Context policy for follow mode: determine how much of the already-written body to send back instead of injecting the entire note on every request.
+ * @flow Markdown → `## 随堂笔记` body → paragraphs → most recent N paragraphs (subject to a character budget) → `buildContextView`'s `recentBody` option → `contextView` in the prompt.
+ * @invariant Read only the `## 随堂笔记` body. Exclude frontmatter, other sections, and `> [!...]` callouts from context.
+ * @boundary Pure module; no dependency on Obsidian, the DOM, or the network.
  */
 
 /**
- * 三档策略见 docs/p1-context-strategy-2026-12-11.md：
- * nearParagraphs/nearChars 约束“最近正文”，treeChars 约束标题树，均为字符预算而非 token 计数；
- * full 的 nearChars 仍设上限——整篇笔记可能比本段证据大一个数量级。
+ * The three strategy profiles are documented in `docs/p1-context-strategy-2026-12-11.md`:
+ * `nearParagraphs` and `nearChars` constrain the recent body; `treeChars` constrains the heading tree. All are character budgets, not token counts.
+ * The `full` strategy still caps `nearChars`; the entire note may be an order of magnitude larger than the current segment's evidence.
  */
 const STRATEGIES = Object.freeze({
   compact: Object.freeze({
@@ -57,8 +57,8 @@ function treeBudgetFor(value) {
 }
 
 /**
- * @role 取 `## 随堂笔记` 小节的正文。
- * @scope 排除 frontmatter 与其它用户小节；找不到该小节时返回空串，不退化成整份文件。
+ * @role Extract the body of the `## 随堂笔记` section.
+ * @scope Exclude frontmatter and other user sections. Return an empty string if this section is absent; never fall back to the entire file.
  */
 function noteBody(markdown) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -75,9 +75,9 @@ function noteBody(markdown) {
 }
 
 /**
- * @role 按空行切段，但不切断围栏代码块。
- * @invariant 以 `> [!...]` 开头的 callout 整段跳过（当前生成器只产出待核实 callout，但过滤不限于它）：
- *   它们是给核对者的元信息，不作为“近邻原文”回灌给模型。
+ * @role Split paragraphs on blank lines without breaking fenced code blocks.
+ * @invariant Skip any entire callout beginning with `> [!...]` (the current generator emits only verification callouts, but filtering is not limited to those):
+ *   These are reviewer-facing metadata and must not be fed back to the model as nearby source text.
  */
 function splitParagraphs(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');
@@ -111,9 +111,9 @@ function splitParagraphs(text) {
 }
 
 /**
- * @role 选出要回传的最近正文，并按字符预算从最早处裁剪。
- * @input markdown 为完整笔记；strategy 为 compact / balanced / full。
- * @output text 已按预算裁剪；truncated 只表示预算裁剪，不表示策略本来就不回传更早段落。
+ * @role Select the recent body to send back and trim from the oldest content to satisfy the character budget.
+ * @input `markdown` is the complete note; `strategy` is `compact`, `balanced`, or `full`.
+ * @output `text` is trimmed to the budget. `truncated` indicates budget-based trimming only; it does not mean the strategy would otherwise include older paragraphs.
  */
 function selectNearContext(markdown, strategy, options = {}) {
   const profile = strategyProfile(strategy);
