@@ -421,7 +421,7 @@ const CONDITIONS_BY_NORMALIZED = Object.freeze({
   [NORMALIZED.CC_BY_NC_ND]: Object.freeze({
     allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false,
   }),
-  // GFDL permits commercial use but has strong copyleft requirements for the entire note.
+  // GFDL permits commercial use but has strong copyleft obligations that may extend to the entire note.
   [NORMALIZED.GFDL]: Object.freeze({
     allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true,
   }),
