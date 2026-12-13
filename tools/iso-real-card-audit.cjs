@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 用**真实课程笔记**生成复习卡并做质量盘点（#38）。
+ * Generate review cards from **real course notes** and audit their quality (#38).
  *
- * 前几轮都是用我自己造的测试笔记。这次用隔离库里真实课程运行产生的笔记
- * （`课程/E1 首次播放.md`，真实的电磁场课堂内容，含公式与推导）。
+ * Earlier runs used synthetic test notes. This run uses a note produced from a real course session in the isolated vault.
+ * (`Course/E1 First Playback.md`, containing real electromagnetic-field lesson material, formulas, and derivations).
  *
- * 目的不是"证明卡片很好"，而是把真实产出的卡片**逐条列出来**，
- * 供人工判断质量。脚本只负责如实呈现与做可机检的结构检查：
- *   - 问句是否重复题干 / 是否只有"是什么"；
- *   - 答案是否为空或只是题干复制；
- *   - 是否带章节上下文、是否带公式证据。
+ * The goal is not to "prove that the cards are good", but to list the actual generated cards **one by one**
+ * for human quality review. The script only presents them faithfully and performs structural checks that can be automated:
+ *   - Whether a question repeats the problem statement or asks only "what is it?".
+ *   - Whether an answer is empty or merely copies the question.
+ *   - Whether chapter context and formula evidence are included.
  */
 
 const { listTargets, connect, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
@@ -31,17 +31,17 @@ const RUN = `(async () => {
   if (!cardsFile) return { error: 'cards not created', cardsPath, noteLen: raw.length };
   const text = await app.vault.read(cardsFile);
 
-  // 解析出每张卡的 front/back
+  // Parse the front and back of each card.
   const lines = text.split('\\n');
   const cards = [];
   for (let i = 0; i < lines.length; i += 1) {
     if (!/^<!-- vm-card:/.test(lines[i])) continue;
     const qIdx = lines.indexOf('?', i);
     if (qIdx < 0) continue;
-    // front：marker 之后到 '?' 之前，去掉元信息行
+    // Front: text after the marker and before `?`, excluding metadata lines.
     const frontLines = lines.slice(i + 1, qIdx)
       .filter((l) => l.trim() && !/^\\*\\*.*\\*\\*$/.test(l.trim()) && !/^!\\[\\[/.test(l.trim()) && !/^> \\[/.test(l.trim()));
-    // back：'?' 之后到下一个 marker 或空行块结束
+    // Back: text after `?`, ending at the next marker or blank-line block.
     let j = qIdx + 1;
     const backLines = [];
     while (j < lines.length && !/^<!-- vm-card:/.test(lines[j])) {
