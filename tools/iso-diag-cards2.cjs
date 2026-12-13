@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 诊断（二）：在真实 Obsidian 里逐步跑 `makeReviewCards` 的内部链路，
- * 找出它到底在哪一步返回。
+ * Diagnosis (2): step through the internal `makeReviewCards` flow in real Obsidian
+ * to identify the exact step where it returns.
  *
- * 单测能用假 vault 通过，说明问题不在纯逻辑，而在"真实 TFile / 真实正文"
- * 这一层的某个假设。逐段求值比读代码猜更快。
+ * Passing unit tests with a mock vault suggests the issue is not in pure logic, but in an assumption about the real `TFile` or note body.
+ * Evaluating the flow step by step is faster than guessing from source code.
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');
@@ -18,14 +18,14 @@ const NOTE_REL = '课程/最终验证 P6.md';
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 插件 bundle 里的模块无法直接 require，因此用插件实例已有的行为做探测：
-  // 调 makeReviewCards 前后收集 Notice 与 console 输出。
+  // Modules inside the plugin bundle cannot be required directly, so probe through behavior exposed by the plugin instance:
+  // Capture Notice messages and console output around the `makeReviewCards` call.
   const probe = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     const raw = await app.vault.read(f);
 
-    // 直接复刻 makeReviewCards 的关键判断，用真实正文验证
+    // Reproduce the key `makeReviewCards` checks using the real note body.
     const notices = [];
     const OrigNotice = window.Notice;
     let noticePatched = false;
@@ -33,7 +33,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
 
     const before = { hasFile: Boolean(f), bytes: raw.length };
 
-    // 1) 有没有可考内容？看正文里的加粗术语与公式块
+    // 1) Is there study-worthy content? Inspect bold terms and formula blocks in the note body.
     const bolds = (raw.match(/\\*\\*[^*\\n]{2,24}\\*\\*/g) || []).slice(0, 8);
     const formulas = (raw.match(/\\$\\$[\\s\\S]*?\\$\\$/g) || []).length;
 
@@ -53,7 +53,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
   console.log('=== 探测 ===');
   console.log(JSON.stringify(probe, null, 2));
 
-  // 检查正文里到底有没有"能被提取为概念"的加粗术语
+  // Check whether the body contains bold terms that can actually be extracted as concepts.
   const content = await cdp.evaluate(`(async () => {
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     const raw = await app.vault.read(f);
