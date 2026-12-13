@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 设置页 S2B 级信息架构验收（#21）。
+ * S2B-level information-architecture acceptance test for the settings page (#21).
  *
- * 用户的四条要求，逐条变成可测判据：
- *   1. 大标题、大字层级      → 实测 h2 / 主题标题 / 分组标题 / 设置项名的字号，
- *                              且四级必须严格递减（不是"看起来大小不同"）；
- *   2. 标题下按主题分栏      → 导航项数量与面板数量一致，且每次只显示一个；
- *   3. 每个主题有独立完整内容 → 每个面板至少有一个分组标题与若干设置项，
- *                              不允许出现"只有一行说明"的空壳主题；
- *   4. 关键配置不藏在命令里  → 抽查用户点名的能力（视觉/复习/命名/密钥/授权）
- *                              都能在设置页找到对应控件。
+ * Translate the user's four requirements into measurable criteria:
+ *   1. Large headings and typography hierarchy      → Measure the font sizes of `h2`, topic titles, group titles, and setting labels.
+ *                              All four levels must decrease strictly in size, not merely look different.
+ *   2. Topic-based panes below the title      → Navigation-item count must match panel count, and only one panel may be visible at a time.
+ *   3. Each topic must have complete, independent content → Each panel must contain at least one group heading and multiple settings.
+ *                              Do not allow empty topic panels containing only a single explanatory line.
+ *   4. Important settings must not be hidden in commands  → Verify that user-requested capabilities (visuals, review, naming, credentials, and permissions)
+ *                              all have corresponding controls in the settings page.
  */
 
 const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
@@ -57,7 +57,7 @@ const PROBE = `(() => {
     activeTab: nav.filter((x) => x.getAttribute('aria-selected') === 'true').map((x) => x.textContent.trim()),
     panels: panelInfo,
     emptyPanels: panelInfo.filter((p) => p.items === 0 && p.textLen < 60).map((p) => p.id),
-    // 用户点名的能力是否都能在设置页找到
+    // Check that every user-requested capability can be found in the settings page.
     coverage: {
       visual: /视觉|配图|裁图/.test(allText),
       review: /复习/.test(allText),
@@ -84,7 +84,7 @@ const PROBE = `(() => {
   const r = await cdp.evaluate(PROBE).catch((e) => ({ error: String(e?.message || e) }));
   console.log(JSON.stringify(r, null, 2));
 
-  // 逐条判定
+  // Evaluate each requirement.
   if (r.ok) {
     const fails = [];
     const { h2, lead, sectionTitle, subtitle, itemName } = r.type;
