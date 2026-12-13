@@ -13,7 +13,6 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {
   listTargets,
-  waitForTarget,
   pickMainTarget,
   connect,
   sleep,
@@ -79,7 +78,9 @@ async function ensureTarget() {
 }
 
 function canonicalVaultPath(value) {
-  const resolved = path.resolve(String(value || ''));
+  const input = String(value || '').trim();
+  if (!input) throw new Error('The active Obsidian vault path is unavailable.');
+  const resolved = path.resolve(input);
   if (!path.isAbsolute(resolved) || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error('The requested vault path must be an existing absolute directory.');
   }
