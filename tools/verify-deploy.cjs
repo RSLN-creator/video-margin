@@ -53,7 +53,7 @@ function readText(file) {
  * Identify the architecture generation of a `main.js` file by its feature fingerprints.
  *
  * Search for markers only in code **after comments have been removed**. The 2.0 source intentionally documents historical forms such as
- * `generate: pipeline2 ? ingestIntoSegment : generateSegment`"这类历史，
+ * `generate: pipeline2 ? ingestIntoSegment : generateSegment`, for example,
  * Matching raw source would treat those comments as executable code and misclassify 2.x as 1.x.
  */
 function detectGeneration(source) {
