@@ -590,7 +590,7 @@ function pixelSize(region, frameWidth, frameHeight) {
  * @param {number|null} [input.frameHeight]
  * @param {object} [input.layout]       Layout cues; see normalizeLayout()
  * @param {object} [input.options]      Any value that overrides DEFAULTS
- * @returns {Array<object>} 已排序的候选（createCropCandidate 产物）
+ * @returns {Array<object>} Sorted candidates produced by createCropCandidate().
  */
 function planCandidates({
   frameEvidenceId,
