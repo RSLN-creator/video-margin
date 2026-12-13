@@ -26,7 +26,7 @@ test('模型积压时仍持续采样，分 P 导航后的队列持有原身份',
   part = 2;
   current = frame(0, 30);
   await follow.sample();
-  // 新身份需要连续两次才绑定：第一次只登记候选，第二次才切换。
+  // A new identity must be observed twice before binding: the first sample records a candidate; the second performs the switch.
   await follow.sample();
   release();
   await new Promise(setImmediate);
@@ -36,9 +36,9 @@ test('模型积压时仍持续采样，分 P 导航后的队列持有原身份',
 });
 
 test('重叠字幕优先于语音：有字幕的段不触碰音频转写', async () => {
-  // 这条判据原先通过旧 helper collectEvidence 验证，那个函数已随死代码退休（见 follow.js 尾注）。
-  // 现在断言真实可观察行为：FollowSession 结算一段时，
-  // 有字幕就不取音频（segmentAudio 不被调用），没字幕才取。
+  // This behavior was previously tested through the legacy `collectEvidence` helper, which was retired with dead code (see the note at the end of `follow.js`).
+  // Assert the observable behavior instead: when `FollowSession` settles a segment,
+  // it does not capture audio when captions exist (`segmentAudio` is not called); audio is captured only when captions are absent.
   let audioCalls = 0;
   let current;
   const seen = [];
@@ -83,8 +83,8 @@ test('按媒体时间结算，无画面仍消费字幕窗口，暂停与跳播�
   const follow = new FollowSession({
     identify: () => ({ key: 'course' }), snapshot: async () => current,
     bind: async (source) => ({ ...source, cues: [{ start: 1, end: 4, text: '定义' }] }),
-    // 字幕切片仍然由 FollowSession 的结算边界决定：这里直接读 binding.cues，
-    // 断言"哪一段被结算、边界落在哪"，与旧的 evidence helper 无关。
+    // Caption slicing is still determined by `FollowSession` settlement boundaries. Read `binding.cues` directly here
+    // to assert which segment was settled and where its boundaries fall, independently of the legacy evidence helper.
     persist: async (job) => written.push([job.from, job.to, sliceSubtitle(job.binding.cues, job.from, job.to)]),
     report: () => {}, speechEnabled: () => false, resetAudio: async () => {}, intervalSeconds: () => 5,
   });
@@ -105,9 +105,9 @@ test('把模型的 LaTeX 定界符转换为 Obsidian 数学格式，保留代码
 
 
 test('只有截图时：不支持图片的模型必须在启动阶段就被拦住', () => {
-  // 这条判据原先通过旧 helper noteInput 验证，那个函数已退休（见 follow.js 尾注）。
-  // 生产里的唯一拦截点是 logic.preflightReason —— 启动跟随之前就跑。
-  // 断言它而不是断言"某个函数会 throw"，是因为前者才是用户真正会遇到的那道门。
+  // This behavior was previously tested through the legacy `noteInput` helper, which has been retired (see the note at the end of `follow.js`).
+  // The sole production gate is `logic.preflightReason`, which runs before follow mode starts.
+  // Assert that gate instead of merely checking that a function throws; it is the gate users actually encounter.
   const { preflightReason } = require('../logic');
   const base = { hasKey: true, hasView: true, hasFile: true, withImages: true, model: 'deepseek-flash' };
 
@@ -118,7 +118,7 @@ test('只有截图时：不支持图片的模型必须在启动阶段就被拦�
   assert.equal(pro.code, 'novision');
   assert.match(pro.message, /不支持图片|deepseek-flash/, '必须说清怎么解决，不能只说"失败"');
 
-  // 关掉发送图片后，pro 可以正常工作：拦截的是"发图"这个请求，不是这个模型本身。
+  // When image input is disabled, Pro can still be used. The gate blocks the image request, not the model itself.
   assert.equal(preflightReason({ ...base, model: 'deepseek-v4-pro', withImages: false }).ok, true);
 });
 
@@ -133,9 +133,9 @@ test('自然结束的无图样本保留最后一张可用截图', async () => {
   const follow = new FollowSession({
     identify: () => ({ key: 'course' }), snapshot: async () => samples.shift(),
     bind: async (source) => ({ ...source, cues: [] }), resetAudio: async () => {},
-    // 直接看片段里保留了哪几张画面。旧实现靠 collectEvidence 再筛一遍，
-    // 那一步已经搬到 capture-bridge.samplesFromPage + evidence-builder；
-    // 这里断言 FollowSession 交给下游的 page 本身没丢图。
+    // Inspect which frames the segment itself retains. The old implementation filtered them again through `collectEvidence`,
+    // but that work has moved to `capture-bridge.samplesFromPage` and `evidence-builder`.
+    // Assert that the `page` passed downstream by `FollowSession` has not lost any frames.
     persist: async (job) => {
       const frames = [job.page.firstImage ?? job.page.first, job.page.middle, job.page.lastImage ?? job.page.last]
         .filter((item) => item?.dataUrl)
