@@ -1,50 +1,48 @@
 'use strict';
 
 /**
- * 任务存储：持久化课堂片段任务，插件重启可恢复。
+ * Persist classroom-segment jobs so the queue can be recovered after a plugin restart.
  *
- * 这个模块是什么：JSON 文件上的任务账本，带原子写、版本迁移、状态机校验。
+ * This module implements a JSON-backed job ledger with atomic writes, schema migration, and state-machine validation.
  *
- * 关键数据流：enqueue(job) → 落盘 → 重启后 loadAll 恢复 → 状态迁移写回。
+ * Data flow: enqueue(job) -> persist -> restore through loadAll() after restart -> persist each state transition.
  *
- * 不可违反的约束：
- *   - 只保存可序列化数据；DOM、Promise、播放器实例、函数一律拒绝，不是"尽量"。
- *   - 读取失败绝不返回空账本覆盖旧数据。损坏即抛错，由调用方提示用户。
- *   - 写入必须原子：先写临时文件再 rename。
- *   - 不静默删除任务；只有 committed 状态的清理需要显式调用 prune。
+ * Invariants:
+ * - Store serializable data only. Reject DOM nodes, Promises, player instances, functions, and other live objects.
+ * - A read failure must never return an empty ledger that could overwrite the previous data. Corruption is thrown
+ *   to the caller so the user can be informed.
+ * - Writes are atomic: write a temporary file first, then rename it into place.
+ * - Never delete jobs silently. Pruning committed jobs requires an explicit call to prune().
  */
 
 const { JOB_STATUS, validateJob, canTransition } = require('../contracts');
 
 /**
- * 任务账本的独立 schema 版本。
+ * Independent schema version for the persisted job ledger.
  *
- * 与 contracts.SCHEMA_VERSION 分开：契约描述的是运行时对象形状，
- * 这里描述的是 job-store.json 的磁盘格式。两者可以不同步演进，
- * 但都必须各自有明确版本号与迁移路径。
+ * This is separate from contracts.SCHEMA_VERSION: the contract describes runtime object shapes, while this
+ * version describes the on-disk format of job-store.json. They may evolve independently, but both require
+ * explicit version numbers and migration paths.
  *
- * ------------------------------------------------------------------
- * 版本 1（当前）：{ schemaVersion: 1, jobs: {...}, order: [...] }
- *   任务对象为 contracts.SchemaVersion 2 的形状。
+ * Current version 1 format: { schemaVersion: 1, jobs: {...}, order: [...] }.
+ * Job objects use the shape defined by contracts schema version 2.
  *
- * 兼容承诺（写入即生效，不是"以后再说"）：
- *   1. **只增不减**：新版本只允许给任务对象加可选字段或给顶层加元数据。
- *      必填字段变化必须升 JOB_SCHEMA_VERSION 并提供迁移，不得靠读侧宽容蒙混。
- *   2. **未知字段原样保留**：迁移与 patch/transition 都用展开复制，
- *      不重建对象、不白名单裁剪——否则未来版本写下的字段会被旧代码读到一次就抹掉。
- *   3. **高版本拒绝，不降级**：读到 schemaVersion > 当前值即抛错并保持文件原样，
- *      绝不"尽力解析"。这条正是回退保护：装回旧版插件时它会明确拒绝，
- *      而不是忽略新字段后把账本重写回旧形状、把新状态抹掉。
- *   4. **状态枚举只增**：读侧遇到未知状态不崩溃、不猜测、不改写，
- *      只记入 dataWarnings.unknownStatus 供调用方提示；任务本身原样留在账本里，
- *      不会因为本版不认识而被删除或降级。
+ * Compatibility guarantees:
+ * 1. Additive changes only: new versions may add optional job fields or top-level metadata. Required-field changes
+ *    must increment JOB_SCHEMA_VERSION and provide a migration; they must not rely on permissive readers.
+ * 2. Preserve unknown fields: migrations, patches, and transitions copy the existing object instead of rebuilding
+ *    it from an allowlist. Otherwise an older plugin could erase fields written by a newer version.
+ * 3. Reject newer schemas without downgrade: if schemaVersion exceeds the current version, throw and leave the
+ *    file unchanged. This protects rollback: an older plugin must refuse to rewrite a newer ledger and erase state.
+ * 4. State enums are additive: unknown states do not crash, get guessed, or get rewritten. Record them in
+ *    dataWarnings.unknownStatus for the caller while preserving the original job in the ledger.
  */
 const JOB_SCHEMA_VERSION = 1;
 
-/** 读取时能接受的最高版本。高于它一律拒绝载入，见上方兼容承诺第 3 条。 */
+/** Highest schema version accepted on read; newer files are rejected as described in compatibility guarantee 3. */
 const JOB_SCHEMA_MAX_SUPPORTED = JOB_SCHEMA_VERSION;
 
-/** 拒绝不可序列化的值。循环引用、函数、Promise、DOM 节点都会被拦下。 */
+/** Reject values that cannot be serialized, including cycles, functions, Promises, and DOM nodes. */
 function assertSerializable(value, path = 'job') {
   const seen = new WeakSet();
   const walk = (node, where) => {
@@ -69,29 +67,29 @@ function assertSerializable(value, path = 'job') {
 }
 
 class JobStore {
-  /**
-   * @param {object} deps
-   * @param {() => Promise<string|null>} deps.read 读取原始文本，不存在返回 null
-   * @param {(text:string) => Promise<void>} deps.write 原子写入
-   * @param {(text:string) => Promise<void>} deps.backup 迁移前备份
-   */
+/**
+ * @param {object} deps
+ * @param {() => Promise<string|null>} deps.read Read the raw file contents; return null when the file is absent.
+ * @param {(text:string) => Promise<void>} deps.write Write the new contents atomically.
+ * @param {(text:string) => Promise<void>} deps.backup Back up the file before migration.
+ */
   constructor({ read, write, backup = null }) {
     this.read = read;
     this.write = write;
     this.backup = backup;
     this.data = null;
     this.tail = Promise.resolve();
-    /** 载入时的只读体检结果（未知状态等），供 UI 提示，不影响读写。 */
+/** Read-only load diagnostics, such as unknown states, for UI display; they do not affect persistence. */
     this.dataWarnings = null;
   }
 
-  /**
-   * 串行化所有读写，避免并发落盘互相覆盖。
-   *
-   * tail 只用来"排队"，不负责吞错：每个调用方拿到的 task 仍会正常 reject，
-   * 队列本身则继续接受下一次操作（所以这里必须捕获，否则后续操作全部连锁失败）。
-   * 链上最近一次失败记录在 lastError 里，供诊断用。
-   */
+/**
+ * Serialize all reads and writes so concurrent persistence operations cannot overwrite each other.
+ *
+ * `tail` exists only to sequence operations; it does not swallow errors. Each caller still receives its task's
+ * rejection, while the queue catches the tail rejection so later operations can continue.
+ * Store the most recent failure in `lastError` for diagnostics.
+ */
   run(operation) {
     const task = this.tail.then(async () => {
       if (!this.data) await this.load();
@@ -120,24 +118,27 @@ class JobStore {
     return this.data;
   }
 
-  /**
-   * 版本迁移。任何异常向上抛，绝不吞掉后返回空账本。
-   *
-   * 存储归属（不可混淆）：本文件只管任务队列与任务恢复。
-   * 笔记提交状态归 note-ledger.json（由旧 NoteLedger 独占，version 1），
-   * 课程索引与观看进度归 course-state.json。
-   * 因此这里**不再**搬运或改写 notes 字段——那会让旧 NoteLedger 读到 v2 结构后拒绝工作。
-   */
+/**
+ * Migrate the persisted schema. Propagate every error; never swallow a failure and return an empty ledger.
+ *
+ * Storage ownership must remain separate:
+ * - Job queue and recovery state belong to this file.
+ * - Note commit state belongs to note-ledger.json, owned by the legacy NoteLedger (version 1).
+ * - Course indexing and viewing progress belong to course-state.json.
+ *
+ * Do not move or rewrite the `notes` field here. It belongs to note-ledger.json; rewriting it into the v2 shape
+ * would cause the legacy NoteLedger to reject the file.
+ */
   async migrate(parsed, rawText) {
     if (!parsed || typeof parsed !== 'object') throw new Error('任务账本顶层不是对象');
 
-    // 先按结构判断，再看版本号。旧 note-ledger 的 `version: 1` 与本账本的
-    // `schemaVersion: 1` 数值相同但形状不同，只看版本号会把旧笔记账本误当成本账本。
+    // Check the object structure before its version number. The legacy note ledger uses `version: 1`, while
+    // this ledger uses `schemaVersion: 1`; equal numbers do not imply compatible formats.
     const looksLikeLedger = !Object.hasOwn(parsed, 'jobs');
     const version = parsed.schemaVersion ?? parsed.version ?? JOB_SCHEMA_VERSION;
 
-    // 回退保护：文件由更高版本写过时，拒绝载入并保持文件原样。
-    // 绝不"尽力解析"——那会让旧代码忽略新字段后把账本重写回旧形状，静默抹掉新状态。
+    // Rollback protection: refuse files written by a newer version and leave them unchanged.
+    // Best-effort parsing would let old code ignore new fields and silently erase newer state on the next write.
     if (!looksLikeLedger && typeof version === 'number' && version > JOB_SCHEMA_MAX_SUPPORTED) {
       throw new Error(
         `任务账本版本 ${version} 高于本插件支持的 ${JOB_SCHEMA_MAX_SUPPORTED}，`
@@ -148,13 +149,13 @@ class JobStore {
     if (!looksLikeLedger && version === JOB_SCHEMA_VERSION) {
       if (typeof parsed.jobs !== 'object') throw new Error('任务账本 jobs 不是对象');
       if (!Array.isArray(parsed.order)) parsed.order = Object.keys(parsed.jobs);
-      // 未知状态只记录计数，不改写：读到什么就保留什么，由调用方决定如何提示。
+      // Record unknown states without rewriting them; the caller decides how to notify the user.
       this.auditUnknownJobFields(parsed);
       return parsed;
     }
 
-    // 旧笔记账本或早期混存形态：迁移只保留任务侧数据。
-    // notes 不复制、不改写——它归 note-ledger.json，由旧 NoteLedger 独占。
+    // For legacy note-ledger or earlier mixed formats, migrate only job-related data.
+    // Do not copy or rewrite notes; note-ledger.json remains exclusively owned by the legacy NoteLedger.
     if (looksLikeLedger && (version === 1 || parsed.notes !== undefined)) {
       if (typeof this.backup === 'function') await this.backup(rawText);
       const migrated = {
@@ -172,10 +173,10 @@ class JobStore {
     throw new Error(`不支持的任务账本版本：${version}`);
   }
 
-  /**
-   * 只读体检：找出本版不认识的状态，供调用方提示。
-   * 不修改 data，不写盘——读到什么就留什么。
-   */
+/**
+ * Inspect the ledger without changing it and find states unknown to this version.
+ * Do not modify data or write to disk; preserve the values exactly as read.
+ */
   auditUnknownJobFields(data) {
     const known = new Set(Object.values(JOB_STATUS));
     const unknownStatus = [];
@@ -183,7 +184,7 @@ class JobStore {
       if (!job || typeof job !== 'object') continue;
       if (!known.has(job.status)) unknownStatus.push({ jobId, status: job.status });
     }
-    // 总是写入（哪怕为空），避免上一次载入的告警残留到这一次
+    // Always replace the diagnostics object, even when empty, so warnings from a previous load cannot leak into this one.
     this.dataWarnings = { unknownStatus };
     return { unknownStatus };
   }
@@ -194,7 +195,7 @@ class JobStore {
     await this.write(text);
   }
 
-  /** 新增任务。重复 jobId 直接返回既有任务，不覆盖——幂等的第一层。 */
+/** Add a job. A duplicate jobId returns the existing job without overwriting it; this is the first idempotency layer. */
   async enqueue(job) {
     validateJob(job);
     assertSerializable(job);
@@ -207,12 +208,12 @@ class JobStore {
     });
   }
 
-  /**
-   * 状态迁移。非法迁移抛错，不"尽力而为"。
-   * @param {string} jobId
-   * @param {string} to
-   * @param {object} [patch] 同时写入的字段（attempts、lastError、promptVersion…）
-   */
+/**
+ * Transition a job to a new state. Reject invalid transitions instead of attempting a best-effort update.
+ * @param {string} jobId
+ * @param {string} to
+ * @param {object} [patch] Additional fields written in the same operation (attempts, lastError, promptVersion, ...).
+ */
   async transition(jobId, to, patch = {}) {
     return this.run(async (data, flush) => {
       const job = data.jobs[jobId];
@@ -232,12 +233,14 @@ class JobStore {
     return this.run(async (data) => data.jobs[jobId] ?? null);
   }
 
-  /**
-   * 只更新字段、不改状态。用于补写 targetPath 这类"不改变任务所处阶段"的信息。
-   *
-   * 与 transition 的区别：transition 必须过状态机，patch 不动 status（也不允许动，
-   * 否则就成了绕过状态机的后门）。写完仍走 validateJob，状态相关的必填约束照旧生效。
-   */
+/**
+ * Update job fields without changing its state. Use this for metadata such as targetPath that does not affect
+ * the job's current stage.
+ *
+ * Unlike transition(), patch() does not pass through the state machine and must not change `status`; otherwise
+ * it would become a back door around state validation. The updated job still passes validateJob(), including
+ * all required fields for its current state.
+ */
   async patch(jobId, fields = {}) {
     if (Object.hasOwn(fields, 'status')) throw new Error('patch 不允许改状态，请使用 transition');
     return this.run(async (data, flush) => {
@@ -256,7 +259,7 @@ class JobStore {
     return this.run(async (data) => data.order.map((id) => data.jobs[id]).filter(Boolean));
   }
 
-  /** 未完成的任务（可恢复范围）。blocked 与 cancelled 另算，不混进待处理。 */
+/** Jobs eligible for recovery; blocked and cancelled jobs are excluded from automatic processing. */
   async outstanding() {
     const jobs = await this.all();
     return jobs.filter((job) => job.status !== JOB_STATUS.COMMITTED
@@ -269,7 +272,7 @@ class JobStore {
     return jobs.filter((job) => job.status === JOB_STATUS.FAILED);
   }
 
-  /** 需要人处理的任务：BLOCKED 不会被自动调度器重试。 */
+/** Jobs requiring human action. The automatic scheduler must not retry BLOCKED jobs. */
   async blocked() {
     const jobs = await this.all();
     return jobs.filter((job) => job.status === JOB_STATUS.BLOCKED);
@@ -313,10 +316,10 @@ class JobStore {
     });
   }
 
-  /**
-   * 清理已提交任务。必须显式调用，且只清 committed。
-   * 返回被保留的（未提交/失败）任务数，便于 UI 提示。
-   */
+/**
+ * Explicitly prune committed jobs only.
+ * Return the number of retained jobs (uncommitted or failed) so the UI can report what remains.
+ */
   async prune({ keepMs = 7 * 24 * 3600 * 1000, nowMs = Date.now() } = {}) {
     return this.run(async (data, flush) => {
       let removed = 0;
