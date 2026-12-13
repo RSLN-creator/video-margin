@@ -2,12 +2,12 @@
 'use strict';
 
 /*
- * 分段边界只读证据：用真实 job 范围 + 字幕判断切点落在句中/句边/句间空隙。
+ * Read-only segment-boundary evidence: use the real job range plus subtitles to classify a cut as mid-sentence, on a sentence edge, or in the gap between sentences.
  *
- * 重要限制：job.evidence.bundle.subtitles 可能已按分段范围裁剪；cut-cue=0
- * 不能推出“全量字幕没有切断”。要得到全量结论，必须用完整字幕档案。
+ * Important limit: job.evidence.bundle.subtitles may already be clipped to the segment range, so
+ * cut-cue=0 does not prove the full subtitles have no cut. That takes the complete subtitle archive.
  *
- * 用法：node tools/segment-boundary-report.cjs <job-store.json>
+ * Usage: node tools/segment-boundary-report.cjs <job-store.json>
  *       [--target <targetPath>] [--fixed] [--segment-ms 45000] [--json]
  */
 

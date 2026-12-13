@@ -196,13 +196,13 @@ test('isBlockedHost：环回、私网、链路本地、组播全部拦掉', () =
 test('isBlockedHost：IP 的十进制/十六进制/八进制变体一并拦掉', () => {
   // Matching only the literal 127.0.0.1 would allow all three alternate representations; this is a common SSRF bypass.
   const variants = [
-    '2130706433',        // 127.0.0.1 的十进制
-    '0x7f000001',        // 十六进制
-    '0177.0.0.1',        // 八进制首段
-    '0x7f.0.0.1',        // 混合写法
-    '127.0.1',           // 三段式（末段吃掉剩余字节）
-    '3232235777',        // 192.168.1.1 的十进制
-    '0xa9fea9fe',        // 169.254.169.254 的十六进制
+    '2130706433',        // decimal form of 127.0.0.1
+    '0x7f000001',        // hexadecimal
+    '0177.0.0.1',        // octal first octet
+    '0x7f.0.0.1',        // mixed notation
+    '127.0.1',           // three-part form (last part absorbs the remaining bytes)
+    '3232235777',        // decimal form of 192.168.1.1
+    '0xa9fea9fe',        // hexadecimal form of 169.254.169.254
   ];
   for (const host of variants) {
     assert.equal(isBlockedHost(host), true, `${host} 必须被拦`);
@@ -391,7 +391,7 @@ test('其余内嵌 IPv4 的过渡前缀同样不能绕过（第二轮盲评）',
     '2001::7f00:1',      // Teredo
     '5f00::7f00:1',      // SRv6
     '::7f00:1',          // IPv4-compatible
-    '::ffff:0:a00:1',    // 10.0.0.1 的 translated 形态
+    '::ffff:0:a00:1',    // translated form of 10.0.0.1
   ];
   for (const host of mustBlock) {
     assert.equal(m.isBlockedHost(host), true, `${host} 必须被拦`);

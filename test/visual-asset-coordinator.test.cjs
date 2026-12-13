@@ -846,7 +846,7 @@ test('plan：低置信候选被标记待复核而不是静默当成高置信', a
   const bundle = { frames: [{ evidenceId: 'e1', atMs: 1000, path: 'a.png', sha256: 'x' }] };
   const result = await coordinator.plan({}, bundle, {
     layouts: { e1: { textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '一道题' }] } },
-    evidence: { e1: { frameWidth: 1280, frameHeight: 720 } }, // 只有尺寸，其余证据缺失
+    evidence: { e1: { frameWidth: 1280, frameHeight: 720 } }, // size only; the rest of the evidence is missing
   });
   const frame = result.frames[0];
   assert.ok(frame.needsReview.length >= 1, '缺证据时应收但不高置信');

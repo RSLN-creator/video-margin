@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 真机验证：设置页「复习卡」区块是否如实显示当前调度器（Issue #16）。
+ * Real-device check: does the review-cards section of the settings page honestly show the active scheduler (Issue #16)?
  *
- * 单测用假插件替身验证了逻辑；这里验的是**真机上真的读到了 SR 的设置**，
- * 并且显示的是 `SM-2-OSR` 而不是被默认成 FSRS。
+ * Unit tests verified the logic with a fake plugin double; what is verified here is that the real
+ * device really read the SR settings and shows `SM-2-OSR` rather than defaulting to FSRS.
  *
- * 做法：渲染完整设置页到临时容器，抓出「复习卡」区块的文本。
+ * Method: render the full settings page into a temporary container and extract the review-cards text.
  */
 
 const fs = require('node:fs');
@@ -27,7 +27,7 @@ function check(name, ok, detail) {
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  /* 1. 真机上 SR 的真实算法（作为对照基准） */
+  /* 1. The real SR algorithm on the device (reference baseline) */
   const truth = await cdp.evaluate(`(() => {
     const inst = app.plugins.plugins['obsidian-spaced-repetition'];
     const s = inst?._dataManager?._osrCore?.settings;
@@ -35,7 +35,7 @@ function check(name, ok, detail) {
   })()`);
   check('真机上确实装了 SR 且读到算法', Boolean(truth?.algorithm), `algorithm=${truth?.algorithm}`);
 
-  /* 2. 渲染设置页，抓「复习卡」区块文本 */
+  /* 2. Render the settings page and capture the review-cards section text */
   const shown = await cdp.evaluate(`(async () => {
     // Obsidian 的设置页类是 main.js 里的局部类，拿不到构造器；
     // 改用插件自己的 setting tab 实例（已随 load 注册）。

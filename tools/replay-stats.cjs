@@ -53,7 +53,7 @@ const DOCUMENTED_POOLED = Object.freeze({
   maxGroupSpan: 1546,
 });
 
-const TOL = 1.5; // 文档的均值/SD 是取整值，允许 1 位取整误差
+const TOL = 1.5; // the documented means/SDs are rounded, so allow one digit of rounding error
 
 /**
  * Infer the middle value and recompute SD for groups with n=3.

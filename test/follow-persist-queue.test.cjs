@@ -204,7 +204,7 @@ test('完成通知等到最后一段落盘之后（受控 deferred persist）', 
     persist: async (job) => {
       persistAttempts += 1;
       persistStarted = true;
-      await blocked; // 第一段一直卡到测试放行；放行后其余照常
+      await blocked; // the first segment stays blocked until the test releases it; the rest then proceed normally
       ledger.push([job.from, job.to]);
       return '字幕';
     },

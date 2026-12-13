@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 写作密度口径：只测量，不做质量判定；分母为 0 时必须返回 null。
+ * Writing-density metric: measure only, never judge quality; return null when the denominator is 0.
  */
 
 const assert = require('node:assert/strict');

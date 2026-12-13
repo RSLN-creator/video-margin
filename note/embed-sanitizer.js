@@ -218,7 +218,7 @@ function stripEmbeds(markdown) {
     }
     pattern.re.lastIndex = 0;
   }
-  // 引用式定义行同样是"地址存放处"，故障路径上不能留下
+  // Reference-style definition lines are address holders too, so the failure path must strip them.
   const defRe = /^[ \t]*\[[^\]]+\]:[ \t]*(\S+)[ \t]*$/gm;
   for (const match of [...text.matchAll(defRe)]) {
     removed.push({ target: String(match[1] || '').slice(0, 120), reason: '过滤器故障兜底移除：引用式定义行' });

@@ -56,7 +56,7 @@ test('来源时间信息是可选项，填不出时间仍可凭证据请求图�
 
 test('JSON 示例里的 kind 是枚举而不是单个值', () => {
   const text = promptText();
-  // 形如 "kind": "video_crop" | "external"
+  // shaped like "kind": "video_crop" | "external"
   assert.ok(/"kind":\s*"video_crop"\s*\|\s*"external"/.test(text),
     'JSON 示例必须展示两种取值，否则模型会照抄单个值');
 });

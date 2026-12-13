@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 实机探针 2：在真实 Obsidian 里跑完整的视觉链路（版面 → 规划 → 裁剪 → 落盘）。
+ * Real-device probe 2: run the full visual chain (layout -> planning -> cropping -> persist to disk) in real Obsidian.
  *
- * 与 probe 1 的分工：probe 1 只验证 canvas 能解码；
- * 这里把**真实模块**（frame-layout / visual-region-planner / frame-cropper）
- * 接起来跑一遍，用库里真实的截图资产当输入。
+ * Division of labour with probe 1: probe 1 only proves the canvas can decode;
+ * here the **real modules** (frame-layout / visual-region-planner / frame-cropper) are wired
+ * together and run against real screenshot assets from the vault.
  *
- * 只读：不启动跟随、不改笔记；产出的裁剪图写到诊断目录，不写进库。
+ * Read-only: no follow session, no note edits; produced crops go to the diagnostics directory, never into the vault.
  */
 
 const fs = require('node:fs');
@@ -134,7 +134,7 @@ async function main() {
     return out;
   })()`).catch((e) => ({ error: String(e) }));
 
-  // 把裁剪出的 PNG 取出来存到磁盘，供人眼确认裁得对不对
+  // pull the cropped PNGs out to disk so a human can check whether the crop is right
   if (result && !result.error) {
     const b64 = await cdp.evaluate('window.__vmProbeCrop || null').catch(() => null);
     if (b64) {

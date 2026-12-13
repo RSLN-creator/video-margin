@@ -38,7 +38,7 @@ test('WAV 编码在新旧两个入口产出完全相同的字节', () => {
 });
 
 test('WAV 头声明的是真实样本长度，不是估算值', () => {
-  const samples = 16000; // 1 秒 16kHz
+  const samples = 16000; // one second at 16 kHz
   const pcm = new Float32Array(samples);
   const wav = Buffer.from(audioEvidence.encodeWavPcm16([pcm], 16000));
   assert.equal(wav.length, 44 + samples * 2);

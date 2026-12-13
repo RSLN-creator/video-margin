@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Coverage 与正文对账：只报告 stale，不自动清除；清除只删仍 stale 的 jobId。
+ * Coverage reconciliation against the note body: report stale entries only, never auto-clear; clearing removes only jobIds that are still stale.
  */
 
 const assert = require('node:assert/strict');

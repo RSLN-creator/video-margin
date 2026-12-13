@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 工具栏是否真的"浮在视频上"（#22 的核心）。
+ * Whether the toolbar truly "floats over the video" (the core of #22).
  *
- * Liquid Glass 的意义是浮在内容上产生折射。如果工具栏落在视频上方的空白区，
- * 折射采样到的就是白底——canvas 存在但视觉上什么都没有，用户看到的仍是白条。
+ * Liquid Glass only means something if it refracts content beneath it. If the toolbar sits in
+ * the blank area above the video, it samples a white background: the canvas exists but nothing is visible, so the user still sees a white bar.
  *
- * 这里量的是真实几何：warp 矩形与 video 矩形的重叠比例。
+ * What is measured here is real geometry: the overlap ratio between the warp rect and the video rect.
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');

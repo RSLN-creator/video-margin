@@ -44,7 +44,7 @@ test('串台字幕：与标题毫无共现，必须拒绝', () => {
 });
 
 test('时长明显不符也必须拒绝（即使主题词碰巧命中）', () => {
-  const cues = mk(['静电场', '高斯定律'], 300); // 只有 300 秒
+  const cues = mk(['静电场', '高斯定律'], 300); // only 300 seconds
   const r = subtitleBelongsToVideo(cues, { title: TITLE, durationSeconds: 1143 });
   assert.equal(r.ok, false);
   assert.match(r.reason, /不符/);

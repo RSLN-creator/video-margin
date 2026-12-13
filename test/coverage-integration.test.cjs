@@ -290,7 +290,7 @@ test('未提交成功（BLOCKED）的段落不写覆盖，之后仍能正常写�
 });
 
 /* ------------------------------------------------------------------------ */
-/* 提示词上下文：生产链路必须真的把"讲到哪"送进模型                          */
+/* Prompt context: production must pass the lecture position to the model   */
 /* ------------------------------------------------------------------------ */
 /*
  * Production defect: generateAndCommit previously built

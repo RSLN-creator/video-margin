@@ -1,11 +1,11 @@
 'use strict';
 /*
- * 笔记预览 Modal：渲染 Markdown，并把 obsidian://video-margin?t=… 链接交接回宿主。
+ * Note preview modal: render Markdown and hand obsidian://video-margin?t=... links back to the host.
  *
- * 为什么独立：它是纯展示组件，和插件装配无关；把它留在入口文件里
- * 会让 host 文件同时承担"生命周期"和"渲染视图"两种职责。
+ * Why it is separate: it is a pure presentation component with no wiring concerns; keeping it in
+ * the entry file would make the host file own both "lifecycle" and "rendering view" duties.
  *
- * 约束：渲染失败只提示、不抛；预览是只读视图，绝不写回笔记。
+ * Constraint: render failures only notify, never throw; the preview is read-only and never writes to the note.
  */
 
 const { Modal, Component, MarkdownRenderer, Notice } = require('obsidian');

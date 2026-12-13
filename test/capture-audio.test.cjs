@@ -120,7 +120,7 @@ test('startAudio 能在纯净作用域里运行（证明它没有外层依赖）
 test('readAudio 能在纯净作用域里运行（证明它没有外层依赖）', () => {
   const readAudio = rebuild('readAudio');
   assert.equal(typeof readAudio, 'function');
-  // 没有缓冲区时必须安静返回 null，而不是抛错
+  // with no buffer it must quietly return null instead of throwing
   assert.equal(readAudio({ defaultView: {} }, 0, 10, false), null);
 });
 

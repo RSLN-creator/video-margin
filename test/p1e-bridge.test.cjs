@@ -86,7 +86,7 @@ test('截图与字幕共用一条毫秒时间轴', async () => {
 test('窗口外的截图被丢弃，不让错时间的证据进包', async () => {
   const job = makeJob({ from: 40, to: 45 });
   job.page = {
-    firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },   // 窗口外
+    firstImage: { t: 0, dataUrl: 'data:image/png;base64,A' },   // outside the window
     middle: { t: 42, dataUrl: 'data:image/png;base64,B' },
     lastImage: { t: 45, dataUrl: 'data:image/png;base64,C' },
   };
@@ -138,7 +138,7 @@ test('证据不丢：首帧、中帧、尾帧都进 samples，且按时间顺序
 
 test('没有画面的帧被跳过，不产生空样本', () => {
   const samples = samplesFromPage({
-    first: { t: 0 },                    // 无 dataUrl
+    first: { t: 0 },                    // no dataUrl
     middle: { t: 10, dataUrl: 'data:image/png;base64,X' },
     lastImage: null,
   });
@@ -155,8 +155,8 @@ test('重复画面被去重（同一时刻同一 src 只留一次）', () => {
 test('字幕只取与窗口重叠的部分，且边界被夹到窗口内', () => {
   const cues = [
     { start: 0, end: 10, text: '第一句' },
-    { start: 5, end: 20, text: '跨窗口开头' },   // 起点在窗口内
-    { start: 40, end: 60, text: '跨窗口结尾' },  // 终点超出窗口
+    { start: 5, end: 20, text: '跨窗口开头' },   // starts inside the window
+    { start: 40, end: 60, text: '跨窗口结尾' },  // ends beyond the window
     { start: 100, end: 120, text: '完全在外面' },
     { start: 30, end: 35, text: '完全在里面' },
   ];

@@ -301,7 +301,7 @@ class VMSettingTab extends PluginSettingTab {
             return;
           }
           const r = await this.plugin.saveKey(v);
-          inp.value = ''; // 立刻清掉 DOM 里的明文
+          inp.value = ''; // wipe the plaintext from the DOM immediately
           if (r.ok) {
             new Notice(`密钥已保存 · ${L.maskKey(v)}`, 4000);
             renderKey();

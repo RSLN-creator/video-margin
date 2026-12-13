@@ -71,7 +71,7 @@ test('E3-4 重载后恢复：覆盖记录从磁盘读回，判定不变', async 
   const a = make();
   await a.append({ media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 }, jobId: 'j1' });
 
-  const b = make(); // 新实例 = 重启后
+  const b = make(); // a new instance == after a restart
   const d = await b.find({ segment: { media: MEDIA, targetPath: NOTE, range: { startMs: 0, endMs: 30000 } } });
   assert.equal(d.status, 'covered', '重启后必须仍能判重');
 });

@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 资产身份测试。
+ * Asset identity tests.
  *
- * 这组守的是一条真实缺陷：同一门课的三类资产（整帧截图、裁剪图、外部图片）
- * 各自用不同方式清洗路径，于是可能落进不同目录，排查时表现为
- * "图在库里但笔记引用找不到"。
+ * These guard a real defect: the three asset kinds for one course (full-frame screenshots, crops,
+ * external images) each sanitized paths differently, so they could land in different directories.
+ * The symptom was "the image is in the vault but the note reference cannot find it".
  */
 
 const assert = require('node:assert/strict');

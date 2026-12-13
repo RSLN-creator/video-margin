@@ -689,7 +689,7 @@ test('⑯ 已完成段重复投递后，排空不得再处理它', async () => {
   await h.coordinator.process(first.job.jobId, { bundle: first.bundle });
   const noteBefore = h.note;
 
-  await h.coordinator.ingest(ingestInput()); // 幂等
+  await h.coordinator.ingest(ingestInput()); // idempotent
   const drained = await h.coordinator.drain();
   assert.equal(drained.processed, 0, 'committed 任务不得被调度器取出');
   assert.equal(h.note, noteBefore);

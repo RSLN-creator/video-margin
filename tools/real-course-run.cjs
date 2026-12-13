@@ -26,9 +26,9 @@ const BV = arg('bv', 'BV1Jc6TYoEzQ');
 const PART = arg('p', '3');
 const URL_ = arg('url', `https://www.bilibili.com/video/${BV}/?p=${PART}`);
 const NOTE = arg('note', '');
-const PLAY_MS = Number(arg('play', '200000')); // 最多播多久（毫秒）
+const PLAY_MS = Number(arg('play', '200000')); // max playback time (ms)
 const TARGET_SEGMENTS = Number(arg('segments', '3'));
-const START_AT = Number(arg('at', '0')); // 起播秒数
+const START_AT = Number(arg('at', '0')); // start offset in seconds
 
 const STATE_DIR = path.join(ISO_VAULT, '.obsidian', 'plugins', 'video-margin', 'pipeline2');
 

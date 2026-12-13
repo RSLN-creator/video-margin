@@ -1,5 +1,5 @@
 'use strict';
-// 探针：视觉桥为什么读到 0 帧 —— 逐层检查 readFrameBytes。
+// Probe: why the visual bridge read 0 frames - inspect readFrameBytes layer by layer.
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 const CODE = `(async () => {

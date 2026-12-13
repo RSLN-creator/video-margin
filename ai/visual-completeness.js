@@ -14,8 +14,8 @@
  * Therefore, all checks fail conservatively when uncertain; never loosen them merely to increase automation.
  *
  * Data flow:
- *   candidate（createCropCandidate 产物）
- *     + evidence（帧尺寸、文本行、图形块、排除区、可选的填充率）
+ *   candidate (output of createCropCandidate)
+ *     + evidence (frame size, text lines, graphic blocks, excluded regions, optional fill ratio)
  *     -> evaluateCandidate -> check each criterion -> { ok, score, violations, reasons }
  *     -> decide(candidates, options) -> { accepted, rejected, fallback }
  *
@@ -488,7 +488,7 @@ function checkShape(region, options) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 主入口                                                              */
+/* Main entry point                                                   */
 /* ------------------------------------------------------------------ */
 
 /**

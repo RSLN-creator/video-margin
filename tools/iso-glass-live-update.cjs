@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 折射是否跟随画面更新（#22）。
+ * Whether the refraction follows the picture as it updates (#22).
  *
- * 只画一次是不够的：视频在播放，玻璃层里若一直是第一帧的采样，
- * 边缘拼贴会明显错位——那和"假玻璃"是同一类问题，只是更难看出来。
+ * Drawing once is not enough: while the video plays, a glass layer still holding the first frame's
+ * sample shows visibly misaligned edges - the same class of problem as "fake glass", only harder to notice.
  *
- * 判据：对同一块玻璃层隔一段时间取两次 canvas 像素，比较是否变化。
+ * Check: sample the same glass layer's canvas pixels twice with a delay and compare them.
  */
 
 const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');

@@ -102,7 +102,7 @@ function applyDeletions(text, deletions) {
     let end = index + deletion.exact.length;
     while (end < out.length && out[end] !== '\n') end += 1;
     const lineHadOnlyThis = out.slice(start, index).trim() === '' && out.slice(index + deletion.exact.length, end).trim() === '';
-    if (lineHadOnlyThis) end += 1; // 吃掉行尾换行
+    if (lineHadOnlyThis) end += 1; // consume the trailing newline
     out = out.slice(0, start) + out.slice(end);
   }
   return out.replace(/\n{3,}/g, '\n\n');

@@ -295,7 +295,7 @@ test('命令在「看笔记」时可用，不要求活动视图是播放器', ()
   // Users simply could not find the command and had no indication of why it was missing.
   const { plugin } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
   plugin.app.workspace.getActiveFile = () => plugin.app.vault.getAbstractFileByPath('课程/电磁场.md');
-  plugin.activeView = () => null;   // 没有播放器
+  plugin.activeView = () => null;   // no player view
   plugin.media = { ...plugin.media, identity: () => '' };
 
   const file = plugin.reviewTargetFile();

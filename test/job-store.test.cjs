@@ -50,7 +50,7 @@ test('任务落盘后可重新载入，重复 enqueue 幂等', async () => {
   const store = new JobStore(fs);
   const job = makeJob('job-1');
   await store.enqueue(job);
-  await store.enqueue(makeJob('job-1')); // 重复不覆盖
+  await store.enqueue(makeJob('job-1')); // a duplicate does not overwrite
 
   const reopened = new JobStore(fs);
   const all = await reopened.all();

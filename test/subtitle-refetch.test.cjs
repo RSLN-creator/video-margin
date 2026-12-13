@@ -80,7 +80,7 @@ function findViewByBinding(media, binding) {
   for (const view of media.allMediaViews?.() ?? []) {
     try {
       if (media.identity(media.meta(view)) === binding.key) return view;
-    } catch (_) { /* 视图可能正在销毁 */ }
+    } catch (_) { /* the view may be tearing down */ }
   }
   return null;
 }

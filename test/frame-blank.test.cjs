@@ -44,7 +44,7 @@ test('纯黑画面判为 blank（付费课程受保护帧的形态）', () => {
 
 test('接近纯黑（编码噪声）仍判为 blank', () => {
   const noisy = fakeCanvas((i) => {
-    const v = (i % 5) + 2; // 2–6 的极低亮度，模拟 JPEG 压缩噪声
+    const v = (i % 5) + 2; // very low luminance of 2-6, simulating JPEG compression noise
     return [v, v, v];
   });
   assert.equal(isBlankCanvas(noisy), true);

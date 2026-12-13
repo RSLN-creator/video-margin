@@ -71,7 +71,7 @@ function assertSameBytes(actual, expected, label) {
 /** Cover realistic edge values: full scale, out of range, zero, and near-zero. */
 function signal(length, offset = 0) {
   return Float32Array.from({ length }, (_, i) => {
-    const v = Math.sin((i + offset) / 3) * 1.4; // 故意超范围，测 clamp
+    const v = Math.sin((i + offset) / 3) * 1.4; // deliberately out of range to exercise clamping
     if (i % 13 === 0) return 1.5;
     if (i % 17 === 0) return -1.5;
     if (i % 19 === 0) return 0;

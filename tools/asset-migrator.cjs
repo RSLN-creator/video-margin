@@ -195,10 +195,10 @@ function plan({ assetsDir, notesDirs = [], jobStorePath = null, only = null } = 
         // The previous implementation matched `![[<dir>/` and therefore missed real links with a
         // `Video Notes/_assets/` prefix. That left notes pointing at the old path after the directory moved.
         const needles = [
-          `/${m.from}/`,          // 带前缀的常规形态
-          `![[${m.from}/`,        // 目录名紧跟在链接开头（库根下的相对引用）
-          `![[${m.from}]]`,       // 整个路径就是一个目录名
-          `](${m.from}/`,         // Markdown 图片语法
+          `/${m.from}/`,          // usual form with the prefix
+          `![[${m.from}/`,        // directory name right after the link opener (vault-root relative reference)
+          `![[${m.from}]]`,       // the whole path is just the directory name
+          `](${m.from}/`,         // Markdown image syntax
         ];
         for (const needle of needles) {
           if (!text.includes(needle)) continue;
@@ -313,7 +313,7 @@ function apply(planned, { dryRun = true, log = () => {} } = {}) {
     }
     result.notesRewritten = planned.notes.map((n) => ({ path: n.path, hits: n.hits.length }));
     result.ledgerRewritten = planned.ledger.references > 0;
-    result.manifest = null; // dry-run 不产生回滚依据
+    result.manifest = null; // a dry run produces no rollback manifest
     return result;
   }
 
@@ -350,7 +350,7 @@ function apply(planned, { dryRun = true, log = () => {} } = {}) {
       result[m.action === 'merge' ? 'merged' : 'renamed'].push({ from: m.from, to: m.to, files: m.toCopy.length });
     } catch (error) {
       result.errors.push({ stage: 'copy', from: m.from, to: m.to, message: String(error?.message || error) });
-      return result; // 源目录保留
+      return result; // keep the source directory; nothing is deleted on this path
     }
   }
 

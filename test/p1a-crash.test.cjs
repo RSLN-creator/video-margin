@@ -150,7 +150,7 @@ test('场景①：采集完成但任务未入账就崩溃 → 无半个任务，
     const raw = await fsp.readFile(stores.paths.jobStore, 'utf8').catch((e) => (e.code === 'ENOENT' ? null : Promise.reject(e)));
     if (raw !== null) {
       // If the file exists, it must parse completely and the job must remain in the valid state persisted at that point.
-      const parsed = JSON.parse(raw); // 解析失败即证明留下了半个文件
+      const parsed = JSON.parse(raw); // a parse failure proves a half-written file was left behind
       assert.equal(parsed.schemaVersion, 1);
     }
 
@@ -189,7 +189,7 @@ test('场景①b：任务已入队但采集器尚未返回就崩溃 → 重启�
     assert.ok(jobs[0].evidence?.bundle, '证据包必须落盘');
     assert.equal(jobs[0].evidence.bundle.subtitles[0].text, '与运算要求两者都为 1');
     for (const frame of jobs[0].evidence.bundle.frames) {
-      await fsp.access(path.join(vault.root, frame.path)); // 截图必须真实存在
+      await fsp.access(path.join(vault.root, frame.path)); // screenshots must really exist on disk
     }
 
     const resume = await restarted.resume();
@@ -406,7 +406,7 @@ test('原子写：写入过程中崩溃不产生半文件，旧内容仍可读',
     await coordinator.ingest(ingestInput());
 
     const before = await fsp.readFile(stores.paths.jobStore, 'utf8');
-    JSON.parse(before); // 基线必须可解析
+    JSON.parse(before); // the baseline must be parseable
 
     // Count temporary files in the directory; none should remain after a successful operation.
     const files = await fsp.readdir(vault.root);

@@ -208,8 +208,8 @@ test('纵向远离的行不会被并成同一块（换题要分开）', () => {
 
 test('extractLayout 输出归一化版面线索，坐标全部落在 0..1', async () => {
   const img = canvas(200, 200, 0);
-  fillRect(img, { x: 0, y: 10, width: 200, height: 16 }, 40); // 顶部 UI 条
-  fillRect(img, { x: 20, y: 40, width: 160, height: 120 }, 235); // 内容区
+  fillRect(img, { x: 0, y: 10, width: 200, height: 16 }, 40); // top UI bar
+  fillRect(img, { x: 20, y: 40, width: 160, height: 120 }, 235); // content area
   for (let y = 50; y < 150; y += 14) drawTextLine(img, { x: 32, y, width: 136, thickness: 8 });
 
   const png = encodePng(img);
@@ -272,7 +272,7 @@ test('顶部横幅不得把整块板书一起吃掉（实机缺陷）', async ()
   // Real-device behavior: a red banner and the board writing below it were merged into one block. The entire block was removed as overlapping UI,
   // leaving no `textBlocks` and forcing the planner to fall back to the full frame. Reproduce that layout here.
   const img = canvas(640, 360, 250);
-  fillRect(img, { x: 0, y: 0, width: 640, height: 26 }, 60); // 顶部横幅
+  fillRect(img, { x: 0, y: 0, width: 640, height: 26 }, 60); // top banner
   // A board-writing line directly below the banner.
   for (let y = 30; y < 200; y += 18) {
     let cursor = 40;

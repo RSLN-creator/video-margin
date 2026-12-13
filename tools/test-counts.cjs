@@ -392,7 +392,7 @@ function checkSectionNumbering(text) {
     const match = SECTION_HEADING.exec(line);
     if (!match) return;
     const parts = match[1].split('.').map(Number);
-    if (parts.length !== 2 || parts[0] !== 1) return; // 只约束第 1 章的两级子节
+    if (parts.length !== 2 || parts[0] !== 1) return; // only constrain the two-level subsections of chapter 1
     const key = `${parts[0]}.${parts[1]}`;
     const previous = seen.get(key);
     if (previous) {

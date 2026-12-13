@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 清掉旧的复习卡文件后重新生成，读回真实产物。
+ * Delete the old review-card files, regenerate, then read back the real artifacts.
  *
- * 用途：确认"陈旧卡片文件"不是假象来源。若删除后重新生成得到的是
- * 干净结果，说明之前看到的 10 张旧卡只是**没被覆盖的旧文件**，
- * 而非当前逻辑产出——这两件事必须分清，否则会误判代码有问题。
+ * Purpose: confirm that "stale card files" were not the source of a false impression. If
+ * deleting and regenerating yields clean output, the 10 old cards seen earlier were just **old
+ * files nobody overwrote**, not output of the current logic. The two must be told apart or the code will be misjudged as broken.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');

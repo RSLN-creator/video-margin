@@ -321,7 +321,7 @@ test('字幕原文与提示词一起构成完整请求，符号不外泄为指�
 });
 
 /* ------------------------------------------------------------------ */
-/* 正文占位语的口径（F-01）                                            */
+/* Body placeholder wording (F-01)                                    */
 /* ------------------------------------------------------------------ */
 /*
  * Defect: the note body contained an uncertainty placeholder. This was not a model habit; it was explicitly instructed by

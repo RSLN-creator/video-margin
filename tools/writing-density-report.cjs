@@ -2,11 +2,11 @@
 'use strict';
 
 /*
- * 写作密度只读报告：读 job-store.json，按真实 committed 片段列出
- * 时长 / 证据字符 / 草稿字符 / 字每分 / 草稿÷证据。
+ * Read-only writing-density report: read job-store.json and, for each real committed segment, list
+ * duration / evidence chars / draft chars / chars per minute / draft-to-evidence ratio.
  *
- * 它不是质量闸门，也不改账本；阈值必须等真实分布出来后再定。
- * 用法：node tools/writing-density-report.cjs <job-store.json> [--json]
+ * It is not a quality gate and does not modify the ledger; thresholds must wait for the real distribution.
+ * Usage: node tools/writing-density-report.cjs <job-store.json> [--json]
  */
 
 const fs = require('node:fs');

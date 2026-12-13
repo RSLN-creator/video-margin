@@ -363,7 +363,7 @@ ${candidateBuilt.message}`);
     return [variant, estimateInputTokens({
       text: `${built.system}
 ${built.message}`,
-      imageCount: 0, // 该评测器不读取或发送 frame 像素
+      imageCount: 0, // this evaluator neither reads nor sends frame pixels
     })];
   }));
   const outcomes = {};
