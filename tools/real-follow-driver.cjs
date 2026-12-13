@@ -11,10 +11,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
 const {
   listTargets,
-  waitForTarget,
   pickMainTarget,
   connect,
   sleep,
@@ -22,8 +20,6 @@ const {
 } = require('./cdp-real-course.cjs');
 const noteQuality = require('../ai/note-quality-rubric');
 
-const OBSIDIAN_EXE = 'D:\\2_Download_Main\\1_Obsidian_efficiency\\Obsidian.exe';
-const DEFAULT_VAULT = 'D:\\10_Study\\0-Obsidian';
 
 function arg(name, fallback = null) {
   const index = process.argv.indexOf(`--${name}`);
@@ -72,24 +68,24 @@ function manifestPathFor(pathArg, screenshotPath) {
   return null;
 }
 
-function launchObsidian(vault) {
-  const child = spawn(OBSIDIAN_EXE, [
-    `--remote-debugging-port=${PORT}`,
-    `--vault=${vault}`,
-  ], { detached: true, stdio: 'ignore' });
-  child.unref();
-  return child;
+async function ensureTarget() {
+  const targets = await listTargets();
+  const page = pickMainTarget(targets);
+  if (!page) {
+    throw new Error(`No Obsidian page is available on CDP port ${PORT}. Start Obsidian with --remote-debugging-port=${PORT} and open the requested vault.`);
+  }
+  return page;
 }
 
-async function ensureTarget() {
-  let targets = await listTargets();
-  let page = pickMainTarget(targets);
-  if (!page) {
-    launchObsidian(arg('vault', DEFAULT_VAULT));
-    page = await waitForTarget({ timeoutMs: 90000 });
+function canonicalVaultPath(value) {
+  const input = String(value || '').trim();
+  if (!input) throw new Error('The active Obsidian vault path is unavailable.');
+  const resolved = path.resolve(input);
+  if (!path.isAbsolute(resolved) || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error('The requested vault path must be an existing absolute directory.');
   }
-  if (!page) throw new Error(`Obsidian debug port ${PORT} did not expose a page target`);
-  return page;
+  const canonical = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
 async function openCourse(app, url) {
@@ -318,7 +314,11 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
 }
 
 (async () => {
-  const vaultArg = arg('vault', DEFAULT_VAULT);
+  const vaultArg = arg('vault', process.env.VIDEO_MARGIN_VAULT_PATH || '');
+  if (!vaultArg || !path.isAbsolute(vaultArg)) {
+    throw new Error('Specify the exact absolute vault path with --vault or VIDEO_MARGIN_VAULT_PATH.');
+  }
+  const expectedVaultPath = canonicalVaultPath(vaultArg);
   const url = arg('url', '');
   const note = arg('note', '');
   const interval = numberArg('interval', NaN);
@@ -333,10 +333,13 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
   const startedAt = new Date().toISOString();
   const page = await ensureTarget();
   const cdp = await connect(page.webSocketDebuggerUrl);
-  const vault = await cdp.evaluate(`app.vault.getName()`);
-  if (path.resolve(vaultArg) !== path.resolve(DEFAULT_VAULT) && vault !== path.basename(vaultArg)) {
-    throw new Error(`调试端口连接的是 ${vault}，不是请求的 ${vaultArg}`);
+  const vaultInfo = await cdp.evaluate(`(()=>({name:app.vault.getName(),path:app.vault.adapter?.basePath || ''}))()`);
+  const actualVaultPath = canonicalVaultPath(vaultInfo?.path || '');
+  if (actualVaultPath !== expectedVaultPath) {
+    cdp.close();
+    throw new Error(`The active Obsidian vault does not match --vault. Expected ${vaultArg}; connected to ${vaultInfo?.path || 'an unknown path'}.`);
   }
+  const vault = String(vaultInfo.name || '');
 
   let prepared = null;
   let finalState = null;

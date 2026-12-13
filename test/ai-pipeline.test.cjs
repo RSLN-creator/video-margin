@@ -395,7 +395,7 @@ test('媒体类型 × 输出语言：内容目的保持开放，语种只由契�
   ];
   for (const { media, title, language } of matrix) {
     const message = buildUserMessage({ title, rangeText: '00:00–01:00', sequence: '[字幕] 证据', outputLanguage: language });
-    // 结构：模型依据内容目的自行判断，不注入规则引擎的固定形态。
+    // Structure: let the model infer organization from content purpose; do not inject a fixed rule-engine shape.
     assert.match(system, /自行判断这是知识、记录还是混合内容/,
       `${media}：系统提示必须保留内容目的判断`);
     assert.doesNotMatch(system, /先定架构/, `${media}：不得恢复固定架构规则`);
@@ -423,7 +423,7 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   const system = buildSystemPrompt();
 
-  // 架构：交给模型按内容判断，不再要求先套知识/记录规则。
+  // Organization is model-led and content-dependent; do not restore fixed knowledge/record templates.
   assert.match(system, /自行判断这是知识、记录还是混合内容/);
   assert.match(system, /不要套固定字段或固定标题数量/);
   assert.doesNotMatch(system, /先定架构/);
@@ -445,7 +445,7 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不确定的内容不进正文/);
   assert.match(system, /uncertainClaims/);
 
-  // 图片：只保留“不自绘 SVG”和程序来源字段，避免多层例外规则压掉配图意愿
+  // Visuals retain the no-generated-SVG rule and program-owned source fields without layered exceptions.
   assert.match(system, /图片能帮助理解、比较或复习/);
   assert.match(system, /不要自绘 SVG/);
   assert.match(system, /每段最多 3 条/);

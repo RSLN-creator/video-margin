@@ -776,8 +776,8 @@ class MediaAdapter {
       } catch (_) {
         comments = [];
       }
-      // Job 的序列化检查把共享对象引用判为循环引用。comments 与 hotComments
-      // 是兼容别名，不能指向同一个数组/条目；各写一份纯数据副本。
+      // The job serializer rejects shared object references as circular data.
+      // Keep the compatibility aliases independent by creating plain-data copies.
       const copyComments = () => comments.map((row) => ({
         text: String(row?.text || ''),
         likes: Number(row?.likes) || 0,

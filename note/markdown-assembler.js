@@ -249,30 +249,39 @@ function normalizeSection(draft, { sections = [], currentSectionId = null } = {}
 }
 
 /**
- * Keep generated headings inside `## 随堂笔记`.
- *
- * A model may emit an H2 heading even when the assembly action is `continue`.
- * Leaving it at H2 closes the managed section, so the next segment cannot see
- * that content in the full-note context and may repeat it. This is a document
- * boundary invariant, not a fixed note template.
+ * Keep generated headings inside the managed note section without flattening
+ * the model's parent/child hierarchy. Shift the whole heading tree only as far
+ * as needed to place its shallowest heading at minimumDepth. Markdown supports
+ * at most six heading levels, so deeper levels are clamped to H6.
  */
 function demoteManagedHeadings(markdown, minimumDepth = 3) {
   const min = Math.max(3, Math.min(6, Number(minimumDepth) || 3));
   const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const headings = [];
   let fence = null;
-  return lines.map((line) => {
+
+  lines.forEach((line, index) => {
     const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
       const marker = fenceMatch[1][0];
-      if (!fence) fence = marker;
-      else if (fence === marker) fence = null;
-      return line;
+      if (!fence) fence = { marker, length: fenceMatch[1].length };
+      else if (fence.marker === marker && fenceMatch[1].length >= fence.length) fence = null;
+      return;
     }
-    if (fence) return line;
+    if (fence) return;
     const match = /^(\s{0,3})(#{1,6})(\s+.+)$/.exec(line);
-    if (!match || match[2].length >= min) return line;
-    return `${match[1]}${'#'.repeat(min)}${match[3]}`;
-  }).join('\n');
+    if (match) headings.push({ index, prefix: match[1], depth: match[2].length, suffix: match[3] });
+  });
+
+  if (!headings.length) return lines.join('\n');
+  const offset = Math.max(0, min - Math.min(...headings.map((heading) => heading.depth)));
+  if (offset === 0) return lines.join('\n');
+
+  for (const heading of headings) {
+    const depth = Math.min(6, heading.depth + offset);
+    lines[heading.index] = `${heading.prefix}${'#'.repeat(depth)}${heading.suffix}`;
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -284,7 +293,7 @@ function assembleBlock(draft, options = {}) {
   if (!body) throw new Error('草稿正文为空，拒绝组装');
   const section = draft.section || {};
   const start = section.action === SECTION_ACTION.START && section.title;
-  // 待核实区块紧跟本段正文，不插进正文中间：正文是知识，区块是核对清单。
+  // Keep the review callout after the segment body so it does not interrupt the explanation.
   const callout = uncertainClaimsCallout(draft.uncertainClaims);
   const suffix = callout ? `\n\n${callout}` : '';
 
@@ -293,8 +302,8 @@ function assembleBlock(draft, options = {}) {
   }
   const depth = Number.isInteger(options.depth) && options.depth >= 3 ? options.depth : 3;
   const hashes = '#'.repeat(Math.min(4, depth));
-  // 模型常在正文里重复写一遍本节标题（H2），而装配又会按 section.title 生成 H3，
-  // 结果同一标题出现两次。标题重复时删掉正文里那一行，只保留装配生成的标题。
+  // The model may repeat the section title in its body while the assembler also emits
+  // section.title. Remove the duplicate first heading and keep the canonical assembler heading.
   const bodyWithoutTitle = body.replace(/^#{1,4}\s+([^\n]+)\n+/, (all, text) =>
     (String(text).trim() === String(section.title).trim() ? '' : all));
   return { text: `${hashes} ${String(section.title).trim()}\n\n${bodyWithoutTitle}${suffix}\n`, sectionStarted: true };

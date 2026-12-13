@@ -1,18 +1,14 @@
 'use strict';
 
 /**
- * F-04：视觉需求允许 external 来源（Issue #7 的 A 项）。
+ * F-04: Allow external sources in visual requests (Issue #7, item A).
  *
- * 背景：prompt 原先写死"需要外部补充图的场景留待后续阶段，**本字段暂不接受**"。
- * 但程序侧的 external 链路**早已接通**：
- *   - `contracts.js` 有 `VISUAL_SOURCE.EXTERNAL` 与对应的 createVisualAsset 校验；
- *   - `application/visual-pipeline-bridge.js` 有 `resolveExternal()`，
- *     真的会调外部图协调器；
- *   - `ai/image-need-planner.js` 有"已有视频原图覆盖就不再搜"的判据。
- * 也就是说，缺的只是"让模型知道可以提这个需求"。
+ * The prompt previously rejected external requests even though the program-side
+ * contract, resolver, and image-need planner already supported them. The missing
+ * piece was allowing the model to request an external reference when it adds value.
  *
- * 这一组守的是：prompt 的 kind 枚举与契约一致，且图片来源由内容价值决定，
- * 不靠多层例外条件压掉请求。
+ * These tests keep the prompt's request kinds aligned with the contract and ensure
+ * that visual-source selection is driven by content value rather than layered exceptions.
  */
 
 const assert = require('node:assert/strict');
@@ -21,7 +17,7 @@ const { test } = require('node:test');
 const prompt = require('../ai/prompts/follow-note');
 const { VISUAL_SOURCE } = require('../contracts');
 
-/** 取完整的提示词文本（system + user 模板）。 */
+/** Return the complete prompt text (system prompt and user template). */
 function promptText() {
   const user = prompt.buildUserMessage({
     sequence: [{ kind: 'subtitle', id: 'sub-1', text: '示例' }],

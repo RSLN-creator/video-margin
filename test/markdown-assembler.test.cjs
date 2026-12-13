@@ -88,6 +88,30 @@ test('标题降级不改代码围栏中的 Markdown 示例', () => {
   assert.equal(demoteManagedHeadings(text), '```md\n## 示例\n```\n\n### 实际标题');
 });
 
+test('标题归一化保留模型生成的父子层级', () => {
+  const input = '## Parent\n### Child\n#### Detail';
+  assert.equal(
+    demoteManagedHeadings(input),
+    '### Parent\n#### Child\n##### Detail',
+  );
+});
+
+test('标题归一化将整棵标题树移到最低层级并将超深标题限制为 H6', () => {
+  const input = '# Root\n## Branch\n###### Deep';
+  assert.equal(
+    demoteManagedHeadings(input),
+    '### Root\n#### Branch\n###### Deep',
+  );
+});
+
+test('标题归一化不处理围栏中的标题并识别不同长度的结束围栏', () => {
+  const input = '## Parent\n~~~md\n## Example\n~~~~\n### Child';
+  assert.equal(
+    demoteManagedHeadings(input),
+    '### Parent\n~~~md\n## Example\n~~~~\n#### Child',
+  );
+});
+
 test('start 时写三级标题 + 空行', () => {
   const block = assembleBlock({
     section: { action: SECTION_ACTION.START, sectionId: 'sec-3', title: '2.3 非运算' },
