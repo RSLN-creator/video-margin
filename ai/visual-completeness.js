@@ -1,61 +1,61 @@
 'use strict';
 
 /**
- * 裁剪完整性判定：这张图到底能不能代表「画面里的那一整块内容」。
+ * Crop-completeness validation: determine whether an image represents the entire intended region of the frame.
  *
- * 这个模块是什么：**纯判定逻辑**。输入一个候选区域 + 该区域的内容证据，
- * 输出"能否用"的结论、扣分明细与违规项。它不裁图、不落盘、不读像素，
- * 也不需要视觉大模型——第一版只做确定性检查。
+ * This module contains **pure decision logic**. It accepts a candidate region and evidence about the content within it,
+ * and returns an accept/reject decision, score breakdown, and violations. It does not crop images, persist assets, or read pixels,
+ * and requires no vision model; the first version uses deterministic checks only.
  *
- * 为什么必须是确定性检查而不是模型判断：
- * 规范要求"不要第一版就引入复杂且昂贵的模型链"。更实际的理由是——
- * 这里判错的方向不对称：把残缺的图当成完整（假通过）会让用户看到的板书少一行公式，
- * 而他无从发现；把完整的图判成残缺（假拒绝）只是多走一次整帧回退，内容不丢。
- * 因此所有判据都偏向"不确定就降级"，绝不为提高自动化率放宽。
+ * Why validation must be deterministic rather than delegated to a model:
+ * The specification requires avoiding a complex, expensive model pipeline in the first version. More importantly,
+ * the two error directions have different costs: falsely accepting an incomplete image may omit a formula line from the board,
+ * which the user may not notice; falsely rejecting a complete image only triggers a full-frame fallback, which preserves the content.
+ * Therefore, all checks fail conservatively when uncertain; never loosen them merely to increase automation.
  *
- * 关键数据流：
+ * Data flow:
  *   candidate（createCropCandidate 产物）
  *     + evidence（帧尺寸、文本行、图形块、排除区、可选的填充率）
- *     → evaluateCandidate → 逐项检查 → { ok, score, violations, reasons }
- *     → decide(candidates, options) → { accepted, rejected, fallback }
+ *     -> evaluateCandidate -> check each criterion -> { ok, score, violations, reasons }
+ *     -> decide(candidates, options) -> { accepted, rejected, fallback }
  *
- * 不可违反的约束：
- *   - `ok: true` 只能来自"所有致命项都通过"。缺证据不算通过：未核对的项
- *     要如实记进 reasons 并扣分，不能因为"没数据"就跳过。
- *   - 证据置信不足时 `decide` 必须给出 `fallback: 'full-frame'` 或把候选放进待复核，
- *     **不得**为了让流程自动往下走而把低分候选当成 accepted。
- *   - 本模块不修改候选、不生成新 region；回退整帧由调用方用
- *     `visual-region-planner.fullFrameCandidate()` 构造，避免这里偷偷造资产。
+ * Invariants:
+ *   - `ok: true` is allowed only when every fatal check passes. Missing evidence is not a pass:
+ *     record every unchecked item in reasons and reduce the score; do not skip checks because data is missing.
+ *   - When evidence is insufficient, decide must return `fallback: 'full-frame'` or place the candidate in needs-review,
+ *     and **must not** accept a low-scoring candidate just to keep the pipeline moving.
+ *   - This module does not modify candidates or create new regions. The caller constructs full-frame fallback candidates through
+ *     `visual-region-planner.fullFrameCandidate()` so this module cannot create assets implicitly.
  */
 
 /**
- * 默认阈值。
+ * Default thresholds.
  *
- * 为什么是这些数：
- *   - minRegionWidthPx 160 / minRegionHeightPx 90：板书最小可读单元大约是一行公式
- *     或一个电路符号块；低于此尺寸在 Obsidian 里放大也会糊成一团。
- *   - minSidePx 48：任何一边低于 48 像素都不可能容纳一个可辨识的符号。
- *   - truncationTolerance 0.02：版面框与文字实际墨迹之间有 1–2% 的固有偏差，
- *     不留这点余量会把每一行都判成截断。
- *   - edgeTolerance 0.015：图形块触到区域边界即视为被切（图形没有"留白"这回事）。
- *   - minFigureInsideRatio 0.2：图形块只有不到两成落在区域内时，是旁边那块图的探边，
- *     不是"这块图被切了"。低于这个比例不举报，否则每一道题的文字候选都会被
- *     邻座的电路图连坐判死，整帧永远回退。超过两成就算"区域里出现了一个残缺图形"，
- *     那是真实缺陷：图在画面里只剩一半，读它的人一定会误解。
- *   - minFillRatio 0.06：区域内非背景像素占比下限。整片空白说明裁到了画面留白。
- *   - adjacentGapRatio 2.5：行间距超过行高 2.5 倍，中间那块空白里本来还有内容，
- *     说明这道题的裁剪跨过了别的段落。
- *   - maxExclusionRatio 0.12：播放器 UI / 水印占候选面积超过 12% 就不该当内容图。
- *   - minScore 0.62：低于此分不接收。confidentScore 0.8：介于两者之间的接收但标记待复核。
- *   - maxArea 0.98：等于整帧的候选没有裁剪价值（整帧另有回退路径）。
- *   - minAspect 0.35 / maxAspect 8：极端长条裁出来没法读，多半是误把控制条当成了内容。
+ * Rationale for the thresholds:
+ *   - minRegionWidthPx 160 / minRegionHeightPx 90: the smallest readable board unit is roughly one formula line
+ *     or one circuit-symbol group; below this size, enlarging the crop in Obsidian still produces an unreadable blur.
+ *   - minSidePx 48: a side shorter than 48 pixels cannot contain a recognizable symbol.
+ *   - truncationTolerance 0.02: layout boxes naturally differ from actual ink bounds by 1–2%;
+ *     without this tolerance, nearly every text line would be classified as truncated.
+ *   - edgeTolerance 0.015: a figure touching the region boundary is treated as clipped; figures do not have the same whitespace margin as text.
+ *   - minFigureInsideRatio 0.2: when less than one fifth of a figure lies inside the region, it is likely a neighboring figure touching the boundary,
+ *     not evidence that the intended figure was clipped. Do not report it below this ratio; otherwise text candidates for every question could be
+ *     rejected because of an adjacent circuit diagram, forcing full-frame fallback. Above one fifth, treat it as a partially included figure;
+ *     this is a real defect because readers could misunderstand a figure that is only half visible.
+ *   - minFillRatio 0.06: minimum fraction of non-background pixels. A nearly empty region indicates that the crop contains only blank margins.
+ *   - adjacentGapRatio 2.5: when the gap between text rows exceeds 2.5 times the row height, the blank area likely contains omitted content,
+ *     indicating that the crop spans across another paragraph.
+ *   - maxExclusionRatio 0.12: if player UI or a watermark covers more than 12% of the candidate, do not treat it as a content image.
+ *   - minScore 0.62: reject lower scores. confidentScore 0.8: accept scores between the two thresholds only with a needs-review marker.
+ *   - maxArea 0.98: a candidate covering almost the entire frame has no crop value; full-frame fallback is handled separately.
+ *   - minAspect 0.35 / maxAspect 8: extreme strips are unreadable and usually indicate that a control bar was mistaken for content.
  *
- * 「缺字段」与「空数组」是两回事，这条区分决定分数是否可信：
- *   - 上游明确报了 `figureBlocks: []`，说明它查过了、画面里没有图形块——
- *     这时"图形触边"是真的核对过了，不扣分；
- *   - 上游完全没给 `figureBlocks` 这个键，说明我们不知道有没有图形——
- *     这时"图形触边"是没核对，按 missing* 扣分。
- * 两者混为一谈会让"什么都没给"也拿到满分，那正是"缺证据当成通过"。
+ * A missing field and an empty array are different facts; this distinction determines whether a score is trustworthy:
+ *   - an explicit `figureBlocks: []` means the upstream extractor checked and found no figure blocks;
+ *     the figure-edge check was completed, so do not penalize it;
+ *   - when the upstream extractor omits the `figureBlocks` key, we do not know whether figures are present;
+ *     the figure-edge check is unverified and must incur the corresponding missing-evidence penalty.
+ * Treating these states as equivalent would let an entirely missing evidence set receive a perfect score, turning missing evidence into a false pass.
  */
 const DEFAULTS = Object.freeze({
   minRegionWidthPx: 160,
@@ -74,15 +74,15 @@ const DEFAULTS = Object.freeze({
   minScore: 0.62,
   confidentScore: 0.8,
   /**
-   * 扣分表。
+   * Penalty table.
    *
-   * 违规项按"漏判会出什么事"定分：文字被切、误含相邻题、分辨率不够会直接
-   * 产出一张误导读者的图，扣得最重；形状与内容带只影响裁剪好不好看，扣得最轻。
+   * Set violation penalties according to the consequence of a false pass: clipped text, neighboring questions, and insufficient resolution can directly
+   * produce a misleading image and receive the largest penalties; shape and content-bound issues mainly affect appearance and receive smaller penalties.
    *
-   * 缺失证据项加起来是 0.27，意义是：**一条证据都没有时，最高分只有 0.73**。
-   * 0.73 高于 minScore（可通过致命项检查，内容能用）但低于 confidentScore
-   * （必须标记待复核）。这个落点不是凑出来的——它保证"没核对过的东西
-   * 永远不会被当成高置信结果"，同时不会让纯几何候选直接判死。
+   * Missing-evidence penalties total 0.27, meaning that **a candidate with no supporting evidence can score at most 0.73**.
+   * 0.73 is above minScore (fatal checks may pass and the content may be usable) but below confidentScore
+   * (so the candidate must be marked for review). This balance is intentional: it ensures that unchecked items
+   * are never treated as high-confidence results without automatically rejecting every geometry-only candidate.
    */
   penalties: Object.freeze({
     truncatedText: 0.6,
