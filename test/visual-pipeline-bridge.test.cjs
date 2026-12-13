@@ -331,7 +331,7 @@ test('未达上限时只记诊断，达上限后转文字讲解', async () => {
   const budget = new VisualAttemptBudget({ maxAttempts: 2 });
   const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget, assetStore: { has: async () => false } });
 
-  // 第 1 次：还在配额内 → 只记诊断
+  // First attempt: the request budget is not exhausted, so record diagnostics only.
   const first = await bridge.enrich({}, draftWithTopic());
   assert.equal(first.visual.outcome, VISUAL_OUTCOME.FAILED);
   assert.equal(first.draft.markdown.includes('待补充图示'), false);
