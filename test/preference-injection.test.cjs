@@ -588,7 +588,7 @@ test('媒体类型 × 输出语言：真实请求同时携带媒体上下文与�
     const job = await pipeline.jobStore.get(jobId);
     const { system, user } = payloadText(model.requests[0]);
 
-    // 结构：内容目的判断恒定存在，但不再由规则引擎预置固定形态。
+    // Structure: content-purpose reasoning remains present without a rule-engine template.
     assert.match(system, /自行判断这是知识、记录还是混合内容/,
       `${label}：系统提示必须保留内容目的判断`);
     assert.doesNotMatch(system, /先定架构/, `${label}：不得恢复固定架构规则`);
