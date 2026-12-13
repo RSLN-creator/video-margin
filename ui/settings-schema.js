@@ -188,7 +188,7 @@ const DEFAULTS = {
   imageSearchByImage: false,
   /** 个人学习自用：允许许可未知的图进笔记（强制带来源与待核实标记）。 */
   imageSearchPersonalStudy: false,
-  // 外网图片只从可核验许可的站点自动采纳。个人学习放宽必须显式改设置。
+  // Automatically accept external images only from sources with verifiable licenses; personal-study exceptions require an explicit setting.
   externalImagePolicy: 'whitelist',
   externalImageWhitelist: [
     'commons.wikimedia.org',
@@ -197,7 +197,7 @@ const DEFAULTS = {
     'nasa.gov',
     'noaa.gov',
   ],
-  // 整篇检查点整理：累计段数或章节边界触发，不逐段重写。
+  // Run whole-note checkpoint organization after a segment threshold or section boundary, never by rewriting each segment.
   autoRollupEverySegments: 6,
   autoRollupAtSection: true,
   minSegmentsBeforeSectionRollup: 3,
