@@ -1,8 +1,10 @@
 'use strict';
 /*
- * Video Margin — 纯逻辑层
- * 不依赖 Obsidian / DOM / Electron，可单独用 node 测试。
- * 构建时由 build.cjs 内联进 main.js（Obsidian 插件不支持相对 require）。
+ * Video Margin — pure logic layer.
+ *
+ * This module has no Obsidian, DOM, or Electron dependencies and can be tested
+ * directly with Node.js. build.cjs inlines it into main.js because Obsidian
+ * plugins do not support relative require() paths for bundled modules.
  */
 
 const audioEvidence = require('./domain/audio-evidence');
@@ -31,10 +33,11 @@ function parseTime(text) {
 }
 
 /**
- * 受管条目识别：兼容两种历史格式
- *  A) MX 原生：  - ![](img) [15:55](url?t=955#t=15:55.52)
- *  B) 本插件：   - **15:55** [跳转](url?t=955) ·  （可带 <!-- vm --> 标记）
- * 判定优先级：先匹配 B（**mm:ss**），再匹配 A（[mm:ss](...)）
+ * Identify plugin-managed entries while preserving compatibility with two note formats:
+ * - MX-native entries: an image embed followed by a timestamped link.
+ * - Video Margin entries: a bold timestamp and jump link, optionally marked with <!-- vm -->.
+ *
+ * Prefer the Video Margin format (bold mm:ss) before the MX format (linked mm:ss).
  */
 const VM_MARK = '<!-- vm -->';
 const VM_MARK_SUFFIX = /(?: +·)? +(?:\\)?<!-- vm -->(?: +(?:\\)?<!-- vm-segment:([a-f0-9]{16}-\d+-\d+) -->)?[ \t]*$/;
@@ -42,15 +45,21 @@ const NOTE_HEADING = '## 随堂笔记';
 
 const RE_HEAD_BOLD = /^\s*-\s+\*\*((?:\d+:)?\d{1,2}:\d{2})\*\*/;
 const RE_HEAD_MX = /^\s*-\s+!\[[^\]]*\]\([^)]*\)\s*\[((?:\d+:)?\d{1,2}:\d{2})\]/;
-// 也接受「纯链接行」：- [15:55](url)
+// Also accept timestamp-only links such as - [15:55](url).
 const RE_HEAD_LINK = /^\s*-\s+(?:\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|\[((?:\d+:)?\d{1,2}:\d{2})\])/;
 
 /**
- * 扫描 Markdown 围栏状态，返回每行是否在代码块内。
- * 必须先做这一步：提示词本身就在教模型输出 `- **mm:ss**`，
- * 用户很可能把示例抄进 ``` 里；不认围栏就会把示例当条目重排，把代码块拆开。
- * 支持 ``` 与 ~~~，按开围栏的字符与长度匹配关闭（CommonMark 行为）。
- * @returns {boolean[]} 与 lines 等长
+ * Scan Markdown fence state and return whether each line is inside a code block.
+ *
+ * This must run before managed-entry parsing. The prompt itself teaches the model
+ * to output "- **mm:ss**", and users may copy examples into fenced code blocks.
+ * Without fence awareness, an example could be mistaken for a managed entry and
+ * reordered, splitting the user's code block.
+ *
+ * Support both backtick and tilde fences. A closing fence must use the same
+ * character and be at least as long as the opening fence (CommonMark behavior).
+ *
+ * @returns {boolean[]} One flag per source line
  */
 function fenceMask(lines) {
   const out = new Array(lines.length).fill(false);
@@ -61,7 +70,7 @@ function fenceMask(lines) {
     const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
     if (openChar) {
       out[i] = true;
-      // 只有同字符、长度不短于开围栏、且后面没有别的内容才算关闭
+      // A closing fence must use the same character, be at least as long as the opening fence, and contain no trailing content.
       if (m && m[1][0] === openChar && m[1].length >= openLen && !line.slice(m[0].length).trim()) {
         openChar = '';
         openLen = 0;
@@ -77,15 +86,17 @@ function fenceMask(lines) {
 }
 
 /**
- * 解析正文里被本插件管理的条目块。
+ * Parse blocks of entries managed by this plugin from Markdown.
  *
- * 边界规则（比"到下一个头为止"严格得多，因为要改写用户笔记）：
- *   - 头部行：`- **mm:ss**` / MX 图片行 / 纯链接行
- *   - 块体：**只**包含紧随其后的缩进续行（两格以上）
- *   - 空行与不缩进的行属于"块外"，不属于任何受管块
- * 这样手写段落、标题、表格永远不会被算进受管区间，也就不会被替换掉。
+ * Boundary rules are intentionally strict because this function may rewrite user notes:
+ * - Header lines: Video Margin timestamps, MX image entries, or timestamp-only links.
+ * - Block body: only indented continuation lines immediately following the header.
+ * - Blank lines and unindented lines are outside the block.
  *
- * @returns {{blocks: Array, lines: string[]}} block 带 start/end/bodyEnd/managed 区间
+ * This prevents handwritten paragraphs, headings, and tables from entering a
+ * managed range and being replaced.
+ *
+ * @returns {{blocks: Array, lines: string[]}} Each block includes start/end/bodyEnd and managed ranges.
  */
 function scanBlocks(body, { includeFencedBody = false } = {}) {
   const text = String(body == null ? '' : body).replace(/\r\n/g, '\n');
@@ -123,9 +134,9 @@ function scanBlocks(body, { includeFencedBody = false } = {}) {
   const blocks = heads.map((h, idx) => {
     const next = heads[idx + 1];
     const limit = next ? next.start : lines.length;
-    // 只吞属于这个列表项的缩进续行。
-    // 条目内部允许夹一个空行（`老师讲` / `学生记` 两段之间要留白），但空行
-    // 后面必须紧跟缩进续行；否则空行属于块外，不能把下一段手写内容吞进来。
+    // Consume only indented continuation lines that belong to the current list item.
+    // A managed item may contain one blank line between the instructor explanation and the student's note.
+    // The blank line belongs to the block only when another indented continuation follows it.
     let bodyEnd = h.start + 1;
     while (bodyEnd < limit) {
       if (fenced[bodyEnd] && (!includeFencedBody || !/^ {2,}(?:`{3,}|~{3,})/.test(lines[bodyEnd]))) break;
@@ -149,7 +160,7 @@ function scanBlocks(body, { includeFencedBody = false } = {}) {
       bodyEnd,
       sec: h.sec,
       kind: h.kind,
-      // 只有本插件写的 `- **mm:ss**` 才算受管，才允许被整理/替换
+      // Only Video Margin's own - **mm:ss** header is eligible for reorganization or replacement.
       managed: h.kind === 'bold',
       text: lines.slice(h.start, bodyEnd).join('\n'),
     };
@@ -159,9 +170,9 @@ function scanBlocks(body, { includeFencedBody = false } = {}) {
 }
 
 /**
- * 把条目正文缩进两格（作为上头列表项的续行）。
- * 空行保留为段落分隔 —— `老师讲` 与 `学生记` 必须是两段，不能挤成一行；
- * 连续空行折叠成一个，首尾空行去掉。
+ /** Indent an entry body by two spaces so it is a continuation of the preceding list item. */
+ * Preserve blank lines as paragraph separators so the instructor's explanation and the student's note remain distinct.
+ * Collapse repeated blank lines and remove leading/trailing blank lines.
  */
 function indentBody(markdown) {
   const out = [];
@@ -178,8 +189,8 @@ function indentBody(markdown) {
 }
 
 /**
- * 在 lines 的 [start,end) 处换成一条新条目，并保证条目与上下文之间恰好一个空行。
- * 所有写入路径共用这一处排版规则，避免「换行时有时无」。
+ * Replace lines in [start, end) with one new entry and keep exactly one blank line between the entry and surrounding content.
+ * All write paths share this formatter so newline behavior remains consistent.
  */
 function spliceEntry(lines, start, end, entry) {
   const before = lines.slice(0, start);
@@ -200,16 +211,16 @@ function spliceEntry(lines, start, end, entry) {
 }
 
 /**
- * 按时间轴 upsert 一个条目。
+ * Upsert one entry in chronological order.
  *
- * 关键：只动"自己这一块"的几行，绝不重建首末块之间的整段文本。
- * 之前的写法（把首块到末块之间全部重新拼接）会把夹在条目中间的手写段落、
- * 标题、手写表格一起吞掉 —— 这是最危险的那类 bug，因为它悄无声息。
+ * Modify only the lines owned by the current managed block; never rebuild the entire region between the first and last entries.
+ * Rebuilding that region would delete handwritten paragraphs, headings, and tables placed between entries.
+ * This is a high-impact failure because the deletion would be silent.
  *
- * @param {string} body 现有全文
- * @param {number} atSec 时间点（秒）
- * @param {string} markdown 条目正文
- * @param {{head:string}} opts head 为完整头部行
+ @param {string} body Existing note body
+ @param {number} atSec Timestamp in seconds
+ @param {string} markdown Entry body
+ @param {{head:string}} opts Complete entry header line
  */
 function legacyNoteMarkers(raw, heading) {
   const lines = raw.split(/(?<=\n)/);
@@ -236,8 +247,8 @@ function legacyNoteMarkers(raw, heading) {
 function upsertEntry(body, atSec, markdown, opts = {}) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const head = opts.head != null ? opts.head : `- **${formatTime(atSec)}**`;
-  // 标题行与正文之间留一个空行：Obsidian 会把列表项渲染成「标题 + 两段正文」，
-  // 之前没有空行时 `老师讲` / `学生记` 会挤成一整段。
+  // Keep one blank line between the header and body so Obsidian renders the item as a title followed by two paragraphs.
+  // Without this blank line, the instructor and student paragraphs would render as one block.
   const newLines = [head, '', ...indentBody(markdown)];
   const { blocks, lines } = scanBlocks(src);
 
@@ -247,7 +258,7 @@ function upsertEntry(body, atSec, markdown, opts = {}) {
     return { text: out, created: true, replaced: false };
   }
 
-  // 1) 同一秒已有「本插件写的」条目 → 只替换它自己的行
+  // 1. If a Video Margin entry already exists at this second, replace only that entry's lines.
   const hit = !opts.insertOnly && blocks.find((b) => b.managed && (opts.id
     ? lines[b.start].includes(`<!-- vm-segment:${opts.id} -->`)
     : Math.abs(b.sec - atSec) < 1));
@@ -256,21 +267,21 @@ function upsertEntry(body, atSec, markdown, opts = {}) {
     return { text: out.join('\n'), created: false, replaced: true, hitSec: hit.sec };
   }
 
-  // 2) 同一秒是 MX 手动截图 → 排在它后面，绝不覆盖截图
+  // 2. If an MX manual screenshot exists at the same second, insert after it and never overwrite the screenshot.
   const sameSec = blocks.find((b) => Math.abs(b.sec - atSec) < 1);
   if (sameSec) {
     const out = spliceEntry(lines, sameSec.bodyEnd, sameSec.bodyEnd, newLines);
     return { text: out.join('\n'), created: true, replaced: false };
   }
 
-  // 3) 插到第一个更晚的块之前（时间轴顺序）
+  // 3. Insert before the first later entry to preserve timeline order.
   const anchor = blocks.find((b) => b.sec > atSec + 0.5);
   if (anchor) {
     const out = spliceEntry(lines, anchor.start, anchor.start, newLines);
     return { text: out.join('\n'), created: true, replaced: false };
   }
 
-  // 4) 比所有块都晚 → 接在最后一块之后
+  // 4. When the timestamp is later than all existing entries, append after the last block.
   const last = blocks[blocks.length - 1];
   const out = spliceEntry(lines, last.bodyEnd, last.bodyEnd, newLines);
   return { text: out.join('\n'), created: true, replaced: false };
@@ -449,7 +460,7 @@ function keepLast(arr, max) {
   return arr.slice(arr.length - m);
 }
 
-/** 清洗模型输出 */
+/** Sanitize model output before it becomes a managed entry. */
 function buildNoteEvidenceText({ title, from, at, context, subtitle, transcript }, imageCount) {
   const current = [subtitle && `字幕：\n${subtitle}`, transcript && `语音转写：\n${transcript}`].filter(Boolean);
   if (imageCount) current.push(`画面：${imageCount} 张，按时间排序。`);
@@ -482,9 +493,9 @@ function normalizeNoteMath(markdown) {
 }
 
 /**
- * Float32 → 16bit PCM WAV（DeepSeek ASR 只收 WAV/Ogg）。
+ /** Convert Float32 samples to 16-bit PCM WAV (DeepSeek ASR accepts WAV/Ogg). */
  *
- * 实现已迁到 `domain/audio-evidence.encodeWavPcm16`：新链路与这里必须写出
+ * The implementation lives in domain/audio-evidence.encodeWavPcm16. Keep byte output identical between old and new paths so the same audio does not produce different durations or transcript evidence.
  * 完全相同的字节，否则同一段音频会有两个时长、两份转写依据。这里只做转出，
  * 保持旧调用点的签名不变。
  */
@@ -492,7 +503,7 @@ function encodeWavPcm16(channels, sampleRate) {
   return audioEvidence.encodeWavPcm16(channels, sampleRate);
 }
 
-/** 从 webview URL 提取可跳转的 B 站链接（去掉追踪参数） */
+/** Extract a navigable Bilibili URL from a webview URL, removing tracking parameters. */
 function cleanSourceUrl(url) {
   const raw = String(url || '').trim();
   if (!raw) return '';
@@ -508,8 +519,8 @@ function cleanSourceUrl(url) {
 }
 
 /**
- * 带时间点的跳转链接。
- * 用 searchParams.set 而不是手工拼 &：原 URL 已带 t=146 时，
+ /** Build a jump URL containing the requested playback time. */
+ * Use searchParams.set rather than manual concatenation; an existing t parameter could otherwise be duplicated and the browser may honor the first value.
  * 手工拼会得到 ?t=146&t=955，浏览器取第一个，跳转落到错误位置。
  */
 function timestampUrl(url, sec) {
@@ -534,19 +545,19 @@ function noteFolderPath(value) {
   return parts.join('/');
 }
 
-/* ============================ 课程笔记命名 ============================ */
+/* ============================ Course note naming ============================ */
 
 /**
- * 分集归属策略。
+ /** Part-ownership strategy for multi-part courses. */
  *
- * 一个多 P 的课程是"一篇总笔记"还是"每 P 一篇"，不是实现细节而是产品决策：
- *   - per-part：每个分P各自一篇。回看某集时上下文干净，但一门课会散成 N 个文件，
- *     复习时要在多篇之间跳；
- *   - per-course：同一 BV 号共用一篇，分P内容按顺序续写进同一篇。
- *     复习时一个文件读完一门课，但单集笔记会很长、定位要靠时间戳。
+ * Choosing one note for the whole course or one note per part is a product decision, not merely an implementation detail.
+ * - per-part: one note per part. Each note has focused context, but a course is split across multiple files.
+ *   Reviewing the whole course requires moving between those files.
+ * - per-course: all parts for the same BV ID share one note and append in playback order.
+ *   A single file covers the course, but can become long and relies on timestamps for navigation.
  *
- * 两种都合理，所以做成显式设置（默认 per-part：与既有 Vault 里的 P3/P4 现状一致，
- * 不能因为改默认值就把用户已有的多篇笔记变成孤儿）。
+ * Both approaches are valid, so expose an explicit setting.
+ * Default to per-part to preserve existing vault behavior; changing the default must not orphan users' existing part notes.
  */
 const NOTE_GROUPING = Object.freeze({
   PER_PART: 'per-part',
@@ -554,19 +565,19 @@ const NOTE_GROUPING = Object.freeze({
 });
 
 /**
- * 笔记文件名模板里的可用占位符。
- * 刻意不提供日期/序号：文件名不稳定会导致同一门课每节课都新建一篇。
+ /** Supported placeholders for note filename templates. */
+ * Do not include date or sequence placeholders; unstable names would create a new note for every session of the same course.
  */
 const NOTE_NAME_PLACEHOLDERS = Object.freeze(['title', 'part', 'course']);
 
-/** 文件名里不能出现的字符（Obsidian/Windows 共用一套）。 */
+/** Characters that are invalid in filenames on both Obsidian and Windows. */
 function safeFileName(value, { max = 80 } = {}) {
   return String(value ?? '')
     .replace(/[\\/:*?"<>|#^[\]]/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
-    // 非法字符替换成 '-' 之后可能留下首尾或连续的连字符：
-    // "a/b:c" → "a-b-c"，但 "a/b/" → "a-b-"。文件名末尾的 '-' 是噪声，收掉。
+    // Replacing invalid characters with hyphens may leave leading, trailing, or repeated separators.
+    // For example, a/b:c becomes a-b-c, while a/b/ becomes a-b-; trim trailing noise.
     .replace(/-{2,}/g, '-')
     .replace(/^[-. ]+|[-. ]+$/g, '')
     .slice(0, max)
@@ -574,10 +585,10 @@ function safeFileName(value, { max = 80 } = {}) {
 }
 
 /**
- * 视频身份 → 课程（可跨分P）身份。
+ /** Convert a part-level media identity into its course-level identity. */
  *
- * `bilibili:BV1xx#p3` 的课程身份是 `bilibili:BV1xx`；
- * 库内视频没有分P概念，原样返回。
+ * A course identity removes the part suffix, e.g. bilibili:BV1xx#p3 becomes bilibili:BV1xx.
+ * Local vault videos have no part suffix and are returned unchanged.
  */
 function courseGroupKey(key) {
   const value = String(key || '');
@@ -586,14 +597,14 @@ function courseGroupKey(key) {
   return value.replace(/#p\d+$/, '');
 }
 
-/** 从身份里取分P号；没有分P返回 0。 */
+/** Extract the part number from an identity; return zero when no part is present. */
 function partNumberFromKey(key) {
   const m = /#p(\d+)$/.exec(String(key || ''));
   return m ? Number(m[1]) : 0;
 }
 
 /**
- * 生成课程笔记的文件名（不含 `.md`）。
+ /** Generate a course-note filename without the .md extension. */
  *
  * @param {{key:string, title:string}} input
  * @param {{template?:string, grouping?:string}} [options]
@@ -610,26 +621,26 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
 
   const raw = String(template ?? '').trim();
   if (raw) {
-    // 只替换已知占位符。未知占位符（用户拼错）**整条模板都不采用**：
-    // 把它删掉会得到一个语义不明的文件名（"{{titel}} 课" → "课"），
-    // 而按标题兜底至少还能从名字找回这门课。设置页在保存时也会拦一次。
+    // Replace only supported placeholders. If the template contains an unknown placeholder, reject the entire template.
+    // Removing an unknown token could produce a misleading filename; falling back to the video title is safer.
+    // The settings UI also validates the template before saving.
     const unknown = [...raw.matchAll(/\{\{\s*([^}]*)\s*\}\}/g)]
       .some((m) => !NOTE_NAME_PLACEHOLDERS.includes(m[1].trim()));
     if (!unknown) {
       const filled = raw.replace(/\{\{\s*(title|part|course)\s*\}\}/g, (_, name) => values[name]);
-      // 占位符替换成空串会留下孤立分隔符（"{{title}} · {{part}}" → "第1讲 ·"）。
-      // 清理规则：把两侧都被清空的常见分隔符一起收掉，再交给 safeFileName。
+      // Replacing a placeholder with an empty string can leave an orphaned separator.
+      // Remove common separators left empty on either side, then pass the result to safeFileName.
       const cleaned = safeFileName(filled.replace(/\s*[·|\-–—/]\s*(?=$|\s*[·|\-–—/])/g, ' '));
       if (cleaned) return cleaned;
     }
   }
 
-  // 自动追加课程号的条件是"这是多分P课程"，而不是"这个 key 里还带着 #pN"。
+  // Append a part number when the media identity belongs to a multi-part course, not merely when the current key contains #pN.
   //
-  // 真机踩到的坑：调用方（noteTargetPath）在 per-course 下会把 key 换成抹掉 `#pN`
-  // 的课程身份（因为绑定与命名要用同一个身份），于是 `part` 恒为空，
+  // In per-course mode, noteTargetPath() passes the course identity without #pN because binding and naming share a key.
+  // That made the part number appear empty and skipped this branch, causing both ownership strategies to generate the same filename.
   // 这段分支永远不执行——两种归属算出同一个文件名，per-course 实际失效。
-  // 判据改成看"课程身份与 key 是否相同"：不同说明这是分P，需要区分课程。
+  // Determine multi-part membership by comparing the course identity with the original key.
   const isPartOfCourse = part > 0 || course !== String(key || '');
   if (grouping === NOTE_GROUPING.PER_COURSE && isPartOfCourse) {
     return safeFileName(`${values.title} · ${values.course}`) || values.title;
@@ -638,19 +649,19 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
 }
 
 /**
- * per-part 下，同一课程多个分P的**文件名去重**。
+ /** Resolve filename collisions between parts of the same course in per-part mode. */
  *
- * 问题（真机实测）：B 站同一门课的分集标题常常一模一样（P3、P4 都叫"第三章 恒定电流"），
- * 只按标题命名会得到两个同名文件，后者被加 `(2)`——用户看到"课名.md"与"课名 (2).md"，
+ * Bilibili parts often share identical titles; naming only by title would create a generic (2) suffix that does not tell the user which part a note contains.
+ * The resulting filenames would be indistinguishable from the user's perspective.
  * 无法分辨哪篇是哪一集。
  *
- * 为什么不在 `noteNameFor` 里无条件加 P 号：那会改变既有用户的文件名
+ * Do not append a part number unconditionally in noteNameFor(): that would rename existing user files.
  * （现在库里的 `P3 验证.md` 之类会全部变样），而这属于用户资产。
- * 只在**真的撞名**时才加，既有笔记不受影响，新建的分集才带 P 号。
+ * Add the part number only when a collision actually occurs, leaving existing notes unchanged.
  *
- * @param {string} base 已算好的目标路径（不含 .md）
- * @param {string} key 视频身份（含 #pN）
- * @param {(path:string)=>boolean} exists 该路径是否已被占用
+ @param {string} base Resolved destination path without the .md extension
+ @param {string} key Media identity including the #pN suffix
+ @param {(path:string)=>boolean} exists Returns whether the path is already occupied
  * @returns {string}
  */
 function disambiguatePartName(base, key, exists) {
@@ -662,7 +673,7 @@ function disambiguatePartName(base, key, exists) {
 }
 
 /**
- * 完整的库内路径（不含扩展名）。目录由调用方先用 noteFolderPath 校验。
+ * Return a full vault-relative path without the extension; the caller validates the directory with noteFolderPath().
  *
  * @param {{folder?:string, key:string, title:string}} input
  * @param {{template?:string, grouping?:string}} [options]
@@ -731,13 +742,13 @@ function timestampHead(template, second, url) {
   return '- ' + value.replaceAll('{{time}}', () => time).replaceAll('{{seconds}}', () => String(Math.floor(second))).replaceAll('{{url}}', () => safeUrl);
 }
 
-/* ============================ 密钥与预检 ============================ */
+/* ============================ Credentials and preflight ============================ */
 
 /**
- * 选出生效的 API Key。
- * 密钥库（SecretStorage）优先；明文只作为旧数据的一次性迁移来源。
+ /** Resolve the active API key. */
+ * Prefer SecretStorage; use plaintext only as a one-time migration source for legacy settings.
  * @param {{secret?:string, legacy?:string}} src
- * @returns {string|null} 去掉空白后的密钥；都没有返回 null
+ @returns {string|null} Trimmed key, or null when none is available
  */
 function resolveKey(src) {
   const s = String((src && src.secret) || '').trim();
@@ -748,9 +759,9 @@ function resolveKey(src) {
 }
 
 /**
- * 打码显示：只露前 3 位与后 4 位，中间固定 8 个圆点。
- * 太短的串一律全打码 —— 否则 13 字符的密钥会露出 7 个真实字符，
- * 比全打码泄露得更多。
+ * Mask a displayed key by exposing only its first three and last four characters.
+ * Mask short values completely; otherwise a 13-character key could reveal seven real characters.
+ * This reveals more than a fully masked value.
  */
 function maskKey(key) {
   const k = String(key == null ? '' : key).trim();
@@ -760,7 +771,7 @@ function maskKey(key) {
 }
 
 /**
- * 开始前预检：不通过就不要启动，更不要等 intervalSec 秒后才报错。
+ * Run preflight before follow starts so configuration errors are reported immediately rather than after the first capture interval.
  * @param {{hasKey:boolean, model:string, withImages:boolean, hasFile:boolean, hasView:boolean}} ctx
  * @returns {{ok:boolean, code:string, message:string}}
  */
@@ -778,12 +789,12 @@ function preflightReason(ctx) {
 }
 
 /**
- * 折射强度的弹性插值（交互用）。
+ /** Interpolate refraction strength with easing for interactive transitions. */
  * 指针进入 → 变厚；按下 → 更厚；松开 → 弹回。
- * @param {number} from 起始强度
- * @param {number} to 目标强度
- * @param {number} t 0..1 进度
- * @param {{min?:number, max?:number}} bounds 夹取范围
+ @param {number} from Starting strength
+ @param {number} to Target strength
+ @param {number} t Progress from 0 to 1
+ @param {{min?:number, max?:number}} bounds Clamp range
  */
 function tweenScale(from, to, t, bounds) {
   const lo = bounds && Number.isFinite(bounds.min) ? bounds.min : 0;
@@ -795,10 +806,10 @@ function tweenScale(from, to, t, bounds) {
 }
 
 /**
- * 错误 → 工具栏短码。绝不把 API Key 字样或整段服务端返回抛到界面上。
+ /** Convert errors into short toolbar codes; never expose API-key text or full server responses in the UI. */
  *
- * 先按 HTTP 状态码判，再用文本兜底。
- * 反过来（先匹配文本）会把 `HTTP 500 upstream 401` 误判成密钥无效，
+ * Classify by HTTP status first and use response text only as a fallback.
+ * Matching text first could misclassify HTTP 500 upstream 401 as an invalid key and direct users to replace a valid credential.
  * 引导用户去改一把本来正确的密钥。
  */
 function errorCode(err) {
@@ -825,11 +836,11 @@ function errorCode(err) {
 }
 
 /**
- * 视频的稳定标识，用于「同一个视频 → 同一篇笔记」的匹配。
+ /** Build a stable video identifier for matching a video to its note. */
  *
- * B 站保留分 P：同一 BV 号的 P1/P2 是不同内容，共用一篇会互相覆盖。
- * （早期版本把 p 抹掉，导致合集视频的每一 P 都写进同一篇。）
- * 其它平台保留能区分内容的查询参数，丢掉纯追踪参数。
+ * Keep the Bilibili part suffix: P1 and P2 under the same BV ID are different content and must not overwrite one another.
+ * Earlier versions removed the part suffix and wrote every part of a collection into the same note.
+ * Preserve query parameters that distinguish content on other platforms and remove tracking-only parameters.
  */
 function videoKey(url) {
   const raw = String(url || '').trim();
@@ -876,8 +887,8 @@ function videoKey(url) {
 }
 
 /**
- * 匹配用的宽松 key：抹掉分 P，只表示「同一个视频」。
- * 找既有笔记时允许跨 P 命中；写入前再用完整 videoKey 确认是不是同一篇。
+ /** Return a relaxed matching key with the part suffix removed, identifying the same course/video. */
+ * Use this to find an existing course-level note across parts; verify the full videoKey before writing.
  */
 function videoKeyLoose(url) {
   return videoKey(url).replace(/#p\d+$/, '');
