@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * noteFileFor 扫描优化的前后对照（#40）。
+ * Before/after benchmark for the `noteFileFor` scan optimization (#40).
  *
- * 判据不是"代码看起来更快"，而是在同一份假 Vault 上实测：
- *   - 10000 个 Markdown，其中只有 3 个带 video 字段；
- *   - 对比"全量 noteKey"与"先廉价排除"两种实现的耗时。
+ * The criterion is not whether the code looks faster; measure both implementations against the same mock vault:
+ *   - 10,000 Markdown files, of which only three contain a `video` field.
+ *   - Compare the runtime of computing `noteKey` for every file against cheaply filtering candidates first.
  *
- * 同时必须证明匹配结果**完全一致**——优化不能改变语义。
+ * Also prove that the matched results are **identical**; an optimization must not change semantics.
  */
 
 const { MediaAdapter } = require('../adapters/obsidian-media');
 
-/** 造一个假 Vault：少量带 video 字段，其余是普通笔记。 */
+/** Create a mock vault with a few notes containing a `video` field and the rest ordinary notes. */
 function makeVault(fileCount, videoCount) {
   const files = [];
   for (let i = 0; i < fileCount; i += 1) {
@@ -33,14 +33,14 @@ function makeVault(fileCount, videoCount) {
   };
   const metadataCache = {
     getFileCache(file) {
-      // 模拟 Obsidian：每次调用返回同一个对象（真实实现也是缓存）
+      // Simulate Obsidian: each call returns the same object, matching the real cached implementation.
       return { frontmatter: file.frontmatter };
     },
   };
   return { files, vault, metadataCache };
 }
 
-/** 旧实现：对每个文件都算 noteKey。 */
+/** Previous implementation: compute `noteKey` for every file. */
 function scanFull(files, metadataCache, noteKey) {
   return files.filter((file) => {
     const fm = metadataCache.getFileCache(file)?.frontmatter;
@@ -48,7 +48,7 @@ function scanFull(files, metadataCache, noteKey) {
   });
 }
 
-/** 新实现：先廉价排除没有 video/media/src 的文件。 */
+/** Optimized implementation: cheaply exclude files without `video`, `media`, or `src` first. */
 function scanCheap(files, metadataCache, noteKey) {
   const out = [];
   for (const file of files) {
@@ -72,7 +72,7 @@ const timeIt = (fn, rounds = 5) => {
 };
 
 const adapter = new MediaAdapter({ app: {}, settings: {}, playerCapture: {}, capture: {} });
-// noteKey 走真实实现（它会解析 URL 并算分组键）
+// Use the real `noteKey` implementation, which parses URLs and computes the grouping key.
 const realNoteKey = (meta) => {
   try { return adapter.noteKey({ video: meta.video }); } catch (_) { return ''; }
 };
@@ -89,7 +89,7 @@ for (const [count, videos] of [[1000, 3], [10000, 3], [50000, 3]]) {
   );
 }
 
-// 语义一致性：两种实现找到的文件必须完全相同
+// Semantic equivalence: both implementations must find exactly the same files.
 const { files, metadataCache } = makeVault(5000, 3);
 const full = scanFull(files, metadataCache, realNoteKey);
 const cheap = scanCheap(files, metadataCache, realNoteKey);
