@@ -1,20 +1,20 @@
 'use strict';
 
 /**
- * WAV 编码的**字节级等价**（Issue #18 的性能改动护栏）。
+ * **Byte-for-byte equivalence** of WAV encoding (a guardrail for the performance change in Issue #18).
  *
- * 背景：`encodeWavPcm16` 曾用 `DataView.setInt16` 逐样本写入。
- * 实测 90 秒 16kHz 单声道要 24ms，而它在跟随结算的同步路径上，
- * 期间整个 Obsidian UI 都在等。改为在 Int16Array 上批量量化后，
- * 同一负载降到 3ms。
+ * Background: `encodeWavPcm16` previously wrote each sample using `DataView.setInt16`.
+ * A measured 90-second, 16 kHz mono recording took 24 ms to encode on the synchronous follow-settlement path,
+ * blocking the entire Obsidian UI. After switching to batch quantization into an `Int16Array`,
+ * the same workload took 3 ms.
  *
- * 优化可以变快，但**不能变结果**：音频是课堂证据，字节一旦漂移，
- * 落盘的 WAV 与当时听到的就对不上，而"对应得上"是这份证据唯一的用途。
- * 因此这里保留一份逐样本参考实现，对多组输入逐字节比对。
+ * The optimization may be faster, but **must not change the output**. Audio is classroom evidence; if even one byte changes,
+ * the persisted WAV no longer matches what was heard. Matching the original audio is the sole purpose of this evidence.
+ * Keep a sample-by-sample reference implementation here and compare multiple inputs byte for byte.
  *
- * 参考实现刻意写成"最直白的那一版"，包括 `Math.max/Math.min` clamp。
- * 它不是被测代码的复制，而是规格：负样本 ×0x8000、正样本 ×0x7fff、
- * 先 clamp 到 [-1,1]、小端、多声道按最短对齐。
+ * The reference implementation is deliberately written in the most straightforward form, including the `Math.max`/`Math.min` clamp.
+ * It is a specification, not a copy of the implementation under test: negative samples multiply by `0x8000`, positive samples by `0x7fff`,
+ * values are clamped to `[-1, 1]`, values are written little-endian, and multichannel data is aligned to the shortest channel.
  */
 
 const assert = require('node:assert/strict');
@@ -22,7 +22,7 @@ const { test } = require('node:test');
 
 const { encodeWavPcm16 } = require('../domain/audio-evidence');
 
-/** 规格参考实现：逐样本 DataView 写入。只在测试里存在。 */
+/** Reference implementation of the specification: write samples one at a time with `DataView`. Test-only. */
 function referenceEncode(channels, sampleRate) {
   const chs = (channels || []).filter((c) => c && c.length);
   if (!chs.length) return new Uint8Array(0);
@@ -68,7 +68,7 @@ function assertSameBytes(actual, expected, label) {
   }
 }
 
-/** 覆盖真实会出现的极端值：满幅、超范围、零、极小。 */
+/** Cover realistic edge values: full scale, out of range, zero, and near-zero. */
 function signal(length, offset = 0) {
   return Float32Array.from({ length }, (_, i) => {
     const v = Math.sin((i + offset) / 3) * 1.4; // 故意超范围，测 clamp
@@ -108,7 +108,7 @@ test('多声道按最短对齐：短的读完后停止，不补零造静音', ()
   const actual = encodeWavPcm16(chans, 16000);
   assertSameBytes(actual, referenceEncode(chans, 16000), '长短不一的双声道');
 
-  // 帧数应由较短的那一路决定：40 帧 × 2 声道 × 2 字节 + 44 头
+  // The shorter channel determines the frame count: 40 frames × 2 channels × 2 bytes + a 44-byte header.
   assert.equal(actual.length, 44 + 40 * 2 * 2, '帧数必须按最短声道算');
 });
 
@@ -149,7 +149,7 @@ test('空输入返回空数组，不产出只有头部的坏文件', () => {
 });
 
 test('90 秒真实负载：编码结果与参考实现一致（同时是性能用例的输入）', () => {
-  // 这一条同时是"优化不能改结果"的最终关口：用真实会处理的长度跑一遍。
+  // This is the final guard that the optimization does not change output: run it at a realistic processing length.
   const rate = 16000;
   const seconds = 90;
   const pcm = new Float32Array(seconds * rate);
