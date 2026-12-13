@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * @role 写作密度口径：只测量，不判定好坏、不阻塞提交。
+ * @role Writing-density measurement: measure only; do not judge quality or block commits.
  * @flow job + draft → {durationMs, evidenceChars, draftChars, charsPerMinute, evidenceRatio}
- * @invariant evidenceChars 只数本段字幕/ASR 文本，不把上下文、标题、图片图注算成证据；
- *   evidenceChars=0 时 ratio 为 null，绝不返回 Infinity/NaN。
- * @boundary 纯模块：不依赖 Obsidian、DOM、网络；阈值留给后续真实分布决定。
+ * @invariant `evidenceChars` counts only captions/ASR text for this segment. Exclude context, headings, and image captions from evidence.
+ *   When `evidenceChars=0`, `ratio` is `null`; never return `Infinity` or `NaN`.
+ * @boundary Pure module; no dependency on Obsidian, the DOM, or the network. Thresholds must be determined from a future real-world distribution.
  */
 
 function charCount(value) {
@@ -27,9 +27,9 @@ function round(value, digits) {
 }
 
 /**
- * @role 计算一次提交的密度快照。
- * @input draft 传模型原始草稿（job.draft），不要传插过图的正文；图片/图注不是写作密度。
- * @output 所有比值在分母为 0 时为 null；durationMs 至少为 0。
+ * @role Compute the density snapshot for one commit.
+ * @input Pass the model's raw draft (`job.draft`), not the body after image insertion; images and image captions are not writing density.
+ * @output All ratios are `null` when their denominator is zero; `durationMs` is at least zero.
  */
 function metricsForCommit({ job, draft } = {}) {
   const range = job?.range ?? {};
@@ -64,8 +64,8 @@ function quantile(sorted, p) {
 }
 
 /**
- * @role 给报告工具用的描述统计；只统计有草稿的记录。
- * @output median/p90 按 draftChars、charsPerMinute、evidenceRatio 分别计算；空集返回 null。
+ * @role Descriptive statistics for reporting tools; include only records with a draft.
+ * @output Calculate median/p90 separately for `draftChars`, `charsPerMinute`, and `evidenceRatio`; return `null` for an empty set.
  */
 function summarizeMetrics(metrics = []) {
   const rows = (Array.isArray(metrics) ? metrics : []).filter((item) => item && item.draftChars > 0);
