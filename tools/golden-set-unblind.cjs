@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 在所有评审者提交独立评分后，才运行此脚本解盲并汇总。
+ * Run this script to unblind and aggregate results only after every reviewer has submitted independent scores.
  *
- * 示例：
+ * Example:
  *   node tools/golden-set-unblind.cjs \
  *     --key /private/run/paired-evaluation.blind-key.json \
  *     --reviews /private/run/paired-evaluation.reviewer-1.json,/private/run/paired-evaluation.reviewer-2.json \
  *     --out /private/run/human-review-summary.json
  *
- * 输出会显示每位评审者看到的版本对应关系；必须只由评测协调者运行。
+ * The output reveals which version each reviewer saw; only the evaluation coordinator may run this script.
  */
 
 const fs = require('node:fs');
