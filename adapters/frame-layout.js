@@ -1,141 +1,141 @@
 'use strict';
 
 /**
- * 版面线索提取适配器：把一帧的**像素**变成规划层要的版面线索。
+ * Layout-evidence adapter: convert a frame's **pixels** into the layout cues required by the region planner.
  *
- * 这个模块是什么：`ai/visual-region-planner.js` 需要的 `layout`（坐标空间、
- * 内容带、文本块、图形块、排除区）不能凭空产生，必须从真实帧里读出来。
- * 本模块就是那一步：解码图片 → 双线性缩放取样 → 灰度/边缘统计 →
- * 投影切分 → 输出归一化版面线索。
+ * The `layout` consumed by `ai/visual-region-planner.js` (coordinate space,
+ * content bounds, text blocks, figure blocks, and exclusion zones) must be derived from the actual frame.
+ * This module performs that extraction: decode the image -> bilinear resampling -> grayscale and edge statistics ->
+ * projection-based segmentation -> normalized layout cues.
  *
- * 关键数据流：
+ * Data flow:
  *   frameBuffer(JPEG/PNG/WebP)
- *     → probeImageSize（读头部拿宽高，不解整图）
- *     → decodeToGray（拉普拉斯边缘图 + 亮度图，固定分辨率栅格）
- *     → detectContentBox（黑边/白边带）
- *     → detectPlayerBars（上下横贯的 UI 条）
- *     → detectTextBlocks（行投影 → 连通段 → 合并成块）
- *     → detectFigureBlocks（低文字密度的大块边缘密集区）
- *     → createLayout（归一化 0..1，交给 planner）
+ *     -> probeImageSize (read dimensions from the header without decoding the full image)
+ *     -> decodeToGray (Laplacian edge and luminance maps on a fixed-resolution grid)
+ *     -> detectContentBox (detect dark or light border bands)
+ *     -> detectPlayerBars (detect horizontal player UI bars)
+ *     -> detectTextBlocks (row projection -> contiguous runs -> merged blocks)
+ *     -> detectFigureBlocks (large edge-dense regions with low text density)
+ *     -> createLayout (normalize coordinates to 0..1 for the planner)
  *
- * 不可违反的约束：
- *   - **不引入视觉大模型**（规范 §9 Q2 明确第一版只做确定性低成本方法）。
- *   - **不猜像素坐标**：所有输出都是相对整帧的归一化坐标，帧尺寸单独回报。
- *   - 解码失败必须返回 `{ok:false, code, reason}`，绝不用"空版面"冒充
- *     "这一帧没有值得裁的内容"——后者会让用户以为课程没有板书。
- *   - 检查到的线索可以少（例如纯 PPT 无边框），但**不能伪造**：
- *     没有文本块就是空数组，让规划层走整帧回退并如实记录原因。
- *   - 不 require obsidian，不读 DOM，不联网。
+ * Invariants:
+ *   - **Do not introduce a vision model.** Specification §9 Q2 requires the first version to use deterministic, low-cost methods only.
+ *   - **Never guess pixel coordinates.** All output coordinates are normalized against the full frame; frame dimensions are returned separately.
+ *   - A decode failure must return `{ok:false, code, reason}`. Never represent it as an "empty layout" that implies
+ *     "this frame contains nothing worth cropping," which could mislead users into thinking the lecture has no board content.
+ *   - The extractor may find few cues (for example, a borderless PPT slide), but **must not fabricate them**:
+ *     if no text blocks are found, return an empty array so the planner can fall back to the full frame and report why.
+ *   - Do not require Obsidian, access the DOM, or make network requests.
  */
 
 const {
   VISUAL_KIND,
 } = require('../contracts');
 
-/** 提取器版本，写进资产 provenance 便于追溯"这张图是哪版提取器算的"。 */
+/** Extractor version, stored in asset provenance so the version used to analyze an image can be traced. */
 const EXTRACTOR_VERSION = 'frame-layout/2';
 
 /**
- * 分析栅格宽度。
+ * Analyze the sampling-grid width.
  *
- * 为什么是 640（实机标定，不是推演）：
- *   同一张 1280×720 的真实课程帧，在不同栅格下的文本块切分结果：
- *     320 宽（4 倍降采样）→ 2 块，主块高 82%（标题+公式+结论仍粘在一起）
- *     480 宽（2.7 倍）    → 3 块，主块高 65%
- *     640 宽（2 倍）      → 4 块，最大块高 35%（标题、公式、正文各自成块）
- *   降采样越狠，细笔划越被插值抹平，相邻行就分不开——那会让裁剪退化成
- *   "裁出整帧"，等于没裁。
+ * Why 640 (measured in the actual runtime, not inferred):
+ *   Text-block segmentation results for the same real 1280×720 course frame at different grid widths:
+ *     320 px (4x downsampling) -> 2 blocks; the main block is 82% high (the heading, formula, and conclusion remain merged)
+ *     480 px (2.7x) -> 3 blocks; the main block is 65% high
+ *     640 px (2x) -> 4 blocks; the largest is 35% high (the heading, formula, and body are separated)
+ *   Aggressive downsampling erases thin strokes through interpolation and merges adjacent lines, causing cropping to degrade into
+ *   "crop the entire frame," which provides no useful crop.
  *
- * 耗时（离线实测，含降采样 + 全部判据）：320 宽 16.5ms、480 宽 10.7ms、
- * 640 宽 17.9ms。跟随流程每 20–45 秒切一帧，这个量级完全可以接受，
- * 因此取切分质量更好的 640，而不是为了省几毫秒牺牲准确性。
+ * Runtime measured offline, including downsampling and all heuristics: 16.5 ms at 320 px, 10.7 ms at 480 px,
+ * and 17.9 ms at 640 px. The follow pipeline samples one frame every 20–45 seconds, so this cost is acceptable.
+ * Choose 640 for better segmentation rather than sacrificing accuracy to save a few milliseconds.
  */
 const DEFAULT_GRID_WIDTH = 640;
 
-/** 默认阈值。每个数的来源写在注释里，因为调参时最需要知道"为什么是这个值"。 */
+/** Default thresholds. Each value records its rationale because that is essential context when tuning. */
 const DEFAULTS = Object.freeze({
   /**
-   * 内容带判定：一行/一列的边缘强度低于全图均值的这个比例，视为边框带。
-   * 0.25 的依据：真机课程的黑边区域边缘强度接近 0（纯色），
-   * 而板书区的边缘强度通常在均值的 0.6 以上，两者之间留出宽裕间隔。
+   * Content-bound detection: treat a row or column as a border band when its edge strength falls below this fraction of the frame-wide mean.
+   * Why 0.25: black borders in real course footage have edge strength near zero because they are uniform,
+   * while board-content edges are usually above 0.6 of the mean, leaving a generous separation.
    */
   edgeBandRatio: 0.25,
-  /** 内容带最多裁掉每侧的这个比例，避免把整帧判成边框。 */
+  /** Maximum fraction that may be removed from each side as a content border, preventing the entire frame from being classified as a border. */
   maxBandRatio: 0.18,
   /**
-   * 播放器 UI 条：横贯画面（宽度 ≥ 85%）且高度 ≤ 12% 的强边缘带。
-   * B 站控制条在 1080p 上约 48–64 px（4.4%–5.9%），顶部导航条约 60 px；
-   * 12% 留出缩放与悬浮控件的余量，又不会把整屏板书误判成 UI。
+   * Player UI bar: a strong-edge band spanning at least 85% of the frame width and no more than 12% of its height.
+   * At 1080p, Bilibili controls are about 48–64 px high (4.4%–5.9%), and the top navigation bar is about 60 px;
+   * 12% allows for scaling and floating controls without misclassifying a full-screen board as UI.
    */
   playerBarSpanRatio: 0.85,
   playerBarMaxHeightRatio: 0.12,
   playerBarMinEdgeRatio: 0.5,
-  /** 文本行：行投影超过这个覆盖率即认为该行有文字。 */
+  /** Text row: a row is considered to contain text when its projection exceeds this coverage ratio. */
   textLineFillRatio: 0.06,
   /**
-   * 相邻文字行间距超过"行高 × 这个比例"就分成两个块。
+   * Split adjacent text rows into separate blocks when their gap exceeds the line height multiplied by this ratio.
    *
-   * 0.75 是合成用例与真实帧的折中，来源可查：
-   *   - 合成板书：行距 = 行高（gap/lineHeight ≈ 1.0），需要合并成一段；
-   *   - 真实课程帧（1280 宽降到 320）：同段落行距 0.33–0.62，换题时 ≥ 0.9。
-   * 取值 0.75 时，前者会分裂（可接受：两行变两块只是多裁一次），
-   * 后者能分开整屏板书（必须：否则裁出来是一整帧，等于没裁）。
-   * 上一版用 0.9，真机实测把标题+公式+两句结论合并成覆盖 88% 画面的单块。
+   * The value 0.75 balances synthetic cases and real frames; the evidence is reproducible:
+   *   - Synthetic board content: line spacing equals line height (gap/lineHeight ≈ 1.0), so the lines should remain in one block;
+   *   - Real course frames (1280 px downsampled to 320 px): same-paragraph spacing is 0.33–0.62; a new question begins at ≥ 0.9.
+   * At 0.75, the synthetic example may split (acceptable: two lines become two crops),
+   * while the real frame separates full-screen board content (required; otherwise the crop would be the entire frame).
+   * The previous value 0.9 merged a heading, formula, and two conclusion lines into one block covering 88% of the frame in real-world testing.
    */
   textBlockGapRatio: 0.75,
-  /** 单行文字带的最小高度（相对整帧）：低于此值多半是噪点或分隔线。 */
+  /** Minimum height of a single-line text band relative to the frame; smaller bands are usually noise or separators. */
   minTextLineHeight: 0.008,
-  /** 文字块最小面积：小于它的块在笔记里读不出内容。 */
+  /** Minimum text-block area; smaller blocks are not readable in a note. */
   minTextBlockArea: 0.0015,
-  /** 图形块：边缘密度高于此值且文字覆盖率低于 figureMaxTextRatio。 */
+  /** Figure block: edge density above this value and text coverage below figureMaxTextRatio. */
   figureMinEdgeDensity: 0.18,
   figureMaxTextRatio: 0.25,
-  /** 图形块最小面积（相对整帧）。 */
+  /** Minimum figure-block area relative to the full frame. */
   minFigureArea: 0.02,
-  /** 最多回报的文本块数：规划层每块会展开成 4 个尺度，太多会撞上候选上限。 */
+  /** Maximum number of reported text blocks. The planner expands each block into four scales, so too many blocks would exceed its candidate limit. */
   maxTextBlocks: 24,
   maxFigureBlocks: 8,
 });
 
 /* ------------------------------------------------------------------ */
-/* 图片头部探测                                                        */
+/* Image header inspection                                                        */
 /* ------------------------------------------------------------------ */
 
-/** 读出 PNG / JPEG / WebP 的像素尺寸。只读头部，不解整图。 */
+/** Read PNG, JPEG, or WebP pixel dimensions from the header without decoding the full image. */
 function probeImageSize(buffer) {
-  // 最短的合法头部是 JPEG 到 SOF 为止（约 20 字节），
-  // 早期版本一律要求 ≥24 字节，于是合法的小 JPEG 头被判成"不认识的格式"。
+  // The shortest valid JPEG header ends at the SOF marker (about 20 bytes),
+  // but an earlier version required at least 24 bytes and rejected valid small JPEG headers as an unknown format.
   if (!Buffer.isBuffer(buffer) || buffer.length < 8) return null;
 
-  // PNG：IHDR 紧跟 8 字节签名，宽高在偏移 16/20（大端）
+  // PNG: IHDR follows the 8-byte signature; width and height are at offsets 16 and 20 (big-endian).
   if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
     return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20), mime: 'image/png' };
   }
 
-  // WebP：RIFF....WEBP，然后是 VP8 / VP8L / VP8X
+  // WebP: RIFF....WEBP followed by VP8, VP8L, or VP8X.
   if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
     const chunk = buffer.toString('latin1', 12, 16);
     if (chunk === 'VP8X') {
-      // VP8X：24 位小端，宽高各减一
+      // VP8X: 24-bit little-endian dimensions, each stored as dimension minus one.
       const w = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
       const h = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
       return { width: w, height: h, mime: 'image/webp' };
     }
     if (chunk === 'VP8 ') {
-      // VP8 有损：起始码后 14 位宽、14 位高
+      // Lossy VP8: 14-bit width and 14-bit height after the start code.
       const w = (buffer[26] | (buffer[27] << 8)) & 0x3fff;
       const h = (buffer[28] | (buffer[29] << 8)) & 0x3fff;
       return { width: w, height: h, mime: 'image/webp' };
     }
     if (chunk === 'VP8L') {
-      // VP8L 无损：14 位宽高各减一，位排布跨字节
+      // Lossless VP8L: 14-bit width and height, each stored as dimension minus one with fields spanning bytes.
       const bits = buffer.readUInt32LE(21);
       return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff), mime: 'image/webp' };
     }
     return null;
   }
 
-  // JPEG：扫 SOF0/1/2 段
+  // JPEG: scan the SOF0, SOF1, and SOF2 segments.
   if (buffer[0] === 0xff && buffer[1] === 0xd8) {
     let offset = 2;
     while (offset + 9 < buffer.length) {
@@ -143,7 +143,7 @@ function probeImageSize(buffer) {
       const marker = buffer[offset + 1];
       if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { offset += 2; continue; }
       const length = buffer.readUInt16BE(offset + 2);
-      // SOF0..SOF15，排除 DHT(C4)/JPG(C8)/DAC(CC)
+      // SOF0..SOF15, excluding DHT (C4), JPG (C8), and DAC (CC).
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         return {
           width: buffer.readUInt16BE(offset + 7),
@@ -158,22 +158,22 @@ function probeImageSize(buffer) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 像素解码                                                            */
+/* Pixel decoding                                                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * 把帧解码成**亮度栅格**与**边缘栅格**。
+ * Decode a frame into a **luminance grid** and an **edge grid**.
  *
- * 为什么需要 `decode` 注入：Node 里没有内置解码器，而 Obsidian 的运行环境
- * 有 canvas。解码属于平台能力，由装配层提供（适配器层职责），本模块只管
- * 拿到 RGBA 之后怎么算。这样测试可以用合成像素，不必依赖真实图片。
+ * Why inject `decode`: Node.js has no built-in image decoder, while Obsidian's runtime
+ * provides canvas. Decoding is a platform capability supplied by the composition layer; this module only
+ * processes the RGBA data. Tests can therefore use synthetic pixels instead of real image files.
  *
  * @param {object} input
- * @param {Buffer} input.buffer 图片字节
- * @param {string} input.mime 真实 MIME（由魔数嗅探得到，不信声明）
- * @param {number} input.width 原图宽
- * @param {number} input.height 原图高
- * @param {number} input.gridWidth 目标栅格宽度
+ * @param {Buffer} input.buffer Image bytes
+ * @param {string} input.mime Actual MIME type determined by signature sniffing, not by the declared header
+ * @param {number} input.width Original image width
+ * @param {number} input.height Original image height
+ * @param {number} input.gridWidth Target grid width
  * @returns {Promise<{width:number,height:number,rgba:Uint8ClampedArray}>}
  */
 async function decodeForAnalysis({ buffer, mime, width, height, gridWidth, decode }) {
@@ -195,7 +195,7 @@ async function decodeForAnalysis({ buffer, mime, width, height, gridWidth, decod
   return { width: Math.round(width * scale), height: gridHeight, rgba };
 }
 
-/** RGBA → 亮度（Rec.601 权重，与 capture.js 的场景指纹保持同一套）。 */
+/** Convert RGBA to luminance using Rec. 601 weights, matching the scene fingerprint in capture.js. */
 function lumaFromRgba(rgba, width, height) {
   const luma = new Float32Array(width * height);
   for (let i = 0; i < width * height; i += 1) {
@@ -205,10 +205,10 @@ function lumaFromRgba(rgba, width, height) {
 }
 
 /**
- * 拉普拉斯边缘强度（横向 + 纵向），归一化到 0..1。
+ * Laplacian edge strength (horizontal + vertical), normalized to 0..1.
  *
- * 为什么用拉普拉斯而不是 Sobel：板书/公式是细笔划，拉普拉斯对细线与字符
- * 边缘的响应比梯度更强；而我们要判的是"这块是不是文字/图形"，不是方向。
+ * Why Laplacian instead of Sobel: board writing and formulas use thin strokes, and Laplacian responds more strongly to fine lines and character
+ * edges than a gradient operator. The goal is to detect text or figures, not edge direction.
  */
 function edgeFromLuma(luma, width, height) {
   const edge = new Float32Array(width * height);
@@ -225,12 +225,12 @@ function edgeFromLuma(luma, width, height) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 版面判定                                                            */
+/* Layout detection                                                            */
 /* ------------------------------------------------------------------ */
 
 const mean = (values) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0);
 
-/** 行/列边缘强度均值曲线（长度分别等于 height / width）。 */
+/** Mean edge-strength profile for each row and column (lengths equal height and width, respectively). */
 function rowProfile(edge, width, height) {
   const rows = new Float32Array(height);
   for (let y = 0; y < height; y += 1) {
@@ -252,10 +252,10 @@ function columnProfile(edge, width, height) {
 }
 
 /**
- * 内容带：削掉上下左右边缘强度极低的边条（黑边、白边、纯色留白）。
+ * Content bounds: remove top, bottom, left, and right bands with very low edge strength (black borders, white borders, or uniform margins).
  *
- * 为什么不能只判黑边：录屏常带白底留白，B 站也有左右黑边（4:3 课程塞进 16:9）。
- * 判据用"边缘强度低"而不是"颜色深"，两种都能覆盖。
+ * Why not detect only black borders: screen recordings often contain white margins, and Bilibili also adds side borders when 4:3 lessons are placed in a 16:9 frame.
+ * Use low edge strength rather than dark color as the criterion; this handles both cases.
  */
 function detectContentBox(rows, cols, width, height, options) {
   const rowMean = mean([...rows]);
@@ -272,8 +272,8 @@ function detectContentBox(rows, cols, width, height, options) {
   let right = width - 1;
   while (right > left && cols[right] <= colFloor) right -= 1;
 
-  // 上限保护：某侧削掉超过 maxBandRatio 说明判据失效（例如整帧都很暗），
-  // 此时宁可不削——削错会把板书切掉，不削只是留白多一点。
+  // Safety cap: if trimming one side would exceed maxBandRatio, the heuristic has failed (for example, the entire frame may be dark).
+  // In that case, do not trim; an incorrect crop could remove board content, while keeping the margin only adds whitespace.
   const clampRatio = options.maxBandRatio;
   const maxTop = Math.floor(height * clampRatio);
   const maxLeft = Math.floor(width * clampRatio);
@@ -294,68 +294,68 @@ function detectContentBox(rows, cols, width, height, options) {
 }
 
 /**
- * 播放器 UI 条：横贯画面、高度小、边缘强的带。
+ * Player UI bar: a band spanning the frame with small height and strong edges.
  *
- * 排除区必须交给规划层（它在 fitRegion 里把候选削开），因为裁剪图里
- * 混进播放器控制条会让读者分不清"这是课件还是播放器"。
+ * Pass exclusion zones to the planner, which trims candidates in fitRegion; otherwise a crop may
+ * include player controls and make it unclear whether the image is course content or player UI.
  */
 /**
- * 播放器 UI 条：横贯画面、亮度明显不同于内容、上下有强烈过渡的窄带。
+ * Player UI bar: a narrow band spanning the frame, with luminance distinct from the content and strong transitions at its top and bottom.
  *
- * 为什么不能用"该行边缘强"来判（这是自测跑出来的）：
- *   一条纯色导航栏**内部**没有任何边缘，只有它上下两条边界才有。
- *   按行边缘强度扫，会得到"第 0 行强、第 1..15 行为 0"，
- *   于是整条 UI 被当成"不存在"或只剩下 1px 的边界。
- *   正确的形态特征是：**一段亮度均匀、与内容区显著不同、且被强边缘夹住**的窄带。
+ * Why not classify a bar by strong edges within the row (demonstrated by a self-test):
+ *   A solid-color navigation bar has no edges **inside** it; edges appear only at its top and bottom boundaries.
+ *   Scanning row edge strength would report "row 0 is strong; rows 1..15 are zero,"
+ *   so the entire UI bar would be treated as absent or reduced to a 1-pixel boundary.
+ *   The correct shape is a narrow band with **uniform luminance, a clear difference from the content, and strong edges on both sides**.
  *
- * @param {Float32Array} rows 行边缘强度
- * @param {Float32Array} rowLuma 行平均亮度（0..255）
+ * @param {Float32Array} rows Row edge strength
+ * @param {Float32Array} rowLuma Average row luminance (0..255)
  */
 /**
- * 播放器 UI 条 / 站点横幅检测。
+ * Detect player UI bars and site banners.
  *
- * 判据分两条路，任一成立就收：
+ * Use two independent criteria; either one can classify a bar:
  *
- * 路径 A（纯色条）：内部均匀 + 与内容亮度显著不同 + 末端有强边缘。
- *   典型是播放器控制条与骨架化的导航栏。
+ * Path A (solid-color bar): uniform interior + clear luminance difference from the content + a strong edge at the boundary.
+ *   Typical examples are player controls and skeleton navigation bars.
  *
- * 路径 B（带文字/图标的横幅）：**横向跨度 ≥ 85% 且高度 ≤ 12%，并且该带内
- *   亮度或边缘统计与下方内容带明显不同**。
- *   典型是 B 站课程视频顶部那条"本课程由 XX 团队研发上线…"的纯色横幅——
- *   它上面有白字，内部边缘强度和正文一样高（实测 0.4），
- *   路径 A 的"内部均匀"判据永远不会成立。
+ * Path B (banner with text or icons): **horizontal span ≥ 85% and height ≤ 12%, with luminance
+ *   or edge statistics clearly different from the content band below**.
+ *   A typical example is the solid banner at the top of a Bilibili course video stating that the course was developed by a particular team.
+ *   It contains white text, so its interior edge strength is as high as the body text (measured at 0.4);
+ *   therefore Path A's uniform-interior criterion never matches.
  *
- * 为什么必须有路径 B（实机缺陷）：只按路径 A 判，那条横幅完全检测不到，
- * 于是它被并进板书块一起裁进笔记——用户拿到一张顶部带广告的"示意图"。
- * 又能反过来误伤吗？不会：路径 B 额外要求"整行几乎被填满且高度很小"，
- * 板书的正文行虽然也横贯，但高度通常远大于 12%，且不会在画面最边缘。
+ * Why Path B is required (a defect reproduced in the actual app): Path A alone misses the banner,
+ * so it is merged with the board content and cropped into the note, producing an illustration with an advertisement across the top.
+ * Could Path B create false positives? Its additional requirements—that the row is nearly full-width and very short—
+ * prevent that: body-text rows may span the frame, but are usually much taller than 12% and are not at the extreme edge.
  *
- * @param {Float32Array} rows 行边缘强度
- * @param {Float32Array} rowLuma 行平均亮度（0..255）
+ * @param {Float32Array} rows Row edge strength
+ * @param {Float32Array} rowLuma Average row luminance (0..255)
  */
 function detectPlayerBars(rows, rowLuma, width, height, contentBox, options) {
   const exclusions = [];
   const barSpan = Math.max(2, Math.round(height * options.playerBarMaxHeightRatio));
-  /** 最小可识别高度：低于 2% 的多半是分隔线或噪点，不是可遮挡画面的 UI。 */
+  /** Minimum detectable height: bands below 2% are usually separators or noise, not UI capable of covering content. */
   const minBar = Math.max(2, Math.round(height * 0.02));
 
-  // 内容区亮度基准：取画面中部 30%–70% 的行（横幅与控制条总在两端）
+  // Content luminance baseline: use rows from the middle 30%–70% of the frame (banners and controls are at the edges).
   const midTop = Math.round(height * 0.3);
   const midBottom = Math.round(height * 0.7);
   const contentLuma = mean([...rowLuma.slice(midTop, Math.max(midTop + 1, midBottom))]);
-  /** 亮度差判据：超过 28/255（约 11%）才认为是"另一条东西"，低于它可能只是渐变。 */
+  /** Luminance difference criterion: a difference above 28/255 (about 11%) indicates a separate band; smaller differences may be gradients. */
   const lumaGap = 28;
   const edgeMean = mean([...rows]);
   const uniformLimit = Math.max(0.02, edgeMean * options.playerBarMinEdgeRatio);
 
-  /** 该行是否"几乎横贯整幅"：横向填充度高（横幅/控制条都是这种）。 */
+  /** Whether the row spans nearly the full frame; banners and controls have high horizontal coverage. */
   const spansWidth = (y) => {
-    // 用行边缘强度与内容区的差异近似：横幅行与内容行的强度分布不同，
-    // 但更稳的判据是"这一行整体亮度与内容区差异稳定持续"。
+    // 用Row edge strength与内容区的差异近似：横幅行与内容行的强度分布不同，
+    // but a more robust criterion is a sustained difference between the row's overall luminance and the content area.
     return Math.abs(rowLuma[y] - contentLuma) >= lumaGap;
   };
 
-  /** 路径 A：内部均匀的纯色条。 */
+  /** Path A: a uniform solid-color bar. */
   const uniformBandFrom = (edgeRow, innerRow) => {
     const step = Math.sign(innerRow - edgeRow);
     if (!step) return -1;
@@ -376,7 +376,7 @@ function detectPlayerBars(rows, rowLuma, width, height, contentBox, options) {
     return -1;
   };
 
-  /** 路径 B：横贯且亮度持续偏离内容的窄带（可以带文字）。 */
+  /** Path B: a narrow full-width band whose luminance remains distinct from the content (text may be present). */
   const spanningBandFrom = (edgeRow, innerRow) => {
     const step = Math.sign(innerRow - edgeRow);
     if (!step) return -1;
@@ -410,7 +410,7 @@ function detectPlayerBars(rows, rowLuma, width, height, contentBox, options) {
   return exclusions;
 }
 
-/** 行平均亮度。与行边缘一样按整行统计，不依赖内容带宽度。 */
+/** Average row luminance. Like row-edge strength, this is computed across the full row and does not depend on content-band width. */
 function rowLumaProfile(luma, width, height) {
   const rows = new Float32Array(height);
   for (let y = 0; y < height; y += 1) {
@@ -422,11 +422,11 @@ function rowLumaProfile(luma, width, height) {
 }
 
 /**
- * 文本块：先用行投影找"有字的行带"，再在每个行带里用列投影切出水平段，
- * 最后把纵向相邻、水平重叠的行带合并成块。
+ * Text blocks: use row projection to find bands containing text, then use column projection to split each band into horizontal runs,
+ * and finally merge vertically adjacent bands that overlap horizontally.
  *
- * 为什么两步而不是直接连通域：公式与板书是稀疏笔划，连通域会被单个笔画
- * 切碎成几百个碎片；行带投影对"一行字"这种结构稳定得多。
+ * Why use two stages instead of connected components: formulas and board writing contain sparse strokes, so connected-component analysis can split
+ * a single stroke into hundreds of fragments. Row-band projection is much more stable for line-shaped text.
  */
 function detectTextBlocks(edge, luma, width, height, contentBox, options) {
   const x0 = Math.round(contentBox.x * width);
@@ -435,7 +435,7 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
   const y1 = Math.round((contentBox.y + contentBox.h) * height);
   const bandWidth = Math.max(1, x1 - x0);
 
-  // 行填充率：该行里"边缘超过阈值"的像素占比
+  // Row fill ratio: fraction of pixels in the row whose edge strength exceeds the threshold.
   const edgeThreshold = 0.16;
   const rowFill = new Float32Array(height);
   for (let y = y0; y < y1; y += 1) {
@@ -444,7 +444,7 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
     rowFill[y] = hits / bandWidth;
   }
 
-  // 找出连续的文字行带
+  // Find contiguous text-row bands.
   const lines = [];
   let start = -1;
   for (let y = y0; y < y1; y += 1) {
@@ -461,7 +461,7 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
   const kept = lines.filter((line) => line.bottom - line.top + 1 >= minLine);
   if (!kept.length) return [];
 
-  // 行 → 块：纵向相邻且间距小、水平范围重叠 → 同一块
+  // Rows -> blocks: merge vertically adjacent rows with a small gap and overlapping horizontal ranges.
   const groups = [];
   for (const line of kept) {
     const lineBox = horizontalExtent(edge, line, x0, x1, width, edgeThreshold);
@@ -499,12 +499,12 @@ function detectTextBlocks(edge, luma, width, height, contentBox, options) {
       lineBoxes: group.lineBoxes,
 
     }))
-    // 太小的块读不出内容，但保留在返回值里会让规划层多试几次无效裁剪
+    // A block that is too small is unreadable; returning it would make the planner attempt additional useless crops.
     .filter((block) => block.bbox.w * block.bbox.h >= options.minTextBlockArea)
     .slice(0, options.maxTextBlocks);
 }
 
-/** 一行文字在水平方向的覆盖范围。 */
+/** Horizontal coverage range of a text row. */
 function horizontalExtent(edge, line, x0, x1, width, threshold) {
   let left = -1;
   let right = -1;
@@ -539,10 +539,10 @@ function unionBox(a, b) {
 }
 
 /**
- * 图形块：边缘密集、但文字行覆盖率低的大块区域。
+ * Figure blocks: large regions with dense edges but low text-row coverage.
  *
- * 判据与文本块刻意互补：同一块区域不会既是"一段文字"又是"一张图"。
- * 电路图与坐标图正是这个形态——边缘很多，但不像文字那样按行分布。
+ * The criteria intentionally complement text-block detection so the same region is not classified as both a text block and a figure.
+ * Circuit diagrams and coordinate plots have this shape: many edges, but not distributed in text-like rows.
  */
 function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options) {
   const x0 = Math.round(contentBox.x * width);
@@ -550,7 +550,7 @@ function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options
   const y0 = Math.round(contentBox.y * height);
   const y1 = Math.round((contentBox.y + contentBox.h) * height);
 
-  // 粗网格：每格统计边缘密度与是否落在文字块里
+  // Coarse grid: measure edge density in each cell and whether the cell overlaps a text block.
   const cellX = Math.max(8, Math.round((x1 - x0) / 24));
   const cellY = Math.max(8, Math.round((y1 - y0) / 14));
   const cells = [];
@@ -574,7 +574,7 @@ function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options
     }
   }
 
-  // 把相邻格子并成块（简单洪水填充）
+  // Merge adjacent cells into blocks using a simple flood fill.
   const blocks = [];
   const used = new Set();
   for (let i = 0; i < cells.length; i += 1) {
@@ -604,7 +604,7 @@ function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options
       bbox: box,
       kind: null,
       hint: null,
-      // 文字覆盖率由文本块面积近似：规划层用它与 minFigureArea 一起判"值不值得单独裁"
+      // Approximate text coverage from text-block area; the planner combines it with minFigureArea to decide whether a separate crop is worthwhile.
       textDensity: 0,
     }));
 }
@@ -621,15 +621,15 @@ function touches(a, b) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 对外入口                                                            */
+/* Public entry point                                                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * 分析一帧，产出规划层需要的版面线索。
+ * Analyze one frame and return the layout cues required by the region planner.
  *
  * @param {object} input
- * @param {Buffer} input.buffer 图片字节
- * @param {Function} [input.decode] 平台解码能力：({buffer,mime,width,height,gridWidth,gridHeight}) → RGBA
+ * @param {Buffer} input.buffer Image bytes
+ * @param {Function} [input.decode] Platform decoder: ({buffer,mime,width,height,gridWidth,gridHeight}) -> RGBA
  * @param {number} [input.gridWidth]
  * @param {object} [input.options]
  * @returns {Promise<{ok:true, layout:object} | {ok:false, code:string, reason:string}>}
@@ -662,13 +662,13 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
   const rawTextBlocks = detectTextBlocks(edge, luma, width, height, contentBox, opts);
   const figureBlocks = detectFigureBlocks(edge, width, height, contentBox, rawTextBlocks, opts);
 
-  // 播放器 UI 条也是"内容里不该出现的东西"，但要**削掉**而不是**丢弃**整块。
+  // Player UI is not course content, but it should be **trimmed** from a block rather than causing the **entire block to be discarded**.
   //
-  // 这是一次真实修复：上一版直接删掉与 UI 条重叠超过 60% 的文本块。
-  // 真机实测里顶部红色横幅与下方板书被合并成了同一块（同一栏、纵向相邻），
-  // 整块因此被判"与 UI 重叠"而删除，于是 textBlocks 归零、规划层回退整帧——
-  // 表面上是"这一帧没有值得裁的内容"，实际是板书被自己的排除区吃掉了。
-  // 正确做法：把块被 UI 覆盖的那一段裁掉，剩下的部分仍然是有价值的候选。
+  // This fixes a reproduced defect: the previous version deleted any text block overlapping a UI bar by more than 60%.
+  // In the actual app, a top red banner and the board content below were merged into one block because they shared a column and were vertically adjacent.
+  // The whole block was classified as overlapping UI and deleted; textBlocks became empty and the planner fell back to the full frame.
+  // The result looked like "nothing worth cropping in this frame," but the exclusion zone had removed the board content itself.
+  // Instead, trim only the portion covered by the UI and keep the remaining content as a valid candidate.
   const filtered = trimAgainstExclusions(rawTextBlocks, playerBars, opts);
   // Keep row-level geometry for conservative truncation checks. The frame-layout
   // adapter detects ink rows; it does not recognize their text (text remains '').
@@ -700,7 +700,7 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
   return {
     ok: true,
     layout: {
-      // 提取器输出的坐标都是归一化比例，规划层据此选择换算分支
+      // Extractor coordinates are normalized ratios; the planner uses them to select the correct conversion path.
       coordSpace: 'normalized',
       frameWidth: size.width,
       frameHeight: size.height,
@@ -709,7 +709,7 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
       textLines,
       figureBlocks,
       exclusions: playerBars,
-      // 提取器自报的诊断：规划层与验收文档都用得上，不参与几何判定
+      // Extractor diagnostics are consumed by the planner and acceptance reports but do not affect geometric decisions.
       diagnostic: {
         extractor: EXTRACTOR_VERSION,
         gridWidth: width,
@@ -726,13 +726,13 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
 }
 
 /**
- * 用排除区把文本块裁小，而不是整块丢弃。
+ * Trim text blocks using exclusion zones instead of discarding the entire block.
  *
- * 只处理"排除区横贯块宽、贴着块的上/下缘"这一种情形——播放器横幅与控制条
- * 都是这个形态。斜插或压在中间的排除区不做猜测：那块内容本身可能确实被遮挡，
- * 保留它比删掉它更保守（读者能看到"这里有东西被挡住了"）。
+ * Handle only the case where an exclusion zone spans the block width and touches its top or bottom edge; player banners and controls
+ * have this shape. Do not guess when an exclusion zone is diagonal or crosses the middle; the content may genuinely be obscured.
+ * Keeping the block is more conservative than deleting it; readers can still see that something is obscured.
  *
- * @param {Array} blocks 原始文本块
+ * @param {Array} blocks Original text blocks
  * @param {Array<{bbox:object, kind:string}>} exclusions
  * @param {object} opts
  * @returns {Array}
@@ -744,28 +744,28 @@ function trimAgainstExclusions(blocks, exclusions, opts) {
     let trimmed = false;
     for (const exclusion of exclusions) {
       const ex = exclusion.bbox;
-      // 只看横贯：排除区宽度覆盖块的 90% 以上
+      // Consider only full-width exclusions: the exclusion zone must cover at least 90% of the block width.
       if (ex.w < 0.9 * box.w) continue;
-      // overlapRatio 算的是"横向重叠占较窄者的比例"，这里只需要判断是否相交，
-      // 用它与纵向条件配合即可（纵向条件由下面的边界判断负责）。
+      // overlapRatio measures horizontal overlap as a fraction of the narrower item; here, only intersection matters,
+      // and the vertical boundary checks below provide the second condition.
       const overlap = overlapRatio(box, ex);
       if (overlap <= 0) continue;
       const exBottom = ex.y + ex.h;
       const boxBottom = box.y + box.h;
-      // 压住块的上部：把块顶往下推
+      // If the exclusion covers the top of the block, move the block's top edge downward.
       if (ex.y <= box.y + 0.02 && exBottom > box.y && exBottom < boxBottom) {
         const nextY = exBottom;
         const nextH = boxBottom - nextY;
         if (nextH > 0) { box = { x: box.x, y: nextY, w: box.w, h: nextH }; trimmed = true; }
         continue;
       }
-      // 压住块的下部：把块底往上收
+      // If the exclusion covers the bottom of the block, move the block's bottom edge upward.
       if (exBottom >= boxBottom - 0.02 && ex.y > box.y && ex.y < boxBottom) {
         const nextH = ex.y - box.y;
         if (nextH > 0) { box = { x: box.x, y: box.y, w: box.w, h: nextH }; trimmed = true; }
       }
     }
-    // 裁完仍然要有面积，否则才是真的没内容
+    // After trimming, the block must still have non-zero area; otherwise it contains no usable content.
     if (box.w * box.h < opts.minTextBlockArea) continue;
     out.push({ ...block, bbox: box, trimmed });
   }
