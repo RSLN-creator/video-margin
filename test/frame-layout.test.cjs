@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 版面提取测试。
+ * Tests for extracting page layout.
  *
- * 这组用例的判据都是"画出来的"：用合成像素构造黑边、板书行、控制条，
- * 再看提取器是否把它们分开。不用真实课程截图，是因为那无法覆盖
- * "黑边有多宽""控制条多高"这些边界，只会变成一次快照比较。
+ * These tests use rendered synthetic pixels to construct letterboxing, handwritten-board lines, and player controls,
+ * then verify that the extractor separates them. Real course screenshots are unsuitable because they cannot cover
+ * boundary cases such as letterbox width and control-bar height; they would reduce the test to a snapshot comparison.
  */
 
 const assert = require('node:assert/strict');
@@ -27,9 +27,9 @@ const {
 } = require('../adapters/frame-layout');
 const { encodePng } = require('../adapters/frame-cropper');
 
-/* ---------------- 合成帧构造 ---------------- */
+/* ---------------- Synthetic frame construction ---------------- */
 
-/** 纯色 RGBA 画布。 */
+/** Create a solid-color RGBA canvas. */
 function canvas(width, height, value = 0) {
   const data = Buffer.alloc(width * height * 4, value);
   for (let i = 3; i < data.length; i += 4) data[i] = 255;
@@ -47,7 +47,7 @@ function fillRect(img, rect, value) {
   }
 }
 
-/** 画一条"文字行"：白底上一串黑块，块之间留空。 */
+/** Draw a text-like line as separated black blocks on a white background. */
 function drawTextLine(img, { x, y, width, thickness, blockWidth = 6, gap = 4, value = 20 }) {
   let cursor = x;
   while (cursor < x + width) {
@@ -57,7 +57,7 @@ function drawTextLine(img, { x, y, width, thickness, blockWidth = 6, gap = 4, va
   }
 }
 
-/** 平台解码替身：把合成画布按请求尺寸做最近邻缩放。 */
+/** Mock platform decoding by scaling the synthetic canvas to the requested dimensions using nearest-neighbor sampling. */
 function fakeDecode(img) {
   return async ({ gridWidth, gridHeight }) => {
     if (gridWidth === img.width && gridHeight === img.height) return img.data;
@@ -73,20 +73,20 @@ function fakeDecode(img) {
   };
 }
 
-/* ---------------- 图片头部 ---------------- */
+/* ---------------- Image headers ---------------- */
 
 test('probeImageSize 认得 PNG / JPEG / WebP，且不解整图', () => {
   const png = encodePng(canvas(7, 5, 128));
   assert.deepEqual(probeImageSize(png), { width: 7, height: 5, mime: 'image/png' });
 
-  // 最小 JPEG：SOI + SOF0（宽 640 高 480）
+  // Minimal JPEG: SOI + SOF0 (640 × 480).
   const jpeg = Buffer.from([
     0xff, 0xd8,
     0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
   ]);
   assert.deepEqual(probeImageSize(jpeg), { width: 640, height: 480, mime: 'image/jpeg' });
 
-  // WebP VP8X：宽 300 高 200（各减一存放）
+  // WebP VP8X: 300 × 200 pixels, stored as each dimension minus one.
   const webp = Buffer.alloc(30, 0);
   webp.write('RIFF', 0, 'latin1');
   webp.write('WEBP', 8, 'latin1');
@@ -99,7 +99,7 @@ test('probeImageSize 认得 PNG / JPEG / WebP，且不解整图', () => {
   assert.equal(probeImageSize(Buffer.alloc(2)), null);
 });
 
-/* ---------------- 基础度量 ---------------- */
+/* ---------------- Base measurements ---------------- */
 
 test('亮度按 Rec.601 权重，与 capture.js 的场景指纹同源', () => {
   const rgba = Uint8ClampedArray.from([255, 255, 255, 255, 0, 0, 0, 255]);
@@ -120,12 +120,12 @@ test('拉普拉斯对细线响应强，对纯色无响应', () => {
   assert.ok(Math.max(...lineEdge) > 0.5, '细线必须产生强边缘');
 });
 
-/* ---------------- 内容带 ---------------- */
+/* ---------------- Content bands ---------------- */
 
 test('黑边被削掉，内容带落在真实画面内', () => {
   const img = canvas(200, 200, 0);
   fillRect(img, { x: 20, y: 20, width: 160, height: 160 }, 200);
-  // 内容区里放一点结构，否则"纯色也没有边缘"，整帧都会被判成边框
+  // Add some structure inside the content area; otherwise a uniform frame has no edges and the entire frame is classified as a border.
   for (let y = 40; y < 160; y += 20) drawTextLine(img, { x: 30, y, width: 140, thickness: 6 });
 
   const luma = lumaFromRgba(img.data, img.width, img.height);
@@ -150,11 +150,11 @@ test('整帧都有内容时不削（上限保护不能把板书切掉）', () =>
   assert.ok(box.h > 0.9);
 });
 
-/* ---------------- 播放器 UI ---------------- */
+/* ---------------- Player UI ---------------- */
 
 test('上下强边缘带被标成 player-ui 排除区', () => {
   const img = canvas(200, 200, 220);
-  // 顶部导航条与底部控制条：满宽、与内容亮度明显不同的纯色窄带
+  // Top navigation and bottom control bars: full-width solid-color strips whose luminance differs clearly from the content.
   fillRect(img, { x: 0, y: 0, width: 200, height: 16 }, 30);
   fillRect(img, { x: 0, y: 184, width: 200, height: 16 }, 30);
   for (let y = 40; y < 170; y += 24) drawTextLine(img, { x: 20, y, width: 160, thickness: 6 });
@@ -171,14 +171,14 @@ test('上下强边缘带被标成 player-ui 排除区', () => {
   assert.ok(bars.some((bar) => bar.bbox.y + bar.bbox.h > 0.8), '底部条应被标出');
 });
 
-/* ---------------- 文本块 ---------------- */
+/* ---------------- Text blocks ---------------- */
 
 test('板书行被切成文本块，纯色区域不产生文本块', () => {
   const img = canvas(240, 240, 235);
   drawTextLine(img, { x: 30, y: 60, width: 180, thickness: 10 });
   drawTextLine(img, { x: 30, y: 80, width: 180, thickness: 10 });
   drawTextLine(img, { x: 30, y: 100, width: 180, thickness: 10 });
-  // 下方留一大片纯色：不该出现文本块
+  // Leave a large solid-color area below; no text block should be detected there.
   const luma = lumaFromRgba(img.data, img.width, img.height);
   const edge = edgeFromLuma(luma, img.width, img.height);
   const blocks = detectTextBlocks(edge, luma, 240, 240, { x: 0, y: 0, w: 1, h: 1 }, DEFAULTS);
@@ -204,7 +204,7 @@ test('纵向远离的行不会被并成同一块（换题要分开）', () => {
   assert.equal(blocks.length, 2, `相距 200px 的两行必须分成两块，实际 ${blocks.length}`);
 });
 
-/* ---------------- 整链路 ---------------- */
+/* ---------------- End-to-end pipeline ---------------- */
 
 test('extractLayout 输出归一化版面线索，坐标全部落在 0..1', async () => {
   const img = canvas(200, 200, 0);
@@ -266,14 +266,14 @@ test('解码返回尺寸不符时明确失败（不能拿半张图当版面）',
   assert.equal(result.code, 'DECODE_SIZE_MISMATCH');
 });
 
-/* ---------------- UI 条与文本块的相互作用（实机缺陷回归） ---------------- */
+/* ---------------- Interaction between UI bars and text blocks (real-device regression) ---------------- */
 
 test('顶部横幅不得把整块板书一起吃掉（实机缺陷）', async () => {
-  // 真机现象：红色横幅 + 下方板书被合并成同一块，整块因"与 UI 重叠"被删，
-  // 于是 textBlocks 归零、规划层回退整帧。这里复现那个布局。
+  // Real-device behavior: a red banner and the board writing below it were merged into one block. The entire block was removed as overlapping UI,
+  // leaving no `textBlocks` and forcing the planner to fall back to the full frame. Reproduce that layout here.
   const img = canvas(640, 360, 250);
   fillRect(img, { x: 0, y: 0, width: 640, height: 26 }, 60); // 顶部横幅
-  // 紧贴横幅下方的板书行
+  // A board-writing line directly below the banner.
   for (let y = 30; y < 200; y += 18) {
     let cursor = 40;
     while (cursor < 600) {
@@ -288,7 +288,7 @@ test('顶部横幅不得把整块板书一起吃掉（实机缺陷）', async ()
   assert.ok(result.layout.exclusions.length >= 1, '顶部横幅应被识别为排除区');
   assert.ok(result.layout.textBlocks.length >= 1,
     '板书必须仍在；被横幅压住的部分只需裁剪，不能整块丢弃');
-  // 保留下来的块必须不与横幅重叠
+  // The retained block must not overlap the banner.
   const bar = result.layout.exclusions[0];
   for (const block of result.layout.textBlocks) {
     const overlapTop = Math.max(block.bbox.y, bar.bbox.y);
