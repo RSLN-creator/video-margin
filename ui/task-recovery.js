@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * @role 把 BLOCKED / FAILED 任务映射成人工可操作行，并提供唯一的人工恢复动作。
+ * @role Map BLOCKED and FAILED jobs to actionable rows and expose the single manual-recovery action.
  * @flow jobs → buildRecoveryView(rows) → Modal → applyRecoveryAction(requeue | bindTarget → drain)
- * @invariant 只处理 blocked/failed；committed/cancelled 及其他状态一律不可操作。
- *   自动 scheduler 永不调用本模块；恢复必须由用户显式触发。
- * @boundary 纯模块：不依赖 Obsidian、DOM、网络。
+ * @invariant Handle only blocked/failed jobs; committed, cancelled, and all other states are not actionable.
+ *   The automatic scheduler never calls this module; recovery must be explicitly triggered by the user.
+ * @boundary Pure module with no dependency on Obsidian, the DOM, or networking.
  */
 
 const { JOB_STATUS, BLOCK_REASON } = require('../contracts');
@@ -33,12 +33,12 @@ function pad2(value) {
   return String(value).padStart(2, '0');
 }
 
-/** 媒体时间（整数毫秒）→ mm:ss / h:mm:ss；缺失返回空串，不猜时间。 */
+/** Format integer media milliseconds as mm:ss or h:mm:ss; return an empty string when the value is missing rather than guessing. */
 function formatRange(range) {
   const start = Number(range?.startMs);
   const end = Number(range?.endMs);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '';
-  // 跨小时时两端都带小时，避免出现「00:00–1:02:03」这种同一区间两种精度。
+  // Include hours on both ends when the range crosses an hour boundary so one interval does not mix timestamp precision.
   const withHours = start >= 3600000 || end >= 3600000;
   const clock = (ms) => {
     const total = Math.max(0, Math.round(ms / 1000));
@@ -66,15 +66,15 @@ function recoveryReason(job) {
 function recoveryAction(job) {
   if (!job || !RECOVERABLE.has(job.status)) return 'none';
   if (job.blockReason === BLOCK_REASON.TARGET_MISSING) return 'bind-target';
-  // FAILED 早于绑定时没有 targetPath；bindTarget 不支持 failed，不能把用户引到死路。
+  // A FAILED job created before target binding has no targetPath, and bindTarget does not support FAILED; do not direct users to an impossible action.
   if (!job.targetPath) return job.status === JOB_STATUS.BLOCKED ? 'bind-target' : 'none';
   return 'requeue';
 }
 
 /**
- * @role 生成按“先阻塞、后失败；同状态最近更新优先”排序的可操作行。
- * @input jobs 任意任务数组；limit 只限制渲染行数，不截断 total/blocked/failed 计数。
- * @output rows 中的 action 只有 requeue / bind-target / none。
+ * @role Build actionable rows ordered with BLOCKED before FAILED and the most recently updated job first within each state.
+ * @input jobs Arbitrary job array. limit caps rendered rows only; total/blocked/failed counts remain complete.
+ * @output Each row action is one of requeue, bind-target, or none.
  */
 function buildRecoveryView(jobs, { limit = 20 } = {}) {
   const all = (Array.isArray(jobs) ? jobs : [])
@@ -110,9 +110,9 @@ function buildRecoveryView(jobs, { limit = 20 } = {}) {
 }
 
 /**
- * @role 执行一次显式恢复；成功恢复后才排空队列。
- * @invariant 不自动重试；requeue/bindTarget 返回 ok:false 时不调用 drain。
- * @failure 返回 ok:false 与原 reason；needsTarget 原样透出，由 UI 引导绑定。
+ * @role Execute one explicit recovery and drain the queue only after recovery succeeds.
+ * @invariant Never retry automatically; do not call drain when requeue or bindTarget returns ok: false.
+ * @failure Return ok: false with the original reason. Preserve needsTarget so the UI can guide the user through target binding.
  */
 async function applyRecoveryAction(row, { requeue, bindTarget, drain } = {}) {
   if (!row || row.action === 'none') {
