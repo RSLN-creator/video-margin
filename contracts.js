@@ -1,43 +1,43 @@
 'use strict';
 
 /**
- * Video Margin 2.0 核心契约。
+ * Core contracts for Video Margin 2.0.
  *
- * 这个模块是什么：状态枚举、标识生成、以及五个核心数据对象的校验器。
+ * This module defines state enums, stable identity helpers, and validators for the core data objects.
  *
- * 关键数据流：任何模块产生或接收 Course / Session / Segment / EvidenceBundle /
- * Job / NoteDraft，都必须先过这里的校验。领域层与基础设施层只能从这里取枚举，
- * 不得各自复制字符串字面量。
+ * Data flow: any module that creates or receives a Course / Session / Segment / EvidenceBundle /
+ * Job / NoteDraft must validate them here first. Domain and infrastructure layers must import enums from this module
+ * rather than duplicating string literals.
  *
- * 不可违反的约束：
- *   - 媒体时间一律用整数毫秒 mediaMs；墙上时钟单独用 wallClockMs，两者不得混用。
- *   - 本模块不依赖 Obsidian，也不依赖任何 DOM 或网络。
- *   - 校验器只做结构校验，不推断缺失值；字段缺失即失败，不静默补默认。
+ * Invariants:
+ *   - Media time always uses integer milliseconds in mediaMs; wall-clock time uses wallClockMs. Never mix them.
+ *   - This module does not depend on Obsidian, the DOM, or the network.
+ *   - Validators check structure only and never infer missing values. A missing field is an error; do not silently supply defaults.
  */
 
 const SCHEMA_VERSION = 2;
 
 /*
- * 插件自建播放器视图的类型标识。
+ * Type identifier for the plugin's own player view.
  *
- * 归属在契约层而不是 player.js：识别"什么算媒体视图"的适配器不依赖 Obsidian，
- * 而 player.js 在模块顶层就 require('obsidian')。把字符串留在 player.js 会逼着
- * 适配器去 require 它，纯 Node 环境直接崩（拆分时真机与 Node 各撞了一次）。
- * 现在 player.js 与适配器都从这里取，只有一处定义。
+ * Keep this in the contracts layer rather than player.js: adapters that identify media views do not depend on Obsidian,
+ * while player.js requires('obsidian') at module load time. Keeping the identifier there would force
+ * adapters to require it and crash in plain Node.js (this failed once in both the app and Node during the split).
+ * Both player.js and adapters now import the identifier from this single definition.
  */
 const PLAYER_VIEW_TYPE = 'video-margin-player';
 
 /**
- * 持久化任务状态机。
+ * Persisted job state machine.
  *
- * 关键区分（不可合并成"失败"一个状态）：
- *   - FAILED    不可恢复，需人工判断是否丢弃。
- *   - BLOCKED   需要人处理才能继续（输出截断、证据缺失、鉴权失效、笔记冲突）。
- *               自动调度器**绝不**重试 BLOCKED，否则模型持续截断会无限消耗额度。
- *   - CANCELLED 用户明确取消。卸载插件不算取消，那是中断，仍可恢复。
+ * Keep these states distinct; they must not be collapsed into a generic failure state:
+ *   - FAILED    Unrecoverable; a person must decide whether to discard the job.
+ *   - BLOCKED   Requires user action before continuing (truncated output, missing evidence, expired authorization, or note conflicts).
+ *               The automatic scheduler must **never** retry BLOCKED jobs; persistent truncation could otherwise consume unlimited model credits.
+ *   - CANCELLED means the user explicitly cancelled the job. Plugin unload is an interruption, not cancellation, and remains recoverable.
  *
- * RETRY_WAIT 用 queued + nextAttemptAtMs 表示，不单独设状态：两者语义相同
- * （等待下一次自动执行），只是后者带时间闸门。
+ * RETRY_WAIT is represented by queued + nextAttemptAtMs rather than a separate state; both mean
+ * waiting for the next automatic attempt, with the latter adding a time gate.
  */
 const JOB_STATUS = Object.freeze({
   CAPTURED: 'captured',
@@ -53,15 +53,15 @@ const JOB_STATUS = Object.freeze({
 });
 
 /**
- * 必须带目标笔记路径的状态。这是 targetPath 必填性的**唯一权威定义**。
+ * States that require a target note path. This is the **single authoritative definition** of when targetPath is required.
  *
- * 分界线在 persisted 与 queued 之间：
- *   - captured / persisted 允许没有路径（采集了、还没绑定到笔记，合法暂存）；
- *   - queued 及其之后一律必须有路径——进入排队就意味着迟早要写文件，
- *     没有路径的任务只可能写错文件或写空路径。
- *   - blocked / failed / cancelled 不需要：它们是停靠态，不会自行落笔。
+ * The boundary is between persisted and queued:
+ *   - captured / persisted may omit a path (evidence has been captured but not yet bound to a note; this is valid staging).
+ *   - queued and later states always require a path; entering the queue means the job will eventually write a file,
+ *     and a pathless job can only write to the wrong file or an empty path.
+ *   - blocked / failed / cancelled do not require a path because they are parked states and will not write notes automatically.
  *
- * 因此"必填"不是入参规则，而是状态规则。适配器不得为缺失的路径猜默认值。
+ * Requiredness is therefore a state rule, not an input rule. Adapters must never guess a default path.
  */
 const TARGET_REQUIRED_STATUSES = Object.freeze([
   'queued',
@@ -72,7 +72,7 @@ const TARGET_REQUIRED_STATUSES = Object.freeze([
 ]);
 
 /**
- * 阻塞原因。BLOCKED 必须带原因，否则用户无法判断该改设置还是该重新采集。
+ * Reason for a blocked job. BLOCKED must include a reason so users know whether to change settings or recapture evidence.
  */
 const BLOCK_REASON = Object.freeze({
   TRUNCATED: 'truncated',
@@ -81,20 +81,20 @@ const BLOCK_REASON = Object.freeze({
   AUTH: 'auth',
   TARGET_MISSING: 'target-missing',
   DRAFT_INVALID: 'draft-invalid',
-  /** 自动重试轮次耗尽：网络长期不可用，需要人确认网络/配置后再排。 */
+  /** Automatic retry limit exhausted: the network may be unavailable long-term; a person must check connectivity or configuration before retrying. */
   RETRY_EXHAUSTED: 'retry-exhausted',
-  /** 独立课程字幕/ASR 档案无法持久化。 */
+  /** The separate course subtitle/ASR archive could not be persisted. */
   TRANSCRIPT_ARCHIVE: 'transcript-archive',
 });
 
-/** 允许的状态迁移。未列出的迁移一律拒绝，不允许"差不多"地放行。 */
+/** Allowed state transitions. Reject every transition not listed; do not allow approximate matches. */
 const JOB_TRANSITIONS = Object.freeze({
   captured: ['persisted', 'blocked', 'failed', 'cancelled'],
   persisted: ['queued', 'blocked', 'failed', 'cancelled'],
   queued: ['generating', 'blocked', 'failed', 'cancelled'],
-  // 生成中途被中断（卸载、崩溃）回 queued 重新生成；模型允许重复调用，提交幂等
+  // An interruption during generation (unload or crash) returns the job to queued for regeneration; model calls may repeat, but commits are idempotent.
   generating: ['generated', 'queued', 'blocked', 'failed', 'cancelled'],
-  // generated 允许回 queued：草稿缺失或损坏时才重新生成，有草稿则直接提交
+  // generated may return to queued only when the draft is missing or corrupt; if a valid draft exists, submit it directly.
   generated: ['committing', 'queued', 'blocked', 'failed', 'cancelled'],
   committing: ['committed', 'queued', 'blocked', 'failed', 'cancelled'],
   committed: [],
@@ -103,12 +103,12 @@ const JOB_TRANSITIONS = Object.freeze({
   cancelled: [],
 });
 
-/** 终态：不再自动推进，只有用户操作才可能离开。 */
+/** Terminal states: no automatic progress is allowed; only an explicit user action may leave them. */
 const JOB_TERMINAL = Object.freeze(['committed', 'cancelled']);
 
 /**
- * 失败分类。同一套异常在不同 HTTP 状态下的处理完全不同，
- * 因此这里把"错误种类"与"重试动作"分开，动作由 ai/retry-policy.js 决定。
+ * Failure classification. The same exception can require different handling under different HTTP statuses,
+ * so this module separates error kinds from retry actions. ai/retry-policy.js decides the action.
  */
 const ERROR_KIND = Object.freeze({
   AUTH: 'auth',
@@ -123,13 +123,13 @@ const ERROR_KIND = Object.freeze({
   CANCELLED: 'cancelled',
 });
 
-/** 章节动作：continue 表示接续既有章节，start 才允许新建标题。 */
+/** Section action: continue appends to an existing section; only start may create a new heading. */
 const SECTION_ACTION = Object.freeze({
   START: 'start',
   CONTINUE: 'continue',
 });
 
-/** 学习状态与观看状态分离——视频看完不等于学会。 */
+/** Learning state is separate from viewing state; finishing a video does not mean the material has been learned. */
 const WATCH_STATUS = Object.freeze({
   UNKNOWN: 'unknown',
   PARTIAL: 'partial',
@@ -155,7 +155,7 @@ const PROVIDER = Object.freeze({
 });
 
 /* ------------------------------------------------------------------ */
-/* 基础断言                                                            */
+/* Basic assertions                                                            */
 /* ------------------------------------------------------------------ */
 
 class ContractError extends Error {
@@ -173,7 +173,7 @@ function requireNonEmptyString(value, field) {
   return value;
 }
 
-/** 媒体时间必须是有限、非负的整数毫秒。浮点秒一律视为契约违约。 */
+/** Media time must be finite, non-negative integer milliseconds. Floating-point seconds violate the contract. */
 function requireMediaMs(value, field) {
   if (!Number.isInteger(value) || value < 0) fail(field, `${field} 必须是非负整数毫秒`);
   return value;
@@ -187,7 +187,7 @@ function requireRange(range, field = 'range') {
   return range;
 }
 
-/** 增量时间片必须按时间排序、互不重叠且具有正时长。 */
+/** Incremental time ranges must be sorted, non-overlapping, and have positive duration. */
 function validateMediaRanges(ranges, field = 'ranges') {
   if (!Array.isArray(ranges) || ranges.length === 0) fail(field, `${field} 必须是非空数组`);
   let previousEnd = -1;
@@ -227,12 +227,12 @@ function validateAudioSegments(segments, field = 'audioSegments') {
 }
 
 /* ------------------------------------------------------------------ */
-/* 媒体指纹                                                            */
+/* Media fingerprint                                                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * 媒体来源指纹。B 站分 P 与字幕归属都靠它区分，切换分 P 时必须换指纹。
- * sourceKey 是跨重启稳定的身份串，形如 `bilibili:BV1xx#p3` 或 `vault:<path>`。
+ * Media-source fingerprint. Bilibili parts and subtitle ownership depend on this identity; switching parts must change the fingerprint.
+ * sourceKey is a restart-stable identity string, such as `bilibili:BV1xx#p3` or `vault:<path>`.
  */
 function createMediaFingerprint({ provider, sourceKey, videoId = null, pageId = null, durationMs }) {
   requireNonEmptyString(provider, 'provider');
@@ -257,8 +257,8 @@ function validateMediaFingerprint(media) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 一门课。身份由媒体指纹决定，不随笔记改名而变。
- * 同一门课可以有多条 Session（今天看一半、明天继续、再次回看）。
+ * 一门课。身份由Media fingerprint决定，不随笔记改名而变。
+ * A course may have multiple sessions (for example, watch halfway today, continue tomorrow, or review again).
  */
 function createCourse({ courseId, media, notePath = null, title = '' }) {
   requireNonEmptyString(courseId, 'courseId');
@@ -275,7 +275,7 @@ function validateCourse(course) {
   return course;
 }
 
-/** 一次实际跟随行为。没有 sessionId 就分不清重复观看与连续进度。 */
+/** One actual follow session. Without sessionId, repeated viewing cannot be distinguished from continuous progress. */
 function createSession({ sessionId, courseId, startedAtMs, finishedAtMs = null }) {
   requireNonEmptyString(sessionId, 'sessionId');
   requireNonEmptyString(courseId, 'courseId');
@@ -295,8 +295,8 @@ function validateSession(session) {
 }
 
 /**
- * 片段身份。segmentId 必须由媒体指纹 + 时间范围稳定推导，
- * 这样同一段重试时得到同一个 ID，笔记提交才能幂等。
+ * 片段身份。segmentId 必须由Media fingerprint + 时间范围稳定推导，
+ * so retries of the same segment receive the same ID and note commits remain idempotent.
  */
 function segmentIdFor(sourceKey, startMs, endMs) {
   requireNonEmptyString(sourceKey, 'sourceKey');
@@ -329,18 +329,18 @@ function validateSegment(segment) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 证据包：字幕（连续区间）、语音转写（连续区间）与截图（离散时刻）
- * 共享同一条媒体时间轴。它们不要求一一对应——45 秒里可能有十几条字幕但只留三张图。
+ * Evidence bundle: subtitles (continuous intervals), speech transcripts (continuous intervals), and screenshots (discrete timestamps)
+ * share one media timeline. They do not need one-to-one correspondence; a 45-second segment may contain many subtitle cues but only three screenshots.
  *
- * 截图的两种身份必须分开：
- *   evidenceId 由时间点决定（同一画面在 02:00 与 02:30 是两次不同证据）
- *   assetId    由内容哈希决定（同一画面复用同一个文件）
- * 只存路径与哈希，不存 Base64。图片必须先落盘成功，Markdown 才允许引用。
+ * Keep the two screenshot identities separate:
+ *   evidenceId is determined by timestamp (the same image at 02:00 and 02:30 represents two distinct evidence events).
+ *   assetId is determined by content hash (the same image reuses one file).
+ * Persist only paths and hashes, never Base64. An image must be persisted successfully before Markdown may reference it.
  *
- * 转写为什么是"区间"而不是"逐词"：
- *   DeepSeek ASR 返回的是整段文本，没有词级时间戳。任何 `words: [{t, w}]`
- *   都只能是编造的。因此这里只记录「这段文本覆盖哪一段播放位置」，
- *   并强制要求 startMs/endMs 与音频实际覆盖区间一致。
+ * Why transcripts use intervals instead of word-level timestamps:
+ *   DeepSeek ASR returns a complete text segment without word-level timestamps. Any `words: [{t, w}]`
+ *   would be fabricated. Record only the playback interval covered by the transcript,
+ *   and require startMs/endMs to match the audio's actual coverage.
  */
 function createEvidenceBundle({
   segmentId, range, subtitles = [], frames = [], transcripts = [],
@@ -368,7 +368,7 @@ function createEvidenceBundle({
     requireMediaMs(f.atMs, `frames[${i}].atMs`);
     requireNonEmptyString(f.path, `frames[${i}].path`);
     requireNonEmptyString(f.sha256, `frames[${i}].sha256`);
-    // 缺省时按时间推导证据 ID，兼容只传时间的调用方
+    // When omitted, derive the evidence ID from the timestamp for callers that provide only time.
     const evidenceId = f.evidenceId ?? `evidence-frame-${f.atMs}`;
     const assetId = f.assetId ?? `sha256-${f.sha256.slice(0, 16)}`;
     requireNonEmptyString(evidenceId, `frames[${i}].evidenceId`);
@@ -407,11 +407,11 @@ function createEvidenceBundle({
 }
 
 /**
- * 语音转写证据。字段不可省：
- *   id        稳定 ID，必须含区间（同一段重试得同一个 ID，提交幂等才成立）
- *   startMs   / endMs   这段文本覆盖的播放区间——由音频实际样本推算，不是片段区间
- *   text      转写正文
- *   source    'asr' | 'manual'。手工粘贴的转写也要能进来，但必须自报来源
+ * Speech-transcript evidence. These fields are required:
+ *   id        Stable ID including the interval (retries of the same segment must produce the same ID for idempotent commits).
+ *   startMs / endMs   Playback interval covered by the transcript, derived from actual audio samples rather than the segment range.
+ *   text      Transcript text.
+ *   source    'asr' | 'manual'. Manually pasted transcripts are supported but must identify their source.
  */
 function normalizeTranscripts(transcripts) {
   if (!Array.isArray(transcripts)) {
@@ -430,7 +430,7 @@ function normalizeTranscripts(transcripts) {
   }).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 }
 
-/** 所有证据 ID 的集合，用于校验模型返回的 evidenceRefs 是否合法。 */
+/** Set of all evidence IDs, used to validate evidenceRefs returned by the model. */
 function evidenceIds(bundle) {
   const ids = new Set();
   for (const cue of bundle.subtitles) ids.add(cue.id);
@@ -473,8 +473,8 @@ function validateEvidenceBundle(bundle) {
       if (!includesRepresentative) fail(`frames[${i}].sourceTimes`, 'sourceTimes 必须包含代表帧 atMs');
     }
   }
-  // transcripts 是 2.0 后加的字段：旧账本没有它，读入时按"无转写"处理，
-  // 不因为缺少字段就判证据损坏——那会把已采集的课堂内容判成不可用。
+  // transcripts was added in 2.0. Legacy ledgers do not contain it, so treat it as "no transcript" when reading,
+  // rather than marking the evidence as corrupt and making already captured lesson content unusable.
   if (bundle.transcripts !== undefined && bundle.transcripts !== null) {
     if (!Array.isArray(bundle.transcripts)) fail('transcripts', 'transcripts 必须是数组');
     for (const [i, t] of bundle.transcripts.entries()) {
@@ -484,8 +484,8 @@ function validateEvidenceBundle(bundle) {
       requireNonEmptyString(t.text, `transcripts[${i}].text`);
     }
   }
-  // 有 audioPath 就必须有对应转写或至少说明它还没转：音频本身是证据，
-  // 但"有音频没文本"必须在界面与提示词里如实呈现，不能当作有正文来源。
+  // If audioPath exists, a transcript must be present or the job must explicitly state that transcription is pending. Audio is evidence itself,
+  // but "audio without text" must be represented accurately in the UI and prompt; it is not a source of transcript text.
   if (bundle.audioPath !== undefined && bundle.audioPath !== null) {
     requireNonEmptyString(bundle.audioPath, 'audioPath');
   }
@@ -506,8 +506,8 @@ function validateEvidenceBundle(bundle) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 持久化任务。只允许可序列化数据与本地资源引用：
- * 禁止 DOM、Promise、播放器实例、函数。
+ * Persisted job. Only serializable data and references to local resources are allowed:
+ * DOM nodes, Promises, player instances, and functions are forbidden.
  */
 function createJob({ jobId, courseId, sessionId, segmentId, media, range, evidence, status = JOB_STATUS.CAPTURED, nowMs = 0, targetPath = null }) {
   requireNonEmptyString(jobId, 'jobId');
@@ -558,20 +558,20 @@ function validateJob(job) {
   requireMediaMs(job.updatedAtMs, 'updatedAtMs');
   if (job.lastError !== null && typeof job.lastError !== 'object') fail('job.lastError', 'job.lastError 必须是对象或 null');
 
-  // ---- 可选字段：旧账本没有它们，读入后由处理流程判定是否需要人工介入 ----
+  // ---- Optional fields: legacy ledgers may omit these; the processing flow decides whether manual intervention is required ----
   if (job.targetPath !== undefined && job.targetPath !== null) {
     requireNonEmptyString(job.targetPath, 'targetPath');
   }
-  // targetPath 必填由**状态**决定，不由入参决定：queued 之后没有路径的任务
-  // 只可能写错文件或写空路径。captured/persisted 允许暂存，由流程在入队前补齐。
+  // targetPath requiredness is determined by **state**, not input shape. A job without a path after queued
+  // can only write to the wrong file or an empty path. captured/persisted may be staged; the flow must bind a path before enqueueing.
   if (TARGET_REQUIRED_STATUSES.includes(job.status)) {
     requireNonEmptyString(job.targetPath, 'targetPath');
   }
   if (job.noteBaseDigest !== undefined && job.noteBaseDigest !== null) {
     requireNonEmptyString(job.noteBaseDigest, 'noteBaseDigest');
   }
-  // 提交前记下的"写完之后正文应有的摘要"。恢复时凭它认账：
-  // 磁盘正文与之相等，就说明上次写入已成功，无需再写一遍。
+  // Digest of the expected note body recorded before commit. Recovery uses it to verify the outcome:
+  // if the on-disk body matches, the previous write succeeded and must not be repeated.
   if (job.expectedNoteDigest !== undefined && job.expectedNoteDigest !== null) {
     requireNonEmptyString(job.expectedNoteDigest, 'expectedNoteDigest');
   }
@@ -616,14 +616,14 @@ function validateJob(job) {
     const allowed = Object.values(BLOCK_REASON);
     if (!allowed.includes(job.blockReason)) fail('job.blockReason', `job.blockReason 必须是 ${allowed.join(' / ')}`);
   }
-  // BLOCKED 必须能解释原因，否则用户只能看到"卡住了"却无从下手
+  // BLOCKED must explain why; otherwise users only see that the job is stuck and cannot decide what to do.
   if (job.status === JOB_STATUS.BLOCKED && !job.blockReason) {
     fail('blockReason', 'blocked 状态必须带 blockReason');
   }
   return job;
 }
 
-/** 迁移校验：from → to 是否被允许。拒绝时返回原因，由调用方决定是否放弃。 */
+/** Validate whether a transition from -> to is allowed. Return a reason on rejection so the caller can decide whether to abandon the job. */
 function canTransition(from, to) {
   const allowed = JOB_TRANSITIONS[from];
   if (!allowed) return { ok: false, reason: `未知的起始状态：${from}` };
@@ -638,36 +638,36 @@ function assertTransition(from, to) {
 }
 
 /* ------------------------------------------------------------------ */
-/* NoteDraft（模型响应）                                                */
+/* NoteDraft (model response)                                                */
 /* ------------------------------------------------------------------ */
 
 /**
- * 待核实项的 id 保留前缀：带此前缀的条目表示"说明已经写在正文原位"，
- * 由渲染端跳过，避免同一件事在笔记里出现两遍。
+ * Reserve this ID prefix for claims whose explanation is already written in the corresponding place in the note body.
+ * The renderer skips these entries to avoid duplicating the same explanation.
  *
- * 当前唯一生产者是公式护栏（ai/formula-guard）：它把被改写的公式说明
- * 紧贴在正文末尾，比汇总到"待核实"区块更能对上"哪条公式被动过"。
- * 这条约定放在 contracts 而不是任一实现里，是因为两侧
- * （ai/formula-guard 写、note/markdown-assembler 读）都必须认同同一串字符。
+ * The only current producer is the formula guard (ai/formula-guard), which places an explanation of a rewritten formula
+ * immediately after the body, making it easier to identify which formula changed than collecting it in a general claims section.
+ * Keep this convention in contracts rather than either implementation because both sides
+ * (ai/formula-guard writes it and note/markdown-assembler reads it) must agree on the exact prefix.
  */
 const INLINE_CLAIM_ID_PREFIX = 'uc-inline-';
 
 /**
- * 单条待核实项。
+ * One structured claim requiring verification.
  *
- * 为什么必须是对象而不是一句话：一句话只能给人看，程序无法据它决定
- * "这条要不要渲染、引用了哪条证据、缺的是哪一部分"。旧版只校验元素是数组，
- * 于是这个字段既进不了正文也没有渲染出口，写进去等于扔进没人看的地方。
+ * Why use an object instead of a plain sentence: a sentence is readable by people, but code cannot use it to decide
+ * whether to render it, which evidence it references, or what information is missing. The previous version only checked that the field was an array,
+ * so entries could neither enter the note body nor be rendered elsewhere; persisting them was equivalent to discarding them.
  *
- * 字段取舍：
- *   - claim 必填：说不出"哪一处不确定"的条目没有核对价值。
- *   - evidenceRefs 必填数组，但**允许为空**：公式护栏判的是"整段证据里一次都没出现"，
- *     那是否定证据，没有任何一条证据 ID 能佐证它；编一个出来会让人误以为可回溯。
- *     空数组是"明确声明无可引用证据"，与省略字段不同，所以字段本身仍要求存在。
- *   - reason / impact / verificationHint 可选：只要给出就必须是非空字符串，
- *     给出空串等于假装交代了原因。
- *   - 未知字段忽略：与 validateNoteDraft 对 draft 其余字段的处理一致（不拒绝、不复制），
- *     避免为将来加字段而制造一次全量不兼容。
+ * Field requirements:
+ *   - claim is required: an entry that cannot identify what is uncertain has no verification value.
+ *   - evidenceRefs is a required array but **may be empty**: the formula guard may determine that a claim never appears in the available evidence,
+ *     which is negative evidence. No evidence ID can support it, and inventing one would falsely imply traceability.
+ *     An empty array explicitly declares that no evidence can be cited; this differs from omitting the field, so the field itself remains required.
+ *   - reason / impact / verificationHint are optional, but if provided they must be non-empty strings;
+ *     an empty string would only pretend to explain the uncertainty.
+ *   - Ignore unknown fields, matching validateNoteDraft's handling of other draft fields (neither reject nor copy them),
+ *     so adding future fields does not require a breaking migration.
  */
 function validateUncertainClaim(item, field = 'uncertainClaims[0]', { allowedEvidenceIds = null } = {}) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
@@ -689,8 +689,8 @@ function validateUncertainClaim(item, field = 'uncertainClaims[0]', { allowedEvi
 }
 
 /**
- * 模型返回的结构化草稿。正文仍然是自然 Markdown，
- * 但章节归属、证据引用与上下文增量必须结构化，否则无法本地校验。
+ * Structured draft returned by the model. The body remains natural Markdown,
+ * but section ownership, evidence references, and context deltas must be structured for local validation.
  */
 function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
   if (!draft || typeof draft !== 'object') fail('draft', 'draft 缺失');
@@ -779,12 +779,12 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 视觉资产（Q2 视频裁切 / Q3 外部图片）                                */
+/* Visual assets (Q2 video crops / Q3 external images)                                */
 /* ------------------------------------------------------------------ */
 
 /**
- * 学习价值类别。用于候选排序与 UI 展示，**不参与安全判定**：
- * 判"这张图能不能写进笔记"的是完整性与来源校验，不是类别。
+ * Learning-value category. Used for candidate ranking and UI display; it **does not participate in safety decisions**:
+ * whether an image may be embedded in a note is decided by completeness and provenance checks, not by category.
  */
 const VISUAL_KIND = Object.freeze({
   QUESTION: 'question',
@@ -798,33 +798,33 @@ const VISUAL_KIND = Object.freeze({
 });
 
 /**
- * 视觉素材来源。两者的必备证据不同，不能合并成一个 kind：
- *   - video_crop：必须能追到原始帧、时间点、归一化区域与裁剪算法版本；
- *   - external：必须能追到原始页面、图片地址与许可信息。
- * 合并会导致"没有来源的图片"也能通过校验。
+ * Visual-asset source. The two source types require different evidence and must not be combined into one kind:
+ *   - video_crop: must trace back to the original frame, timestamp, normalized region, and crop-algorithm version;
+ *   - external: must trace back to the source page, image URL, and license information.
+ * Combining them could allow images without adequate provenance to pass validation.
  */
 const VISUAL_SOURCE = Object.freeze({
   VIDEO_CROP: 'video_crop',
   EXTERNAL: 'external',
 });
 
-/** 归一化坐标的容差。0.9999 + 0.0001 这类浮点边界不应被判非法。 */
+/** Tolerance for normalized coordinates. Floating-point boundaries such as 0.9999 + 0.0001 must not be rejected. */
 const REGION_EPSILON = 1e-6;
 
 /**
- * 归一化视觉区域。
+ * Create a normalized visual region.
  *
- * 坐标相对**原始视频帧**（frameWidth × frameHeight），不是缩放后的显示尺寸——
- * 否则播放器窗口一变，同一区域的物理内容就变了，历史证据全部错位。
+ * Coordinates are relative to the **original video frame** (frameWidth × frameHeight), not the scaled display size;
+ * otherwise resizing the player would change the physical content represented by the same region and invalidate historical evidence.
  *
  * @param {object} input
- * @param {string} input.frameEvidenceId 原始证据事件 ID（不是资产哈希）
- * @param {number} input.atMs 该帧的媒体时间
- * @param {number} input.x 左边界 0..1
- * @param {number} input.y 上边界 0..1
- * @param {number} input.w 宽 0..1
- * @param {number} input.h 高 0..1
- * @param {number} [input.frameWidth] 原始帧像素宽，仅用于记录与换算
+ * @param {string} input.frameEvidenceId Original evidence-event ID (not the asset hash)
+ * @param {number} input.atMs Media timestamp of the frame
+ * @param {number} input.x Left boundary, normalized to 0..1
+ * @param {number} input.y Top boundary, normalized to 0..1
+ * @param {number} input.w Width, normalized to 0..1
+ * @param {number} input.h Height, normalized to 0..1
+ * @param {number} [input.frameWidth] Original frame width in pixels, used only for provenance and conversion
  * @param {number} [input.frameHeight]
  */
 function createVisualRegion({ frameEvidenceId, atMs, x, y, w, h, frameWidth = null, frameHeight = null }) {
@@ -868,7 +868,7 @@ function validateVisualRegion(region) {
   return region;
 }
 
-/** 归一化区域 → 原始帧像素矩形。裁剪执行层只认这个结果，自己不做取整。 */
+/** Convert a normalized region to an original-frame pixel rectangle. The crop executor consumes this result and performs no additional rounding. */
 function regionToPixels(region, frameWidth, frameHeight) {
   validateVisualRegion(region);
   const width = Math.round(Number(frameWidth));
@@ -882,7 +882,7 @@ function regionToPixels(region, frameWidth, frameHeight) {
   return Object.freeze({ x, y, width: right - x, height: bottom - y });
 }
 
-/** 两个归一化区域的交并比。用于候选去重（NMS）与"是否误含相邻题目"判断。 */
+/** Intersection-over-union of two normalized regions. Used for candidate deduplication (NMS) and detecting accidental inclusion of neighboring questions. */
 function regionIoU(a, b) {
   const ax2 = a.x + a.w;
   const ay2 = a.y + a.h;
@@ -897,11 +897,11 @@ function regionIoU(a, b) {
 }
 
 /**
- * 裁剪候选。id 必须**由内容确定**（frameEvidenceId + 量化后的区域），
- * 这样同一帧重复规划得到同一批 id，任务重试才能幂等。
+ * Crop candidate. Its ID must be **content-derived** (frameEvidenceId + quantized region),
+ * so repeated planning of the same frame yields the same IDs and job retries remain idempotent.
  *
- * 刻意不把 score 放进 id：评分算法换版本会导致 id 漂移，
- * 那样"同一区域"会被重复保存成两张图。
+ * Do not include score in the ID: a scoring-algorithm update would change IDs,
+ * causing the same region to be persisted twice as separate images.
  */
 function createCropCandidate({ id, kind, region, score = 0, reasons = [] }) {
   requireNonEmptyString(id, 'candidate.id');
@@ -913,7 +913,7 @@ function createCropCandidate({ id, kind, region, score = 0, reasons = [] }) {
   return Object.freeze({ schemaVersion: SCHEMA_VERSION, id, kind, region, score, reasons: [...reasons] });
 }
 
-/** 候选 id：帧身份 + 量化到 0.1% 的区域。评分变化不影响 id。 */
+/** Candidate ID: frame identity plus a region quantized to 0.1%. Score changes do not affect the ID. */
 function cropCandidateId(frameEvidenceId, region) {
   requireNonEmptyString(frameEvidenceId, 'frameEvidenceId');
   const q = (v) => String(Math.round(v * 1000)).padStart(4, '0');
@@ -921,12 +921,12 @@ function cropCandidateId(frameEvidenceId, region) {
 }
 
 /**
- * 已落盘的视觉资产。
+ * A persisted visual asset.
  *
- * 身份三分（与截图一致，不可合并）：
- *   assetId     内容 SHA256，同一张图复用同一文件
- *   evidenceId  证据事件（video_crop 才有），同一画面不同时刻是两次证据
- *   visualId    裁剪决策身份（候选项），同一证据可有多个不同裁剪
+ * Keep these three identities separate, as with screenshots:
+ *   assetId     Content SHA-256; identical images reuse the same file.
+ *   evidenceId  Evidence event (video_crop only); the same image at different timestamps represents two evidence events.
+ *   visualId    Crop-decision identity (candidate); one evidence event may have multiple different crops.
  */
 function createVisualAsset({
   visualId, source, assetId, evidenceId = null, path, sha256, bytes = 0,
@@ -950,7 +950,7 @@ function createVisualAsset({
     requireNonEmptyString(provenance.algorithm, 'visualAsset.provenance.algorithm');
   }
   if (source === VISUAL_SOURCE.EXTERNAL) {
-    // 外部图片没有来源就没有可追溯性，一律拒绝入库
+    // Reject external images without a source; they are not traceable.
     if (!provenance || typeof provenance !== 'object') {
       fail('visualAsset.provenance', '外部图片必须带来源（页面地址与取得方式）');
     }
