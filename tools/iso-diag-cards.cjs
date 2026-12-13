@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 诊断：真实 Obsidian 里 `makeReviewCards` 为什么没产出文件。
+ * Diagnose why `makeReviewCards` does not produce a file in real Obsidian.
  *
- * 单测用的假 vault 有 `process()`、`create()`、`getAbstractFileByPath()`，
- * 真实 TFile 的形状却不同：`parent.path` 在库根可能是 `/`，`basename` 已去掉扩展名，
- * 且 `vault.process` 在部分版本要求 TFile 而不是路径。任何一处理解错，
- * 结果都是"命令执行了、文件没出来"，而单测照样绿。
+ * The mock vault used by unit tests provides `process()`, `create()`, and `getAbstractFileByPath()`.
+ * A real `TFile` has a different shape: `parent.path` may be `/` at the vault root, and `basename` has no extension.
+ * In some versions, `vault.process` also requires a `TFile` rather than a path. Misunderstanding any of these details
+ * can produce the result "the command ran, but no file appeared" while unit tests remain green.
  *
- * 这个脚本只读：打印真实 TFile 形状、算出的目标路径、以及命令内部每一步的返回。
+ * This script is read-only: it prints the real `TFile` shape, the calculated target path, and each intermediate result from the command.
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');
@@ -51,7 +51,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
   console.log('=== reviewCardsPath 计算结果 ===');
   console.log(JSON.stringify(computed, null, 2));
 
-  // 逐步复现 makeReviewCards 的内部步骤，定位卡在哪一步
+  // Reproduce the internal steps of `makeReviewCards` one by one to locate the failure.
   const steps = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
@@ -67,7 +67,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
   console.log('=== 读正文 ===');
   console.log(JSON.stringify(steps, null, 2));
 
-  // 捕获一次真实调用的 Notice 文本（插件用 Notice 报错）
+  // Capture the Notice text from one real invocation; the plugin reports errors through `Notice`.
   const call = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const captured = [];
