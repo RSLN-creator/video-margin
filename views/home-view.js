@@ -118,16 +118,16 @@ class VideoMarginHomeView extends ItemView {
     }
 
     /*
-     * 最近课程与继续播放**直接展开**——它们是"接着学"的入口，
-     * 用户打开工作台最可能就是为这两件事。
+     * Recent courses and Continue Watching are **expanded by default** because they are the primary entry points for resuming study.
+     * These are the two actions users are most likely to need when opening the workspace.
      *
-     * 最近更新的笔记与学习状态收进折叠区：这两块内容长（截图实测
-     * Home 在 300px 侧栏里总高 1579px，需要滚两屏），但每次打开都要看的是
-     * 上面那两块。折叠不是删内容，展开后一样在。
+     * Recently updated notes and study status are placed in collapsible sections. These sections are long (a screenshot measured
+     * the Home view at 1,579 px tall in a 300 px sidebar, requiring two screens of scrolling), while the content users need on every visit is
+     * in the two sections above. Collapsing does not remove content; it remains available when expanded.
      *
-     * 真机数据：改前"最近课程"在 y=779，已经掉出 802 的首屏；
-     * "继续播放"在 y=1106。所以不是"再加紧凑样式"能解决的，
-     * 必须让次要区块默认不占首屏。
+     * Real-device measurements before the change: Recent courses began at y=779, already below the 802 px first viewport.
+     * Continue Watching began at y=1106. More compact styling alone could not solve this.
+     * Secondary sections therefore must not occupy the first viewport by default.
      */
     const courses = root.createDiv({ cls: 'vm-home-section' });
     courses.createEl('h3', { text: '最近课程' });
@@ -154,8 +154,8 @@ class VideoMarginHomeView extends ItemView {
   }
 
   /**
-   * review_due 是课程完成流程写入的到期日期；在 Home 展示它，
-   * 让“下次复习”成为可执行入口，而不是只存在于 frontmatter 的字段。
+   * `review_due` is the due date written by the course-completion flow. Showing it on Home
+   * makes "Next review" an actionable entry point instead of a field visible only in frontmatter.
    */
   renderReviewDue() {
     if (!this.reviewDueEl?.isConnected) return;
