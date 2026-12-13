@@ -207,6 +207,64 @@ function findNonEnglishComments(source, path) {
     .map((comment) => ({ path, line: comment.line, text: comment.text.trim() }));
 }
 
+function collectAddedLines(diff) {
+  const byPath = new Map();
+  let currentPath = null;
+  let currentLine = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ b/')) {
+      currentPath = line.slice(6);
+      if (!byPath.has(currentPath)) byPath.set(currentPath, new Set());
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      currentLine = Number(hunk[1]);
+      continue;
+    }
+    if (!currentPath) continue;
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      byPath.get(currentPath).add(currentLine);
+      currentLine += 1;
+    } else if (line.startsWith(' ')) {
+      currentLine += 1;
+    }
+  }
+  return byPath;
+}
+
+function findAddedNonEnglishComments(baseRef) {
+  const diff = execFileSync('git', [
+    'diff', '--no-ext-diff', '--unified=0', baseRef + '...HEAD', '--', '*.js', '*.cjs',
+  ], { encoding: 'utf8' });
+  const addedLines = collectAddedLines(diff);
+  const findings = [];
+  for (const [path, lineSet] of addedLines) {
+    if (!lineSet.size || !fs.existsSync(path)) continue;
+    findings.push(...findNonEnglishComments(fs.readFileSync(path, 'utf8'), path)
+      .filter((finding) => lineSet.has(finding.line)));
+  }
+  return findings;
+}
+
+function diffSelfTest() {
+  const sample = [
+    'diff --git a/sample.js b/sample.js',
+    'index 1111111..2222222 100644',
+    '--- a/sample.js',
+    '+++ b/sample.js',
+    '@@ -1,2 +1,3 @@',
+    ' const value = 1;',
+    '+// added comment',
+    ' const next = 2;',
+    '@@ -8,1 +9,2 @@',
+    '+/* another addition */',
+  ].join('\n');
+  const added = collectAddedLines(sample).get('sample.js');
+  if (!added || !added.has(2) || !added.has(9) || added.size !== 2) {
+    throw new Error('English-comment diff self-test failed: ' + JSON.stringify([...added || []]));
+  }
+}
 function selfTest() {
   const tick = String.fromCharCode(96);
   const sample = [
@@ -227,6 +285,26 @@ function selfTest() {
 
 function main() {
   selfTest();
+  diffSelfTest();
+  const args = process.argv.slice(2);
+  const diffIndex = args.indexOf('--diff-base');
+  if (diffIndex >= 0) {
+    const baseRef = args[diffIndex + 1];
+    if (!baseRef || baseRef.startsWith('--')) {
+      throw new Error('Usage: node tools/check-english-comments.cjs --diff-base <git-ref>');
+    }
+    const findings = findAddedNonEnglishComments(baseRef);
+    if (findings.length) {
+      for (const finding of findings) {
+        process.stdout.write(finding.path + ':' + finding.line + ': ' + finding.text + '\n');
+      }
+      process.stderr.write('Found ' + findings.length + ' non-English comment line(s) added relative to ' + baseRef + '.\n');
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write('All newly added .js and .cjs source comments are English.\n');
+    return;
+  }
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.js', '*.cjs'], { encoding: 'utf8' })
     .split('\0')
     .filter(Boolean);
