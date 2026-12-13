@@ -252,3 +252,13 @@ npm run check:catch
 工具应当自己拿到能拿到的全部证据，并在拿不到时说清楚缺了什么。
 
 任何功能都不能以牺牲课堂记录完整性、用户笔记安全、视频播放流畅度、内容真实性为代价。
+
+
+## 9. Source comment and documentation standard
+
+- All comments in source files, including JSDoc blocks, inline comments, TODOs, and test comments, must be written in English.
+- User-facing UI copy, prompt text sent to the model, fixtures that intentionally reproduce Chinese content, and product documentation may use the language appropriate to their audience. Do not translate runtime prompt content merely to satisfy the source-comment rule.
+- Comments must explain intent that is not obvious from the code: invariants, ownership boundaries, security/privacy decisions, non-obvious compatibility behavior, performance trade-offs, or failure semantics. Do not narrate each statement or duplicate the implementation in prose.
+- Public or non-trivial exported functions should use concise JSDoc with accurate parameter and return types. Update or remove comments in the same change whenever behavior changes.
+- Do not commit commented-out code, stale TODOs without an owner or issue, personal machine paths, local vault names, credentials, or private test data.
+- New documentation must state its scope, date or version when relevant, reproducible evidence, and unresolved limitations. Keep current status in `docs/PROJECT_STATUS.md`; keep historical experiment outcomes in dated evidence documents.
