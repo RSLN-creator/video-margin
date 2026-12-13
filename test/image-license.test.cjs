@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 许可判定测试。
+ * Tests for license classification.
  *
- * 这一组守的不是"能识别 CC"，而是**默认拒绝**：
- * 解析不出来必须归 unknown，绝不能因为"看起来像免费图"就放行。
- * 一条判错方向的测试（把 unknown 断言成 open）比没有测试更危险，
- * 所以每个未知表达都同时断言 status 与 requiresAttribution。
+ * These tests protect not merely recognition of Creative Commons licenses, but **default-deny behavior**:
+ * Unparseable license information must become `unknown`; never allow an image just because it looks free to use.
+ * A test that asserts the wrong outcome (classifying `unknown` as `open`) is more dangerous than no test at all,
+ * so every unknown expression asserts both `status` and `requiresAttribution`.
  */
 
 const assert = require('node:assert/strict');
@@ -66,7 +66,7 @@ test('允许非商业使用但需署名的许可判为 permissive', () => {
 });
 
 test('中文与全角写法同样能识别', () => {
-  // 中文输入法常打出全角字母与全角连字符，NFKC 归一化后必须与半角等价
+  // CJK input methods often produce full-width letters and hyphens; NFKC normalization must make them equivalent to half-width forms.
   const fullwidth = classifyLicense({ licenseName: 'ＣＣ－ＢＹ－ＮＣ ４.０' });
   assert.equal(fullwidth.status, LICENSE_STATUS.PERMISSIVE);
   assert.equal(fullwidth.normalized, NORMALIZED.CC_BY_NC);
@@ -135,7 +135,7 @@ test('无法解析的许可文本归 unknown 而不是猜成最宽松许可', ()
 });
 
 test('只标注版权归属而没有许可时归 unknown 而非 restricted', () => {
-  // 有权利人 ≠ 明确禁止。这两者的处置不同：unknown 要人去确认，restricted 直接拒绝。
+  // Having a rights holder does not mean use is explicitly prohibited. The outcomes differ: `unknown` requires human review, while `restricted` is rejected directly.
   const result = classifyLicense({ licenseName: 'Copyright 2024 某某大学' });
   assert.equal(result.status, LICENSE_STATUS.UNKNOWN);
   assert.equal(result.normalized, NORMALIZED.COPYRIGHT_ONLY);
@@ -151,7 +151,7 @@ test('许可名称没写时退回许可链接识别', () => {
 });
 
 test('许可名称优先于许可链接，不被通用链接带偏', () => {
-  // 站点常把许可链接指向自己的 /license 页；名称才是提供方明确给出的表述
+  // Sites often link to their own `/license` page; the license name is the provider's explicit declaration.
   const result = classifyLicense({
     licenseName: 'All rights reserved',
     licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
@@ -184,7 +184,7 @@ test('isUsableForNote 可直接接受状态字符串，非法状态按不可用�
   assert.equal(isUsableForNote(undefined).ok, false);
 });
 
-/* ---------------- 结构化许可条件（第一轮审查 P2：不能只留一个 status） ---------------- */
+/* ---------------- Structured license conditions (review round 1, P2: status alone is insufficient) ---------------- */
 
 test('分类结果带结构化条件，不再是"一个 status 解释全部"', () => {
   const by = classifyLicense({ licenseName: 'CC BY 4.0' });
@@ -214,7 +214,7 @@ test('BY-ND / NC-SA / NC-ND / GFDL 四者的条件互不相同（上一版把它
   assert.notDeepEqual(ncSa, ncNd);
   assert.notDeepEqual(gfdl, byNd);
 
-  // 具体差异必须落在正确字段上
+  // Each distinction must be represented in the correct field.
   assert.equal(byNd.allowModify, false);
   assert.equal(byNd.allowCommercial, true);
   assert.equal(ncSa.allowCommercial, false);
@@ -230,7 +230,7 @@ test('checkUsage：禁止演绎的图不得改动后使用（裁剪加标注就�
   assert.equal(modified.ok, false);
   assert.match(modified.reason, /禁止演绎|ND/);
 
-  // 原样使用时允许，但仍要署名
+  // Allow unchanged use, but require attribution.
   const asIs = checkUsage(nd, { personalStudy: true, modified: false });
   assert.equal(asIs.ok, true);
   assert.ok(asIs.warnings.some((w) => /署名/.test(w)));
@@ -272,13 +272,13 @@ test('署名信息进入说明，缺失时明确写出未提供', () => {
   const withoutAuthor = classifyLicense({ licenseName: 'CC BY' });
   assert.match(withoutAuthor.note, /作者未提供/);
 
-  // CC0 不需要署名
+  // CC0 does not require attribution.
   const cc0 = classifyLicense({ licenseName: 'CC0' });
   assert.equal(cc0.requiresAttribution, false);
   assert.doesNotMatch(cc0.note, /必须署名/);
 });
 
-/* ---------------- 个人学习自用档（用户明确用途后新增） ---------------- */
+/* ---------------- Personal-study mode (added for the explicitly stated user purpose) ---------------- */
 
 test('个人学习自用：许可未知也可用，但必须署名并要求保留来源', () => {
   const license = classifyLicense({});
