@@ -244,7 +244,7 @@ test('enrichVisuals 未装配时原样返回同一对象（零改动）', async 
   assert.equal(out, draft, '未经视觉桥时必须返回同一个对象，不做无谓复制');
 });
 
-/* ---------------- 引用白名单（盲评发现的越权修复） ---------------- */
+/* ---------------- Reference allowlist (fix for unauthorized references found in blind review) ---------------- */
 
 const sanitizer = require('../note/embed-sanitizer');
 
@@ -449,7 +449,7 @@ test('sanitizer 自身抛错时保留原文，不丢知识', async () => {
   assert.ok(coordinator.stateErrors.length >= 1, '必须留痕');
 });
 
-/* ---------------- 调用链级：只看 HTML 的草稿也必须过过滤器（P1-1） ---------------- */
+/* ---------------- Call-chain level: HTML-only drafts must also pass through the filter (P1-1) ---------------- */
 
 test('只含 HTML 图片、不含 Markdown 图片语法的草稿仍必须被过滤', async () => {
   // The previous caller used markdown.includes('![') to decide whether to run the filter,
