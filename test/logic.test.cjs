@@ -1,5 +1,5 @@
 'use strict';
-/* Video Margin 纯逻辑单测 */
+/* Video Margin pure-logic unit tests */
 const assert = require('node:assert');
 const L = require('../logic.js');
 const { toggleTimelineMarkers } = require('../note-presentation');
@@ -17,7 +17,7 @@ const t = (name, fn) => {
   }
 };
 
-/* ---------- 时间 ---------- */
+/* ---------- Time ---------- */
 t('formatTime', () => {
   assert.strictEqual(L.formatTime(0), '00:00');
   assert.strictEqual(L.formatTime(65), '01:05');
@@ -35,7 +35,7 @@ t('parseTime 与 formatTime 互逆', () => {
   assert.strictEqual(L.parseTime(''), null);
 });
 
-/* ---------- 兼容既有格式 ---------- */
+/* ---------- Backward compatibility ---------- */
 const MX_LINE = '- ![](../../2-源材料/mx-img-x-pt15m55_52s.png) [15:55](https://www.bilibili.com/video/BV1y?t=955#t=15:55.52)';
 
 t('识别 MX 原生格式（图片+链接）', () => {
@@ -71,7 +71,7 @@ t('多条 MX 条目全部识别', () => {
   assert.deepStrictEqual(blocks.map((b) => b.sec), [955, 1396, 1847]);
 });
 
-/* ---------- 插入排序 ---------- */
+/* ---------- Insertion ordering ---------- */
 t('空笔记首条写入', () => {
   const r = L.upsertEntry('', 440, '要点');
   assert.match(r.text, /- \*\*07:20\*\*/);
@@ -117,7 +117,7 @@ t('多行正文缩进成同一列表项', () => {
   const r = L.upsertEntry('', 30, '首行\n- 子项\n| a | b |');
   const lines = r.text.trimEnd().split('\n');
   assert.match(lines[0], /^- \*\*00:30\*\*/);
-  // 标题后允许一个空行（loose list item），其余正文必须缩进两格
+  // Allow one blank line after the heading for a loose list item; all other body lines must be indented by two spaces.
   for (const l of lines.slice(1)) assert.ok(!l.trim() || /^ {2}\S/.test(l), JSON.stringify(l));
 });
 
@@ -150,7 +150,7 @@ t('幂等：同内容二次写入不增长', () => {
   assert.strictEqual((b.match(/01:40/g) || []).length, 1);
 });
 
-/* ---------- 字幕 ---------- */
+/* ---------- Captions ---------- */
 t('sliceSubtitle 取窗口', () => {
   const cues = [{ start: 0, text: '零' }, { start: 100, text: '一' }, { start: 105, text: '二' }, { start: 200, text: '三' }];
   assert.strictEqual(L.sliceSubtitle(cues, 100, 110), '一 二');
@@ -177,7 +177,7 @@ t('字幕去重保留独立重复句、短句及同句的时间覆盖', () => {
   assert.strictEqual(L.sliceSubtitle(out, 5, 7), '一句 一句后半');
 });
 
-/* ---------- 其它 ---------- */
+/* ---------- Other ---------- */
 t('keepLast', () => {
   assert.deepStrictEqual(L.keepLast([1, 2, 3, 4], 2), [3, 4]);
   assert.deepStrictEqual(L.keepLast(null, 2), []);
@@ -211,7 +211,7 @@ t('timestampUrl 拼 t', () => {
   assert.strictEqual(L.timestampUrl('', 440), '');
 });
 
-/* ---------- 密钥与预检 ---------- */
+/* ---------- Secrets and preflight checks ---------- */
 t('resolveKey 密钥库优先、明文回落、都空为 null', () => {
   assert.strictEqual(L.resolveKey({ secret: 'sk-secret', legacy: 'sk-legacy' }), 'sk-secret');
   assert.strictEqual(L.resolveKey({ secret: '', legacy: 'sk-legacy' }), 'sk-legacy');
@@ -222,7 +222,7 @@ t('resolveKey 密钥库优先、明文回落、都空为 null', () => {
 
 t('maskKey 只露首尾', () => {
   const m = L.maskKey('sk-abcdef1234567890');
-  // 16 字符不足 24，按新规则全打码（13~23 字符露出 7 位反而更不安全）
+  // Sixteen characters are shorter than 24, so the new rule masks the entire value; exposing seven characters of a 13–23-character secret would be less safe.
   assert.strictEqual(m, '••••••••');
 
   const long = 'sk-' + 'a'.repeat(28) + '7f3a';
@@ -246,7 +246,7 @@ t('preflightReason 四条失败分支 + 通过', () => {
   const novision = L.preflightReason({ hasKey: true, model: 'deepseek-v4-pro', withImages: true, hasFile: true });
   assert.strictEqual(novision.code, 'novision');
 
-  // 不开图片时 Pro 是合法的
+  // Pro is valid when image input is disabled.
   assert.strictEqual(
     L.preflightReason({ hasKey: true, model: 'deepseek-v4-pro', withImages: false, hasFile: true }).ok,
     true,
@@ -280,23 +280,23 @@ t('videoKey 同一视频归一、不同视频区分', () => {
   const a = 'https://www.bilibili.com/video/BV1mL4y1H7oc/?vd_source=abc';
   const b = 'https://www.bilibili.com/video/BV1mL4y1H7oc?t=146';
   const c = 'https://www.bilibili.com/video/BV1At421h7Ui';
-  // 追踪参数与 t 参数不影响
+  // Tracking parameters and the `t` parameter do not affect identity.
   assert.strictEqual(L.videoKey(a), L.videoKey(b));
   assert.notStrictEqual(L.videoKey(a), L.videoKey(c));
   assert.strictEqual(L.videoKey(a), 'bilibili:BV1mL4y1H7oc');
   assert.strictEqual(L.videoKey('https://www.bilibili.com/video/av12345/?spm=1'), 'bilibili:av12345');
   assert.strictEqual(L.videoKey(''), '');
-  // 分 P 是不同的 key（不同内容），但宽松 key 相同（同一视频）
+  // Each part has a distinct key because it represents different content, while the loose key remains the same for the course video.
   const p2 = 'https://www.bilibili.com/video/BV1mL4y1H7oc?p=2';
   assert.strictEqual(L.videoKey(p2), 'bilibili:BV1mL4y1H7oc#p2');
   assert.strictEqual(L.videoKeyLoose(p2), L.videoKey(a));
-  // 非 B 站保留能区分内容的参数
+  // For non-Bilibili URLs, preserve parameters that distinguish content.
   assert.strictEqual(L.videoKey('https://example.com/a/b'), 'example.com/a/b');
   assert.notStrictEqual(L.videoKey('https://example.com/w?v=1'), L.videoKey('https://example.com/w?v=2'));
 });
 
 t('AI 条目与 MX 手动截图按时间轴混排', () => {
-  // 真实 MX 笔记格式：手动截图的图片行
+  // Real MX note format: an image line from a manually captured screenshot.
   const mx = [
     '- ![](img1.png) [02:26](https://x?t=146#t=02:26.32) ',
     '- ![](img2.png) [05:35](https://x?t=335#t=05:35.31) ',
@@ -305,18 +305,18 @@ t('AI 条目与 MX 手动截图按时间轴混排', () => {
   const head = (t) => `- **${L.formatTime(t)}** · ${L.VM_MARK}`;
 
   let cur = mx;
-  // 故意乱序写入：中间、最前、最后
+  // Deliberately write entries out of order: middle, first, then last.
   for (const t of [400, 30, 800]) cur = L.upsertEntry(cur, t, `AI ${t}`, { head: head(t) }).text;
 
   const { blocks } = L.scanBlocks(cur);
   const secs = blocks.map((b) => b.sec);
   assert.deepStrictEqual(secs, [30, 146, 335, 400, 606, 800], `实际 ${secs}`);
 
-  // 混排：AI 与截图交替出现，不是全堆在末尾
+  // Mixed ordering: AI content and screenshots alternate instead of placing all screenshots at the end.
   const kinds = blocks.map((b) => b.kind);
   assert.deepStrictEqual(kinds, ['bold', 'mx', 'mx', 'bold', 'mx', 'bold'], `实际 ${kinds}`);
 
-  // 原有截图行一字不丢
+  // Preserve every character of existing screenshot lines.
   for (const line of mx.split('\n')) assert.ok(cur.includes(line), `丢了：${line}`);
 });
 
@@ -341,7 +341,7 @@ t('插入到已有 MX 笔记时保留手写正文与 frontmatter', () => {
   assert.deepStrictEqual(blocks.map((b) => b.sec), [60, 120, 180], `实际 ${blocks.map((b) => b.sec)}`);
 });
 
-/* ---------- 审查回归：数据安全 ---------- */
+/* ---------- Review regressions: data safety ---------- */
 
 t('代码块内的示例不被当成条目（围栏保护）', () => {
   const raw = [
@@ -354,7 +354,7 @@ t('代码块内的示例不被当成条目（围栏保护）', () => {
   const { blocks } = L.scanBlocks(raw);
   assert.deepStrictEqual(blocks.map((b) => b.sec), [300], `实际 ${blocks.map((b) => b.sec)}`);
 
-  // 写入后代码块必须原样保留，不能被拆开
+  // Code blocks must remain unchanged after insertion and must not be split.
   const head = `- **${L.formatTime(600)}** · ${L.VM_MARK}`;
   const out = L.upsertEntry(raw, 600, '新笔记', { head }).text;
   assert.ok(out.includes('```md\n- **00:30** 示例写法一\n- **09:00** 示例写法二\n```'), `代码块被破坏：\n${out}`);
@@ -401,7 +401,7 @@ t('同一秒是 MX 手动截图时不覆盖，排在它后面', () => {
   const out = L.upsertEntry(raw, 600, 'AI 也记这一秒', { head }).text;
   assert.ok(out.includes(mx), 'MX 截图被覆盖了');
   assert.ok(out.includes('AI 也记这一秒'), 'AI 条目没写进去');
-  // 截图在前、AI 在后
+  // Screenshots first, followed by AI content.
   assert.ok(out.indexOf(mx) < out.indexOf('AI 也记这一秒'), '顺序错');
 });
 
@@ -426,9 +426,9 @@ t('videoKey 保留分 P，不同 P 不共用笔记', () => {
   const p2 = 'https://www.bilibili.com/video/BV1mL4y1H7oc?p=2';
   assert.notStrictEqual(L.videoKey(p1), L.videoKey(p2));
   assert.strictEqual(L.videoKeyLoose(p1), L.videoKeyLoose(p2), '宽松 key 应认为同一视频');
-  // 非 B 站保留内容参数
+  // Preserve content parameters for non-Bilibili URLs.
   assert.notStrictEqual(L.videoKey('https://x.com/watch?v=AAA'), L.videoKey('https://x.com/watch?v=BBB'));
-  // 追踪参数不影响
+  // Tracking parameters do not affect identity.
   assert.strictEqual(L.videoKey('https://x.com/watch?v=AAA&utm_source=z'), L.videoKey('https://x.com/watch?v=AAA'));
 });
 
