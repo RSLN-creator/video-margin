@@ -119,6 +119,10 @@ AI 生成的笔记仍可能遗漏、误解或错误组织内容。关键公式�
 - [验收标准](ACCEPTANCE.md)：自动化测试与真实运行验收的区别。
 - [GitHub Issues](https://github.com/RSLN-creator/video-margin/issues)：活跃问题与后续计划。
 
+## 开发者验证
+
+测试用例数量以仓库内的 `node tools/test-counts.cjs` 实时输出为准；不要在文档中手工维护固定总数。完整检查由 `npm run test:core`、`npm run test:future` 和 GitHub Actions workflow 执行。
+
 ## 参与反馈
 
 发现问题时，请在 [GitHub Issues](https://github.com/RSLN-creator/video-margin/issues) 提交，并尽量附上：
