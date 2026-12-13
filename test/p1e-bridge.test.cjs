@@ -1,11 +1,13 @@
 'use strict';
 
 /**
- * 采集 → 管道 桥接的契约测试。
+ * Contract tests for the capture-to-pipeline bridge.
  *
- * 这一层最容易犯的错不是"转换失败"，而是**悄悄丢证据**或**猜目标路径**：
- * 少一张截图、字幕区间截错、或把没绑定的任务写进默认目录。
- * 因此测试重心在"证据是否完整"和"不确定时是否老实返回 null"。
+ * The most dangerous failures at this boundary are not conversion errors, but **silently
+ * dropping evidence** or **guessing a destination path**: losing a screenshot, selecting
+ * the wrong caption interval, or writing an unbound task into the default folder.
+ * Tests therefore focus on evidence completeness and returning `null` honestly when the
+ * destination is uncertain.
  */
 
 const assert = require('node:assert/strict');
@@ -16,7 +18,7 @@ const {
 } = require('../adapters/capture-bridge');
 const { buildSequence, frameOrderInSequence } = require('../ai/evidence-builder');
 
-/** 与 FollowSession 产出一致的片段。binding 用浅合并，便于只覆盖某个字段。 */
+/** Create a segment matching `FollowSession` output. Shallow-merge bindings to override individual fields. */
 function makeJob(overrides = {}) {
   const baseBinding = {
     key: 'vault:课程/数字逻辑.mp4',
@@ -52,8 +54,8 @@ test('时间单位：秒转整数毫秒，非法值不污染契约', () => {
 });
 
 test('截图时间：逐项换算，不允许停留在秒', () => {
-  // 这张表是缺陷的原始清单：漏乘 1000 时 24 秒会被记成 24ms，
-  // 与同一段的字幕窗口（0–24000ms）错开约一千倍。
+  // This table records the original regression: without multiplying by 1,000, 24 seconds
+  // becomes 24 ms, roughly three orders of magnitude away from the caption window (0–24,000 ms).
   const table = [
     [0, 0],
     [8, 8000],
@@ -163,7 +165,7 @@ test('字幕只取与窗口重叠的部分，且边界被夹到窗口内', () =>
   assert.ok(!texts.includes('完全在外面'), '窗口外字幕不得进入证据');
   assert.ok(texts.includes('跨窗口开头'));
   assert.ok(texts.includes('跨窗口结尾'));
-  // 边界夹取：不允许字幕时间超出任务区间
+  // Clamp boundaries so caption timestamps cannot extend beyond the task interval.
   for (const cue of out) {
     assert.ok(cue.startMs >= 0, `${cue.text}: startMs 不得为负`);
     assert.ok(cue.endMs <= 45000, `${cue.text}: endMs 不得超出窗口`);
@@ -238,10 +240,12 @@ test('jobId 由 sourceKey 与范围稳定推导', () => {
 });
 
 test('证据文本里的截图时间与本段毫秒一致，不显示成 00:00', async () => {
-  // 端到端最容易骗过人的一处：正文由字幕撑起来，截图时间错了也看不出来。
-  // 所以直接检查证据文本的时间戳，那才是模型真正收到的东西。
-  // 场景刻意设为"只有一张 12 秒的截图"：漏乘 1000 时它会被标成 00:00，
-  // 与真实首帧无法区分，因此只在有真实首帧时才允许出现 00:00。
+  // This end-to-end case is easy to miss: captions can make the note look correct even
+  // when screenshot timestamps are wrong. Inspect the evidence text directly, because
+  // that is what the model actually receives.
+  // The fixture deliberately contains only one screenshot at 12 seconds. Omitting the
+  // factor of 1,000 would label it 00:00, indistinguishable from the true first frame;
+  // therefore 00:00 is valid only when an actual first frame exists.
   const job = makeJob({
     from: 0,
     to: 30,
@@ -276,15 +280,17 @@ test('截图与字幕在证据序列里交错，顺序按毫秒排列', async ()
 });
 
 /*
- * 音频证据曾经被显式丢弃：2.0 早期没有音频字段，于是桥接层挂一个
- * asrDropped: true，调用方弹一句"本段只依据截图生成"。
+ * Audio evidence used to be explicitly discarded: early 2.0 had no audio field, so the
+ * bridge set `asrDropped: true` and the caller displayed "this segment was generated from
+ * screenshots only".
  *
- * 那个设计已经撤销——ASR 现在是 P2 的正式证据能力。这组测试随之改变：
- * 不再断言"音频被标记为丢弃"，而是断言"音频真的进了证据包，且区间来自样本"。
- * 断言方向反了是因为**产品行为反了**，不是因为原来测错了。
+ * That design has been removed. ASR is now a supported P2 evidence capability, so these
+ * tests no longer assert that audio is marked as discarded. They assert that audio enters
+ * the evidence package and that its interval comes from captured samples. The assertions
+ * changed because **the product behavior changed**, not because the original tests were wrong.
  */
 
-/** 造一段有声音的 PCM，供音频转换测试用。 */
+/** Create non-silent PCM samples for audio-conversion tests. */
 function pcmBase64(samples, amplitude = 0.5) {
   const pcm = new Float32Array(samples);
   for (let i = 0; i < samples; i += 1) pcm[i] = i % 2 ? amplitude : -amplitude;
@@ -324,7 +330,7 @@ test('旧形状的 chunks 也能转成可落盘的 PCM（区间取 chunk 自带�
   assert.ok(out.pcmBase64, '必须产出一份可落盘的 PCM');
   assert.equal(out.startMs, 12000, '区间来自 chunk 的播放位置，不是片段区间');
   assert.equal(out.endMs, 13000);
-  // 6 个 float32 = 24 字节
+  // Six float32 values occupy 24 bytes.
   assert.equal(Buffer.from(out.pcmBase64, 'base64').length, 24);
 });
 
