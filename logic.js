@@ -9,7 +9,7 @@
 
 const audioEvidence = require('./domain/audio-evidence');
 
-/** 秒 -> mm:ss（>=1h 用 h:mm:ss） */
+/** Format seconds as mm:ss, or h:mm:ss when the duration is at least one hour. */
 function formatTime(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600);
@@ -19,7 +19,7 @@ function formatTime(sec) {
   return h > 0 ? `${h}:${p(m)}:${p(ss)}` : `${p(m)}:${p(ss)}`;
 }
 
-/** 解析 mm:ss / h:mm:ss / 纯秒 */
+/** Parse mm:ss, h:mm:ss, or a plain seconds value. */
 function parseTime(text) {
   if (typeof text === 'number') return Number.isFinite(text) ? text : null;
   const raw = String(text == null ? '' : text).trim();
@@ -327,14 +327,15 @@ function upsertManagedEntry(raw, heading, at, markdown, options) {
 }
 
 /**
- * 确保笔记里有专属的「随堂笔记」章节。
+ * Ensure the note contains a dedicated managed lesson-notes section.
  *
- * 位置规则（按优先级）：
- *   1. 已有同名标题 → 原样返回；
- *   2. 有受管条目 → 插在第一条之前（旧笔记升级时把已有条目收进章节）；
- *   3. 有 iframe / 封面图 → 插在最后一块媒体嵌入之后；
- *   4. 都没有 → 插在 frontmatter 之后。
- * 标题前后各留一个空行，避免像上次那样直接贴在 iframe 下面。
+ * Insert it using this priority order:
+ * 1. If a heading with the target name already exists, leave the note unchanged.
+ * 2. If managed entries exist, insert the heading before the first one.
+ * 3. If the note contains an iframe or cover image, insert after the last media embed.
+ * 4. Otherwise, insert immediately after the frontmatter.
+ *
+ * Leave one blank line before and after the heading so it does not run into an iframe.
  */
 function ensureManagedSection(body, heading) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
@@ -389,10 +390,12 @@ function ensureManagedSection(body, heading) {
 }
 
 /**
- * 删掉指定的块（只删块自己的行，别处一个字不动）。
- * 整理笔记时先把受管块摘掉，再按时间插回合并后的结果。
- * @param {string} body
- * @param {Array<{start:number,bodyEnd:number}>} targets 需按 start 升序
+ * Remove only the lines belonging to the specified blocks.
+ *
+ * Reorganization first removes plugin-managed blocks, then inserts the merged
+ * result in chronological order. Never modify any line outside the target blocks.
+ *
+ * @param {Array<{start:number,bodyEnd:number}>} targets Targets sorted by start offset
  */
 function removeBlocks(body, targets) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
@@ -405,7 +408,7 @@ function removeBlocks(body, targets) {
   return lines.join('\n');
 }
 
-/** 从块文本里取出"头部行"与"正文" */
+/** Split a block into its header line and body. */
 function splitBlockText(text) {
   const ls = String(text || '').replace(/\r\n/g, '\n').split('\n');
   const head = ls.shift() || '';
@@ -413,7 +416,7 @@ function splitBlockText(text) {
   return { head, body };
 }
 
-/** 取 [from,to] 窗口内字幕并合并 */
+/** Select and merge subtitle cues overlapping the [from, to] window. */
 function sliceSubtitle(cues, fromSec, toSec) {
   if (!Array.isArray(cues) || !cues.length) return '';
   const lo = Math.max(0, Math.min(fromSec, toSec));
@@ -453,7 +456,7 @@ function dedupeCues(cues) {
   return result;
 }
 
-/** 保留数组尾部最多 max 个 */
+/** Keep at most the last max items in an array. */
 function keepLast(arr, max) {
   const m = Math.max(0, max | 0);
   if (!Array.isArray(arr) || arr.length <= m) return arr || [];
@@ -496,8 +499,8 @@ function normalizeNoteMath(markdown) {
  /** Convert Float32 samples to 16-bit PCM WAV (DeepSeek ASR accepts WAV/Ogg). */
  *
  * The implementation lives in domain/audio-evidence.encodeWavPcm16. Keep byte output identical between old and new paths so the same audio does not produce different durations or transcript evidence.
- * 完全相同的字节，否则同一段音频会有两个时长、两份转写依据。这里只做转出，
- * 保持旧调用点的签名不变。
+ Use identical encoded bytes so the same audio segment cannot produce different durations or transcript evidence.
+ Keep the legacy call signature unchanged for existing callers.
  */
 function encodeWavPcm16(channels, sampleRate) {
   return audioEvidence.encodeWavPcm16(channels, sampleRate);
@@ -521,7 +524,7 @@ function cleanSourceUrl(url) {
 /**
  /** Build a jump URL containing the requested playback time. */
  * Use searchParams.set rather than manual concatenation; an existing t parameter could otherwise be duplicated and the browser may honor the first value.
- * 手工拼会得到 ?t=146&t=955，浏览器取第一个，跳转落到错误位置。
+ // Manual concatenation can create ?t=146&t=955; browsers may honor the first value and seek to the wrong time.
  */
 function timestampUrl(url, sec) {
   const base = cleanSourceUrl(url);
@@ -639,7 +642,7 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
   //
   // In per-course mode, noteTargetPath() passes the course identity without #pN because binding and naming share a key.
   // That made the part number appear empty and skipped this branch, causing both ownership strategies to generate the same filename.
-  // 这段分支永远不执行——两种归属算出同一个文件名，per-course 实际失效。
+  // This would make both ownership strategies resolve to the same filename and disable per-course naming.
   // Determine multi-part membership by comparing the course identity with the original key.
   const isPartOfCourse = part > 0 || course !== String(key || '');
   if (grouping === NOTE_GROUPING.PER_COURSE && isPartOfCourse) {
@@ -653,10 +656,10 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
  *
  * Bilibili parts often share identical titles; naming only by title would create a generic (2) suffix that does not tell the user which part a note contains.
  * The resulting filenames would be indistinguishable from the user's perspective.
- * 无法分辨哪篇是哪一集。
+ * The generic suffix does not identify which part a note belongs to.
  *
  * Do not append a part number unconditionally in noteNameFor(): that would rename existing user files.
- * （现在库里的 `P3 验证.md` 之类会全部变样），而这属于用户资产。
+ * Renaming existing files such as P3 validation notes would modify user-owned assets.
  * Add the part number only when a collision actually occurs, leaving existing notes unchanged.
  *
  @param {string} base Resolved destination path without the .md extension
@@ -790,7 +793,7 @@ function preflightReason(ctx) {
 
 /**
  /** Interpolate refraction strength with easing for interactive transitions. */
- * 指针进入 → 变厚；按下 → 更厚；松开 → 弹回。
+ * Pointer enters -> increase intensity; pointer down -> increase it further; pointer up -> ease back.
  @param {number} from Starting strength
  @param {number} to Target strength
  @param {number} t Progress from 0 to 1
@@ -810,7 +813,7 @@ function tweenScale(from, to, t, bounds) {
  *
  * Classify by HTTP status first and use response text only as a fallback.
  * Matching text first could misclassify HTTP 500 upstream 401 as an invalid key and direct users to replace a valid credential.
- * 引导用户去改一把本来正确的密钥。
+ * Do not tell the user to replace a valid key because an upstream response contains a misleading status string.
  */
 function errorCode(err) {
   const m = String((err && err.message) || err || '');
