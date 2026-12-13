@@ -218,15 +218,15 @@ test('待核实 callout 收拢允许移动，但不能丢疑点', () => {
 /* 章节续写：确定性拦截的盲区                                              */
 /* ------------------------------------------------------------------------ */
 /*
- * 真实缺陷（docs/p2-course-regression.md）：
- *   `电荷密度与电场的高斯定律` 之后，模型又建了
- *   `电场的高斯定律：积分形式与微分形式`。
- * 原有规则只拦"归一化后完全相同"，这两个标题字面不同，于是漏过。
+ * Real defect documented in docs/p2-course-regression.md:
+ * After a section on Gauss's law for charge density and electric fields, the model created another section titled
+ * Gauss's law for electric fields: integral and differential forms.
+ * The previous rule caught only exact matches after normalization, so these differently worded headings were not merged.
  *
- * 下面同时锁住两个方向，缺一不可：
- *   - 该并的必须并（续写后缀、包含关系）
- *   - 不该并的绝不能并（同词不同节）
- * 第二条更重要：误并会把两节内容塞进一个标题，读者再也分不清讲到哪。
+ * Protect both directions; neither is optional:
+ * - Merge sections that should continue (continuation suffixes and containment relationships).
+ * - Never merge sections that share a term but represent different topics.
+ * The second rule is more important: a false merge combines two chapters under one heading and makes the learning sequence impossible to follow.
  */
 
 const SECTIONS = [
@@ -263,8 +263,8 @@ test('包含关系：子话题标题并入覆盖它的既有节', () => {
 });
 
 test('同词不同节绝不能并：恒定磁场的高斯定律是新章节', () => {
-  // 与 `电荷密度与电场的高斯定律` 共享"高斯定律"，但这是另一节内容。
-  // 若此处被并掉，磁场的整节内容会挂到电场标题下，属于丢内容。
+  // This heading shares the term "Gauss's law" with the earlier section but represents a different topic.
+  // Merging it would place an entire magnetic-field section under an electric-field heading and lose the distinction.
   const result = normalize('恒定磁场的高斯定律');
   assert.equal(result.section.action, SECTION_ACTION.START, '不同主题必须允许新建');
 });
@@ -284,7 +284,7 @@ test('续写后缀剥离可识别且不误剥离正常词', () => {
   const { stripContinuationSuffix } = require('../note/markdown-assembler');
   assert.equal(stripContinuationSuffix('电场的高斯定律（续）'), '电场的高斯定律');
   assert.equal(stripContinuationSuffix('电场 续写'), '电场');
-  // `继续`/`后续` 是正常词，不该被当作续写后缀
+  // Words meaning "continue" or "subsequent" in ordinary titles must not be treated as continuation suffixes.
   assert.equal(stripContinuationSuffix('继续讨论'), null);
   assert.equal(stripContinuationSuffix('后续章节'), null);
   assert.equal(stripContinuationSuffix('续'), null, '只剩后缀时没有主体，不剥');
@@ -301,10 +301,10 @@ test('并入时保留既有标题，不改写历史', () => {
 /* uncertainClaims 的渲染出口（F-01）                                       */
 /* ------------------------------------------------------------------------ */
 /*
- * 缺陷背景：这个字段 2.0 起就存在，但既没有渲染出口也进不了正文——
- * 等于模型按提示词诚实标注的东西全部落进没人看的地方。
- * 现在它有确定出口：本段正文之后的折叠 callout。选 callout 而不是
- * "只在插件 UI 里显示"，是因为笔记要能在关掉插件后照常读。
+ * Defect background: this field existed from version 2.0 but had neither a rendering path nor a place in the note body,
+ * so review items that the model correctly returned under the prompt were stored somewhere users never saw.
+ * It now has a defined output: a collapsed callout immediately after the current segment body. Use a callout rather than
+ * a plugin-only UI panel because notes must remain readable after the plugin is disabled or closed.
  */
 
 const CLAIM = {
@@ -359,8 +359,8 @@ test('缺可选字段时只渲染存在的信息，不补"未知"占位词', () 
 });
 
 test('公式护栏的行内说明不重复进末尾区块', () => {
-  // 护栏（ai/formula-guard）已把"公式被改写"写在那段正文末尾原位。
-  // 再汇总一遍会让同一件事出现两次，且末尾这份对不上具体哪条公式。
+  // The formula guard (ai/formula-guard) has already placed the rewrite explanation beside the affected body passage.
+  // Adding it again would duplicate the same event and detach the explanation from the specific formula.
   const guarded = {
     id: `${INLINE_CLAIM_ID_PREFIX}guard-dz`,
     claim: '板书中的 dz 在证据里找不到',
@@ -377,12 +377,12 @@ test('公式护栏的行内说明不重复进末尾区块', () => {
 /* 正文占位语回归（F-01 的验收断言）                                        */
 /* ------------------------------------------------------------------------ */
 /*
- * 用户看到的缺陷原文是"（此处板书不清，待核对）"这类夹在知识句子中间的旁白。
- * 它来自提示词的显式指令（follow-note.js 旧版第 35/44/57/158/187 行），
- * 不是模型的偶发习惯。这组断言守两件事：
- *   1) 走完整条组装链路后，正文里不再出现这类占位语；
- *   2) 合法的"缺口交代"（\cdots、待核实 callout）不被误杀。
- * 只查第 1 条会让修复退化成"把待核实内容也一起删掉"。
+ * The user-facing defect was placeholder narration inserted into knowledge sentences to say that a board expression was unclear and needed review.
+ * This behavior came from explicit prompt instructions in an older version of follow-note.js,
+ * not from an occasional model preference. These assertions protect two requirements:
+ * 1. Placeholder narration must not appear in the body after the full assembly pipeline runs.
+ * 2. Valid gap markers (`\cdots`) and review callouts must not be removed.
+ * Checking only the first condition could turn the fix into deleting all review information as well.
  */
 
 const PLACEHOLDER_PATTERN = /此处板书不清|待核对|图没看清/;
@@ -390,7 +390,7 @@ const PLACEHOLDER_PATTERN = /此处板书不清|待核对|图没看清/;
 test('真实链路组装出的正文不含"此处板书不清/待核对/图没看清"', () => {
   const draft = {
     section: { action: SECTION_ACTION.START, sectionId: 'sec-3', title: '静电场的高斯定律' },
-    // 新口径下的正文：缺口用 \cdots 原地留白，不夹旁白
+    // Under the current policy, preserve unreadable portions in place with `\cdots` rather than inserting narration.
     markdown: [
       '对于球对称的电荷分布，电场方向沿径向，因此可选择同心球面作为高斯面。',
       '板书给出的积分式为 $\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,d\\cdots$，',
@@ -404,7 +404,7 @@ test('真实链路组装出的正文不含"此处板书不清/待核对/图没�
 
   assert.equal(PLACEHOLDER_PATTERN.test(block.text), false, `正文里仍有占位语：${block.text}`);
   assert.equal(PLACEHOLDER_PATTERN.test(merged), false, '合并进笔记后同样不得出现占位语');
-  // 负向保护：缺口本身与待核实内容必须都还在，不能被"清理占位语"顺手删掉
+  // Negative protection: preserve both the gap marker and review information; placeholder cleanup must not remove them.
   assert.ok(block.text.includes('\\cdots'), '缺口保留写法不能被误杀');
   assert.ok(block.text.includes('> [!question]- 待核实'), '待核实区块必须存在');
   assert.ok(block.text.includes('未见 $dz$'), '待核实内容要完整');
@@ -412,8 +412,8 @@ test('真实链路组装出的正文不含"此处板书不清/待核对/图没�
 });
 
 test('待核实区块里的"待核对"式措辞不会被误判为正文占位语', () => {
-  // 反向保护：callout 内是结构化信息的自然语言表述，它和正文旁白不是一回事。
-  // 断言只针对正文主体，否则下一步就会有人为了"断言通过"把待核实内容删掉。
+  // Callout text is a natural-language rendering of structured review data; it is not placeholder narration in the body.
+  // Apply this assertion only to the knowledge body; otherwise someone could make the test pass by deleting the review information.
   const draft = {
     section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-1' },
     markdown: '这一段推导完整，可以直接读懂。',
