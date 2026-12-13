@@ -5,18 +5,18 @@ const {
 } = require('../domain/coverage-index');
 
 /**
- * 课程覆盖索引的持久化适配器。
+ * Persistence adapter for the course-coverage index.
  *
- * 这个模块是什么：把 domain/coverage-index 的纯判定接到真实存储上。
- * 覆盖记录单独一个文件 `coverage.json`，与任务账本分开：
- *   - 任务账本记录"每个片段处理到哪一步"，会随任务结束后仍保留；
- *   - 覆盖索引记录"哪些课程时间范围已经写进哪篇笔记"，只增不改，用于判重。
+ * This module connects the pure decisions in domain/coverage-index to persistent storage.
+ * Coverage records live in a separate coverage.json file, independent of the job ledger:
+ * - The job ledger records the processing state of each segment and remains available after the job completes.
+ * - The coverage index records which course time ranges have been written to which notes. It is append-only and used for deduplication.
  *
- * 不可违反的约束：
- *   - 只在提交成功后 append（由调用方保证），失败/未提交绝不提前记录。
- *   - schemaVersion 高版本拒绝，与 job-store 同样的回退保护。
- *   - 同一 jobId 只记一次；多区间任务必须一次原子写入。
- *   - 读盘失败不能当成"没有记录"：宁可报错也不要把已覆盖的内容重写一遍。
+ * Invariants:
+ * - Append only after a successful commit, guaranteed by the caller. Never record failed or uncommitted jobs.
+ * - Reject newer schemaVersion values using the same rollback protection as job-store.
+ * - Record each jobId once. A job containing multiple intervals must be persisted atomically.
+ * - Never treat a read failure as an empty index. Prefer an explicit error over rewriting content that may already be covered.
  */
 
 const COVERAGE_SCHEMA_VERSION = 1;
@@ -99,7 +99,7 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
     cache = next;
   }
 
-  // 所有覆盖索引写操作串行化，避免并发批次读到同一旧快照后互相覆盖。
+  // Serialize coverage-index writes so concurrent batches cannot overwrite one another from the same stale snapshot.
   let mutationTail = Promise.resolve();
   function serializeMutation(operation) {
     const task = mutationTail.then(operation);
@@ -108,10 +108,10 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
   }
 
   /**
-   * 原子记录一个任务的全部覆盖时间片。
+   * Atomically record all covered intervals produced by one job.
    *
-   * 先在内存副本上应用并校验整个批次，再只执行一次 persist；
-   * 多区间任务不会出现"前两段已写、第三段失败"的半份覆盖账本。
+   * Apply and validate the entire batch on an in-memory copy, then persist once.
+   * This prevents a partial ledger where the first two intervals are written but the third fails.
    */
   async function appendManyUnlocked(entries = []) {
     if (!Array.isArray(entries) || entries.length === 0) {
@@ -142,35 +142,35 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
   return {
     threshold,
 
-    /** 查是否已被覆盖。 */
+    /** Check whether a segment is already covered. */
     async find({ segment }) {
       const data = await load();
       return findCovering({ segment, records: data.records, threshold });
     },
 
-    /** 记录一个区间；同一 jobId 重复调用是幂等的。 */
+    /** Record one interval; repeated calls with the same jobId are idempotent. */
     async append(args) {
       return appendMany([args]);
     },
 
-    /** 一次原子记录一个任务产生的全部新增时间片。 */
+    /** Atomically record all new intervals produced by one job. */
     appendMany,
 
-    /** 某篇笔记在某门课下已覆盖的区间，供诊断与 UI。 */
+    /** Return intervals already covered by a note within a course for diagnostics and the UI. */
     async rangesFor({ media, targetPath }) {
       const data = await load();
       return coveredRanges(data.records, { media, targetPath });
     },
 
-    /** 全量记录（诊断用）。 */
+    /** Return all records for diagnostics. */
     async all() {
       const data = await load();
       return data.records.slice();
     },
 
     /**
-     * 清除指定 jobId 的覆盖记录（只允许用户在覆盖对账里显式确认后调用）。
-     * 返回实际删除条数；同一 jobId 的多区间会一起删除。
+     * Remove coverage records for a jobId. Call this only after the user explicitly confirms the action in coverage reconciliation.
+     * Return the number of records actually removed; all intervals belonging to that jobId are removed together.
      */
     async removeByJobIds(jobIds) {
       return serializeMutation(async () => {
@@ -184,7 +184,7 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
       });
     },
 
-    /** 测试与"清除某课程记录"用。 */
+    /** Used by tests and explicit course-record cleanup. */
     async clear() {
       return serializeMutation(async () => {
         // Drain an in-progress initial read before replacing the snapshot, or its
@@ -194,7 +194,7 @@ function createCoverageStore({ read, write, threshold = DEFAULT_THRESHOLD }) {
       });
     },
 
-    /** 仅测试用：丢弃内存缓存，强制下次读盘。 */
+    /** Test-only: discard the in-memory cache and force the next operation to read from disk. */
     _reset() {
       cache = null;
     },
