@@ -4,9 +4,9 @@
  * CLI entry point for migrating legacy asset directories.
  *
  * Usage:
- *   node tools/migrate-legacy-assets.cjs --vault <库根>            # default dry run
- *   node tools/migrate-legacy-assets.cjs --vault <库根> --apply    # apply the migration
- *   node tools/migrate-legacy-assets.cjs --vault <库根> --verify   # verify integrity only
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root>            # default dry run
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root> --apply    # apply the migration
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root> --verify   # verify integrity only
  *
  * Rollback metadata is written under `<vault-root>/.obsidian/plugins/video-margin/pipeline2/migrations/`.
  * Each file record includes the source path, destination path, hash, and byte count; note records include the hash before rewriting.
@@ -29,7 +29,7 @@ const has = (name) => process.argv.includes(name);
 function main() {
   const vault = arg('--vault');
   if (!vault) {
-    console.error('需要 --vault <库根>');
+    console.error('需要 --vault <vault-root>');
     process.exitCode = 2;
     return;
   }
