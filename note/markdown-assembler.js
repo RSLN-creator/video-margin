@@ -293,7 +293,7 @@ function assembleBlock(draft, options = {}) {
   if (!body) throw new Error('草稿正文为空，拒绝组装');
   const section = draft.section || {};
   const start = section.action === SECTION_ACTION.START && section.title;
-  // 待核实区块紧跟本段正文，不插进正文中间：正文是知识，区块是核对清单。
+  // Keep the review callout after the segment body so it does not interrupt the explanation.
   const callout = uncertainClaimsCallout(draft.uncertainClaims);
   const suffix = callout ? `\n\n${callout}` : '';
 
@@ -302,8 +302,8 @@ function assembleBlock(draft, options = {}) {
   }
   const depth = Number.isInteger(options.depth) && options.depth >= 3 ? options.depth : 3;
   const hashes = '#'.repeat(Math.min(4, depth));
-  // 模型常在正文里重复写一遍本节标题（H2），而装配又会按 section.title 生成 H3，
-  // 结果同一标题出现两次。标题重复时删掉正文里那一行，只保留装配生成的标题。
+  // The model may repeat the section title in its body while the assembler also emits
+  // section.title. Remove the duplicate first heading and keep the canonical assembler heading.
   const bodyWithoutTitle = body.replace(/^#{1,4}\s+([^\n]+)\n+/, (all, text) =>
     (String(text).trim() === String(section.title).trim() ? '' : all));
   return { text: `${hashes} ${String(section.title).trim()}\n\n${bodyWithoutTitle}${suffix}\n`, sectionStarted: true };
