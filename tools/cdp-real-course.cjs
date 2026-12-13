@@ -1,20 +1,16 @@
 'use strict';
 
 /**
- * 隔离库真实播放闭环驱动（CDP）。
+ * Drive an isolated real-playback acceptance run through the Chrome DevTools Protocol.
  *
- * 这个脚本是什么：通过 Obsidian 的 --remote-debugging-port 连进真实 Electron，
- * 在**真实播放器**里打开 B 站课程、点真实工具栏按钮启动跟随，
- * 然后只观察，不做任何注入。采集 → settle → ingest → 模型 → Markdown
- * 全部由插件自己完成。
+ * The tool connects to a real Obsidian Electron instance, opens a Bilibili course,
+ * starts follow through the plugin UI, and observes the resulting pipeline.
+ * Capture, settling, ingestion, model requests, and Markdown writes remain owned
+ * by the plugin; this helper does not inject pipeline data.
  *
- * 为什么必须这样做：直接调 coordinator.ingest 构造输入只能证明"管道能跑"，
- * 不能证明"真实播放器触发时管道能跑"——上一轮明确要求过这个区别。
- *
- * 安全边界：
- *   - 只连隔离库（vm-isolated-vault），不碰正式库；
- *   - 不修改正式库文件；
- *   - 播放器静音；窗口不抢焦点（用 --user-data-dir 独立实例）。
+ * Keep the run isolated from the user's normal vault and profile. Configure
+ * executable, vault, user-data directory, and debug port through environment
+ * variables or command-line options rather than machine-specific paths.
  */
 
 const http = require('node:http');
@@ -22,12 +18,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const EXE = 'D:\\2_Download_Main\\1_Obsidian_efficiency\\Obsidian.exe';
-const ISO_VAULT = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault';
-const ISO_USERDATA = 'D:\\9_Code_Workspace\\_work\\vm-isolated-userdata';
-const PORT = 9333;
+const EXE = process.env.VIDEO_MARGIN_OBSIDIAN_EXE || '';
+const ISO_VAULT = process.env.VIDEO_MARGIN_TEST_VAULT || '';
+const ISO_USERDATA = process.env.VIDEO_MARGIN_TEST_USER_DATA_DIR || '';
+const configuredPort = Number(process.env.VIDEO_MARGIN_CDP_PORT || 9333);
+const PORT = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535
+  ? configuredPort
+  : 9333;
 
-/* ---------------- 极简 CDP 客户端 ---------------- */
+function option(name, fallback) {
+  const index = process.argv.indexOf(`--${name}`);
+  return index >= 0 && process.argv[index + 1] && !process.argv[index + 1].startsWith('--')
+    ? process.argv[index + 1]
+    : fallback;
+}
+
+/* ---------------- CDP client ---------------- */
 
 function httpJson(url) {
   return new Promise((resolve, reject) => {
@@ -44,14 +50,11 @@ async function listTargets() {
 }
 
 /**
- * 选出**主窗口**的 page 目标。
+ * Select the main Obsidian page target.
  *
- * 为什么不能直接用「第一个 type === 'page'」：设置窗口是独立目标（title 以「设置」
- * 开头、url 为 about:blank），它的上下文里没有 `app`。一旦用户打开过设置，
- * 「第一个 page」就可能是它，于是所有依赖 `app.*` 的工具都会报
- * `app is not defined` —— 这个坑已经在两个工具里各踩过一次。
- *
- * 判据按可靠性排序：app:// 的页面 → 标题不像设置窗口的 → 兜底第一个。
+ * Settings windows are separate page targets and do not expose the Obsidian
+ * application object. Prefer the app:// window, then a non-settings page, and
+ * only then fall back to the first page target.
  */
 function pickMainTarget(targets) {
   const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
@@ -61,12 +64,12 @@ function pickMainTarget(targets) {
     || null;
 }
 
-/** 选出设置窗口的目标（没有则 null）。 */
+/** Return the settings window target, or null when it is not open. */
 function pickSettingsTarget(targets) {
   return (targets || []).find((t) => t.type === 'page' && /^设置/.test(t.title || '')) || null;
 }
 
-/** 用 Node 内置 WebSocket 连 CDP。 */
+/** Connect to the debugging endpoint using Node's built-in WebSocket client. */
 async function connect(wsUrl) {
   const ws = new WebSocket(wsUrl);
   await new Promise((res, rej) => {
@@ -94,7 +97,7 @@ async function connect(wsUrl) {
       if (pending.has(myId)) { pending.delete(myId); reject(new Error(`timeout: ${method}`)); }
     }, 30000);
   });
-  /** 求值并返回 JS 值（awaitPromise + 结构化返回）。 */
+  /** Evaluate an expression and return its structured value. */
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', {
       expression, awaitPromise: true, returnByValue: true, userGesture: true,
@@ -109,16 +112,29 @@ async function connect(wsUrl) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/* ---------------- 启动与连接 ---------------- */
+/* ---------------- Launch and connection ---------------- */
 
 function launch() {
+  const executable = option('obsidian', EXE);
+  const vault = option('vault', ISO_VAULT);
+  const userDataDir = option('user-data-dir', ISO_USERDATA);
+  if (!executable || !path.isAbsolute(executable) || !fs.existsSync(executable)) {
+    throw new Error('Set VIDEO_MARGIN_OBSIDIAN_EXE or pass --obsidian with an existing executable path.');
+  }
+  if (!vault || !path.isAbsolute(vault) || !fs.existsSync(vault) || !fs.statSync(vault).isDirectory()) {
+    throw new Error('Set VIDEO_MARGIN_TEST_VAULT or pass --vault with an existing absolute test-vault path.');
+  }
+  if (!userDataDir || !path.isAbsolute(userDataDir)) {
+    throw new Error('Set VIDEO_MARGIN_TEST_USER_DATA_DIR or pass --user-data-dir with an absolute isolated profile path.');
+  }
+
   const args = [
-    `--user-data-dir=${ISO_USERDATA}`,
+    `--user-data-dir=${userDataDir}`,
     '--no-sandbox',
-    `--vault=${ISO_VAULT}`,
+    `--vault=${vault}`,
     `--remote-debugging-port=${PORT}`,
   ];
-  const child = spawn(EXE, args, { detached: true, stdio: 'ignore' });
+  const child = spawn(executable, args, { detached: true, stdio: 'ignore' });
   child.unref();
   return child;
 }
@@ -127,7 +143,7 @@ async function waitForTarget({ timeoutMs = 90000 } = {}) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const targets = await listTargets();
-    const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    const page = pickMainTarget(targets);
     if (page) return page;
     await sleep(1000);
   }
