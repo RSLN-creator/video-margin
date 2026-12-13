@@ -60,7 +60,6 @@ function pickMainTarget(targets) {
   const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
   return pages.find((t) => /^app:\/\//.test(t.url || ''))
     || pages.find((t) => !/^设置/.test(t.title || ''))
-    || pages[0]
     || null;
 }
 
