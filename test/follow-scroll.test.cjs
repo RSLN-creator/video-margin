@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 跟随自动滚动：**只滚，不抢焦点**。
+ * Automatic scrolling during follow mode: **scroll without stealing focus**.
  *
- * 这是硬约束而非体验偏好。跟随期间用户很可能正在视频里拖进度、选集，
- * 或正在别的分栏里读东西。任何 setActiveLeaf / focus() 都会把光标从手上
- * 夺走——打字打到一半跳走，比"没自动滚"糟得多。
+ * This is a hard constraint, not a UX preference. During follow mode, users may seek or switch parts in the video,
+ * or read in another pane. Calling `setActiveLeaf` or `focus()` would take the cursor away from them,
+ * and interrupting typing is worse than not scrolling automatically.
  *
- * 守四条：
- *   1. 编辑器所在叶子不是活动叶子 → 完全不动（用户没在看，滚了也是白滚）；
- *   2. 用户往上翻了（视口不在底部）→ 不滚（他正在读旧内容）；
- *   3. 满足条件时只调 editor.scrollIntoView，**绝不调用** setActiveLeaf/focus；
- *   4. 已取消 / 卸载中 / 滚动抛错时，不影响写入结果、不打扰用户。
+ * Protect four invariants:
+ *   1. If the editor's leaf is not active, do nothing; the user is not viewing it, so scrolling would be pointless.
+ *   2. If the user has scrolled upward and the viewport is not at the bottom, do not scroll; they are reading older content.
+ *   3. When the conditions are met, call only `editor.scrollIntoView`; **never call** `setActiveLeaf` or `focus`.
+ *   4. If cancelled, unloading, or scrolling throws, do not affect persistence or interrupt the user.
  */
 
 const assert = require('node:assert/strict');
@@ -20,7 +20,7 @@ const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 const FILE = { path: 'Video Notes/课程.md', basename: '课程', extension: 'md' };
 
-/** 造一个带可控编辑器的插件实例。 */
+/** Create a plugin instance with a controllable editor. */
 function makePlugin({ active = true, cursorLine = 100, lineCount = 101, throwOnScroll = false, scrollTop = null } = {}) {
   const { PluginClass } = loadSettingTab();
   const plugin = Object.create(PluginClass.prototype);
@@ -28,7 +28,7 @@ function makePlugin({ active = true, cursorLine = 100, lineCount = 101, throwOnS
   const editor = {
     lineCount: () => lineCount,
     getCursor: () => ({ line: cursorLine, ch: 0 }),
-    // 真实 Editor 接口：getDoc().height 是文档总高，getScrollInfo() 给视口位置。
+    // Real Editor API: `getDoc().height` returns the full document height, and `getScrollInfo()` returns the viewport position.
     getDoc: () => ({ height: 5000 }),
     getScrollInfo: () => (scrollTop === null ? undefined : { top: scrollTop, height: 800 }),
     scrollIntoView: (_range, center) => {
@@ -71,10 +71,10 @@ test('用户往上翻了（视口在顶部）→ 不滚', () => {
 });
 
 /**
- * 光标位置 ≠ 滚动位置。两个方向都要守：
- *   - 插件追加内容不移动光标：用户滚到顶部读旧内容时光标仍在末尾，
- *     只判光标会把他从顶部拽回底部；
- *   - 从没点过这篇笔记：光标停在第 0 行，正文一长就永远不滚（静默失效）。
+ * Cursor position is not scroll position. Protect both failure directions:
+ *   - Appending content does not move the cursor. When users scroll to the top to read older content, the cursor remains at the end;
+ *     checking only the cursor would pull them back to the bottom.
+ *   - If the note has never been focused, the cursor remains on line 0 and the growing body would never scroll (a silent failure).
  */
 test('视口在顶部但光标在末尾 → 不滚（不能被拽回底部）', () => {
   const { plugin, calls } = makePlugin({ active: true, cursorLine: 499, lineCount: 500, scrollTop: 0 });
@@ -123,7 +123,7 @@ test('源码里不得出现为了滚动而抢焦点的写法', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const start = src.indexOf('revealLatestSegment(file, signal) {');
   assert.ok(start > 0, '必须存在 revealLatestSegment');
-  // 按花括号配平取出方法体，避免把后面的方法算进来。
+  // Extract the method body by matching braces so subsequent methods are not included.
   const open = src.indexOf('{', start);
   let depth = 0;
   let end = open;
