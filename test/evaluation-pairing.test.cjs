@@ -236,11 +236,11 @@ test('unblinding refuses incomplete ratings and duplicate reviewer submissions',
 });
 
 /**
- * 共同漏评必须失败。
+ * Shared omissions must fail.
  *
- * 这是 P1 的核心回归：只比较"评审者之间是否一致"时，两位评审都删掉同一个
- * pair 仍然通过，报告会少一行样本却看着像完整实验。预期集合必须来自
- * blind-key，缺一个就报错。
+ * This is the core P1 regression: when only reviewer agreement is checked, two reviewers can both remove the same
+ * pair and still pass, leaving one sample out of the report while making the experiment look complete. The expected set must come from
+ * the blind key; any missing pair must fail.
  */
 test('unblinding rejects a pair both reviewers dropped', () => {
   const pairs = [1, 2, 3].map((runIndex) => ({
@@ -269,7 +269,7 @@ test('unblinding rejects a pair both reviewers dropped', () => {
       pair.review.rationale = 'No meaningful difference.';
     }
     if (!dropRowKey) return copy;
-    // pairId 逐评审者不同，所以"漏掉同一对样本"要按 sampleKey::runIndex 定位。
+    // `pairId` is reviewer-specific, so identify a shared omission by `sampleKey::runIndex`.
     const droppedPairIds = privateKey
       .filter((entry) => entry.reviewerId === copy.reviewerId
         && `${entry.sampleKey}::${entry.runIndex}` === dropRowKey)
@@ -279,11 +279,11 @@ test('unblinding rejects a pair both reviewers dropped', () => {
     return copy;
   };
 
-  // 两人删掉同一行样本 —— 他们的提交集合仍然彼此相同（只是 pairId 不同）。
+  // Both reviewers remove the same sample row, so their submitted sets still agree (although their `pairId` values differ).
   const droppedRowKey = `${privateKey[0].sampleKey}::${privateKey[0].runIndex}`;
   const [first, second] = packets.map((packet) => fill(packet, droppedRowKey));
-  // pairId 每位评审者各自独立（这正是盲化的目的），所以"集合相同"要按
-  // 样本行 (sampleKey::runIndex) 比较，不能按 pairId 字面量。
+  // Each reviewer has independent `pairId` values, which is the purpose of blinding. Therefore, compare matching sets by
+  // sample row (`sampleKey::runIndex`), not by the literal `pairId`.
   const rowKeyByPairId = new Map(privateKey.map((entry) => [
     `${entry.reviewerId}|${entry.pairId}`,
     `${entry.sampleKey}::${entry.runIndex}`,
@@ -298,13 +298,13 @@ test('unblinding rejects a pair both reviewers dropped', () => {
     /未完整覆盖盲评配对|缺少/,
   );
 
-  // 只删一个人的：提交集合彼此不一致，同样必须失败。
+  // If only one reviewer omits a sample, the submitted sets disagree and must also fail.
   assert.throws(
     () => unblindReviewSubmissions([fill(packets[0], droppedRowKey), fill(packets[1], null)], { mappings: privateKey }),
     /未完整覆盖盲评配对|缺少/,
   );
 
-  // 不删任何一对就应当通过，且 pairCount 等于真实配对数（不是"剩下的"）。
+  // With no omissions, validation should pass and `pairCount` must equal the original number of pairs, not merely the number remaining.
   const complete = packets.map((packet) => fill(packet, null));
   const report = unblindReviewSubmissions(complete, { mappings: privateKey });
   assert.equal(report.pairCount, 3);
@@ -345,7 +345,7 @@ test('unblinding rejects duplicate or colliding blind-key mappings', () => {
     /盲化映射重复/,
   );
 
-  // 两个 pairId 指向同一行 (sampleKey::runIndex)：逐对比较会变成重复计分。
+  // Two `pairId` values point to the same row (`sampleKey::runIndex`), which would cause duplicate scoring during pair-by-pair comparison.
   const collidingRow = privateKey.map((entry) => ({ ...entry }));
   const sameReviewer = collidingRow.filter((entry) => entry.reviewerId === collidingRow[0].reviewerId);
   sameReviewer[1].sampleKey = sameReviewer[0].sampleKey;
