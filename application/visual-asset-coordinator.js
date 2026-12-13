@@ -1,30 +1,29 @@
 'use strict';
 
 /**
- * 视觉资产协调：把"候选区域"变成"磁盘上的一张图 + 一条可追溯资产记录"。
+ * Coordinate visual assets by turning candidate regions into persisted images with traceable asset records.
  *
- * 这个模块是什么：application 层的协调器。它不做几何判断（规划层负责）、
- * 不做完整性裁量（判定层负责）、不自己解码图片（裁剪器注入）。
- * 它只负责**顺序与失败语义**：先取帧、再裁剪、再嗅探真实格式、再落盘、最后造资产。
+ * This application-layer coordinator does not perform geometric planning, completeness decisions, or image decoding.
+ * Those responsibilities belong to the planner, completeness evaluator, and injected cropper respectively.
+ * This module owns operation ordering and failure semantics: retrieve frame bytes, crop, sniff the real format,
+ * persist the result, and only then create an asset.
  *
- * 关键数据流：
- *   plan(job, bundle)
- *     → planner.planCandidates（每帧一批候选）
- *     → completeness.decide（按证据取舍，必要时整帧回退）
- *   materialize({...})
- *     → 取帧字节 → cropper.crop({buffer, rect, mime}) → sniffImageMime 校验
- *     → assetStore.saveVisual → createVisualAsset → 返回资产
+ * Data flow:
+ * - plan(job, bundle) calls planner.planCandidates() for each frame and completeness.decide() to select evidence
+ *   or fall back to the full frame when necessary.
+ * - materialize(...) retrieves bytes, calls cropper.crop({ buffer, rect, mime }), validates the result with
+ *   sniffImageMime, saves it through assetStore.saveVisual(), and returns the created asset.
  *
- * 不可违反的约束：
- *   - 顺序不可调换：**先落盘成功，才返回资产**。任何一步失败都返回
- *     `{ok:false, code, reason}`，绝不返回一个指向不存在文件的资产。
- *   - 不落半成品：裁剪结果没通过格式嗅探就不进 AssetStore；落盘抛错就把错误如实
- *     上传给调用方，而不是吞掉后继续下一个候选假装"部分成功"。
- *   - 幂等有两层：AssetStore 按内容哈希去重（同一份字节只存一份文件），
- *     本模块另按 visualId 记忆结果（同一候选重复调用不重复 append、不重复裁剪）。
- *   - 取消是"停止"不是"失败"：signal 已中止时立即返回 code CANCELLED，
- *     并把**已经真正落盘**的那几张如实报出来——它们不是半成品，删掉才是丢证据。
- *   - 本模块不 require obsidian，也不读 DOM；帧字节由调用方给或经 AssetStore 读回。
+ * Invariants:
+ * - Ordering is mandatory: return an asset only after persistence succeeds. Any failure returns
+ *   `{ ok: false, code, reason }`; never return an asset pointing to a missing file.
+ * - Never persist an unvalidated intermediate. A crop that fails MIME sniffing is not stored; a persistence error
+ *   is propagated to the caller instead of being swallowed while processing another candidate.
+ * - Idempotency has two layers: AssetStore deduplicates identical bytes by content hash, while this coordinator
+ *   caches results by visualId so repeated calls do not crop or append the same candidate twice.
+ * - Cancellation means stop, not failure. When the signal is aborted, return CANCELLED and report any assets
+ *   already persisted; they are complete evidence and deleting them would lose data.
+ * - This module does not require Obsidian or access the DOM. Callers provide frame bytes or AssetStore reads them.
  */
 
 const {
@@ -33,13 +32,13 @@ const {
 } = require('../contracts');
 const { sniffImageMime } = require('../infrastructure/asset-store');
 
-/** 协调器版本，写进 provenance 便于追溯"这张图是哪版链路裁的"。 */
+/** Coordinator version stored in provenance so the crop pipeline version can be identified later. */
 const COORDINATOR_VERSION = 'visual-asset-coordinator/1';
 
-/** 支持的图片格式。GIF 能被嗅探出来但不支持落盘（AssetStore 无扩展名映射）。 */
+/** Supported image formats. GIF can be detected but is not persisted because AssetStore has no extension mapping. */
 const SUPPORTED_IMAGE_MIMES = Object.freeze(['image/png', 'image/jpeg', 'image/webp']);
 
-/** 失败码。调用方据此决定是"重试"、"跳过这张"还是"提示配额"。 */
+/** Failure codes used by callers to choose between retry, skip, or quota guidance. */
 const FAILURE_CODE = Object.freeze({
   FRAME_UNREADABLE: 'FRAME_UNREADABLE',
   CROP_FAILED: 'CROP_FAILED',
@@ -55,7 +54,7 @@ const FAILURE_CODE = Object.freeze({
 
 const IMAGE_EXT = Object.freeze({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' });
 
-/** 取消：AbortError 的语义与"裁剪器自己坏了"必须分开，否则取消会被报成故障。 */
+/** Cancellation must be distinct from a cropper failure; otherwise a user stop is reported as a system fault. */
 function cancelledError() {
   const error = new Error('视觉资产处理已取消');
   error.name = 'AbortError';
@@ -68,15 +67,15 @@ function isAbortError(error) {
 }
 
 class VisualAssetCoordinator {
-  /**
-   * @param {object} deps
-   * @param {object} deps.assetStore   AssetStore 实例（saveVisual / readBytes / has）
-   * @param {object} deps.planner      { planCandidates, fullFrameCandidate, PLANNER_VERSION }
-   * @param {object} deps.completeness { evaluateCandidate, decide }
-   * @param {object} deps.cropper      { crop({buffer, rect, mime}) → Promise<{buffer, mime}> }
-   * @param {(state:object) => void} [deps.onState] 状态回调（供 UI 显示进度）
-   * @param {(error:Error) => void} [deps.onError]  非致命但必须留痕的错误
-   */
+/**
+ * @param {object} deps
+ * @param {object} deps.assetStore AssetStore instance implementing saveVisual, readBytes, and has.
+ * @param {object} deps.planner Planner implementing planCandidates, fullFrameCandidate, and PLANNER_VERSION.
+ * @param {object} deps.completeness Evaluator implementing evaluateCandidate and decide.
+ * @param {object} deps.cropper Cropper implementing crop({ buffer, rect, mime }).
+ * @param {(state:object) => void} [deps.onState] Progress callback used by the UI.
+ * @param {(error:Error) => void} [deps.onError] Nonfatal errors that must still be recorded.
+ */
   constructor(deps = {}) {
     for (const key of ['assetStore', 'planner', 'completeness', 'cropper']) {
       if (!deps || !deps[key]) throw new Error(`VisualAssetCoordinator 缺少依赖：${key}`);
@@ -88,14 +87,14 @@ class VisualAssetCoordinator {
     this.semanticSelector = typeof deps.semanticSelector === 'function' ? deps.semanticSelector : null;
     this.onState = typeof deps.onState === 'function' ? deps.onState : () => {};
     this.onError = typeof deps.onError === 'function' ? deps.onError : null;
-    /** visualId → 已落盘资产。重复调用直接复用，不重复裁剪也不重复 append。 */
+    /** Map visualId to persisted assets so repeated calls reuse results without cropping or appending again. */
     this.materialized = new Map();
-    /** 非致命错误记录（格式不符、单帧失败等）。空 catch 禁止，错误必须留痕。 */
+    /** Retain nonfatal errors such as MIME mismatches and isolated frame failures; empty catches are forbidden. */
     this.failures = [];
     this.coordinatorVersion = COORDINATOR_VERSION;
   }
 
-  /** 记录一条非致命失败：既进内存列表供 UI 读，也交给注入的回调。 */
+/** Record a nonfatal failure for both UI inspection and the injected callback. */
   recordFailure(failure) {
     this.failures.push(failure);
     if (this.failures.length > 50) this.failures.shift();
@@ -111,29 +110,29 @@ class VisualAssetCoordinator {
     try {
       this.onState(state);
     } catch (error) {
-      // 订阅者抛错不能中断落盘：资产已经写成功，把它丢弃才是真正的损失。
-      // 但必须留痕，不能静默吞掉。
+      // A subscriber failure must not interrupt persistence: the asset has already been saved, and discarding it
+      // would lose valid evidence. Still record the callback error rather than swallowing it.
       this.recordFailure({ code: 'STATE_LISTENER_FAILED', reason: `状态回调抛出异常：${error.message}`, error });
     }
   }
 
-  /**
-   * 规划一次跟随任务里的视觉候选。
-   *
-   * job 只用来取帧列表与课程身份；bundle 是证据包（帧 path/evidenceId/atMs）。
-   * `layouts` 是**已提取好的版面线索**，按 evidenceId 索引——提取本身属于适配器层，
-   * 这里拿到的必须是纯数据。缺某帧的版面线索时该帧产不出候选，如实记进 notes，
-   * 不伪造"这一帧没有值得裁的内容"。
-   *
-   * @param {object} job
-   * @param {object} bundle
-   * @param {object} [options]
-   * @param {Object<string,object>} [options.layouts]  evidenceId → layout
-   * @param {Object<string,object>} [options.evidence] evidenceId → completeness 用的内容证据
-   * @param {object} [options.plannerOptions]
-   * @param {object} [options.thresholds]
-   * @returns {Promise<{ok:boolean, frames:Array, skipped:Array, reasons:Array}>}
-   */
+/**
+ * Plan visual candidates for one follow task.
+ *
+ * `job` supplies the frame list and course identity; `bundle` supplies evidence metadata (path, evidenceId, and atMs).
+ * `layouts` contains already-extracted layout hints indexed by evidenceId. Extraction belongs to the adapter layer,
+ * so this coordinator accepts plain data only. If a frame has no layout hint, record that limitation in `notes`;
+ * do not invent a conclusion that the frame contains nothing worth cropping.
+ *
+ * @param {object} job
+ * @param {object} bundle
+ * @param {object} [options]
+ * @param {Object<string,object>} [options.layouts] Layout data indexed by evidenceId.
+ * @param {Object<string,object>} [options.evidence] Content evidence indexed by evidenceId for completeness checks.
+ * @param {object} [options.plannerOptions]
+ * @param {object} [options.thresholds]
+ * @returns {Promise<{ok:boolean, frames:Array, skipped:Array, reasons:Array}>}
+ */
   async plan(job, bundle, options = {}) {
     const layouts = options.layouts || {};
     const evidenceByFrame = options.evidence || {};
@@ -152,7 +151,7 @@ class VisualAssetCoordinator {
       totalCalls: 0,
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     };
-    // 任务级硬上限：不允许每帧各自消耗完整的模型调用预算。
+    // Enforce a task-wide budget; each frame must not consume the full model-call budget independently.
     let semanticCallsRemaining = Math.min(6, Math.max(0,
       Number.isSafeInteger(options.maxSemanticCalls) ? options.maxSemanticCalls : 6));
 
@@ -386,7 +385,7 @@ class VisualAssetCoordinator {
     return { ok: true, frames: planned, skipped, reasons, semanticSummary };
   }
 
-  /** 取帧字节：优先用调用方给的 buffer，否则按路径从 AssetStore 读回。 */
+/** Retrieve frame bytes from the supplied buffer first, or read them from AssetStore by path. */
   async readFrameBuffer({ framePath = null, frameBuffer = null }) {
     if (Buffer.isBuffer(frameBuffer) && frameBuffer.length) return frameBuffer;
     if (!framePath) return null;
@@ -394,20 +393,20 @@ class VisualAssetCoordinator {
     return this.assetStore.readBytes(framePath);
   }
 
-  /**
-   * 把一个候选裁成图片并落盘。
-   *
-   * 失败一定返回 `{ok:false}`，成功一定带完整资产。中间态不存在：
-   * 要么 `saveVisual` 返回了路径与哈希，要么返回失败。
-   */
+/**
+ * Crop one candidate and persist it as an asset.
+ *
+ * Failure always returns `{ ok: false }`; success always includes a complete asset. There is no intermediate
+ * success state: either saveVisual returns a path and hash, or the operation returns a failure.
+ */
   async materializeOne({ courseKey, visualId, frameBuffer, frameMime, candidate, region, frameEvidenceId, atMs, fallback = null, fallbackReasons = [], signal }) {
     if (signal?.aborted) return { ok: false, code: FAILURE_CODE.CANCELLED, reason: '已取消，未裁剪', visualId };
 
     const cached = this.materialized.get(`${courseKey}:${visualId}`);
     if (cached) return { ok: true, asset: cached, reused: true, visualId };
 
-    // 归一化区域 → 像素矩形由契约换算，协调层不自己做取整，
-    // 否则与 regionToPixels 的取整规则不一致会导致裁偏一个像素。
+    // Convert normalized regions to pixel rectangles through the shared contract helper.
+    // Reimplementing rounding here could shift the crop by one pixel compared with regionToPixels().
     let rect;
     try {
       rect = regionToPixels(region, region.frameWidth, region.frameHeight);
@@ -434,8 +433,8 @@ class VisualAssetCoordinator {
       return { ok: false, code: FAILURE_CODE.CROP_INVALID, reason: '裁剪结果字节为空，拒绝落盘', visualId };
     }
 
-    // 格式以魔数为准，不信裁剪器自报的 mime：JPEG 裁剪器返回 PNG 字节并不罕见，
-    // 按自报 mime 命名会得到 .jpg 里装着 PNG 的文件，Obsidian 与外部工具都会读错。
+    // Trust file signatures, not the cropper's declared MIME type. A cropper may return PNG bytes while
+    // reporting JPEG; trusting the declaration would produce a .jpg file containing PNG data.
     const sniffed = sniffImageMime(cropped.buffer);
     if (!sniffed) {
       return { ok: false, code: FAILURE_CODE.INVALID_IMAGE, reason: '裁剪结果不是可识别的位图（魔数不符）', visualId };
@@ -498,8 +497,8 @@ class VisualAssetCoordinator {
         alt: '',
       });
     } catch (error) {
-      // 资产对象不合契约说明上游给的 region/atMs 有问题。文件已在盘上，
-      // 但**不返回它**——返回就等于承认这是一条可引用的资产。
+      // An invalid asset means the upstream region or timestamp violated the contract. The file already exists
+      // on disk, but do not return it: exposing it would certify an invalid record as reusable evidence.
       return { ok: false, code: FAILURE_CODE.ASSET_INVALID, reason: `资产记录未通过契约校验：${error.message}`, visualId, path: saved.path };
     }
 
@@ -507,13 +506,13 @@ class VisualAssetCoordinator {
     return { ok: true, asset, reused: Boolean(saved.reused), visualId, mime: sniffed, ext: IMAGE_EXT[sniffed] };
   }
 
-  /**
-   * 批量物化一帧的全部候选。
-   *
-   * 单个候选失败不打断其余候选（一张图坏了不该让整段没有视觉证据），
-   * 但整体 `ok` 只在**全部**成功时为 true，失败明细进 `failures`。
-   * 这样调用方既能拿到可用的图，也不会把部分失败当成全部成功。
-   */
+/**
+ * Materialize all candidates for one frame.
+ *
+ * A failed candidate does not stop the remaining candidates; one bad crop must not remove all visual evidence
+ * for the segment. The aggregate `ok` flag is true only when every candidate succeeds, and individual failures
+ * remain available in `failures`. Callers can therefore use successful images without hiding partial failure.
+ */
   async materialize({ courseKey, framePath = null, frameBuffer = null, frameMime = 'image/png', frameEvidenceId, atMs, candidates, fallback = null, fallbackReasons = [], signal = null } = {}) {
     if (!courseKey || typeof courseKey !== 'string') {
       return { ok: false, code: FAILURE_CODE.INVALID_INPUT, reason: 'materialize 缺少 courseKey', assets: [], failures: [] };
@@ -548,11 +547,11 @@ class VisualAssetCoordinator {
       if (signal?.aborted) {
         const failure = { code: FAILURE_CODE.CANCELLED, reason: '已取消', visualId: candidate.id };
         failures.push(failure);
-        // 已落盘的资产如实上报：它们是完整的图，删掉才是丢证据。
+        // Report persisted assets accurately: they are complete images, and deleting them would discard evidence.
         return { ok: false, code: FAILURE_CODE.CANCELLED, reason: '视觉资产处理已取消', assets, failures };
       }
 
-      // 同一批候选里可能因浮点量化撞出同一个 id：只处理一次，结果不重复 append。
+      // Different candidates in one batch may quantize to the same ID; process and append each ID only once.
       if (seen.has(candidate.id)) continue;
       seen.add(candidate.id);
 
@@ -573,7 +572,7 @@ class VisualAssetCoordinator {
       });
 
       if (outcome.ok) {
-        // materialized 记忆命中时也不会重复 append：视觉 ID 决定结果唯一。
+        // A materialized-cache hit must not append again; visualId defines result uniqueness.
         if (!assets.some((asset) => asset.visualId === outcome.asset.visualId)) assets.push(outcome.asset);
       } else {
         failures.push({ code: outcome.code, reason: outcome.reason, visualId: outcome.visualId, path: outcome.path ?? null });
