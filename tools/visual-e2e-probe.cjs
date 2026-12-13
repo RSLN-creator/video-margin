@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 链路级端到端验证：真实视觉桥 → 真实帧 → 真实裁剪 → 真实落盘 → 真实正文。
+ * End-to-end pipeline verification: real visual bridge → real frame → real crop → real persistence → real note body.
  *
- * 与 visual-chain-probe 的区别：
- *   probe 手动调用 layoutExtractor / plan / cropper，逐段验证；
- *   本脚本调用 **coordinator.commitDraft**，走完整的 enrichVisuals 路径，
- *   最后检查目标笔记的 Markdown 里是否真的出现了图片引用。
+ * Difference from `visual-chain-probe`:
+ *   The probe calls `layoutExtractor`, `plan`, and `cropper` manually and verifies each stage separately.
+ *   This script calls **`coordinator.commitDraft`** and exercises the complete `enrichVisuals` path,
+ *   then checks whether the target note's Markdown actually contains an image reference.
  *
- * 为什么这是必要的证据：逐段能跑不代表接起来能跑。
- * 上一版就是"每段都正常，但 layouts 从来没传进 plan，于是永远整帧回退"。
+ * Why this evidence is necessary: individual stages working does not prove that the integrated pipeline works.
+ * The previous version had exactly this defect: each stage worked independently, but `layouts` never reached `plan`, so the pipeline always fell back to the full frame.
  *
- * 安全边界：只在隔离库操作，写进专门的验证笔记；不碰正式库。
+ * Safety boundary: operate only in the isolated vault and write to a dedicated verification note; never touch the production vault.
  */
 
 const fs = require('node:fs');
@@ -39,7 +39,7 @@ async function main() {
   if (!page) { console.log('无实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 只允许隔离库：这一步是硬边界，不靠调用方记得
+  // Allow only the isolated vault; this is a hard guardrail, not a reminder for the caller.
   const vaultName = await cdp.evaluate('app.vault.getName()');
   if (vaultName !== 'vm-isolated-vault') {
     console.log(JSON.stringify({ ok: false, reason: `当前库是 ${vaultName}，拒绝操作` }));
@@ -53,7 +53,7 @@ async function main() {
     const plugin = app.plugins.plugins['video-margin'];
     if (!plugin) return { error: '插件未加载' };
 
-    // 1. 准备一篇干净的验证笔记
+    // 1. Prepare a clean verification note.
     const notePath = ${JSON.stringify(NOTE_PATH)};
     const initial = ${JSON.stringify(INITIAL)};
     let file = app.vault.getAbstractFileByPath(notePath);
@@ -62,7 +62,7 @@ async function main() {
     OUT.noteBefore = { bytes: (await app.vault.read(file)).length };
     OUT.steps.push({ step: 'prepareNote', ok: true, path: notePath });
 
-    // 2. 挑一张真实课程帧，登记进 assetStore 的可见范围
+    // 2. Select a real course frame and register it in the visible scope of `assetStore`.
     const files = app.vault.getFiles().filter((f) => f.path.startsWith('Video Notes/_assets')
       && f.path.includes('bilibili_BV1Jc6TYoEzQ_p3') && /\\.(png|jpg|jpeg)$/i.test(f.path));
     let frameFile = null, frameBytes = null;
@@ -79,13 +79,13 @@ async function main() {
     OUT.bridgeEnabled = bridge?.enabled ?? null;
     OUT.steps.push({ step: 'bridgeReady', ok: OUT.bridgeEnabled === true });
 
-    // 3. 构造 job：courseAssetKey 用新推导出的身份，targetPath 指向验证笔记
+    // 3. Construct a job using the newly derived identity for `courseAssetKey` and the verification note for `targetPath`.
     const atMs = 120000;
     const evidenceId = 'evidence-frame-' + atMs;
     const sha = require('node:crypto').createHash('sha256').update(frameBytes).digest('hex');
-    // 每次探针用新的 jobId：committed 是终态（JOB_TRANSITIONS.committed = []），
-    // 复用同一个 id 会让第二次跑直接卡在"无法推进到 generated"。
-    // 这不是绕过状态机，而是每轮探针本来就是一段新的任务。
+    // Use a new `jobId` for each probe because `committed` is terminal (`JOB_TRANSITIONS.committed = []`).
+    // Reusing an ID would make the second run stop at "cannot transition to generated".
+    // This does not bypass the state machine; each probe run represents a new task.
     const probeId = String(Date.now());
     const job = {
       schemaVersion: 2,
@@ -115,7 +115,7 @@ async function main() {
       noteBaseDigest: null,
     };
 
-    // 4. 构造草稿：模型"提出视觉需求"，靠 evidenceId 命中真实帧
+    // 4. Construct a draft in which the model requests visual evidence; match the real frame by `evidenceId`.
     const raw = await app.vault.read(file);
     const draft = {
       section: { action: 'continue', sectionId: 'sec-1' },
@@ -124,39 +124,39 @@ async function main() {
       evidenceRefs: [evidenceId],
       visualRequests: [{
         sourceEvidenceRefs: [evidenceId],
-        // 主题键决定配图配额。探针要能重复跑，所以带上时间戳：
-        // 配额按知识点跨片段共享是产品要求（防止换段就重置上限），
-        // 但探针重复用同一个主题会把额度用光，看起来像"视觉不工作"。
+        // The topic key determines the image-attempt quota. Include a timestamp so the probe can be rerun.
+        // Sharing the quota for a knowledge point across segments is a product requirement; switching segments must not reset the limit.
+        // However, reusing the same topic across probe runs would exhaust the quota and make the visual feature appear broken.
         relatedTopic: '高斯定律板书 ' + Date.now(),
         alt: '高斯定律板书',
         kind: 'equation',
       }],
     };
 
-    // 5. 真跑 enrichVisuals（这是提交路径上的那一步）
+    // 5. Run `enrichVisuals` for real; this is the step used by the commit path.
     const enriched = await coordinator.enrichVisuals(job, draft, { bundle: job.evidence.bundle, signal: null });
     OUT.visual = coordinator.visualBridge.last ? JSON.parse(JSON.stringify(coordinator.visualBridge.last)) : null;
     OUT.enrichedChanged = enriched.markdown !== draft.markdown;
     OUT.enrichedTail = enriched.markdown.slice(-420);
     OUT.steps.push({ step: 'enrichVisuals', ok: OUT.enrichedChanged });
 
-    // 6. 把增强后的正文按真实提交路径写进笔记。
-    //    必须先让任务真实存在于账本里：commitDraft 会对状态做迁移，
-    //    凭空造一个 jobId 会被账本拒绝（这是账本的职责，不是缺陷）。
-    //    状态推进严格按 JOB_TRANSITIONS：captured → persisted → queued
-    //    → generating → generated，否则 committing 会被拒绝。
+    // 6. Write the enhanced body into the note through the actual commit path.
+    //    The task must first exist in the ledger: `commitDraft` performs state transitions,
+    //    and the ledger rejects an invented `jobId`; that is its responsibility, not a defect.
+    //    Advance states strictly according to `JOB_TRANSITIONS`: `captured` → `persisted` → `queued`
+    //    → `generating` → `generated`; otherwise the transition to `committing` is rejected.
     const existing = await coordinator.jobStore.get(job.jobId);
     const target = 'generated';
-    // 台账里可能已有上一轮留下的任务（状态停在 generating）。
-    // 按 JOB_TRANSITIONS 能一步走到的就一步；走不到就先把账本清掉重建，
-    // 而不是硬改状态——绕过状态机等于绕过了它守的那些不变量。
+    // The ledger may contain a task left by a previous run (still in `generating`).
+    // Follow `JOB_TRANSITIONS` one valid step at a time. If no valid path exists, clear and rebuild the ledger first,
+    // rather than forcing a state change; bypassing the state machine also bypasses the invariants it protects.
     let ready = existing?.status === target;
     if (!ready) {
       if (existing) {
         const { canTransition } = require('./contracts');
         const path = [];
         let cursor = existing.status;
-        // 简单 BFS：寻找一条到 generated 的合法路径（非常短，深度 4 足够）
+        // Use a simple BFS to find a valid path to `generated`; the graph is small enough that depth four is sufficient.
         const queue = [[cursor]];
         const seen = new Set([cursor]);
         let found = null;
@@ -202,7 +202,7 @@ async function main() {
     OUT.noteAfter = { bytes: after.length, hasEmbed: /!\\[\\[/.test(after) };
     OUT.noteTail = after.slice(-600);
 
-    // 7. 嵌入的图片是否真的在磁盘上
+    // 7. Verify that the embedded image actually exists on disk.
     const embedMatch = /!\\[\\[([^\\]]+)\\]\\]/.exec(after);
     OUT.embedPath = embedMatch ? embedMatch[1] : null;
     if (OUT.embedPath) {
