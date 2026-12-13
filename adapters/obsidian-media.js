@@ -302,7 +302,7 @@ class MediaAdapter {
         var st = window.__INITIAL_STATE__ || {};
         var v = document.querySelector('video');
 
-        Cross-check the reported part against video.duration; a mismatch means page state has not caught up.
+        // Cross-check the reported part against video.duration; a mismatch means page state has not caught up.
         // During this part-switch window, the reported identity is untrusted.
         //
         // This check uses only page-provided pages[].duration and video.duration.
@@ -427,7 +427,7 @@ class MediaAdapter {
     if (!title && view.title) title = typeof view.title === 'string' ? view.title : '';
     if (!title && file) title = file.basename;
     if (!title) title = L.cleanSourceUrl(src) || '未命名视频';
-    document.title may include a site suffix such as _bilibili.
+    // document.title may include a site suffix such as _bilibili.
     title = String(title)
       .replace(/[_|]\s*哔哩哔哩.*$/i, '')
       .replace(/\s*-\s*bilibili.*$/i, '')
@@ -495,7 +495,7 @@ class MediaAdapter {
     const resolved = meta || (view ? this.meta(view) : null);
     if (!resolved) return null;
     // Keep media identity (identification/deduplication) separate from note identity (binding/naming).
-    They differ in per-course mode; see noteKey().
+    // They differ in per-course mode; see noteKey().
     const videoKey = this.identity(resolved);
     if (!videoKey) return null;
     const key = this.noteKey(resolved);
@@ -551,8 +551,8 @@ class MediaAdapter {
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
     // Use media identity for naming so the #pN suffix remains available.
     //
-    noteKey() removes the part suffix in per-course mode for binding,
-    but noteNameFor() needs the part identity to recognize multi-part courses.
+    // noteKey() removes the part suffix in per-course mode for binding,
+    // but noteNameFor() needs the part identity to recognize multi-part courses.
     // Passing noteKey would prevent the per-course naming branch from recognizing the part.
     // Keep binding on noteKey and naming on media identity; the two have different responsibilities.
     return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
@@ -606,13 +606,13 @@ class MediaAdapter {
     // Use logic.notePathFor as the single naming implementation shared by defaults and the settings preview.
     // Do not duplicate filename normalization here or the preview and created filename may diverge.
     //
-    key is the note identity stored in frontmatter; in per-course mode it has no part suffix.
+    // key is the note identity stored in frontmatter; in per-course mode it has no part suffix.
     // Use media identity for naming so per-course mode can still recognize a part of a multi-part course.
     const base = L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
     const prefix = folder ? `${folder}/` : '';
     // Different parts of one course may share a title.
     // On a real collision, append the part number instead of a generic (2) suffix.
-    Add the suffix only on collision; existing note paths remain unchanged.
+    // Add the suffix only on collision; existing note paths remain unchanged.
     const resolvedBase = L.disambiguatePartName(
       base,
       this.identity(meta),
@@ -630,7 +630,7 @@ class MediaAdapter {
       catch (error) { if (!vault.getFolderByPath(directory)) throw error; }
     }
     // Store both media identity (the exact part) and note identity (the destination note) in frontmatter.
-    Media identity identifies the part that produced the segment; note identity selects the destination note.
+    // Media identity identifies the part that produced the segment; note identity selects the destination note.
     return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(this.identity(meta))}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
   }
 
@@ -868,7 +868,7 @@ class MediaAdapter {
         // Prefer the server-side resume value user_status.progress.last_ep_id.
         // The Bilibili frontend also uses this value when calling setCurrentEp().
         // If unavailable, a fallback to episode one must be marked degraded so callers know
-        the episode identity is guessed and must not be used to write notes.
+        // the episode identity is guessed and must not be used to write notes.
         // Mismatched episode content is more damaging than missing subtitles.
         const episodes = seasonData.episodes || [];
         // Prefer the cid reported by the actual player; it identifies the current episode without guessing.
@@ -941,7 +941,7 @@ class MediaAdapter {
     const aid = Number(episode.aid) || 0;
     const cid = Number(episode.cid) || 0;
     if (!cid || !aid) return null;
-    Cache the season ID so identity() can compose an episode identity such as ep…@ss….
+    // Cache the season ID so identity() can compose an episode identity such as ep…@ss….
     // Do not change the current return value; identity() is synchronous and reads this cache only.
     if (seasonId && episode.__guessed) this.cheeseEpisodeBySeason?.delete(`bilibili:cheese:ss${seasonId}`);
     if (episode.id && seasonId && !episode.__guessed) {
@@ -960,7 +960,7 @@ class MediaAdapter {
         seasonTitle: seasonData?.title || '',
         duration: Number(episode.duration) || 0,
         index: Number(episode.index) || null,
-        Determine purchase state from season.user_status.payed; do not rely on playable or episode_can_view.
+        // Determine purchase state from season.user_status.payed; do not rely on playable or episode_can_view.
         // Both flags may be true for an unpurchased preview, where only the preview segment is available.
         // Use label and preview_toast only as secondary indicators.
         // They may contain text indicating a preview or purchase requirement.
@@ -1050,12 +1050,12 @@ class MediaAdapter {
       const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
         .filter((cue) => Number.isFinite(cue.start) && cue.text);
       if (!cues.length) return status('empty');
-      Validate subtitle ownership; real CDN responses have sometimes belonged to other videos.
+      // Validate subtitle ownership; real CDN responses have sometimes belonged to other videos.
       // Some sampled responses contained unrelated content rather than the requested course subtitles.
       // The other samples contained unrelated news and award-description text.
       // The URL may not expose a cid, and a shared auth_key can still return unrelated content.
-      Use duration and title overlap to detect mismatches; prefer no subtitles
-      over writing another video's speech into the user's course notes.
+      // Use duration and title overlap to detect mismatches; prefer no subtitles
+      // over writing another video's speech into the user's course notes.
       // If title or duration metadata is unavailable, treat ownership as unverifiable rather than falsely rejecting the candidate.
       const titleCandidates = [
         info.partTitle,
@@ -1076,7 +1076,7 @@ class MediaAdapter {
         return status('error');
       }
       if (!verdict.ok) {
-        Retry missing or rejected subtitle URLs; a single attempt is not reliable enough.
+        // Retry missing or rejected subtitle URLs; a single attempt is not reliable enough.
         // Some attempts returned another video's content or no URL at all.
         // Each retry must refetch player/v2 to obtain a fresh auth_key.
         // Abandoning immediately would turn a transient mismatch into a permanent subtitle failure.
@@ -1098,7 +1098,7 @@ class MediaAdapter {
           }
           verdict = retryVerdict;
         }
-        Repeated ownership mismatches are an explicit failure; let the caller degrade to no subtitles rather than persist unrelated content.
+        // Repeated ownership mismatches are an explicit failure; let the caller degrade to no subtitles rather than persist unrelated content.
         return status('error');
       }
       entry.until = Date.now() + 10 * 60 * 1000;
@@ -1110,7 +1110,7 @@ class MediaAdapter {
   }
 
 
-  Retrieve Bilibili subtitles by part; other players may expose DOM subtitles or media tracks.
+  // Retrieve Bilibili subtitles by part; other players may expose DOM subtitles or media tracks.
   async cues(view, meta = this.meta(view)) {
     const root = view.containerEl;
     const out = [];
