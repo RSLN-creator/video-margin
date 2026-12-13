@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 实机探针 3：把真实帧在两套降采样下分别跑版面提取，定位差异。
+ * Real-device probe 3: run layout extraction on the same real frame with two downsampling methods and locate any differences.
  *
- * 为什么要对比：离线用最近邻降采样能找出文本块，Electron 里 canvas 用的是
- * 高质量（双线性/双三次）插值，两者的边缘强度分布不同。
- * 若结论依赖插值方式，那就说明判据不够稳健——这是必须查清的事，
- * 不能靠"换个样本就好了"糊过去。
+ * Why compare them: offline nearest-neighbor downsampling can detect text blocks, while the Electron canvas uses
+ * higher-quality bilinear/bicubic interpolation, which produces a different edge-strength distribution.
+ * If the result depends on the interpolation method, the criteria are not robust enough. This must be investigated,
+ * not dismissed by switching to another sample.
  */
 
 const fs = require('node:fs');
@@ -37,7 +37,7 @@ async function main() {
 
     const out = { sample: chosen.path, bytes: buffer.length, runs: [] };
 
-    // 三种降采样方式各跑一次，看版面结论是否稳定
+    // Run each of the three downsampling methods and check whether the layout result remains stable.
     const modes = ['low', 'medium', 'high'];
     for (const mode of modes) {
       const blob = new Blob([buffer], { type: 'image/' + chosen.extension });
@@ -52,7 +52,7 @@ async function main() {
       const data = new Uint8ClampedArray(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
       bitmap.close?.();
 
-      // 直接在页面里跑真实提取器逻辑：把像素塞回给它
+      // Run the real extractor in the page by passing the pixel data back to it.
       const res = await bridge.layoutExtractor({
         buffer: Buffer.from(new Uint8Array(canvas.toDataURL('image/png').split(',')[1], 'base64')),
         mime: 'image/png',
@@ -72,7 +72,7 @@ async function main() {
       });
     }
 
-    // 统计该帧在 192 宽栅格上的行填充率分布（判断阈值是否合理）
+    // Measure row-fill ratios on a 192-pixel-wide grid to assess whether the thresholds are appropriate.
     const blob = new Blob([buffer], { type: 'image/' + chosen.extension });
     const bitmap = await createImageBitmap(blob);
     const canvas = document.createElement('canvas');
