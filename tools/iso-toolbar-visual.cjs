@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 悬浮窗真实几何检查（#22）。
+ * Real-geometry inspection of the floating toolbar (#22).
  *
- * 用户的要求是具体的：
- *   - 所有文本框不能超出容器；
- *   - 时间加减控件不能把中间数字单独框起来；
- *   - 底部玻璃材质要真做，不是普通模糊。
+ * The user's requirements are specific:
+ *   - No text field may overflow its container.
+ *   - The time increment/decrement controls must not draw a separate box around the center value.
+ *   - The bottom glass effect must use real refraction, not ordinary blur.
  *
- * 这些全部是**计算样式与几何**，源码看不出来。这里读真实的
- * getBoundingClientRect 与 getComputedStyle，逐项判定。
- * 安全边界：只连隔离库。
+ * These are all **computed-style and geometry** requirements that cannot be verified from source alone. Read the actual
+ * `getBoundingClientRect` and `getComputedStyle` values and validate each requirement.
+ * Safety boundary: connect only to the isolated vault.
  */
 
 const path = require('node:path');
@@ -30,14 +30,14 @@ const VIDEO = '测试视频.mp4';
     console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`);
   };
 
-  // 打开插件自己的播放器视图，工具栏才会挂载。
-  // 必须先清掉已有 player leaf：复用旧 leaf 不会重新走 mount()，
-  // 于是挂载期的玻璃折射也不会被触发——那是"探针没触发"，不是产品缺陷。
+  // Open the plugin's own player view so that the toolbar is mounted.
+  // Remove any existing player leaf first. Reusing an old leaf does not call `mount()` again,
+  // so the mount-time glass refraction is not triggered. That indicates the probe did not run, not a product defect.
   const opened = await cdp.evaluate(`(async () => {
     const file = app.vault.getFiles().find((f) => f.name === ${JSON.stringify(VIDEO)});
     if (!file) return { ok: false, reason: 'vault 里没有测试视频' };
     const p = app.plugins.plugins['video-margin'];
-    // 拆掉已有媒体视图，让它重新挂载
+    // Remove the existing media view so it can mount again.
     for (const leaf of app.workspace.getLeavesOfType('video-margin-player')) {
       try { leaf.detach(); } catch (e) { /* 有的不能关 */ }
     }
@@ -53,8 +53,8 @@ const VIDEO = '测试视频.mp4';
   })()`).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
   check('打开播放器视图', opened.ok, opened.ok ? '' : opened.reason);
 
-  // 等工具栏出现**并且可测量**：多标签下前面可能还有隐藏的 player 视图，
-  // 它们的 .vm-bar 尺寸为 0，取到就会把"几何全 0"误判成样式缺失。
+  // Wait until the toolbar appears **and is measurable**. With multiple tabs, a hidden player view may appear first;
+  // its `.vm-bar` has zero dimensions, which would make a zero-geometry result look like missing styles.
   for (let i = 0; i < 20; i += 1) {
     const ready = await cdp.evaluate(
       `(() => { const bs = [...document.querySelectorAll('.vm-bar')]; return bs.some((b) => b.getBoundingClientRect().width > 0); })()`,
@@ -63,7 +63,7 @@ const VIDEO = '测试视频.mp4';
     await sleep(600);
   }
 
-  // ---- 1. 步进器：中间数字不得被单独框起来 ----
+  // ---- 1. Stepper: the center value must not have its own border ----
   const stepper = await cdp.evaluate(`(() => {
     const bar = [...document.querySelectorAll('.vm-bar')].find((b) => b.getBoundingClientRect().width > 0) ?? document.querySelector('.vm-bar');
     if (!bar) return { error: 'no .vm-bar' };
@@ -100,7 +100,7 @@ const VIDEO = '测试视频.mp4';
       `stepBg=${stepper.stepBackground} stepShadow=${stepper.stepBoxShadow}`);
   }
 
-  // ---- 2. 文本溢出：所有文本节点不得超出容器 ----
+  // ---- 2. Text overflow: no text node may extend beyond its container ----
   const overflow = await cdp.evaluate(`(() => {
     const bar = [...document.querySelectorAll('.vm-bar')].find((b) => b.getBoundingClientRect().width > 0) ?? document.querySelector('.vm-bar');
     if (!bar) return { error: 'no bar' };
@@ -111,11 +111,11 @@ const VIDEO = '测试视频.mp4';
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
-      // 水平溢出容器
+      // The element overflows its container horizontally.
       if (r.right > barRect.right + 1 || r.left < barRect.left - 1) {
         issues.push({ cls: el.className, kind: 'outside-bar', right: Math.round(r.right - barRect.right), left: Math.round(barRect.left - r.left) });
       }
-      // 内容宽于自身（scrollWidth 超过 clientWidth 且没省略号）
+      // The content is wider than its element (`scrollWidth` exceeds `clientWidth` and no ellipsis is applied).
       if (el.scrollWidth > el.clientWidth + 2 && !/ellipsis/.test(cs.textOverflow)) {
         issues.push({ cls: el.className, kind: 'text-overflow', scroll: el.scrollWidth, client: el.clientWidth });
       }
@@ -129,9 +129,9 @@ const VIDEO = '测试视频.mp4';
       overflow.issues.length ? JSON.stringify(overflow.issues.slice(0, 5)) : `检查了 ${overflow.count} 个元素，bar=${overflow.barWidth}×${overflow.barHeight}`);
   }
 
-  // ---- 3. 玻璃材质：必须有 warp 层且真的在扭曲背景 ----
-  // 折射是异步的（取帧 → 绘制 canvas），所以要等它落地再判定；
-  // 立刻测量只会看到"还没画"的空 warp 层，那不是缺陷。
+  // ---- 3. Glass effect: a warp layer must exist and actually distort the background ----
+  // Refraction is asynchronous (capture a frame, then paint the canvas), so wait for it to finish before asserting;
+  // measuring immediately would see an empty warp layer that has not been painted yet, which is not a defect.
   for (let i = 0; i < 20; i += 1) {
     const painted = await cdp.evaluate(`(() => {
       const bs = [...document.querySelectorAll('.vm-bar')].filter((b) => b.getBoundingClientRect().width > 0);
@@ -171,7 +171,7 @@ const VIDEO = '测试视频.mp4';
   else {
     check('玻璃有独立折射层（warp）', glass.hasWarp && glass.hasLens,
       `warp=${glass.hasWarp} lens=${glass.hasLens}`);
-    // 真折射 = warp 层上有 filter 或真实 canvas 采样；普通 backdrop-filter 模糊不算
+    // Real refraction requires a filter on the warp layer or actual canvas sampling; ordinary `backdrop-filter` blur does not count.
     const realRefraction = glass.hasCanvas || Boolean(glass.warpFilter && glass.warpFilter !== 'none');
     check('折射层是真实处理而非普通模糊', realRefraction,
       `canvas=${glass.hasCanvas} filter=${glass.warpFilter} warpBackdrop=${glass.warpBackdrop}`);
@@ -180,7 +180,7 @@ const VIDEO = '测试视频.mp4';
       `barBackdrop=${glass.barBackdrop}`);
   }
 
-  // 清理
+  // Cleanup.
   await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     for (const v of p.media.allMediaViews()) {
