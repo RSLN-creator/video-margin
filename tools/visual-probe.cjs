@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 实机探针：在真实 Obsidian 里验证视觉链路的每一段。
+ * Real-device probe: verify every stage of the visual pipeline in Obsidian.
  *
- * 为什么必须分离验证而不是直接跑整条跟随：
- *   跟随链路里任何一段坏了，最终表现都只是"笔记里没有图"，
- *   无法区分是版面提不出来、裁不出来、还是落盘失败。
- *   这里在同一个 Electron 进程里逐段验证，每段都拿到具体返回值。
+ * Why validate each stage separately instead of running the entire follow flow:
+ *   A failure anywhere in the follow pipeline has the same visible symptom: no image in the note.
+ *   That symptom cannot distinguish layout-extraction failure, crop failure, or persistence failure.
+ *   This probe validates each stage in the same Electron process and records its actual return value.
  *
- * 只读：不启动跟随、不写笔记；只解码一帧并跑一次版面分析。
+ * Read-only: do not start follow mode or write notes; decode one frame and run layout analysis once.
  */
 
 const fs = require('node:fs');
@@ -19,7 +19,7 @@ const OUT_DIR = 'D:\\9_Code_Workspace\\_diag\\visual-probe';
 
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  // 没开调试端口就先起一个隔离实例（首次启动约 10–20 秒）
+  // Start an isolated instance with a debugging port if one is not already running.
   let targets = await listTargets();
   if (!targets.length) {
     console.log('没有在调试端口上的实例，启动隔离库…');
@@ -38,7 +38,7 @@ async function main() {
     out.hasPlugin = Boolean(plugin);
     if (!plugin) return out;
 
-    // 1. 找一张真实帧：优先用隔离库里已有的截图产物
+    // 1. Find a real frame, preferring screenshots already stored in the isolated vault.
     const assetRoot = 'Video Notes/_assets';
     const files = app.vault.getFiles().filter((f) => f.path.startsWith(assetRoot));
     out.assetCount = files.length;
@@ -48,7 +48,7 @@ async function main() {
     const buffer = Buffer.from(await app.vault.readBinary(sample));
     out.frameBytes = buffer.length;
 
-    // 2. canvas 解码（decodeFrame）
+    // 2. Decode the frame through canvas (`decodeFrame`).
     try {
       const blob = new Blob([buffer], { type: 'image/' + sample.extension });
       const bitmap = await createImageBitmap(blob);
@@ -67,13 +67,13 @@ async function main() {
       return out;
     }
 
-    // 3. 版面提取（真实模块）
+    // 3. Extract the layout using the real module.
     try {
       const layoutLib = plugin.__visualLayoutLib || null;
       out.hasLayoutLib = Boolean(layoutLib);
     } catch (e) { out.layoutLibError = String(e); }
 
-    // 4. JSON 里是否真带视觉桥
+    // 4. Check whether the serialized settings actually include the visual bridge.
     out.bridge = Boolean(plugin.pipeline2?.coordinator?.visualBridge);
     out.bridgeEnabled = plugin.pipeline2?.coordinator?.visualBridge?.enabled ?? null;
     out.externalImages = Boolean(plugin.pipeline2?.coordinator?.externalImages);
