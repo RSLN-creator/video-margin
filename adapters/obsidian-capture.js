@@ -1,13 +1,16 @@
 'use strict';
 
-/*
- * Obsidian 帧捕获适配器。
+/**
+ * Obsidian frame-capture adapter.
  *
- * 三条取帧路径，按优先级：webview 的 webContents.capturePage()（在线视频，不打断播放）、
- * <video> + canvas（本地文件）、放弃并返回空。
+ * Frame sources are tried in priority order:
+ * 1. webview webContents.capturePage() for online video without interrupting playback.
+ * 2. video element plus canvas for local files.
+ * 3. Return null when neither source is available.
  *
- * 约束：不碰业务状态，只回答"这个视图的 webContents 拿不拿得到"。
- * @electron/remote 在非 Electron 环境不存在，构造时静默置空由调用方判空。
+ * This adapter does not own business state; it only resolves whether the view's
+ * webContents can be accessed. @electron/remote is unavailable outside Electron,
+ * so construction leaves the capability unset and callers perform the availability check.
  */
 
 
@@ -23,7 +26,7 @@ class CaptureAdapter {
     }
   }
 
-  /** 找到当前视图对应的 webview webContents */
+  /** Return the webContents associated with the current view's webview. */
   contentsForCapture(view) {
     if (view.containerEl?.querySelector('webview')) return this.webContentsFor(view);
     if (view.getViewType() === 'mx-file' && view.containerEl.ownerDocument === document) {
