@@ -75,6 +75,7 @@ class VMSettingTab extends PluginSettingTab {
       panel.setAttribute('role', 'tabpanel');
       panel.setAttribute('aria-hidden', first ? 'false' : 'true');
       panel.tabIndex = 0;
+      /**
        * Use icon-bearing top-level tabs, consistent with the S2B settings design.
        *
        * The reference is Smart Second Brain 2.8.0 in the production vault: five icon-bearing tabs organize
@@ -136,6 +137,7 @@ class VMSettingTab extends PluginSettingTab {
       return target;
     };
 
+     /**
      * Group related settings inside a top-level topic.
      *
      * This is needed after topics are consolidated: one panel may contain several distinct groups, such as
