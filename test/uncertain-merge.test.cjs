@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * 待核实合并：同主题合并 + 超上限汇总。
- * 真实问题：库内一篇 30k 字四级笔记出现 39 个待核实块，平均每 800 字一个，打断复习。
+ * Verify topic-based review-claim merging and limit-based summarization.
+ * The regression fixture is based on a real CET note with 39 review blocks in
+ * roughly 30,000 characters, where repeated callouts interrupted revision.
  */
 
 const assert = require('node:assert/strict');

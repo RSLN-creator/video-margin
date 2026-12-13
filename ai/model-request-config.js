@@ -37,7 +37,7 @@
  *   - golden 4000：Golden Set 评分要求输出结构化评分，长度与 follow 同级。
  *   - goldenVisual 8000：带图评分时模型要逐项描述图里看到的内容，输出更长；
  *     该值来自 tools/visual-request-live.cjs 的既有实测配置。
- *   - judge 300：图片审核只返回短 JSON；固定小预算避免把正式生成预算浪费在判定上。
+ *   - Judge uses 300 tokens: visual review returns short JSON, keeping its budget separate from note generation.
  *   - ping 8 / 1：连通性探测只要一个字节级响应，给大预算只是浪费。
  */
 const TASK_PROFILES = Object.freeze({

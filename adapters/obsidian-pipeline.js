@@ -926,8 +926,8 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     getOutputLanguage: () => settings?.outputLanguage ?? 'zh-CN',
     // 上下文策略同样每次现读：改完设置重新跟随就生效，不需要重载插件。
     getContextStrategy: () => settings?.contextStrategy,
-    // 同一份模型元数据既决定请求预算，也决定整篇上下文是否需要收缩。
-    // 这里只返回预算数值，具体裁剪仍归 application/domain。
+    // The same model metadata determines both the request budget and whether full-note context must be compacted.
+    // Return only budget values here; context compaction remains owned by application/domain.
     getInputBudgetTokens: () => resolveModelRequestConfig({
       task: 'follow',
       settings,

@@ -1,21 +1,22 @@
 'use strict';
 /**
- * 待核实合并：同主题合并 + 超出上限压成一条汇总。
+ * Merge review claims by topic and summarize only when the configured limit is exceeded.
  *
- * 真实问题（库内四级笔记）：一篇 30k 字笔记出现 39 个待核实块，平均每 800 字一个。
- * 每条本身都有价值（题干缺失、ASR 存疑、画面遮挡），但逐条铺开会打断复习。
+ * A real CET note contained 39 review blocks in roughly 30,000 characters. Each item
+ * carried useful uncertainty (missing question context, questionable ASR, or an
+ * obscured frame), but expanding every item inline interrupted revision.
  *
- * 约束：
- *   - 只做展示层合并，不改 claim 内容与顺序；合并不丢信息，只注明"同类共 N 处"。
- *   - 上限内不动；超上限才汇总，避免"永远只有一条"这种过度压缩。
+ * Invariants:
+ * - This is a presentation-only merge; claim content and order must remain intact.
+ * - Keep all items below the limit. Summarize only after the limit is exceeded.
  */
 
 const DEFAULT_MAX = 12;
 
 function topicKey(claim) {
   const text = String(claim || '').replace(/\s+/g, '');
-  // 用前 10 个字做主题键：中文短句里开头往往就是主题（题干/字幕/画面/年份…）。
-  // 去掉尾部序号与标点，避免“同一句 + 不同编号”被当成不同主题。
+  // Use the first 10 characters as a topic key; short review claims usually lead with their subject.
+  // Remove trailing numbering and punctuation so numbered copies of the same claim share a topic key.
   const normalized = text.replace(/[0-9０-９]+$/, '').replace(/[、。，；：]$/, '');
   return normalized.slice(0, 10);
 }

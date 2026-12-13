@@ -42,7 +42,7 @@ const STRATEGIES = Object.freeze({
 const STRATEGY_LIST = Object.freeze(Object.keys(STRATEGIES));
 const DEFAULT_CONTEXT_STRATEGY = 'full';
 
-/** 未知/缺省值一律回 full；用户显式选择 compact / balanced 时才收窄。 */
+/** Fall back to full for missing or unknown values; narrow context only when the user explicitly selects compact or balanced. */
 function normalizeContextStrategy(value) {
   const key = String(value ?? '').trim().toLowerCase();
   return Object.prototype.hasOwnProperty.call(STRATEGIES, key) ? key : DEFAULT_CONTEXT_STRATEGY;

@@ -18,8 +18,8 @@
  * 不可违反的约束：
  *   - **不改变既有提交语义**。视觉处理只是"把正文换成带图的正文"，
  *     章节判定、证据校验、只追加、CAS 写入全部仍由 coordinator 与 assembler 负责。
- *   - **视觉失败不拖垮笔记**。图没生成出来时正文一字不改，只把原因写进诊断，
- *     绝不因为图片问题让整段知识写不进去，也不伪造正文占位。这是规范 §1.3 优先级第 2 条：
+ *   - **Visual failures must not block note generation.** Keep the note body unchanged and record the failure in diagnostics.
+ *     Never reject a knowledge segment or insert placeholder prose because image processing failed. This follows priority 2 in §1.3.
  *     "课堂证据完整"高于"图片真实完整"。
  *   - 默认仍只运行确定性几何规划；显式打开实验设置后，适配层才注入视觉模型选择器。
  *     语义候选必须再通过同一完整性闸门；模型失败、取消、越界或证据不足都回退几何结果。
@@ -36,7 +36,7 @@ const imageNecessityLib = require('../domain/image-necessity');
  *
  * 取 1 的依据：真机上一门课的笔记被写成“每段一图”，大量图片只重复正文
  * 已经说清的内容（课程介绍页、目录页也在内），读者反而更难读。产品要求
- * 图片用于那些能明显提升理解或记忆的真实视觉证据；一段一张通常足够。
+ * Request an image only when genuine visual evidence materially improves understanding or recall; one image per segment is usually sufficient.
  */
 const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
 
@@ -792,7 +792,7 @@ class VisualPipelineBridge {
     return { draft, visual: this.last };
   }
 
-  /** 图片失败只记诊断；不得为了提醒配图而改动知识正文。 */
+  /** Record visual failures in diagnostics only; never alter note content to signal a missing image. */
   async recordWithPendingNote(draft, visual) {
     return this.record(draft, visual);
   }

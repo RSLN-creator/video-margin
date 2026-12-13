@@ -351,7 +351,7 @@ function validateAssembly(before, after) {
   const afterKeys = afterSections.map((s) => titleKey(s.title));
 
   if (afterKeys.length < beforeKeys.length) {
-  // 笔记级收拢：整篇只保留一条待核实 callout，避免逐段累积（真机见过 26–39 个块）。
+  // Consolidate review callouts across the full note; real-vault runs accumulated 26–39 blocks when handled per segment.
     return { ok: false, reason: '章节数量减少，疑似覆盖历史正文' };
   }
   const seen = new Set();

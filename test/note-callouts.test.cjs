@@ -1,6 +1,6 @@
 'use strict';
 
-/** 笔记级待核实收拢：整篇只留一条 callout，去重 + 超上限合并。 */
+/** Verify note-level consolidation into one callout, with exact deduplication and limit-based summarization. */
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');

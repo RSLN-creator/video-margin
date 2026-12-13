@@ -28,7 +28,7 @@ function shouldBuildOutline(rows) {
 /**
  * @param {Array<{startMs?:number,start?:number,text?:string}>} rows 按时间排序的字幕
  * @param {string} [title]
- * @param {object} [videoMeta] 分区、UP 主、简介、分集标题与评论
+ * @param {object} [videoMeta] Media metadata such as category, uploader, description, part title, and comments
  * @returns {string} 发模型的 user 消息
  */
 function buildOutlineMessage(rows, title = '', videoMeta = null) {
