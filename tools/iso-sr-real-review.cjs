@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 真实答一张卡 → 再生 → 验证排期保持（#38 的最后一块真机证据）。
+ * Review a real card → regenerate it → verify that its schedule is preserved (the final real-device evidence for #38).
  *
- * 已确认的 SR 1.15.4 复习视图结构：
- *   .tree-item-inner[牌组名]  点进去
- *   .sr-response-button       "显示答案" / 评分按钮
- *   题目文本在 sr-card 区，含我们生成的问句
+ * Verified review-view structure in SR 1.15.4:
+ *   `.tree-item-inner` containing the deck name — open it.
+ *   `.sr-response-button` — reveal-answer and rating buttons.
+ *   The question text is in the `sr-card` area and contains the generated prompt.
  */
 
 const fs = require('node:fs');
@@ -29,7 +29,7 @@ const RUN = `(async () => {
   };
   out.before = await readSr();
 
-  // 1) 打开卡组面板，进 SR验收
+  // 1) Open the deck pane and enter the SR acceptance deck.
   await sr._dataManager.sync();
   await new Promise((r) => setTimeout(r, 700));
   await app.commands.executeCommandById('obsidian-spaced-repetition:srs-review-flashcards');
@@ -40,7 +40,7 @@ const RUN = `(async () => {
   inner.click();
   await new Promise((r) => setTimeout(r, 1600));
 
-  // 2) 点"显示答案"
+  // 2) Click "Show answer".
   const findBtn = (re) => [...document.querySelectorAll('button, .sr-response-button')]
     .filter((e) => e.offsetParent !== null)
     .find((e) => re.test((e.textContent || '').trim()));
@@ -48,18 +48,18 @@ const RUN = `(async () => {
   out.showFound = Boolean(show);
   if (show) { show.click(); await new Promise((r) => setTimeout(r, 1000)); }
 
-  // 3) 点赞成/良好
-  // SR 1.15.4 的真实按钮文案（真机抓取）：
-  //   1mAgain - 1 min / 1天较难 - 1天 / 3天记得 - 3天 / 4天简单 - 4天
-  // 取区间中段"记得"（SM-2 的 Good），不要取"简单"（Easy）——
-  // Easy 会一次跳很长的间隔，不适合用来验证"排期是否被保留"。
+  // 3) Select the positive/Good rating.
+  // Actual button labels captured from SR 1.15.4:
+  //   1m Again — 1 min / 1-day Hard — 1 day / 3-day Good — 3 days / 4-day Easy — 4 days.
+  // Choose the middle "Good" rating (SM-2 Good), not "Easy".
+  // Easy produces a much longer interval and is unsuitable for verifying that the existing schedule is preserved.
   const good = findBtn(/记得/) || findBtn(/Good/i);
   out.goodFound = Boolean(good);
   if (good) { good.click(); await new Promise((r) => setTimeout(r, 1600)); }
 
   out.afterScore = await readSr();
 
-  // 4) 重新生成，验证排期保持
+  // 4) Regenerate the cards and verify that scheduling data remains.
   if (out.afterScore.count > 0) {
     await p.makeReviewCards(file);
     await new Promise((r) => setTimeout(r, 1200));
