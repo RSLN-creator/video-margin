@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * 标题兜底：模型给出"复习导入"这类弱标题时，用正文补成可检索的标题。
- * 真实问题：连续三版提示词都没能把这类标题稳定改掉；标题来自 section.title，
- * 提示词改的是正文，两套机制并存，所以放在装配层做。
+ * Title fallback: when the model supplies a weak title such as "Review introduction", derive a searchable title from the body.
+ * Observed problem: three consecutive prompt versions failed to replace these titles reliably. The title comes from `section.title`,
+ * while the prompt changes the body. Because both mechanisms coexist, perform the fallback during assembly.
  */
 
 const assert = require('node:assert/strict');
