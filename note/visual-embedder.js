@@ -1,41 +1,41 @@
 'use strict';
 
 /**
- * 图片嵌入：把模型的"视觉需求"换成真实的 `![[...]]` 引用。
+ * Image embedding: turn the model's visual requests into real `![[...]]` references.
  *
- * 这个模块是什么：纯字符串与纯数据层。它把 `visualRequests`（模型想表达"这里缺一张图"）
- * 与已落盘的视觉资产（程序真正存下来的文件）对起来，在正文里插入图片引用。
+ * This module is a pure string-and-data layer. It connects `visualRequests` (the model's statement that an image is needed here)
+ * to persisted visual assets (files actually written by the application) and inserts image references into the body.
  *
- * 关键数据流：
- *   draft.markdown + draft.visualRequests + 已落盘资产
- *     → resolveRequests()   按证据 ID 与主题匹配到具体资产
- *     → insertImages()      在对应段落后插入引用与图注
- *     → 返回新正文（仍交给 MarkdownAssembler 走只追加通道）
+ * Data flow:
+ *   draft.markdown + draft.visualRequests + persisted assets
+ *     -> resolveRequests() matches requests to assets by evidence ID and topic
+ *     -> insertImages() inserts the reference and caption after the corresponding paragraph
+ *     -> return the updated body (still committed through MarkdownAssembler's append-only path)
  *
- * 不可违反的约束：
- *   - **路径只由程序给**。模型返回的任何字符串都不得当作文件路径（规范 §5.2）。
- *     本模块只接受形如 `sha256-xxxx` 的 assetId 或已校验的 visualId，
- *     绝不把模型给的字符串拼进 `![[...]]`。
- *   - **没落盘的资产绝不引用**。引用前必须过 `assetStore.has(path)`；
- *     查不到就把这条需求降级成"图缺失"标记，而不是留一个坏链接。
- *   - 同一图片不重复插入。判据是 assetId 已在正文出现过，不是路径字面比较。
- *   - 插入只发生在**本段新增正文内部**。不触碰任何既有行，
- *     这样 MarkdownAssembler 的"历史行必须原样按序存在"校验天然成立。
- *   - 不 require obsidian，不读 DOM，不联网。
+ * Invariants:
+ *   - **Only the application supplies paths.** Never treat a string returned by the model as a file path (specification §5.2).
+ *     This module accepts only asset IDs in the `sha256-xxxx` form or validated visual IDs,
+ *     and never interpolates model-provided strings into `![[...]]`.
+ *   - **Never reference an asset that has not been persisted.** Check `assetStore.has(path)` before insertion;
+ *     if the asset is missing, convert the request to a missing-image marker instead of leaving a broken link.
+ *   - Do not insert the same image twice. Deduplicate by assetId already present in the body, not by comparing path strings.
+ *   - Insert images only within **the newly generated segment**. Never modify existing lines,
+ *     so MarkdownAssembler's check that historical lines remain unchanged and in order continues to hold.
+ *   - Do not require Obsidian, access the DOM, or perform network requests.
  */
 
 const { VISUAL_SOURCE } = require('../contracts');
 
-/** 允许的图片扩展名与 Obsidian 能直接渲染的类型一致。 */
+/** Allowed image extensions; keep them aligned with formats Obsidian can render directly. */
 const IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'jpeg', 'webp', 'gif']);
 
 /**
- * 把资产路径转成 Obsidian 的 embed 引用。
+ * Convert an asset path into an Obsidian embed reference.
  *
- * 用 `![[相对路径]]` 而不是 `![](相对路径)`：
- *   前者由 Obsidian 自己解析库内路径，换库/换设备不会断；
- *   后者是标准 Markdown，路径按当前文件相对位置算，笔记挪目录就全断。
- * 这正是用户笔记里既有写法（`![[Video Notes/_assets/...]]`）。
+ * Use `![[relative/path]]` instead of `![](relative/path)`:
+ *   Obsidian resolves the vault-relative path, so moving the vault or changing devices does not break it;
+ *   standard Markdown resolves paths relative to the current file, so moving the note would break the links.
+ * This matches the existing convention in user notes (for example, `![[Video Notes/_assets/...]]`).
  */
 function toEmbed(path) {
   const clean = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
@@ -43,21 +43,21 @@ function toEmbed(path) {
   return `![[${clean}]]`;
 }
 
-/** 扩展名是否可渲染。取小写后比较，容忍 `.PNG`。 */
+/** Check whether an extension is renderable. Compare lowercase values so `.PNG` is accepted. */
 function isRenderableImage(path) {
   const ext = String(path || '').split('.').pop().toLowerCase();
   return IMAGE_EXTENSIONS.includes(ext);
 }
 
 /**
- * 需求与资产的匹配。
+ * Match visual requests to assets.
  *
- * 匹配优先级（从强到弱）：
+ * Matching priority, from strongest to weakest:
  *   1. `sourceEvidenceRefs` 命中资产的 `evidenceId` —— 最强，说明"就是这一帧"
  *   2. `sourceInterval` 包含资产 `atMs` —— 题目时间窗，解决模型拿不到精确证据 ID
  *   3. `relatedTopic` 与资产的 topicKey 精确相同 —— 外部资产在 resolver 阶段的绑定
  *   4. `relatedTopic` 与资产的 `alt` 有共同词 —— 遗留视频裁图的弱匹配
- * 刻意不做语义相似度：那需要模型，而这里必须确定性可测。
+ * Do not use semantic similarity; that would require a model, while this layer must remain deterministic and testable.
  *
  * @returns {{matched: Array, unmatched: Array}}
  */
@@ -72,12 +72,12 @@ function resolveRequests(requests, assets) {
     if (!request || typeof request !== 'object') continue;
     const refs = Array.isArray(request.sourceEvidenceRefs) ? request.sourceEvidenceRefs : [];
 
-    // 第 1 档：证据 ID 精确命中
+    // Tier 1: exact evidence-ID match.
     let hit = pool.find((asset) => !used.has(asset.visualId)
       && asset.evidenceId
       && refs.includes(asset.evidenceId));
 
-    // 第 2 档：题目时间窗。没有精确证据 ID 时，按 atMs 落在区间内且离中点最近选。
+    // Tier 2: question time window. Without an exact evidence ID, choose the asset whose atMs falls within the interval and is closest to its midpoint.
     if (!hit && request.sourceInterval) {
       const { startMs, endMs } = request.sourceInterval;
       if (Number.isInteger(startMs) && Number.isInteger(endMs) && endMs >= startMs) {
@@ -91,7 +91,7 @@ function resolveRequests(requests, assets) {
       }
     }
 
-    // 第 3 档：外部资产在 resolver 阶段绑定的 topicKey（不依赖图片标题语言）
+    // Tier 3: topicKey assigned to an external asset during resolution; this does not depend on the image-title language.
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
@@ -99,7 +99,7 @@ function resolveRequests(requests, assets) {
         && asset.relatedTopic === topic);
     }
 
-    // 第 4 档：遗留视频裁图的主题词命中（仅作弱匹配）
+    // Tier 4: topic-term match for legacy video crops (weak match only).
     if (!hit && request.relatedTopic) {
       const topic = String(request.relatedTopic).trim();
       hit = pool.find((asset) => !used.has(asset.visualId)
@@ -127,18 +127,18 @@ function resolveRequests(requests, assets) {
 }
 
 /**
- * 在正文里插入图片。
+ * Insert images into the note body.
  *
- * 插入策略：用 visualRequests.relatedTopic 在新增正文中寻找最可信的知识段落，
- * 把图片放在该段后面；只有无法找到足够可信的词面锚点时才追加到本段末尾。
- * 这是保守的词面关联，不冒充完整语义理解；相关性不足时宁可追加，也不猜错知识归属。
+ * Insertion strategy: use visualRequests.relatedTopic to find the most credible knowledge paragraph in the new content,
+ * and place the image after that paragraph. Append it to the end of the segment only when no sufficiently reliable lexical anchor exists.
+ * This is conservative lexical matching, not full semantic understanding. When relevance is uncertain, append rather than guess the wrong knowledge association.
  *
  * @param {object} input
- * @param {string} input.markdown 本段正文
- * @param {Array<{asset:object, request:object}>} input.matched 已匹配的图片
+ * @param {string} input.markdown Body of the current segment
+ * @param {Array<{asset:object, request:object}>} input.matched Matched image assets
  * @param {object} [options]
- * @param {(path:string) => Promise<boolean>} [options.exists] 资产存在性检查
- * @param {string[]} [options.existingAssetIds] 额外已知的 assetId（如来自历史正文）
+ * @param {(path:string) => Promise<boolean>} [options.exists] Asset-existence check
+ * @param {string[]} [options.existingAssetIds] Additional known asset IDs (for example, from the existing note body)
  */
 function stripMarkdownForAnchor(value) {
   return String(value || '')
@@ -267,9 +267,9 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       continue;
     }
 
-    // Alt text stays in provenance/diagnostics. The visible note does not repeat
-    // a long description of labels that the reader can already see in the image.
-    // External images still require visible source and licence attribution.
+    // Keep alt text in provenance and diagnostics. Do not repeat long descriptions in the visible note
+    // when the labels are already visible in the image.
+    // External images still require visible source and license attribution.
     const alt = String(item.request?.alt || asset.alt || '').trim();
     const topic = String(item.request?.relatedTopic || '').trim();
     const shortTitle = topic.length > 28 ? topic.slice(0, 27) + '…' : topic;
@@ -298,18 +298,18 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
   return { markdown: text, inserted, skipped };
 }
 
-/** 追加一个新段落，保持段落之间恰好一个空行。 */
+/** Append a paragraph while keeping exactly one blank line between paragraphs. */
 function appendParagraph(text, block) {
   const trimmed = String(text).replace(/\s+$/, '');
   return `${trimmed}\n\n${block}`;
 }
 
 /**
- * 把"解析不到的图片需求"写成正文里的诚实标记。
+ * Represent an unresolved image request with an honest marker in the note body.
  *
- * 为什么要写进正文而不是只记日志：规范 §2.4 / §3.2 都要求
- * "无法完整识别时明确标注缺失内容，不允许编造"。
- * 一张本该有却没有的图，读者必须知道——否则会以为自己看漏了。
+ * Why write this into the body instead of only logging it: specification §§2.4 and 3.2 require
+ * "when content cannot be fully identified, explicitly mark what is missing; do not fabricate it."
+ * Readers must know when an expected image is missing; otherwise they may assume they overlooked it.
  */
 function pendingVisualNote(unmatched = []) {
   const items = unmatched.filter((u) => u?.request);
@@ -322,14 +322,14 @@ function pendingVisualNote(unmatched = []) {
 }
 
 /**
- * 图片"匹配上了但没能插入"时的缺图说明。
+ * Missing-image explanation for an asset that matched a request but could not be inserted.
  *
- * 与 pendingVisualNote 分开是因为原因不同：
- *   pendingVisualNote 说的是"没找到对应图片"（规划层没产出）；
- *   这里说的是"图片找到了但用不了"（不在磁盘、类型不支持、已重复）。
- * 两种都必须让读者看见——只处理前者会造成一个空洞：
- * 图片确实生成了、也匹配上了，但落盘校验失败，正文里既不显示图也不提示。
- * 这正是本模块自测跑出来的缺陷，不是设计推演。
+ * Keep this separate from pendingVisualNote because the reasons differ:
+ *   pendingVisualNote means no corresponding image was found (the planner produced no asset);
+ *   this case means an image was found but cannot be used (missing from disk, unsupported type, or duplicate).
+ * Readers must be informed about both cases. Handling only the first creates a gap:
+ * an image was generated and matched, but persistence validation failed; the body would show neither the image nor an explanation.
+ * This defect was reproduced by a self-test; it is not merely a theoretical concern.
  */
 function skippedVisualNote(skipped = []) {
   const items = skipped.filter((s) => s?.reason && s.reason !== '同一图片已在已有笔记中');
@@ -341,7 +341,7 @@ function skippedVisualNote(skipped = []) {
   return ['> **待补充图示**', ...lines].join('\n');
 }
 
-/** 正文里已有的 assetId 集合，用于跨段落去重。从 `sha256-` 文件名反推。 */
+/** Collect asset IDs already present in the body for deduplication across paragraphs. Derive them from `sha256-` filenames. */
 function existingAssetIdsIn(markdown) {
   const ids = new Set();
   const re = /!\[\[([^\]]+)\]\]/g;
@@ -355,12 +355,12 @@ function existingAssetIdsIn(markdown) {
 }
 
 /**
- * 把草稿里"笔记已经有的图片"删掉。
+ * Remove images from the draft that are already present in the existing note.
  *
- * 为什么必须有这一步：图片有两个来源——程序按 visualRequests 插入，以及
- * **模型自己照抄历史正文里的 `![[...]]`**。前者在 insertImages 里去重，
- * 后者只过白名单校验（路径合法就放行），于是同一张图会随段落重复出现。
- * 真机样例：一篇 5.7KB 的笔记里 18 处图片引用只有 11 张唯一图片。
+ * Why this step is required: images can come from two sources — inserted by the application from visualRequests, or
+ * **copied by the model from historical `![[...]]` references in the existing note**. The first source is deduplicated by insertImages,
+ * but the second only passes the allowlist (a valid path is accepted), which can repeat the same image in multiple paragraphs.
+ * A real-app sample contained 18 image references but only 11 unique images in a 5.7 KB note.
  *
  * @returns {{markdown:string, removed:Array<{assetId:string, reason:string}>}}
  */
@@ -398,11 +398,11 @@ function dropExistingEmbeds(markdown, noteBody) {
 }
 
 /**
- * 外部图片图注的 Markdown 形态。
+ * Markdown format for external-image captions.
  *
- * 排版取舍：第一行（标题）用斜体，来源与许可用引用块。
- * 为什么把许可放进引用块——它是有约束力的义务说明（"需署名""禁止演绎"），
- * 与普通图注在视觉上必须区分开，否则读者会当成装饰性说明略过。
+ * Formatting choice: italicize the first line (title) and put source and license information in a blockquote.
+ * Place license information in a blockquote because it describes binding obligations (such as attribution and no-derivatives requirements),
+ * and must be visually distinct from an ordinary caption so readers do not mistake it for decorative text.
  */
 function externalCaptionBlock(asset, caption = '') {
   const provenance = asset?.provenance || {};
@@ -424,8 +424,8 @@ function externalCaptionBlock(asset, caption = '') {
   if (license.licenseVersion) licenseBits.push(`v${license.licenseVersion}`);
   if (license.licenseUrl) licenseBits.push(license.licenseUrl);
 
-  // 许可未知（个人学习自用档放行）时必须留待核实标记：
-  // 哪天用户想把笔记分享出去，一眼能看出哪些图需要先确认许可。
+  // When an unknown license is allowed for personal study, keep an explicit needs-verification marker:
+  // if the user shares the note later, they can identify which images still require license review.
   if (!license.status || license.status === 'unknown') licenseBits.push('许可待核实');
 
   if (license.conditions) {
@@ -441,10 +441,10 @@ function externalCaptionBlock(asset, caption = '') {
 }
 
 /**
- * 一站式：把草稿的 visualRequests + 已落盘资产 变成可交给组装器的正文。
+ * One-step operation: convert a draft's visualRequests and persisted assets into body text ready for the assembler.
  *
- * 不动 draft 的其他字段：section / evidenceRefs / contextDelta 原样透传，
- * 这样章节连续性、证据校验全部沿用既有逻辑。
+ * Leave the draft's other fields unchanged: pass section, evidenceRefs, and contextDelta through as-is,
+ * so section continuity and evidence validation continue to use the existing logic.
  */
 async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '' } = {}) {
   const requests = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
@@ -452,12 +452,12 @@ async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '
     return { draft, inserted: [], skipped: [], unmatched: [], pendingNote: '' };
   }
 
-  // 两类来源都要收：视频裁切（VIDEO_CROP）与外部图片（EXTERNAL）。
+  // Accept both sources: video crops (VIDEO_CROP) and external images (EXTERNAL).
   //
-  // 上一版只收 VIDEO_CROP，理由是"混进来会让来源不可判定"。那个担心是对的，
-  // 但解法不该是把外部图片挡在正文之外——它会让"搜到了、下载了、落盘了、
-  // 却永远进不了笔记"。正确的解法在这里：**按来源分别生成图注**，
-  // 截图带时间戳溯源，外部图带来源页/作者/许可，两者都能判定来源。
+  // The previous version accepted only VIDEO_CROP because mixing sources could make provenance ambiguous. That concern was valid,
+  // but the solution should not be to keep external images out of notes; that would mean an image could be found, downloaded, and persisted,
+  // yet never appear in the note. The correct solution is to **generate captions according to source type**:
+  // video crops include timestamp provenance; external images include source page, author, and license, so both remain traceable.
   const usable = (Array.isArray(assets) ? assets : [])
     .filter((a) => a && (a.source === VISUAL_SOURCE.VIDEO_CROP || a.source === VISUAL_SOURCE.EXTERNAL));
   const { matched, unmatched } = resolveRequests(requests, usable);
@@ -468,11 +468,11 @@ async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '
     { exists, existingAssetIds: existingIds },
   );
 
-  // 两类缺图都要写进正文，缺一不可：
-  //   unmatched —— 压根没找到对应图片；
-  //   result.skipped —— 找到了但用不了（不在磁盘、类型不支持、已重复）。
-  // 只处理前者会留一个空洞：图生成了、也匹配上了，但落盘校验失败时，
-  // 正文里既没有图也没有任何提示，读者会以为这段本来就不该有图。
+  // Record both missing-image cases in the body; neither may be omitted:
+  //   unmatched — no corresponding image was found;
+  //   result.skipped — an image was found but cannot be used (missing from disk, unsupported type, or duplicate).
+  // Handling only the first case leaves a gap: an image may be generated and matched, but persistence validation can fail,
+  // leaving the body with neither an image nor an explanation; readers may assume no image was needed.
   const notes = [pendingVisualNote(unmatched), skippedVisualNote(result.skipped)].filter(Boolean);
   const pending = notes.join('\n\n');
   const markdown = pending ? appendParagraph(result.markdown, pending) : result.markdown;
