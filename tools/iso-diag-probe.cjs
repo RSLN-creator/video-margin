@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 从真机里取出**插件实际用于重建上下文的那段函数源码**，与仓库源码逐字比对。
+ * Retrieve the **function source actually used by the live plugin to rebuild context** and compare it byte for byte with the repository source.
  *
- * 为什么需要这一步：已经排除三种可能（bundle 哈希一致、进程已完整重启、
- * 正文一致），但真机结果仍与 Node 侧不同。剩下的可能是：
- *   - 插件内部的 `rebuildContextFromMarkdown` 绑定到了别处（不是 course-context 的那份）；
- *   - 或者 `toStudyUnits` / `renderCards` 的版本不同。
- * 直接把函数 `toString()` 回来比对，是最快也最确定的做法。
+ * Why this step is necessary: three possibilities have already been ruled out (matching bundle hashes, a full process restart,
+ * and identical note bodies), but the real-device result still differs from Node. Remaining possibilities are:
+ *   - The plugin's `rebuildContextFromMarkdown` is bound to another implementation, not the one in `course-context`.
+ *   - The versions of `toStudyUnits` or `renderCards` differ.
+ * Comparing the functions returned by `toString()` is the fastest and most definitive way to identify the difference.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -20,11 +20,11 @@ const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs'
   const probe = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const out = {};
-    // 插件实例上能直接看到的函数
+    // Functions directly exposed on the plugin instance.
     for (const key of ['makeReviewCards', 'reviewTargetFile', 'persistSegment']) {
       out[key] = typeof p?.[key] === 'function' ? p[key].toString().length : null;
     }
-    // 用真实正文跑一遍插件自己的生成逻辑，观察它产出的张数
+    // Run the plugin's generation logic against the real note body and inspect the number of cards produced.
     const f = app.vault.getAbstractFileByPath('课程/最终验证 P6.md');
     const raw = await app.vault.read(f);
     const target = '课程/__diag_probe.md';
@@ -33,8 +33,8 @@ const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs'
     const Orig = window.Notice;
     window.Notice = function (m) { notices.push(String(m)); };
     try {
-      // makeReviewCards 只接受 TFile；这里复用它内部同一条链路：
-      // 直接调它并观察文件是否生成、以及生成多少张
+      // `makeReviewCards` accepts only a `TFile`; reuse the same internal path here:
+      // Invoke it directly and inspect whether a file is created and how many cards it contains.
       await p.makeReviewCards(f);
       await new Promise((r) => setTimeout(r, 500));
     } finally {
