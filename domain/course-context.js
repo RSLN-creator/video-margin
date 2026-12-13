@@ -381,7 +381,7 @@ function newTreeNode(title, depth, path) {
  * @role Build the heading tree and attach concepts/formulas/examples to their section.
  * @input context with sectionPath-bearing items; sections from note/markdown-assembler (h3/h4).
  * @invariant Match the exact section path first, then the last title. With no sections, nodes are
- created from sectionPath; unmatched items go to "Unassigned" rather than a guessed parent.
+ * created from sectionPath; unmatched items go to "Unassigned" rather than a guessed parent.
  */
 function buildTitleTree(context, sections) {
   const source = Array.isArray(sections) ? sections.filter((item) => item && item.title) : [];
@@ -621,11 +621,11 @@ function formatTitleTree(roots, options = {}) {
 
 /**
  * @role Build the token-bounded prompt context.
- @budget Default (titleTree=false): concepts/formulas/examples plus up to 12 section titles.
+ * @budget Default (titleTree=false): concepts/formulas/examples plus up to 12 section titles.
  * titleTree=true: the title tree replaces the section list; maxChars is not applied, and treeBudget/recentBudget constrain the tree and recent body independently.
  * Length is constrained independently by treeBudget (title tree) and recentBudget (recent body).
  * @invariant Recent body text belongs to the caller; section titles prevent duplicate headings.
- @option titleTree defaults to false to preserve the output shape expected by existing callers and evaluations.
+ * @option titleTree defaults to false to preserve the output shape expected by existing callers and evaluations.
  */
 function buildContextView(context, options = {}) {
   const maxChars = Number.isInteger(options.maxChars) ? options.maxChars : DEFAULT_LIMITS.maxChars;
@@ -811,7 +811,7 @@ function isConceptName(name) {
 /**
  * @role Reject text that cannot safely answer a concept card.
  * @reject Continuations, prompts, classroom narration, transcription notes and fragments.
- * @exception "已知" is valid only when the sentence contains a conclusion/definition clause.
+ * The explicit known-state marker is valid only when the sentence contains a conclusion or definition clause.
  * @invariant Prefer an empty definition to a misleading answer.
  */
 function looksLikeDefinition(text) {
@@ -981,7 +981,7 @@ function sectionDedupeKey(title) {
   if (!out) return '';
   out = out.replace(/^\s*(?:第\s*[\d一二三四五六七八九十]+\s*(?:讲|节|章|部分)\s*[：:、.]?\s*)/, '');
   out = out.replace(/^\s*[\d一二三四五六七八九十]+(?:\.\d+)*\s*[.、)]?\s+/, '');
-  out = out.replace(/[：:].*$/, '');   // 副标题不是归属
+  out = out.replace(/[：:].*$/, '');   // A subtitle does not determine section ownership.
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
@@ -1159,7 +1159,7 @@ function rebuildExamples(text, context, courseId = '') {
     // Do not count a range already registered from the heading-based form.
     if (found.some((item) => match.index >= item.start && match.index < item.bodyStart)) continue;
     found.push({
-      depth: 6, // 行内例题没有标题层级：只能被下一个标题截断，不会被下一个"更低级标题"截断
+      depth: 6, // Inline examples have no heading level and are terminated only by the next heading.
       title: match[1].trim(),
       start: match.index,
       bodyStart: inlinePattern.lastIndex,

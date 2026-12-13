@@ -105,7 +105,7 @@ function scanBlocks(body, { includeFencedBody = false } = {}) {
   const heads = [];
 
   for (let i = 0; i < lines.length; i += 1) {
-    if (fenced[i]) continue; // 代码块内的示例不是条目
+    if (fenced[i]) continue; // Examples inside fenced code blocks are not managed entries.
     const line = lines[i];
     let sec = null;
     let kind = null;
@@ -170,7 +170,7 @@ function scanBlocks(body, { includeFencedBody = false } = {}) {
 }
 
 /**
- /** Indent an entry body by two spaces so it is a continuation of the preceding list item. */
+ * Indent an entry body by two spaces so it is a continuation of the preceding list item.
  * Preserve blank lines as paragraph separators so the instructor's explanation and the student's note remain distinct.
  * Collapse repeated blank lines and remove leading/trailing blank lines.
  */
@@ -217,10 +217,10 @@ function spliceEntry(lines, start, end, entry) {
  * Rebuilding that region would delete handwritten paragraphs, headings, and tables placed between entries.
  * This is a high-impact failure because the deletion would be silent.
  *
- @param {string} body Existing note body
- @param {number} atSec Timestamp in seconds
- @param {string} markdown Entry body
- @param {{head:string}} opts Complete entry header line
+ * @param {string} body Existing note body
+ * @param {number} atSec Timestamp in seconds
+ * @param {string} markdown Entry body
+ * @param {{head:string}} opts Complete entry header line
  */
 function legacyNoteMarkers(raw, heading) {
   const lines = raw.split(/(?<=\n)/);
@@ -400,7 +400,7 @@ function ensureManagedSection(body, heading) {
 function removeBlocks(body, targets) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const lines = src.split('\n');
-  const sorted = (targets || []).slice().sort((a, b) => b.start - a.start); // 从后往前删，索引不失效
+  const sorted = (targets || []).slice().sort((a, b) => b.start - a.start); // Delete from the end so earlier indices remain valid.
   for (const t of sorted) {
     if (!t || !(t.start >= 0) || !(t.bodyEnd >= t.start)) continue;
     lines.splice(t.start, t.bodyEnd - t.start);
@@ -496,11 +496,10 @@ function normalizeNoteMath(markdown) {
 }
 
 /**
- /** Convert Float32 samples to 16-bit PCM WAV (DeepSeek ASR accepts WAV/Ogg). */
+ * Convert Float32 samples to 16-bit PCM WAV (DeepSeek ASR accepts WAV/Ogg).
  *
  * The implementation lives in domain/audio-evidence.encodeWavPcm16. Keep byte output identical between old and new paths so the same audio does not produce different durations or transcript evidence.
- Use identical encoded bytes so the same audio segment cannot produce different durations or transcript evidence.
- Keep the legacy call signature unchanged for existing callers.
+ * Keep the legacy call signature unchanged for existing callers.
  */
 function encodeWavPcm16(channels, sampleRate) {
   return audioEvidence.encodeWavPcm16(channels, sampleRate);
@@ -522,9 +521,8 @@ function cleanSourceUrl(url) {
 }
 
 /**
- /** Build a jump URL containing the requested playback time. */
+ * Build a jump URL containing the requested playback time.
  * Use searchParams.set rather than manual concatenation; an existing t parameter could otherwise be duplicated and the browser may honor the first value.
- // Manual concatenation can create ?t=146&t=955; browsers may honor the first value and seek to the wrong time.
  */
 function timestampUrl(url, sec) {
   const base = cleanSourceUrl(url);
@@ -551,7 +549,7 @@ function noteFolderPath(value) {
 /* ============================ Course note naming ============================ */
 
 /**
- /** Part-ownership strategy for multi-part courses. */
+ * Part-ownership strategy for multi-part courses.
  *
  * Choosing one note for the whole course or one note per part is a product decision, not merely an implementation detail.
  * - per-part: one note per part. Each note has focused context, but a course is split across multiple files.
@@ -568,7 +566,7 @@ const NOTE_GROUPING = Object.freeze({
 });
 
 /**
- /** Supported placeholders for note filename templates. */
+ * Supported placeholders for note filename templates.
  * Do not include date or sequence placeholders; unstable names would create a new note for every session of the same course.
  */
 const NOTE_NAME_PLACEHOLDERS = Object.freeze(['title', 'part', 'course']);
@@ -588,7 +586,7 @@ function safeFileName(value, { max = 80 } = {}) {
 }
 
 /**
- /** Convert a part-level media identity into its course-level identity. */
+ * Convert a part-level media identity into its course-level identity.
  *
  * A course identity removes the part suffix, e.g. bilibili:BV1xx#p3 becomes bilibili:BV1xx.
  * Local vault videos have no part suffix and are returned unchanged.
@@ -607,7 +605,7 @@ function partNumberFromKey(key) {
 }
 
 /**
- /** Generate a course-note filename without the .md extension. */
+ * Generate a course-note filename without the .md extension.
  *
  * @param {{key:string, title:string}} input
  * @param {{template?:string, grouping?:string}} [options]
@@ -652,25 +650,23 @@ function noteNameFor({ key = '', title = '' } = {}, { template = '', grouping = 
 }
 
 /**
- /** Resolve filename collisions between parts of the same course in per-part mode. */
+ * Resolve filename collisions between parts of the same course in per-part mode.
  *
  * Bilibili parts often share identical titles; naming only by title would create a generic (2) suffix that does not tell the user which part a note contains.
- * The resulting filenames would be indistinguishable from the user's perspective.
- * The generic suffix does not identify which part a note belongs to.
  *
  * Do not append a part number unconditionally in noteNameFor(): that would rename existing user files.
  * Renaming existing files such as P3 validation notes would modify user-owned assets.
  * Add the part number only when a collision actually occurs, leaving existing notes unchanged.
  *
- @param {string} base Resolved destination path without the .md extension
- @param {string} key Media identity including the #pN suffix
- @param {(path:string)=>boolean} exists Returns whether the path is already occupied
+ * @param {string} base Resolved destination path without the .md extension
+ * @param {string} key Media identity including the #pN suffix
+ * @param {(path:string)=>boolean} exists Returns whether the path is already occupied
  * @returns {string}
  */
 function disambiguatePartName(base, key, exists) {
   if (typeof exists !== 'function' || !exists(`${base}.md`)) return base;
   const part = partNumberFromKey(key);
-  if (!part) return base;   // 没有分P：交给调用方的 (2)(3) 逻辑
+  if (!part) return base;   // Let the caller handle generic (2), (3) collision suffixes when no part number exists.
   const withPart = `${base} · P${part}`;
   return exists(`${withPart}.md`) ? base : withPart;
 }
@@ -748,10 +744,10 @@ function timestampHead(template, second, url) {
 /* ============================ Credentials and preflight ============================ */
 
 /**
- /** Resolve the active API key. */
+ * Resolve the active API key.
  * Prefer SecretStorage; use plaintext only as a one-time migration source for legacy settings.
  * @param {{secret?:string, legacy?:string}} src
- @returns {string|null} Trimmed key, or null when none is available
+ * @returns {string|null} Trimmed key, or null when none is available
  */
 function resolveKey(src) {
   const s = String((src && src.secret) || '').trim();
@@ -764,7 +760,6 @@ function resolveKey(src) {
 /**
  * Mask a displayed key by exposing only its first three and last four characters.
  * Mask short values completely; otherwise a 13-character key could reveal seven real characters.
- * This reveals more than a fully masked value.
  */
 function maskKey(key) {
   const k = String(key == null ? '' : key).trim();
@@ -792,12 +787,12 @@ function preflightReason(ctx) {
 }
 
 /**
- /** Interpolate refraction strength with easing for interactive transitions. */
+ * Interpolate refraction strength with easing for interactive transitions.
  * Pointer enters -> increase intensity; pointer down -> increase it further; pointer up -> ease back.
- @param {number} from Starting strength
- @param {number} to Target strength
- @param {number} t Progress from 0 to 1
- @param {{min?:number, max?:number}} bounds Clamp range
+ * @param {number} from Starting strength
+ * @param {number} to Target strength
+ * @param {number} t Progress from 0 to 1
+ * @param {{min?:number, max?:number}} bounds Clamp range
  */
 function tweenScale(from, to, t, bounds) {
   const lo = bounds && Number.isFinite(bounds.min) ? bounds.min : 0;
@@ -809,7 +804,7 @@ function tweenScale(from, to, t, bounds) {
 }
 
 /**
- /** Convert errors into short toolbar codes; never expose API-key text or full server responses in the UI. */
+ * Convert errors into short toolbar codes; never expose API-key text or full server responses in the UI.
  *
  * Classify by HTTP status first and use response text only as a fallback.
  * Matching text first could misclassify HTTP 500 upstream 401 as an invalid key and direct users to replace a valid credential.
@@ -839,7 +834,7 @@ function errorCode(err) {
 }
 
 /**
- /** Build a stable video identifier for matching a video to its note. */
+ * Build a stable video identifier for matching a video to its note.
  *
  * Keep the Bilibili part suffix: P1 and P2 under the same BV ID are different content and must not overwrite one another.
  * Earlier versions removed the part suffix and wrote every part of a collection into the same note.
@@ -890,7 +885,7 @@ function videoKey(url) {
 }
 
 /**
- /** Return a relaxed matching key with the part suffix removed, identifying the same course/video. */
+ * Return a relaxed matching key with the part suffix removed, identifying the same course/video.
  * Use this to find an existing course-level note across parts; verify the full videoKey before writing.
  */
 function videoKeyLoose(url) {

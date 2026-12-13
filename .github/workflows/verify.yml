@@ -32,6 +32,10 @@ jobs:
       - name: No empty catch
         run: node tools/ci-step-timer.cjs --name "No empty catch" --report-dir .test-reports -- node tools/check-empty-catch.cjs
 
+      - name: English source comments
+        continue-on-error: true
+        run: node tools/check-english-comments.cjs
+
       - name: Replay stats self-consistency
         # 测量文档的数字必须自洽：跨度是极差、n=3 组的 SD 能由 min/max/mean 复现、
         # 合并口径能由各组重建。文档数字被改错时会在这里失败。

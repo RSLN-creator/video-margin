@@ -183,7 +183,7 @@ class ModelAdapter {
   }
 
   /**
-   * 快速连通性探针：比 ping 更短超时，用于「点开始前」的即时预检。
+   * Fast connectivity probe with a shorter timeout than ping, used for immediate preflight before follow starts.
    * @returns {{ok:boolean, code:string, message:string}}
    */
   async probe() {

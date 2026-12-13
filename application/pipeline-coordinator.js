@@ -144,7 +144,7 @@ function titleFromMedia(media) {
 }
 
 /**
- @role Return the existing body from the managed lesson-notes section as no-rewrite context.
+ * @role Return the existing body from the managed lesson-notes section as no-rewrite context.
  * @scope Exclude frontmatter and unrelated user-authored sections from the prompt budget.
  * @owner domain/follow-context.js; kept here as a compatibility export for existing callers/tests.
  */
@@ -153,12 +153,12 @@ const previousBody = followContext.noteBody;
 class PipelineCoordinator {
   /**
    * @param {object} deps
-   @param {object} deps.jobStore JobStore instance (the single source of persisted jobs)
-   @param {object} deps.assetStore AssetStore instance
+   * @param {object} deps.jobStore JobStore instance (the single source of persisted jobs)
+   * @param {object} deps.assetStore AssetStore instance
    * @param {object} deps.model            { generate(request) → {raw, finishReason, usage} }
    * @param {object} deps.assembler        { normalizeSection, assembleBlock, mergeIntoNote, validateAssembly }
    * @param {object} deps.context          { applyDelta, buildContextView }
-   @param {object} deps.notes Note persistence adapter: { read(file), commit(file, raw, text) }
+   * @param {object} deps.notes Note persistence adapter: { read(file), commit(file, raw, text) }
    * @param {object} deps.evidence         { selectFrames, buildSequence, frameOrderInSequence, splitAtEvidenceBoundary }
    * @param {object} deps.parser           { parseDraft }
    * @param {object} deps.retry            { classifyError, nextAction }
@@ -170,11 +170,10 @@ class PipelineCoordinator {
    * A missing preference source is equivalent to an empty custom preference, not an implicit fallback.
    * Accept a string or { customPrompt }; settings currently store a string but the provider may later expose multiple preference dimensions.
    * Supporting both shapes avoids silent failures caused by mismatched field names.
-   Supporting both provider shapes avoids silent failures caused by mismatched field names.
-   @param {() => string} [deps.getOutputLanguage] Independent output-language provider
-   @param {() => string} [deps.getContextStrategy] Context strategy provider (compact / balanced / full)
-   @param {(state:object) => void} [deps.onState] State snapshot callback for the UI
-   @param {(error:Error) => void} [deps.onStateError] Callback for snapshot errors
+     * @param {() => string} [deps.getOutputLanguage] Independent output-language provider
+   * @param {() => string} [deps.getContextStrategy] Context strategy provider (compact / balanced / full)
+   * @param {(state:object) => void} [deps.onState] State snapshot callback for the UI
+   * @param {(error:Error) => void} [deps.onStateError] Callback for snapshot errors
    * @param {(ms:number) => Promise<void>} [deps.sleep]
    */
   constructor(deps) {
@@ -2427,7 +2426,7 @@ class PipelineCoordinator {
    * Expose counts in the snapshot and return detailed diagnostics through this separate method.
    * Keep the two outputs separate: snapshots expose counts, while this method returns details.
    *
-   @param {number} [limit] Maximum number of diagnostic entries to return
+   * @param {number} [limit] Maximum number of diagnostic entries to return
    */
   diagnostics({ limit = 10 } = {}) {
     const cap = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 10;

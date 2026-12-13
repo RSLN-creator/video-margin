@@ -46,7 +46,7 @@ const CROP_CODE = Object.freeze({
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function crc32(buffer) {
-  // Node ≥ 20.15 自带 zlib.crc32；没有时用查表实现（结果一致）
+  // Node.js 20.15 and later provide zlib.crc32; use the lookup-table fallback on older versions (same result).
   if (typeof zlib.crc32 === 'function') return zlib.crc32(buffer) >>> 0;
   let crc = 0xffffffff;
   for (let i = 0; i < buffer.length; i += 1) {

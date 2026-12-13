@@ -1,42 +1,41 @@
 'use strict';
 
 /**
- * 外部图片许可判定：决定"这张网图凭什么能进笔记"。
+ * Classify external image licenses to determine whether a web image may be embedded in a note.
  *
- * 这个模块是什么：**纯判定逻辑**。不联网、不读盘、不碰 Obsidian/DOM。
- * 输入是搜索提供方返回的许可文本 / 许可链接 / 页面地址 / 署名信息，
- * 输出一个四分类的状态与一句能给人看的说明。
+ * This module contains pure decision logic. It does not access the network, disk, Obsidian, or the DOM.
+ * Inputs are license text, license URL, source-page URL, and attribution metadata returned by an image provider.
+ * Output is a four-state classification and a concise explanation for the user.
  *
- * 关键数据流：
- *   image-search-provider 返回 {licenseText, licenseUrl, pageUrl, author}
- *     → classifyLicense() → {status, normalized, requiresAttribution, note}
- *     → isUsableForNote() → 可用 / 需人工确认 / 拒绝
- *     → 可用的才允许下载并写进 createVisualAsset 的 license 字段
+ * Data flow:
+ *   image-search-provider returns {licenseText, licenseUrl, pageUrl, author}
+ *     -> classifyLicense() -> {status, normalized, requiresAttribution, note}
+ *     -> isUsableForNote() -> accepted / manual review required / rejected
+ *     -> accepted assets may be downloaded and written to createVisualAsset.license
  *
- * 不可违反的约束：
- *   - **默认拒绝**：解析不出来一律 unknown，绝不因为"看起来像 CC"就猜成 open。
- *     猜错的代价是把有版权的图片当成免费图写进用户笔记，这是不可撤销的失误。
- *   - 判定只看许可文本与许可链接；页面地址只用于说明，不用于推断许可。
- *   - unknown 与 restricted 都不可用，但语义必须分开：
- *     unknown 是"不知道，要人去确认"，restricted 是"知道，明确不让用"。
- *   - 不翻译、不改写原始许可文本，normalize 只做匹配用的归一化。
+ * Invariants:
+ * - Default to rejection: unrecognized license text remains unknown; never infer permission from a vague CC-like label.
+ *   A false positive could persist a copyrighted image as freely reusable content in a user's notes.
+ * - Base classification only on license text and license URLs. The source-page URL is explanatory metadata, not license evidence.
+ * - Keep unknown and restricted distinct even though neither is automatically reusable: unknown requires investigation; restricted explicitly prohibits reuse.
+ * - Preserve original license text. Normalization is only for matching and must not rewrite the source statement.
  */
 
-/** 许可四分类。这不是四个等级，是四种处置：前两个可用，后两个都不可用但原因不同。 */
+/** Four handling states, not four quality levels: the first two are accepted and the last two are not, for different reasons. */
 const LICENSE_STATUS = Object.freeze({
-  /** 公共领域或明确允许任意使用的许可（CC0 / CC-BY / CC-BY-SA / PD）。 */
+  /** Public-domain works or licenses that explicitly permit broad reuse (CC0 / CC-BY / CC-BY-SA / PD). */
   OPEN: 'open',
   // NonCommercial licenses are not accepted for unrestricted or commercial reuse.
   PERMISSIVE: 'permissive',
-  /** 找不到许可，或只标注了版权归属。必须人工确认。 */
+  /** No license was found, or only copyright ownership was stated; manual review is required. */
   UNKNOWN: 'unknown',
-  /** 明确禁止再利用（All rights reserved / 保留所有权利），或合理使用这类非许可声明。 */
+  /** Reuse is explicitly prohibited (All rights reserved), or the statement is not a license (for example, fair use). */
   RESTRICTED: 'restricted',
 });
 
 /**
- * 归一化后的许可标识。用于笔记里的展示与去重，**不参与安全判定**——
- * 判定只看 status。新增标识时必须同步补一条测试，否则它永远不会有真实用例。
+ * Normalized license identifier used for display and deduplication; it does not participate in safety decisions.
+ * Classification depends only on status. Add a matching test whenever a new identifier is introduced.
  */
 const NORMALIZED = Object.freeze({
   PUBLIC_DOMAIN: 'public-domain',
@@ -55,18 +54,18 @@ const NORMALIZED = Object.freeze({
 });
 
 /**
- * 归一化：全角转半角（NFKC）→ 小写 → 所有分隔符压成单空格。
+ * Normalize text with NFKC, lowercase it, and collapse separators into single spaces.
  *
- * 为什么要 NFKC：中文输入法常打出全角字母与全角连字符（ＣＣ－ＢＹ），
- * 不归一化时 `cc by` 永远匹配不上，等于把一堆可用图片判成 unknown。
- // CC BY permits reuse and adaptation with attribution.
- * `CC_BY_NC_SA` 之间任意漂移，先统一成 token 序列再匹配才能覆盖全部写法。
+ * NFKC handles full-width letters and hyphens, such as ＣＣ－ＢＹ, that users may enter.
+ * Without normalization, equivalent `cc by` text would not match and reusable images could be classified as unknown.
+ * // CC BY permits reuse and adaptation with attribution.
+ * Normalize variants such as `CC_BY_NC_SA` into a consistent token sequence before matching.
  */
 function normalizeForMatch(value) {
   return String(value ?? '')
     .normalize('NFKC')
     .toLowerCase()
-    // 中文许可名先换成等价的 CC 标记词，否则中文表述完全无法进入下面的 token 扫描
+    // Map Chinese license names to equivalent CC tokens before scanning the normalized text.
     .replace(/知识共享/g, ' cc ')
     .replace(/姓名标示|署名/g, ' by ')
     .replace(/非商业性使用|非商业使用|非商业/g, ' nc ')
@@ -83,12 +82,11 @@ function normalizeForMatch(value) {
 }
 
 /**
- * CC 版本号、站点路径词与套话在扫描变体时应当被跳过，但它们本身不构成变体。
+ * Ignore CC version numbers, URL path tokens, and boilerplate when scanning license variants; they do not define license modifiers.
  *
- * 为什么把 URL 片段词也放进来：许可链接常常是
- * `https://creativecommons.org/licenses/by-nc-sa/4.0/`，归一化后
- * `cc` 与 `by` 之间夹着 `org`、`licenses`。不跳过它们，链接识别就永远读不到变体，
- * 一堆合法图片会被判成 unknown（availability 白白丢掉，用户还得手工确认）。
+ * License URLs often look like `https://creativecommons.org/licenses/by-nc-sa/4.0/`.
+ * After normalization, tokens such as `org` and `licenses` appear between `cc` and `by`.
+ * Ignoring these URL tokens is necessary to recognize the variant instead of incorrectly returning unknown.
  */
 const IGNORABLE_TOKENS = new Set([
   '0', '1', '2', '3', '4', '5',
@@ -103,29 +101,29 @@ const ALL_RIGHTS_RESERVED = /all\s*rights\s*reserved|保留所有权利|版权�
 const FAIR_USE = /fair\s*(?:use|dealing)|合理使用|公平使用/;
 const PUBLIC_DOMAIN = /public\s*domain|publicdomain|公共领域|公有领域|公版|无版权|版权(?:已)?(?:过期|失效|到期)|no\s*known\s*copyright\s*restrictions/;
 /**
- * CC0 的几种写法。必须在 CC 变体扫描**之前**判掉：
- * `cc 0`、`cczero` 与 `publicdomain/zero` 都缺少 by/nc/sa/nd 修饰词，
- * 交给变体扫描只会得到"只写了 CC"然后退回 unknown。
+ * Recognize CC0 spellings before scanning CC variants.
+ * Forms such as `cc 0`, `cczero`, and `publicdomain/zero` have no by/nc/sa/nd modifiers;
+ * variant scanning alone would treat them as an unspecified CC license and return unknown.
  */
 const CC0_MARKER = /\bcc\s*0\b|\bcczero\b|\bcc\s+zero\b|publicdomain\s+zero/;
 const GFDL = /\bgfdl\b|\bfdl\b|gnu\s+free\s+documentation|自由文档许可/;
-/** 单独一个 © 或 "copyright" 只说明谁拥有版权，没有给出任何使用许可。 */
+/** A standalone © or "copyright" statement identifies the rights holder but grants no reuse permission. */
 const COPYRIGHT_ONLY = /copyright|©|\(c\)\s*\d{4}/;
 
 /**
- * 从已归一化的 token 串里识别 CC 变体。
+ * Identify a Creative Commons variant from normalized tokens.
  *
- * 扫描方式：找到 `cc` token，往后吃连续的修饰词（by/nc/sa/nd），
- // NonCommercial terms require explicit user confirmation for personal-study use.
- * `cc-by-nc-sa 3.0 unported` 都收敛到同一组修饰词。
+ * Find the `cc` token and consume its following modifiers (`by`, `nc`, `sa`, and `nd`).
+ * // NonCommercial terms require explicit user confirmation for personal-study use.
+ * Variants such as `cc-by-nc-sa 3.0 unported` resolve to the same modifier set.
  *
- * @returns {{by:boolean,nc:boolean,sa:boolean,nd:boolean}|null} 没有 cc 标记时返回 null
+ * @returns {{by:boolean,nc:boolean,sa:boolean,nd:boolean}|null} Modifier flags, or null when no CC token is present
  */
 function scanCcVariant(flat) {
   const tokens = flat.split(' ').filter(Boolean);
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    // `cc0` / `cczero` 通常粘成一个 token，交给 classify 单独处理
+    // `cc0` and `cczero` are usually single tokens; classify them separately.
     if (token === 'cc0' || token === 'cczero') return { zero: true };
     if (token !== 'cc') continue;
     const variant = { by: false, nc: false, sa: false, nd: false };
@@ -137,7 +135,7 @@ function scanCcVariant(flat) {
         continue;
       }
       if (IGNORABLE_TOKENS.has(next)) continue;
-      // 遇到无关词就停止：`cc by 4.0 (see license page)` 后面的说明不算变体
+      // Stop at the first unrelated token; trailing text after `cc by 4.0` is not part of the variant.
       break;
     }
     return variant;
@@ -145,7 +143,7 @@ function scanCcVariant(flat) {
   return null;
 }
 
-/** 修饰词组合 → 归一化标识。顺序从最具体到最宽松，不能颠倒。 */
+/** Convert a modifier combination to its normalized identifier, checking the most restrictive combinations first. */
 function variantToNormalized(variant) {
   if (variant.zero) return NORMALIZED.CC0;
   const { by, nc, sa, nd } = variant;
@@ -155,7 +153,7 @@ function variantToNormalized(variant) {
   if (by && nd) return NORMALIZED.CC_BY_ND;
   if (nc) return NORMALIZED.CC_BY_NC;
   if (by) return NORMALIZED.CC_BY;
-  // 只有 `cc` 而没有指明变体：不知道是哪一个，按未知处理，不猜成 CC BY
+  // A bare `cc` token does not identify a variant; keep it unknown instead of assuming CC BY.
   return null;
 }
 
@@ -203,17 +201,17 @@ const NORMALIZED_LABEL = Object.freeze({
 });
 
 /**
- * 从一段已归一化的文本里识别许可。
+ * Identify a license classification from normalized text.
  *
- * 检测顺序是判定策略的一部分，不能随意调整：
- *   1. 明确禁止（All rights reserved）最优先——它出现时其他表述基本是站点套话；
- *   2. 合理使用：不是许可，而是法律抗辩，默认不自动写入；
- *   3. 公共领域 / CC0；
- *   4. GFDL；
- *   5. CC 变体；
- *   6. 只标注版权归属 → unknown（有权利人，但没有许可）。
+ * The detection order is part of the decision policy and must not be changed casually:
+ * 1. Explicit restrictions (All rights reserved) take priority over surrounding site boilerplate.
+ * 2. Fair use is a legal defense, not a license, and is never accepted automatically.
+ * 3. Public domain / CC0.
+ * 4. GFDL.
+ * 5. Creative Commons variants.
+ * 6. Copyright ownership without a license remains unknown.
  *
- * @returns {{normalized:string, evidence:string}|null} 未识别时返回 null
+ * @returns {{normalized:string, evidence:string}|null} Normalized license evidence, or null when no match is found
  */
 function detect(flat) {
   if (!flat) return null;
@@ -223,8 +221,7 @@ function detect(flat) {
   if (FAIR_USE.test(flat)) {
     return { normalized: NORMALIZED.FAIR_USE, evidence: '合理使用声明' };
   }
-  // CC0 先判：`creativecommons.org/publicdomain/zero/1.0/` 同时含
-  // publicdomain 与 zero，若先判公共领域会把 CC0 误标成通用公共领域声明
+  // Check CC0 first: its URL contains both `publicdomain` and `zero`; checking public domain first would misclassify it.
   if (CC0_MARKER.test(flat)) {
     return { normalized: NORMALIZED.CC0, evidence: 'CC0 声明' };
   }
@@ -238,7 +235,7 @@ function detect(flat) {
   if (variant) {
     if (variant.zero) return { normalized: NORMALIZED.CC0, evidence: 'CC0 声明' };
     const normalized = variantToNormalized(variant);
-    // 只写了 CC 却没写变体：退回未知，不猜成最宽松的那个
+    // A CC label without a variant is unknown; do not assume the least restrictive option.
     if (!normalized) return { normalized: NORMALIZED.UNKNOWN, evidence: '只标注了 CC 未指明变体' };
     return { normalized, evidence: 'CC 许可链接/名称' };
   }
@@ -248,7 +245,7 @@ function detect(flat) {
   return null;
 }
 
-/** 许可文本 → 一句给人看的说明。不要说"可能是"，说明必须是确定的判定结果。 */
+/** Convert a license classification into a definitive, user-readable explanation. */
 function buildNote(normalized, extra) {
   const label = NORMALIZED_LABEL[normalized] || '未知';
   const parts = [`许可：${label}`];
@@ -275,16 +272,16 @@ function buildNote(normalized, extra) {
 }
 
 /**
- * 分类入口。
+ * Classify the license metadata supplied by an image provider.
  *
- * 先看许可名称，名称没写才退回许可链接。顺序不能反：
- * 链接常常只是站点的 `/license` 页，而名称是提供方明确给出的表述。
+ * Prefer the explicit license name and fall back to the license URL only when the name is absent.
+ * A URL may point to a generic `/license` page, while the name is the provider's explicit statement.
  *
  * @param {object} input
- * @param {string} [input.licenseName] 提供方给出的许可文本（如 `CC BY-NC-SA 4.0`）
- * @param {string} [input.licenseUrl] 许可链接
- * @param {string} [input.pageUrl] 出处页面（只用于说明，不参与判定）
- * @param {string} [input.attribution] 作者 / 署名串
+ * @param {string} [input.licenseName] License text supplied by the provider, such as `CC BY-NC-SA 4.0`
+ * @param {string} [input.licenseUrl] License URL
+ * @param {string} [input.pageUrl] Source page URL, used for context but not classification
+ * @param {string} [input.attribution] Author or attribution string
  * @returns {{status:string, normalized:string, requiresAttribution:boolean, note:string}}
  */
 function classifyLicense(input = {}) {
@@ -319,7 +316,7 @@ function classifyLicense(input = {}) {
     status,
     normalized: found.normalized,
     requiresAttribution: ATTRIBUTION_REQUIRED.has(found.normalized),
-    // 结构化条件：调用方按"这次要怎么用"自行判定，不再只能看一个 status
+    // Structured conditions let callers evaluate the intended use instead of relying on the status alone.
     conditions,
     licenseVersion: parseLicenseVersion(licenseName) || parseLicenseVersion(licenseUrl),
     licenseUrl,
@@ -329,11 +326,11 @@ function classifyLicense(input = {}) {
 }
 
 /**
- * 能不能写进笔记。
+ * Determine whether a classified image license permits embedding the image in a note.
  *
- * @param {object|string} license classifyLicense 的结果，或直接给 status 字符串
+ * @param {object|string} license Result from classifyLicense(), or a status string
  * @param {object} [options]
- * @param {boolean} [options.personalStudy=false] 是否按"个人学习自用"放宽
+ * @param {boolean} [options.personalStudy=false] Whether the image is being used for personal study
  * @returns {{ok:boolean, reason:string, requiresAttribution:boolean}}
  */
 function isUsableForNote(license, { personalStudy = false } = {}) {
@@ -352,15 +349,12 @@ function isUsableForNote(license, { personalStudy = false } = {}) {
     };
   }
   if (status === LICENSE_STATUS.UNKNOWN) {
-    // 个人学习自用档：允许使用，但**强制**保留来源与"许可待核实"标记。
+    // Allow an unknown license for personal study only when its source and unverified-license status remain explicit.
     //
-    // 为什么这样设计而不是干脆放行：
-    //   用户明确说了这是自己学习用的笔记，不是要发布的作品。
-    //   在这种情况下把图挡在外面，等于为了一个不太可能发生的"公开传播"
-    //   牺牲掉本来很有用的学习材料。
-    //   但代价必须显式：每张图都要带来源页链接与待核实标记，
-    //   这样哪天用户想把笔记分享出去，能一眼看出哪些图需要先确认许可。
-    //   放行不等于当作合规——标记本身就是这件事的凭证。
+    // This supports private learning notes without treating unknown permissions as approved for publication.
+    // Every image must retain its source-page link and a "license unverified" marker.
+    // If the note is shared later, the marker identifies images that still require license review.
+    // Allowing personal use does not imply that the image is licensed for redistribution.
     if (personalStudy) {
       return {
         ok: true,
@@ -371,7 +365,7 @@ function isUsableForNote(license, { personalStudy = false } = {}) {
     return { ok: false, reason: '许可未知，需人工确认后才能写入笔记', requiresAttribution: true };
   }
   if (status === LICENSE_STATUS.RESTRICTED) {
-    // 明确禁止再利用的一律拒绝，即使个人使用——那不是"许可未知"，是"说了不行"
+    // Reject explicit reuse restrictions even for personal study; a prohibition is not the same as an unknown license.
     return {
       ok: false,
       reason: '许可明确禁止再利用（或仅为合理使用声明），不写入笔记',
@@ -382,24 +376,24 @@ function isUsableForNote(license, { personalStudy = false } = {}) {
 }
 
 /**
- * 每个许可变体的**结构化条件**。
+ * Structured reuse conditions for each normalized license variant.
  *
- * 为什么必须拆开而不是只留一个 status（这是一次真实修复）：
- // BY-ND licenses may allow redistribution of unmodified originals but not cropped variants.
- *   然后用一句"教育用途、非商业使用"统一解释。这不是同一件事：
- *     - BY-ND 禁止传播**改编作品**——裁剪、加标注、拼图都算改编；
- *     - NC 限制**商业使用**——但"个人学习"不等于"永远不分享"；
- *     - SA / GFDL 有**许可传递**义务——衍生作品必须沿用同一许可，
- *       这条会传染到用户**整篇笔记**，不是一句署名提醒能覆盖的。
- *   把这些压成一个布尔值，等于让调用方无法在插入图片时做出正确处置。
+ * Keep these conditions separate instead of collapsing them into a single status:
+ * // BY-ND licenses may allow redistribution of unmodified originals but not cropped variants.
+ * A single "educational, non-commercial use" explanation hides important differences:
+ * - BY-ND prohibits distributing adapted works; cropping, annotations, and collages are adaptations.
+ * - NC restricts commercial use, but personal study does not guarantee a note will never be shared.
+ * - SA / GFDL require adaptations to retain the same license,
+ *   which may affect the license of the entire note, not just its attribution.
+ * A single boolean would prevent callers from making correct decisions when embedding an image.
  *
- * 字段含义（与 Creative Commons 官方条款一一对应）：
- *   allowCommercial  是否允许商业使用
- *   allowModify      是否允许创作改编作品（false = 只能原样使用）
- *   requiresAttribution 是否必须署名
- *   shareAlike       衍生作品是否必须沿用同一许可（会传染到整篇笔记）
- *   licenseVersion   从许可文本里解析出的版本号（可能为空）
- *   licenseUrl       许可原文地址（可能为空）
+ * Field meanings follow the Creative Commons terms:
+ *   allowCommercial      Whether commercial use is permitted
+ *   allowModify          Whether adaptations are permitted (false means use the original unchanged)
+ *   requiresAttribution  Whether attribution is required
+ *   shareAlike           Whether adaptations must use the same license, potentially affecting the entire note
+ *   licenseVersion       Version parsed from the license text, when available
+ *   licenseUrl           Original license URL, when available
  */
 const CONDITIONS_BY_NORMALIZED = Object.freeze({
   [NORMALIZED.PUBLIC_DOMAIN]: Object.freeze({
@@ -414,7 +408,7 @@ const CONDITIONS_BY_NORMALIZED = Object.freeze({
   [NORMALIZED.CC_BY_SA]: Object.freeze({
     allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true,
   }),
-  // ND：可以原样转载，但不得发布改编作品
+  // ND permits redistribution of unmodified originals but prohibits sharing adapted versions.
   [NORMALIZED.CC_BY_ND]: Object.freeze({
     allowCommercial: true, allowModify: false, requiresAttribution: true, shareAlike: false,
   }),
@@ -427,7 +421,7 @@ const CONDITIONS_BY_NORMALIZED = Object.freeze({
   [NORMALIZED.CC_BY_NC_ND]: Object.freeze({
     allowCommercial: false, allowModify: false, requiresAttribution: true, shareAlike: false,
   }),
-  // GFDL：允许商业使用，但有强 copyleft（整篇文档都要按 GFDL 发布）
+  // GFDL permits commercial use but has strong copyleft requirements for the entire document.
   [NORMALIZED.GFDL]: Object.freeze({
     allowCommercial: true, allowModify: true, requiresAttribution: true, shareAlike: true,
   }),
@@ -446,10 +440,10 @@ const CONDITIONS_BY_NORMALIZED = Object.freeze({
 });
 
 /**
- * 从许可文本里取版本号。
+ * Extract the version number from license text.
  *
- * 为什么要单独存：CC 3.0 与 4.0 在署名方式和数据库权利上不同，
- * 只写"CC BY-NC-SA"无法确定适用哪一版条款。
+ * Store it separately because CC 3.0 and 4.0 differ in attribution and database rights;
+ * a label such as "CC BY-NC-SA" alone does not identify the applicable terms.
  */
 function parseLicenseVersion(text) {
   const match = /\b([1-4])\.(\d)\b/.exec(String(text || ''));
@@ -457,18 +451,18 @@ function parseLicenseVersion(text) {
 }
 
 /**
- * 许可条件 + 本次用途 → 能不能用。
+ * Evaluate license conditions against the intended use.
  *
- * 与 `isUsableForNote` 的区别：这里把"个人学习自用"当成**具体用途**来判，
- * 而不是笼统放宽。三个约束分开处理，因为它们的违规后果不同：
- *   - 商业使用：个人笔记不涉及，允许；
- *   - 改编：笔记里的裁剪、加图注、拼图**都是改编**。不许改编的图只能原样插入；
- *   - 相同方式共享：会传染到整篇笔记，必须作为警告交给用户，不能自动决定。
+ * Unlike isUsableForNote(), this function treats personal study as an explicit use case rather than a blanket relaxation.
+ * Evaluate the three constraints separately because they have different consequences:
+ * - Commercial use: personal study notes are non-commercial.
+ * - Adaptation: cropping, annotations, and collages modify the original; ND images must remain unchanged.
+ * - Share-alike: the requirement may affect the entire note and must be surfaced as a warning, not decided automatically.
  *
- * @param {object} conditions CONDITIONS_BY_NORMALIZED 的一项
+ * @param {object} conditions One entry from CONDITIONS_BY_NORMALIZED
  * @param {object} [usage]
- * @param {boolean} [usage.personalStudy] 个人学习自用
- * @param {boolean} [usage.modified] 是否会改动原图（裁剪/标注/拼接）
+ * @param {boolean} [usage.personalStudy] Whether the use is personal study
+ * @param {boolean} [usage.modified] Whether the original image will be modified (cropped, annotated, or combined)
  * @returns {{ok:boolean, reason:string, warnings:string[]}}
  */
 function checkUsage(conditions, { personalStudy = false, modified = false } = {}) {
@@ -476,7 +470,7 @@ function checkUsage(conditions, { personalStudy = false, modified = false } = {}
   if (!conditions) return { ok: false, reason: '许可条件缺失，按不可用处理', warnings };
 
   if (modified && !conditions.allowModify) {
-    // ND 是最容易被忽略的一条：把图裁一裁、加个箭头，就已经是改编作品了
+    // ND is easy to overlook: cropping an image or adding an arrow already creates an adapted work.
     return {
       ok: false,
       reason: '该许可禁止演绎（ND），裁剪、加标注或拼接都算改编作品，不能改动后写入笔记',
@@ -490,7 +484,7 @@ function checkUsage(conditions, { personalStudy = false, modified = false } = {}
     warnings.push('必须保留署名与许可说明');
   }
   if (conditions.shareAlike) {
-    // 传染性义务不能悄悄替用户决定：整篇笔记的许可会被影响
+    // Do not decide share-alike obligations silently; they may affect the license of the entire note.
     warnings.push('该许可要求衍生作品沿用同一许可（相同方式共享），会影响到整篇笔记的发布方式');
   }
   return { ok: true, reason: warnings.length ? warnings.join('；') : '许可条件允许本次使用', warnings };

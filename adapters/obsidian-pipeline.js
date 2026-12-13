@@ -653,8 +653,8 @@ function speechAdapter(getModel, readBytes) {
   return {
     /**
      * @param {object} input
-     @param {Buffer} input.buffer Persisted audio bytes
-     @param {{startMs:number,endMs:number}} input.range Playback interval covered by the audio
+     * @param {Buffer} input.buffer Persisted audio bytes
+     * @param {{startMs:number,endMs:number}} input.range Playback interval covered by the audio
      * @returns {Promise<{text:string,startMs:number,endMs:number}>}
      */
     transcribe: async ({ buffer, range, signal }) => {
@@ -822,8 +822,8 @@ async function canvasImageEncoder({ width, height, data }) {
  *
  * @param {object} options
  * @param {object} options.app Obsidian App
- @param {object} options.settings Plugin settings object, shared for reads and writes
- @param {() => object|null} options.getModel Returns the model adapter exposing generate()
+ * @param {object} options.settings Plugin settings object, shared for reads and writes
+ * @param {() => object|null} options.getModel Returns the model adapter exposing generate()
  * @param {(state:object) => void} [options.onState]
  * @param {() => string} [options.getPreferences]
  * Missing preference provider means the user has not configured a custom preference.

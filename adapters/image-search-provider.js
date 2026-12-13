@@ -24,16 +24,16 @@
  *   decisions belong to domain/image-license.js; this adapter preserves raw metadata.
  *
  * @typedef {object} ImageSearchResult
- * @property {string} title      图片标题（图中内容的名字）
- * @property {string} pageUrl    来源页面地址（用于追溯，必须是完整 URL）
- * @property {string} imageUrl   图片直链
- * @property {number} width      像素宽（未知为 0）
- * @property {number} height     像素高（未知为 0）
- * @property {string} mime       提供方声明的 MIME（不可信，落盘前必须重新嗅探）
- * @property {string} author     作者/署名串
- * @property {string} licenseText 提供方给出的许可文本
- * @property {string} licenseUrl  许可链接
- * @property {string} provider   提供方标识，用于排查"这张图从哪来"
+ * @property {string} title      Image title or name of the depicted content
+ * @property {string} pageUrl    Full source-page URL used for provenance
+ * @property {string} imageUrl   Direct image URL
+ * @property {number} width      Image width in pixels (0 when unknown)
+ * @property {number} height     Image height in pixels (0 when unknown)
+ * @property {string} mime       Provider-declared MIME type (untrusted; sniff again before persistence)
+ * @property {string} author     Author or attribution string
+ * @property {string} licenseText License text supplied by the provider
+ * @property {string} licenseUrl  License URL
+ * @property {string} provider   Provider identifier used to trace the image source
  *
  * @typedef {object} ImageSearchProvider
  * @property {(args:{query:string, limit?:number, signal?:AbortSignal}) => Promise<{ok:true, results:ImageSearchResult[], provider:string} | {ok:false, reason:string, code:string}>} search

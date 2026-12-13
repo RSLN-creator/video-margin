@@ -574,7 +574,7 @@ class MediaAdapter {
       A note for another part of the same course is not a collision; part-aware naming handles it.
       const fm = this.plugin.app.metadataCache.getFileCache(occupied)?.frontmatter || {};
       const occupiedVideo = fm.video || fm.media || fm.src;
-      if (!occupiedVideo) return true;   // 不知道是谁的，保守地算撞名
+      if (!occupiedVideo) return true;   // Treat an unknown owner as a collision to avoid overwriting a possibly user-owned file.
       return L.courseGroupKey(this.identity({ video: occupiedVideo }))
         !== L.courseGroupKey(this.identity(meta));
     } catch (_) {

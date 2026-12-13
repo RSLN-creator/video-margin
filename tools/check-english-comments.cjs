@@ -1,0 +1,249 @@
+'use strict';
+
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+
+const CJK = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u;
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'instanceof',
+  'in', 'of', 'yield', 'await', 'else', 'do',
+]);
+
+function collectComments(source) {
+  const comments = [];
+  const templateStack = [];
+  let mode = 'code';
+  let index = 0;
+  let line = 1;
+  let canStartRegex = true;
+
+  const addLineComment = (startLine, text) => comments.push({ line: startLine, text });
+
+  const scanRegex = () => {
+    index += 1;
+    let inClass = false;
+    while (index < source.length) {
+      const current = source[index];
+      if (current === '\\') {
+        if (source[index + 1] === '\n') line += 1;
+        index += 2;
+        continue;
+      }
+      if (current === '\n') {
+        line += 1;
+        index += 1;
+        break;
+      }
+      if (current === '[') inClass = true;
+      else if (current === ']') inClass = false;
+      else if (current === '/' && !inClass) {
+        index += 1;
+        while (/[A-Za-z]/.test(source[index] || '')) index += 1;
+        break;
+      }
+      index += 1;
+    }
+    canStartRegex = false;
+  };
+
+  while (index < source.length) {
+    const current = source[index];
+    const next = source[index + 1];
+
+    if (mode === 'single' || mode === 'double') {
+      const quote = mode === 'single' ? "'" : '"';
+      if (current === '\\') {
+        if (next === '\n') line += 1;
+        index += 2;
+        continue;
+      }
+      if (current === quote) mode = 'code';
+      if (current === '\n') line += 1;
+      index += 1;
+      continue;
+    }
+
+    if (mode === 'template') {
+      if (current === '\\') {
+        if (next === '\n') line += 1;
+        index += 2;
+        continue;
+      }
+      if (current.charCodeAt(0) === 96) {
+        templateStack.pop();
+        mode = 'code';
+        canStartRegex = false;
+        index += 1;
+        continue;
+      }
+      if (current === '$' && next === '{') {
+        templateStack[templateStack.length - 1].inExpression = true;
+        templateStack[templateStack.length - 1].braceDepth = 0;
+        mode = 'code';
+        canStartRegex = true;
+        index += 2;
+        continue;
+      }
+      if (current === '\n') line += 1;
+      index += 1;
+      continue;
+    }
+
+    if (/\s/.test(current)) {
+      if (current === '\n') line += 1;
+      index += 1;
+      continue;
+    }
+
+    const frame = templateStack[templateStack.length - 1];
+    if (frame && frame.inExpression) {
+      if (current === '{') frame.braceDepth += 1;
+      else if (current === '}') {
+        if (frame.braceDepth === 0) {
+          frame.inExpression = false;
+          mode = 'template';
+          index += 1;
+          continue;
+        }
+        frame.braceDepth -= 1;
+      }
+    }
+
+    if (current === "'" || current === '"') {
+      mode = current === "'" ? 'single' : 'double';
+      canStartRegex = false;
+      index += 1;
+      continue;
+    }
+
+    if (current.charCodeAt(0) === 96) {
+      templateStack.push({ inExpression: false, braceDepth: 0 });
+      mode = 'template';
+      index += 1;
+      continue;
+    }
+
+    if (current === '/' && next === '/') {
+      const startLine = line;
+      index += 2;
+      let text = '';
+      while (index < source.length && source[index] !== '\n') text += source[index++];
+      addLineComment(startLine, text);
+      canStartRegex = true;
+      continue;
+    }
+
+    if (current === '/' && next === '*') {
+      index += 2;
+      let commentLine = line;
+      let text = '';
+      while (index < source.length) {
+        if (source[index] === '*' && source[index + 1] === '/') {
+          addLineComment(commentLine, text);
+          index += 2;
+          break;
+        }
+        if (source[index] === '\n') {
+          addLineComment(commentLine, text);
+          text = '';
+          line += 1;
+          commentLine = line;
+          index += 1;
+          continue;
+        }
+        text += source[index++];
+      }
+      canStartRegex = true;
+      continue;
+    }
+
+    if (current === '/' && canStartRegex) {
+      scanRegex();
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(current)) {
+      const start = index++;
+      while (/[\w$]/.test(source[index] || '')) index += 1;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(source.slice(start, index));
+      continue;
+    }
+
+    if (/[0-9]/.test(current)) {
+      index += 1;
+      while (/[\w.]/.test(source[index] || '')) index += 1;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (current === ')' || current === ']' || current === '}' || current === '.') {
+      canStartRegex = false;
+      index += 1;
+      continue;
+    }
+
+    if ('([{,:;=!?&|+-*%^~<>'.includes(current)) {
+      canStartRegex = true;
+      index += 1;
+      continue;
+    }
+
+    if (current === '/') {
+      canStartRegex = true;
+      index += 1;
+      continue;
+    }
+
+    canStartRegex = false;
+    index += 1;
+  }
+
+  return comments;
+}
+
+function findNonEnglishComments(source, path) {
+  return collectComments(source)
+    .filter((comment) => CJK.test(comment.text))
+    .map((comment) => ({ path, line: comment.line, text: comment.text.trim() }));
+}
+
+function selfTest() {
+  const tick = String.fromCharCode(96);
+  const sample = [
+    "const ui = '中文界面';",
+    '// English-only comment',
+    '// 中文技术注释',
+    'const template = ' + tick + '中文正文 1' + tick + ';',
+    'const regex = /[/*]/u; // 另一个中文注释',
+    '/*',
+    ' * 日本語のコメント',
+    ' */',
+  ].join('\n');
+  const found = findNonEnglishComments(sample, 'self-test.js');
+  if (found.length !== 3 || found[0].line !== 3 || found[1].line !== 5 || found[2].line !== 7) {
+    throw new Error('English-comment scanner self-test failed: ' + JSON.stringify(found));
+  }
+}
+
+function main() {
+  selfTest();
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.js', '*.cjs'], { encoding: 'utf8' })
+    .split('\0')
+    .filter(Boolean);
+  const findings = [];
+  for (const path of files) findings.push(...findNonEnglishComments(fs.readFileSync(path, 'utf8'), path));
+  if (findings.length) {
+    for (const finding of findings) {
+      process.stdout.write(finding.path + ':' + finding.line + ': ' + finding.text + '\n');
+    }
+    process.stderr.write(
+      'Found ' + findings.length + ' non-English source-comment line(s) across ' +
+      new Set(findings.map((item) => item.path)).size + ' file(s).\n',
+    );
+    process.exitCode = 1;
+    return;
+  }
+  process.stdout.write('All tracked .js and .cjs source comments are English.\n');
+}
+
+if (require.main === module) main();
