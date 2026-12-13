@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 公式护栏的真实模型回归（不是 stub）。
+ * Live-model regression test for formula safeguards (not a stub).
  *
- * 这个脚本是什么：用真实 DeepSeek + 真实课堂字幕证据，看模型是否会把板书
- * 补成画面里没有的形式，以及护栏是否拦住；再取一份**有证据**的公式，
- * 确认它不会被误杀。
+ * This script uses the real DeepSeek model and actual classroom captions to check whether the model
+ * completes a board formula with symbols that are not visible and whether the safeguard blocks it. It then uses a formula with **supporting evidence**
+ * to verify that valid formulas are not rejected.
  *
- * 判的是"滑进笔记的 Markdown"，不是模型原始字符串——
- * 因为护栏的软化结果、待核对说明都要经过组装才看得到。
+ * Evaluate the Markdown that enters the note, not the model's raw response string,
+ * because softened formula output and verification notices are visible only after assembly.
  *
- * 用法：node tools/formula-samples.cjs [--repeat 5]
+ * Usage: `node tools/formula-samples.cjs [--repeat 5]`
  */
 
 const path = require('node:path');
@@ -122,9 +122,9 @@ function makeHarness({ apiKey }) {
 }
 
 /**
- * 样本 A：真实出现过的缺陷场景。
- * 字幕只说"对 phi 积分""再对 z 积分"，画面只写到 dφ（没有 dz）。
- * 模型倾向于补成 dφ dz —— 这是已记录的真机缺陷。
+ * Sample A: a regression observed in real usage.
+ * The captions say "integrate over phi" and "then over z", while the image shows only `dφ` (not `dz`).
+ * The model tends to complete this as `dφ dz`; this is a documented real-device defect.
  */
 const CASE_MISSING_DZ = [
   { id: 'sub-001', startMs: 1021000, endMs: 1025000, text: '这个积分式就是这样的' },
@@ -137,8 +137,8 @@ const CASE_MISSING_DZ = [
 ];
 
 /**
- * 样本 B：证据充分的清晰公式，必须完整保留。
- * 字幕把积分变量都念出来了（d phi、d z），此时模型写出来不算补全。
+ * Sample B: a clear formula with sufficient evidence; it must be preserved in full.
+ * The captions explicitly name both integration variables (`d phi`, `d z`), so including both is not an unsupported completion.
  */
 const CASE_CLEAR = [
   { id: 'sub-001', startMs: 180000, endMs: 184000, text: '高斯定理的积分形式' },
@@ -149,7 +149,7 @@ const CASE_CLEAR = [
 ];
 
 /**
- * 样本 C：无字幕（纯截图段）。护栏必须"放弃判据"而不是把公式全抹掉。
+ * Sample C: no captions (screenshot-only segment). The safeguard must abstain from judging rather than erase the entire formula.
  */
 const CASE_NO_SUBS = [];
 
@@ -168,7 +168,7 @@ function readKey() {
   return '';
 }
 
-/** 统计正文里的微分元出现情况。 */
+/** Count differential symbols appearing in the note body. */
 function differentials(text) {
   const out = {};
   for (const token of ['dz', 'dr', 'd\\varphi', 'dφ', 'dt', 'dx', 'dy']) {
@@ -217,8 +217,8 @@ function differentials(text) {
       const note = h.note || '';
       const body = note.split('## 随堂笔记')[1] || '';
       const markers = (note.match(/<!-- vm-guard:[^>]*-->/g) || []);
-      // F-01 之后程序侧的降级说明写成 `> **公式已降级**：`（"待核对"只属于模型侧旁白，
-      // 已从提示词里删掉）。待核实区块单列计数，用来看模型自己有没有提疑点。
+      // After F-01, the program-side fallback notice is `> **Formula downgraded**:` (`verify later` belongs only to model narration
+      // and has been removed from the prompt). Count the verification block separately to see whether the model raised any concerns.
       const pending = (note.match(/^> \*\*公式已降级\*\*：.*$/gm) || []);
       const uncertain = (note.match(/^> \[!question\]- 待核实$/gm) || []);
       const dl = differentials(body);
