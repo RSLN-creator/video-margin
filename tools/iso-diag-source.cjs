@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 定位"真机产出 10 张卡、Node 侧产出 0 张"的差异来源。
+ * Locate the cause of the discrepancy where the real device produces 10 cards but Node produces none.
  *
- * 两边喂的是同一个文件、同一份 bundle，结果不同，只有两种可能：
- *   1. 真机读到的正文与磁盘上的不同（编辑器里未保存的缓冲区）；
- *   2. 真机调用的不是 `rebuildFromMarkdown` 那条路径。
+ * Both sides use the same file and bundle but produce different results. Only two explanations remain:
+ *   1. The body read by the live plugin differs from the file on disk (unsaved editor buffer).
+ *   2. The live plugin is not calling the `rebuildFromMarkdown` path.
  *
- * 这个脚本从真机里把"插件实际读到的那段正文"取回来，写到 _work 下，
- * 再用 Node 侧同一份 dist 重新跑一次，就能判断是 1 还是 2。
+ * This script retrieves the exact body read by the live plugin, writes it under `_work`,
+ * and reruns the same `dist` code in Node to distinguish between the two causes.
  */
 
 const fs = require('node:fs');
@@ -37,7 +37,7 @@ const OUT = path.join(__dirname, '..', '_work', 'iso-note-as-seen.md');
       vaultBytes: viaVault.length,
       editorBytes: viaEditor ? viaEditor.length : null,
       pluginEditorBytes: viaPlugin ? viaPlugin.length : null,
-      // 编辑器与磁盘是否一致（不一致说明有未保存改动）
+      // Check whether the editor buffer matches the file on disk; a mismatch indicates unsaved changes.
       editorMatchesVault: viaEditor === null ? null : viaEditor === viaVault,
       vault: viaVault,
       editor: viaEditor,
@@ -60,7 +60,7 @@ const OUT = path.join(__dirname, '..', '_work', 'iso-note-as-seen.md');
   }
   console.log(`磁盘内容已存：${OUT}`);
 
-  // 用同一份 dist 逻辑对"插件实际看到的正文"重算一次
+  // Recompute the result with the same `dist` logic using the body actually seen by the plugin.
   const { rebuildFromMarkdown } = require('../domain/course-context');
   const studyUnits = require('../note/study-units');
   const cards = require('../note/cards');
