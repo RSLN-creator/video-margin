@@ -228,7 +228,7 @@ test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 
 });
 
 /* ------------------------------------------------------------------ */
-/* 模型适配：错误必须可归因，否则用户不知道该去改什么                   */
+/* Model adapter: errors must be attributable so users know what to fix         */
 /* ------------------------------------------------------------------ */
 
 /** Construct a fake model exposing only the ModelAdapter surface required by the test. */
@@ -309,7 +309,7 @@ test('图片路径读不到时跳过该帧，不让整段失败', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 收口后只剩一条链路：未装配时采集无处可去，不能假装还能落到别处        */
+/* One execution path after consolidation: without assembly, capture has nowhere to go */
 /* ------------------------------------------------------------------ */
 
 test('未装配时不产出 coordinator，避免调用方拿到半接对象', () => {
@@ -323,7 +323,7 @@ test('未装配时不产出 coordinator，避免调用方拿到半接对象', ()
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实装配层：createPipeline2 造出来的桥必须真的带着两个来源            */
+/* Real assembly layer: the bridge created by `createPipeline2` must contain both sources */
 /* ------------------------------------------------------------------ */
 
 /**
