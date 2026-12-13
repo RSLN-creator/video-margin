@@ -640,7 +640,7 @@ class PipelineCoordinator {
     // Derive the key once and persist it on the job; screenshots, crops, visual assets, and external images must reuse job.courseAssetKey.
     // Recomputing the key in each adapter can normalize separators differently and split one course across multiple asset directories.
     // Re-normalizing courseId in different modules with different separator rules can split one course's assets across directories.
-    // 三处对冒号/斜杠/空格的处置不一致，同一门课的图可能落进不同目录。
+    // Inconsistent handling of colons, slashes, and spaces can split one course's assets across different directories.
     const courseKey = courseAssetKey(media.sourceKey);
     for (const frame of picked) {
       if (!frame.dataUrl) continue;
@@ -2264,7 +2264,7 @@ class PipelineCoordinator {
   }
 
   /**
-   * BLOCKED 任务由用户处理后重新排队；这是离开 BLOCKED 的显式动作。
+   * A BLOCKED job leaves that state only through an explicit user retry action.
    *
    * A job blocked by a missing destination must be bound with bindTarget() first; otherwise requeueing immediately blocks it again.
    * Reject the retry and explain the required binding action instead of creating a useless retry loop.
@@ -2425,7 +2425,7 @@ class PipelineCoordinator {
    *
    * The state snapshot is pushed after every update; including full error strings would make it unnecessarily heavy.
    * Expose counts in the snapshot and return detailed diagnostics through this separate method.
-   * 因此分成两个出口：快照给计数，这个方法给内容。
+   * Keep the two outputs separate: snapshots expose counts, while this method returns details.
    *
    @param {number} [limit] Maximum number of diagnostic entries to return
    */
