@@ -59,11 +59,13 @@ const {
  *   完整目标笔记与证据共同决定结构；格式库只保留为离线评测资料。
  * 3.18.0：图片改为正向价值判断。课堂结构、题图、界面、实物对照或明显提升记忆的
  *   许可外部图都可主动请求；仍禁止自绘 SVG/图片和写坏路径。
- * 3.19.0：增加关系型结构引导。新知识单元用可定位的 Markdown 标题；并列比较可用
- *   表格、连续操作可用编号步骤、单一解释用段落。不给固定章节数量。
- * 3.20.0：配图改成简短的正向判断，移除多层例外限制；保留程序契约、
- *   最多三条请求、来源字段和禁止自绘 SVG。
- * 3.21.0：记忆点按知识单元收束，不再要求每段各写一句；全篇同一原则只保留一次。
+ * 3.19.0: Added relationship-aware structure guidance: headings for locatable knowledge
+ * units, tables for comparisons, numbered steps for processes, and paragraphs for
+ * focused explanations. No fixed section count is imposed.
+ * 3.20.0: Replaced layered visual exceptions with concise positive guidance while
+ * retaining the request contract, three-request limit, source fields, and no-drawing rule.
+ * 3.21.0: Reduced repetitive memory-point endings; retain a takeaway only at the end of
+ * a meaningful knowledge unit and avoid repeating the same summary across the note.
  */
 const PROMPT_VERSION = '3.21.0';
 
