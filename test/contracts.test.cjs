@@ -98,7 +98,7 @@ test('草稿引用不存在的证据即拒绝', () => {
     section: { action: 'continue', sectionId: 'sec-1' },
     markdown: '正文',
     evidenceRefs: ['sub-999'],
-  }, { allowedEvidenceIds: allowed }), /引用了不存在的证据/);
+  }, { allowedEvidenceIds: allowed }), /References to nonexistent evidence./);
 
   assert.doesNotThrow(() => C.validateNoteDraft({
     section: { action: 'continue', sectionId: 'sec-1' },
@@ -122,7 +122,7 @@ test('start 章节必须带标题，continue 不需要', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* uncertainClaims：从"只查是数组"升级为元素级对象校验（F-01）         */
+/* `uncertainClaims`: upgrade from array-only checks to per-item object validation (F-01) */
 /* ------------------------------------------------------------------ */
 
 const claimDraft = (uncertainClaims) => ({
@@ -141,7 +141,7 @@ test('待核实项合法对象通过，id 可省略', () => {
     verificationHint: '回看 00:42 板书',
   }]), { allowedEvidenceIds: new Set(['sub-001']) }));
 
-  // id 是可选的：模型给不给都不该拦住一条真实待核实项
+  // `id` is optional; its presence or absence must not block a legitimate verification item.
   assert.doesNotThrow(() => C.validateNoteDraft(claimDraft([
     { claim: '未听清老师说的边界条件', evidenceRefs: [] },
   ])));
@@ -150,15 +150,15 @@ test('待核实项合法对象通过，id 可省略', () => {
 test('待核实项缺少 claim 即拒绝——说不出"哪里不确定"的条目没有核对价值', () => {
   assert.throws(() => C.validateNoteDraft(claimDraft([{ evidenceRefs: [] }])), /claim 必须是非空字符串/);
   assert.throws(() => C.validateNoteDraft(claimDraft([{ claim: '   ', evidenceRefs: [] }])), /claim/);
-  // 旧版纯字符串写法必须被明确拒绝，而不是静默放行成"没字段的对象"
+  // Reject legacy plain-string items explicitly instead of silently accepting them as objects with no fields.
   assert.throws(() => C.validateNoteDraft(claimDraft(['一句话的待核实'])), /必须是对象/);
 });
 
 test('待核实项的 evidenceRefs 必须是数组且走证据白名单', () => {
   const allowed = new Set(['sub-001']);
-  // 缺字段
+  // Missing fields.
   assert.throws(() => C.validateNoteDraft(claimDraft([{ claim: 'x' }]), { allowedEvidenceIds: allowed }), /必须是数组/);
-  // 类型不对
+  // Incorrect types.
   assert.throws(
     () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: 'sub-001' }]), { allowedEvidenceIds: allowed }),
     /必须是数组/,
@@ -168,7 +168,7 @@ test('待核实项的 evidenceRefs 必须是数组且走证据白名单', () => 
     () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: ['sub-999'] }]), { allowedEvidenceIds: allowed }),
     /引用了不存在的证据/,
   );
-  // 空数组是合法的：否定性判断（证据里根本没有这个符号）没有可引用的 ID
+  // An empty array is valid: a negative finding (the symbol does not occur in the evidence) has no evidence ID to cite.
   assert.doesNotThrow(
     () => C.validateNoteDraft(claimDraft([{ claim: '证据中未见 dz', evidenceRefs: [] }]), { allowedEvidenceIds: allowed }),
   );
@@ -341,7 +341,7 @@ test('schemaVersion 不匹配即拒绝，不做兼容猜测', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* targetPath 的必填性由状态决定，不由入参决定                          */
+/* Whether `targetPath` is required depends on the job state, not the input payload */
 /* ------------------------------------------------------------------ */
 
 const jobMedia = C.createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1#p1', durationMs: 3600000 });
@@ -369,12 +369,12 @@ test('采集阶段允许暂存：captured 与 persisted 可以没有目标路径
 
 test('进入队列即必须有目标路径，不能写空路径', () => {
   const job = bareJob();
-  // 分界线在 persisted 与 queued 之间：排队意味着迟早要落笔
+  // The boundary is between `persisted` and `queued`: entering the queue means the job is expected to be written eventually.
   assert.throws(
     () => C.validateJob({ ...job, status: C.JOB_STATUS.QUEUED }),
     /targetPath 必须是非空字符串/,
   );
-  // 空字符串与不填不同：它无法区分"未绑定"和"绑定错"
+  // An empty string differs from an omitted value; it cannot distinguish "not bound" from "incorrectly bound".
   assert.throws(
     () => C.validateJob({ ...job, status: C.JOB_STATUS.CAPTURED, targetPath: '   ' }),
     /targetPath/,
@@ -390,7 +390,7 @@ test('每个需要落笔的状态都强制目标路径，停靠态不强制', ()
   for (const status of [C.JOB_STATUS.CAPTURED, C.JOB_STATUS.PERSISTED, C.JOB_STATUS.FAILED, C.JOB_STATUS.CANCELLED]) {
     assert.doesNotThrow(() => C.validateJob({ ...job, status }), `${status} 不强制目标路径`);
   }
-  // blocked 是停靠态同样不强制，但它另有必填项：必须能解释为什么卡住
+  // `blocked` is also a non-writing state and does not require the path, but it has its own requirement: the reason for blocking must be recorded.
   assert.doesNotThrow(() => C.validateJob({ ...job, status: C.JOB_STATUS.BLOCKED, blockReason: C.BLOCK_REASON.TRUNCATED }));
 });
 
