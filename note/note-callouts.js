@@ -1,14 +1,16 @@
 'use strict';
 /**
- * 笔记级待核实合并：整篇只保留一条「待核实」callout，做同主题合并与上限汇总。
+ * Consolidate review callouts at note level, keeping one callout for the whole note.
+ * Claims are grouped by topic and summarized only when the configured limit is exceeded.
  *
- * 真机实测：单段合并只作用于该段的 0–2 条；一篇模电笔记累计 26 个块、四级 39 个，
- * 逐条铺开仍会打断复习，所以必须在整篇层面收拢。
+ * Real-vault runs showed that segment-level merging was insufficient: one electronics
+ * note accumulated 26 callouts and one CET note accumulated 39. Keeping each callout
+ * expanded inline interrupted revision, so consolidation must operate on the full note.
  *
- * 约束：
- *   - 只动 callout 及其 `> - ` 条目，正文一个字不改；
- *   - 保留一条 callout，放在最后一个 callout 的位置；
- *   - 条目只做完全重复去重；一条折叠块可以承载全部疑点，不压缩掉信息。
+ * Invariants:
+ * - Modify only callouts and their `> - ` entries; never rewrite the note body.
+ * - Keep one callout at the position of the final existing callout.
+ * - Remove exact duplicates only; preserve all distinct uncertainty details.
  */
 
 const CALLOUT_RE = /^> \[!question\]-\s*待核实\s*$/;
