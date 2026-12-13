@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 隔离库真实播放闭环：本地视频（无字幕）走 ASR。
+ * Real playback end-to-end test in an isolated vault: local video without captions uses ASR.
  *
- * 为什么要单独一个驱动：
- *   `real-course-run.cjs` 走的是 B 站 webview，而 B 站课程有字幕，
- *   于是"有字幕不转写"这条规则会让 ASR 永远不被触发——
- *   这恰好说明规则在生效，但也意味着 ASR 路径**在真实播放里从未被验证**。
+ * Why this needs a separate driver:
+ *   `real-course-run.cjs` uses the Bilibili webview, where courses usually have captions.
+ *   The rule "do not transcribe when captions exist" therefore prevents ASR from being triggered.
+ *   That confirms the rule is working, but also means the ASR path has **never been validated during real playback**.
  *
- * 无字幕本地视频才是 ASR 的真实场景：插件必须自己采音频、落盘、调 ASR、
- * 把带区间的转写交给模型。全程走用户路径：打开播放器 → 点跟随 → 观察。
+ * A caption-free local video is the real ASR scenario: the plugin must capture audio, persist it, call ASR,
+ * and pass the time-bounded transcript to the model. Follow the user flow throughout: open the player, start follow mode, and observe.
  *
- * 只操作隔离库；不注入业务逻辑，只点"用户本来会点的按钮"。
+ * Operate only on the isolated vault. Do not inject business logic; click only controls a user would normally click.
  */
 
 const fs = require('node:fs');
@@ -63,13 +63,13 @@ function noteState(p) {
   console.log(`起跑前：jobs=${before.jobs}`);
   console.log(`笔记：${JSON.stringify(before.note)}`);
 
-  // 1) 用插件自己的「打开视频」入口打开本地视频。
+  // 1) Open the local video through the plugin's own "Open video" entry point.
   //
-  // 不能用 `leaf.openFile(file)`：那会走 Obsidian 的默认类型注册，
-  // 建出来的视图里没有 video 元素，meta.video 为空 → identity 为空 →
-  // 插件只能报"请打开视频并选择目标笔记"。**这不是插件缺陷，是入口不对。**
-  // 真实用户点的是「Video Margin：打开视频」，那条路径会用 setViewState
-  // 把 source 传进 PlayerView，video 元素才存在。
+  // Do not use `leaf.openFile(file)`: it follows Obsidian's default view registration,
+  // which creates a view without a video element. `meta.video` is then empty, so identity is empty,
+  // and the plugin can only report "open a video and select a target note". **This is an incorrect test entry point, not a plugin defect.**
+  // Users select "Video Margin: Open video"; that path uses `setViewState`
+  // to pass the source into `PlayerView`, where the video element is created.
   const opened = await cdp.evaluate(`(async function(){
     var plugin = app.plugins.plugins['video-margin'];
     var file = app.vault.getAbstractFileByPath(${JSON.stringify(MEDIA)});
@@ -86,7 +86,7 @@ function noteState(p) {
   console.log('打开视频：', opened);
   await sleep(6000);
 
-  // 2) 确认播放器就绪并读取视频状态
+  // 2) Wait for the player to be ready and read its video state.
   const state = await cdp.evaluate(`(function(){
     var leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
     var out = { players: leaves.length, videos: [] };
@@ -98,7 +98,7 @@ function noteState(p) {
   })()`);
   console.log('播放器：', state);
 
-  // 3) 点真实工具栏按钮启动跟随：等价于用户点击 Fairy
+  // 3) Start follow mode with the real toolbar button, matching the user's action.
   const started = await cdp.evaluate(`(async function(){
     var plugin = app.plugins.plugins['video-margin'];
     var leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
@@ -114,7 +114,7 @@ function noteState(p) {
   console.log('启动跟随：', started);
   await sleep(2500);
 
-  // 4) 播放（静音）。音频取自音轨，与是否静音无关。
+  // 4) Play muted. Audio is captured from the media track regardless of the mute setting.
   await cdp.evaluate(`(async function(){
     var leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
     for (var i = 0; i < leaves.length; i++) {
@@ -127,7 +127,7 @@ function noteState(p) {
     return 'no-video';
   })()`).then((r) => console.log('播放：', r));
 
-  // 5) 只观察
+  // 5) Observe only.
   const known = new Set(readJobs().map((j) => j.jobId));
   const t0 = Date.now();
   let last = '';
@@ -151,7 +151,7 @@ function noteState(p) {
     return 'none';
   })()`).catch(() => {});
 
-  // 6) 汇总：语音证据必须逐项可见
+  // 6) Summarize: speech evidence must be visible item by item.
   const fresh = readJobs().filter((j) => !known.has(j.jobId));
   console.log('\n=== 结果 ===');
   let audioCount = 0;
