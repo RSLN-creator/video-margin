@@ -219,13 +219,13 @@ class VideoMarginPlugin extends Plugin {
     const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
-    // 常驻入口：状态栏一直显示，浮球/隐藏状态下也能点。
+    // Keep a persistent status-bar entry that remains accessible when the toolbar is collapsed or hidden.
     //
-    // 真机反馈：跟随开始后控件会收成浮球，想再打开只能在命令面板里搜得到，
-    // 用户每次都要"搜索 VIDEO"。状态栏是 Obsidian 里唯一常驻、不用记命令的位置，
+    // The toolbar collapses after follow starts, so users need a persistent way to reopen it without searching the command palette.
+    // The status bar is the always-visible Obsidian entry point; use it to show follow state and stop follow.
     // 这里让它同时承担"看当前状态"和"停止跟随"两个职责。
-    // 状态栏在装配之前就要同步，sessions 必须先存在；否则 onload 直接抛错、插件不加载。
-    // 这些方法会作为回调被调用（事件、定时器），Obsidian 不保证绑定 this；    // 未绑定时 syncStatusBar 里的 this.allMediaViews 会抛 "reading 'allMediaViews'"。    this.syncStatusBar = this.syncStatusBar.bind(this); // 回调里可能丢 this    this.allMediaViews = this.allMediaViews.bind(this);    this.statusBarClick = this.statusBarClick.bind(this);
+    // Create sessions before syncing the status bar because synchronization runs before pipeline assembly.
+    // Bind methods used as event/timer callbacks because Obsidian does not guarantee that callback `this` is preserved.
     this.sessions = new Map();
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass('vm-status-bar');
@@ -266,7 +266,7 @@ class VideoMarginPlugin extends Plugin {
     this.model = new ModelAdapter(this);
     this.audio = null;
     this.usage = Object.create(null);
-    // 链路还没装配完就打开设置页时，如实说"正在装配"，而不是留空或谎称已启用。
+    // If settings opens before assembly completes, report that assembly is in progress rather than showing an empty or falsely ready state.
     this.pipelineLink = { kind: LINK_KIND.PENDING };
 
     this.addSettingTab(new VMSettingTab(this));
@@ -286,17 +286,18 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 静默迁移内部装配标志 `settings.pipeline2`。
+   * Migrate the internal pipeline assembly flag silently.
    *
-   * 这个字段**不是用户开关**，设置页也没有对应的控件。它存在只为一件事：
-   * 让装配层（`adapters/obsidian-pipeline`）能拒绝"迁移还没跑就装配"的调用方。
+   * settings.pipeline2 is not a user-facing toggle and has no settings control.
+   * It exists so adapters/obsidian-pipeline can reject callers that assemble the
+   * pipeline before configuration migration has completed.
    *
-   * 历史：它曾经是"新旧二选一"的开关，旧 data.json 里可能是 `false`。
-   * 旧链路写入口删除后，`false` 不再表示"用另一条路"，只表示"还没迁移"。
-   * 因此读到 `false` 时静默升为 `true` 并落盘——不弹提示，因为对用户来说
-   * 什么都没发生（他本来就只有这一条链路）。
+   * Older data.json files may contain false from the former old/new pipeline switch.
+   * Since the legacy write path was removed, false now means "not migrated", not
+   * "use another pipeline". Upgrade it to true and persist without prompting:
+   * users still have one supported pipeline.
    *
-   * 幂等：已经是 `true` 时不写盘，避免每次启动都多做一次 IO。
+   * Idempotency: avoid a disk write when the value is already true.
    */
   async migratePipelineFlag() {
     if (this.settings.pipeline2 === true) return false;
@@ -306,34 +307,34 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 用户写作偏好原文；等于出厂默认时返回空串。
+   * Return the original user writing preference, or an empty string when it equals
+   * the built-in default prompt.
    *
-   * **单一事实来源**：装配层注入（setupPipeline2）与设置页预览都调这里。
-   * 两处各写一份 `=== DEFAULT_PROMPT` 判断，早晚会漂移成
-   * "预览显示已生效、实际请求里没有"——F-02 就是这种接缝造成的。
+   * This is the single source of truth for both setupPipeline2 dependency injection
+   * and the settings preview. Duplicating the DEFAULT_PROMPT comparison would allow
+   * the preview and production request to drift apart.
    */
   customPrompt() {
     return customPromptFrom(this.settings);
   }
 
   /**
-   * 2.0 链路的组装与生命周期。
+   * Assemble and manage the 2.0 pipeline lifecycle.
    *
-   * 这里只做三件事：创建、恢复状态、把排空时机交给用户操作。
-   * 具体的证据/模型/写入逻辑全在 adapters/obsidian-pipeline.js 与 application/ 里，
-   * 不往本文件搬运业务逻辑——否则 main.js 会重新变成巨型文件。
+   * This method creates the pipeline, restores persisted state, and lets user actions
+   * decide when queued jobs are drained. Evidence, model, and note-writing logic stay
+   * in adapters/obsidian-pipeline.js and application/; do not move business logic into
+   * main.js.
    *
-   * **它现在是唯一链路，不再是可选开关。** 收口前这里是
-   * `generate: pipeline2 ? ingestIntoSegment : generateSegment`，
-   * 两套架构长期并存；删掉旧分支后必须保证新链路一定会被装上，
-   * 否则"跟随"会在没有执行入口的情况下静默失败。
-   * 两条硬边界仍然保留：
-   *   - 正式库仍需 settings.pipeline2AllowRealVault 显式授权（vaultAllowed 判定）；
-   *   - 装配失败要明确告知，不悄悄退回另一套系统。
+   * The 2.0 pipeline is now the only supported path, not an optional switch. Preserve
+   * two safety boundaries:
+   * - Real vaults require explicit settings.pipeline2AllowRealVault authorization.
+   * - Assembly failures must be reported clearly; never fall back silently to a
+   *   different system.
    *
-   * 装配结果写进 `this.pipelineLink`（结构化），而不是一句拼好的中文串：
-   * 设置页要按种类区分"未授权（安全边界）／装配失败／已就绪"，
-   * 这三种情况的用户动作完全不同，用字符串前缀去分辨迟早出错。
+   * Store a structured result in this.pipelineLink rather than a concatenated message.
+   * The settings UI must distinguish authorization required, assembly failure, and
+   * ready state because each requires a different user action.
    */
   async setupPipeline2() {
     if (this.pipeline2) return;
@@ -343,19 +344,19 @@ class VideoMarginPlugin extends Plugin {
         app: this.app,
         settings: this.settings,
         getModel: () => this.model,
-        // 用户写作偏好（F-02）：生产链路过去完全不传，设置页那段提示词
-        // 只影响已下线的旧链路与 Golden Set 评测。现在由本层判断
+        // User writing preferences (F-02) were previously missing from production requests.
+        // The settings text affected only the retired pipeline and Golden Set evaluation.
         // "用户是否真的写过偏好"，管道侧只按原文注入。
         //
-        // 判据与旧链路一致：等于出厂默认就视为"没写过"。
-        // 出厂默认是一整段内置写法，把它当偏好注入相当于在硬约束之后
+        // Match the legacy behavior: a value equal to the built-in default is not a custom preference.
+        // Injecting the built-in prompt again after the system constraints would waste tokens and change the request tone.
         // 再复述一遍默认规则，既占预算也改变语气。
         getPreferences: () => this.customPrompt(),
         onState: (snapshot) => { this.lastPipelineState = snapshot; },
       });
       if (!created.enabled) {
-        // 到这里只剩一种可能：当前库被判为正式库且未显式授权。
-        // 那是安全边界，不是错误——但必须让用户知道"跟随不会写笔记"，
+        // At this point, the only remaining disallowed case is a real user vault without explicit authorization.
+        // This is a security boundary, not an assembly error; tell the user that follow will not write notes.
         // 而不是让他点开始跟随之后看到一串无从解释的失败。
         this.pipelineLink = { kind: LINK_KIND.UNAUTHORIZED, detail: created.reason };
         new Notice(`Video Margin：${created.reason}。跟随不会写入笔记，请在设置里确认库授权。`);
@@ -386,7 +387,7 @@ class VideoMarginPlugin extends Plugin {
         isInactive: () => this.unloading === true,
       });
       this.pipelineLink = { kind: LINK_KIND.READY, scope: created.scope };
-      // 只恢复状态，不在这里自动发请求：打开 Obsidian 不该立刻烧 API
+      // Restore persisted state only; opening Obsidian must not trigger model requests or spend API credits.
       const resumed = await created.resume();
       this.pipeline2Resume = resumed;
       if (resumed.errors?.length) {
@@ -396,21 +397,21 @@ class VideoMarginPlugin extends Plugin {
     } catch (error) {
       this.pipelineLink = { kind: LINK_KIND.FAILED, detail: error.message };
       console.error('[video-margin] 2.0 装配失败', error);
-      // 唯一链路装配失败时用户必须当场知道：否则他会以为插件在正常工作，
+      // Report failure to assemble the only supported pipeline immediately so users do not assume notes are being written.
       // 直到发现一整节课都没写进笔记。
       this.notifyError('插件启动', error, '检查授权与设置', 9000);
     }
   }
 
   /**
-   * 手动排空 2.0 任务队列。
+   * Manually drain the 2.0 job queue.
    *
-   * 结果如实告知用户：处理了几段、剩下多少待处理、多少需要人工处理。
-   * 不把"跑过一遍"说成"全部完成"。
+   * Report the number of processed jobs, remaining pending jobs, and jobs that
+   * require user action. Never describe "the queue was checked" as "everything completed".
    */
   async drainPipeline2() {
     if (!this.pipeline2) {
-      // 这里曾经写"设置中未开启 2.0 链路"：收口后设置里已经没有这个开关，
+      // Do not refer to the removed pipeline-enable setting; report the actual reason for the unavailable action.
       // 那句话会把用户引到一个不存在的设置项上。只说真实原因。
       new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
       return;
@@ -429,10 +430,14 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 打开阻塞/失败片段的人工恢复入口。
+   * Open the manual recovery entry point for blocked and failed segments.
    *
-   * 只列出任务，不自动重试；用户点击后才 requeue/bindTarget，成功才排空队列。
-   * 这是 BLOCKED/FAILED 唯一的用户可操作出口，命令面板与后续 UI 都走这里。
+   * List recoverable jobs without retrying them automatically. Only after the user
+   * chooses an action should the command call requeue or bindTarget; drain the queue
+   * only after that action succeeds.
+   *
+   * This is the user-facing recovery path for BLOCKED/FAILED jobs. The command palette
+   * and future recovery UI must share this implementation.
    */
   async openRecoveryDialog() {
     if (!this.pipeline2) {
@@ -460,9 +465,11 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 对当前笔记做 coverage 只读对账；清除必须在 Modal 里二次确认。
+   * Reconcile coverage against the current note without modifying either.
    *
-   * 只报告“正文里找不到草稿”的记录，不自动删除：那可能是用户手改的内容。
+   * Show only records whose expected draft cannot be found in the note. Do not delete
+   * them automatically because the missing content may have been manually edited.
+   * Clearing records requires a second confirmation in a modal.
    */
   async openCoverageAuditDialog() {
     if (!this.pipeline2) {
@@ -579,11 +586,11 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 停止所有正在跟随的视频。
+   * Stop follow for every active media session.
    *
-   * 与"关闭链路"不是一回事：链路仍然装着，已入队片段仍在账本里等下一次排空。
-   * 设置页提供它，是因为排空按钮旁边需要一个真实可用的止血动作——
-   * 用户发现队列在涨时，最先想做的就是"先别再记了"。
+   * This is not a pipeline shutdown. The pipeline remains assembled, and queued jobs
+   * stay in the ledger for the next drain. Expose this action in settings as an
+   * immediate safety control when the queue starts growing.
    */
   stopAllFollows() {
     let stopped = 0;
@@ -597,8 +604,9 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 像 Media Extended 那样打开同一个视频的笔记：
-   * 在右侧新建一个 Markdown 叶子（不动当前视频页），已有就切过去。
+   * Open the note associated with the current video, similar to Media Extended:
+   * create a Markdown leaf on the right without replacing the video pane, or activate
+   * the existing note leaf when one is already open.
    */
   addUsage(cost, keys) {
     for (const key of keys) {
@@ -711,7 +719,7 @@ class VideoMarginPlugin extends Plugin {
     }
 
     const ws = this.app.workspace;
-    // 这个文件已经在某个叶子开着 → 直接激活它
+    // Activate the existing leaf when the note is already open.
     const open = ws.getLeavesOfType('markdown').find((l) => l.view?.file?.path === file.path);
     if (open) {
       if (focus) ws.setActiveLeaf(open, { focus: true });
@@ -729,8 +737,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 把旧的明文 apiKey 搬进密钥库，成功就抹掉明文。
-   * 明文只在这个函数里短暂停留；失败则保留原值并记录，让用户能在设置页看到。
+   * Migrate the legacy plaintext apiKey into SecretStorage and clear the plaintext
+   * value only after the secure write succeeds.
+   *
+   * Keep the plaintext value in memory only for the duration of this operation.
+   * On failure, preserve the original value and record the error so settings can
+   * explain that the migration did not complete.
    */
   async migrateKey() {
     const legacy = String(this.settings.apiKey || '').trim();
@@ -738,7 +750,7 @@ class VideoMarginPlugin extends Plugin {
     const inStore = this.secrets.cached;
 
     if (inStore) {
-      // 密钥库已有值：明文是冗余副本，直接删
+      // If SecretStorage already contains the key, remove the redundant plaintext copy.
       if (legacy) {
         this.settings.apiKey = '';
         await this.saveData(this.settings);
@@ -759,7 +771,7 @@ class VideoMarginPlugin extends Plugin {
 
   onunload() {
     this.unloading = true;
-    // 2.0：先中断在途请求并释放，任务保留在账本里等下次启动恢复
+    // On unload, abort in-flight requests and release runtime resources; keep persisted jobs for recovery at the next startup.
     if (this.pipeline2) {
       this.pipeline2.dispose();
       this.pipeline2 = null;
@@ -774,7 +786,7 @@ class VideoMarginPlugin extends Plugin {
     document.querySelectorAll('.vm-host').forEach((e) => e.classList.remove('vm-host'));
   }
 
-  /* ---------------- 命令 ---------------- */
+  /* ---------------- Commands ---------------- */
   async activateHomeView() {
     const { workspace } = this.app;
     const existing = workspace.getLeavesOfType(HOME_VIEW_TYPE);
@@ -806,15 +818,15 @@ class VideoMarginPlugin extends Plugin {
     this.addCommand({ id: 'capture-once', name: '立即记一条', checkCallback: when((s) => this.step(s, { force: true })) });
     this.addCommand({ id: 'dump-subtitles', name: '写入整段字幕', checkCallback: when((s, v) => this.dumpSubtitles(v)) });
     this.addCommand({ id: 'tidy-note', name: '整理本篇笔记（去重、统一结构）', checkCallback: when((s) => this.tidy(s)) });
-    // 复习闭环（Issue #16）：从课程上下文生成卡片文件，并打开复习入口。
-    // 这两个命令是"卡片功能"第一次出现在用户可触达的位置——
-    // 在此之前 note/cards.js 只有测试在调用。
+    // Review workflow: build card files from course context and open the review entry point.
+    // These commands expose the review-card capability to users; the underlying modules previously had no user-facing entry point.
+    // note/cards.js was previously exercised only by tests.
     //
-    // 为什么**不复用 when()**：when() 要求当前活动 leaf 是媒体视图。
-    // 但复习卡的真实使用场景恰好相反——用户是打开**课程笔记正文**来复习的，
-    // 那时活动叶子是 markdown 视图，媒体视图可能已经关掉。
-    // 用 when() 会让命令在"最该用它的时刻"直接消失（checkCallback 返回 false），
-    // 用户只看到命令面板里没这一项，无从查起。真机验证时正是这样失败的。
+    // Do not reuse when(): it requires the active leaf to be a media view.
+    // Review cards are normally opened from the course Markdown note, after the media pane may have been closed.
+    // At that point the active leaf is a Markdown view and no media view may exist.
+    // Reusing when() would hide the command at the exact time the user needs it.
+    // The command would disappear from the palette without an actionable explanation.
     this.addCommand({
       id: 'make-review-cards',
       name: '生成本课程的复习卡',
@@ -847,7 +859,7 @@ class VideoMarginPlugin extends Plugin {
     });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     this.addCommand({ id: 'open-semantic-timeline', name: '打开本课程的语义时间轴', checkCallback: when((_, view) => this.openSemanticTimeline(view)) });
-    // 2.0：手动排空待处理任务。不自动跑，避免打开库就消耗额度。
+    // Manually drain pending 2.0 jobs; do not auto-run on vault open because each model request may incur API costs.
     this.addCommand({
       id: 'pipeline2-drain',
       name: '2.0：处理待记录片段',
@@ -990,7 +1002,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /* ---------------- 会话 ---------------- */
+  /* ---------------- Sessions ---------------- */
   sessionFor(view) {
     const id = view.leaf?.id || view.containerEl?.id || 'leaf';
     let s = this.sessions.get(id);
@@ -1030,7 +1042,7 @@ class VideoMarginPlugin extends Plugin {
     s.view?.containerEl?.classList.remove('vm-host');
   }
 
-  /* ---------------- UI 同步 ---------------- */
+  /* ---------------- UI synchronization ---------------- */
   /**
    * 扫描工作区里所有媒体视图（不只活动 leaf）。
    *
@@ -1088,8 +1100,8 @@ class VideoMarginPlugin extends Plugin {
     }
     for (const [id, s] of [...this.sessions]) {
       if (seen.has(id)) continue;
-      // 视图没了就回收，即使它还标记着 enabled。
-      // 之前跳过 enabled 会话，会永久留下一条会话并让 1200 帧缓冲常驻内存。
+      // Dispose a session when its view has disappeared, even if the session still reports enabled.
+      // Retaining enabled sessions after their views disappear would leak sessions and keep the 1,200-frame buffer in memory.
       if (s.enabled) {
         new Notice('视频页已关闭，跟随笔记已停止', 3000);
       }
@@ -1100,8 +1112,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 挂载 UI：全部控件合并成「顶部一行」。
-   * 浮在视图内容顶部的保留区。
+   * Mount the toolbar as one compact top row above the media view content.
    */
   mount(s) {
     const host = s.view.containerEl;
@@ -1115,7 +1126,7 @@ class VideoMarginPlugin extends Plugin {
     bar.setAttribute('aria-orientation', 'horizontal');
     bar.dataset.style = this.settings.style;
 
-    /* 玻璃折射层单独一层：容器本身保持透明，只有 warp 层扭曲背景。
+    /* Keep the glass-warp layer separate: the container stays transparent and only the warp layer distorts the background.
        这是 rdev/liquid-glass-react（6.8k★）的结构：backdrop 层可以“起波纹”，
        内容层永远清晰；之前整块 bar 刷 backdrop-filter，底部自然像实心板。 */
     const warp = document.createElement('span');
@@ -1123,7 +1134,7 @@ class VideoMarginPlugin extends Plugin {
     warp.setAttribute('aria-hidden', 'true');
     bar.appendChild(warp);
 
-    /* 按钮之间滑动的液态高光片（指针移过控件时跟随） */
+    /* Liquid highlight sheet that slides between buttons as the pointer moves across controls. */
     const lens = document.createElement('span');
     lens.className = 'vm-lens';
     lens.setAttribute('aria-hidden', 'true');
@@ -1131,7 +1142,7 @@ class VideoMarginPlugin extends Plugin {
     s.barWarp = warp;
     s.barLens = lens;
 
-    /* 主开关：Fairy H.D.D 眼睛（绝区零）
+    /* Main follow toggle: Fairy H.D.D eye icon. */
        素材见 assets/fairy-eye.svg，来源 dsh-fairy-zzz-for-jediliu（MIT）。
        关闭时眼睛合上（只有一圈外环 + 一道眼线），开启时睁开并有呼吸光圈。 */
     const sw = document.createElement('button');
@@ -1146,29 +1157,29 @@ class VideoMarginPlugin extends Plugin {
       this.toggle(s);
     };
 
-    /* 状态文字 */
+    /* Status label */
     const status = document.createElement('button');
     status.type = 'button';
     status.tabIndex = -1;
     status.className = 'vm-status';
     status.textContent = '未开启';
 
-    /* 副标题（倒计时 / 上次记录），弱化显示 */
+    /* Secondary label (countdown / last capture), shown with reduced emphasis. */
     const sub = document.createElement('span');
     sub.className = 'vm-sub';
 
-    /* 时间轴进度点 */
+    /* Timeline progress marker */
     const orb = document.createElement('span');
     orb.className = 'vm-orb';
 
-    /* 分隔线 */
+    /* Divider */
     const sep = () => {
       const d = document.createElement('i');
       d.className = 'vm-sep';
       return d;
     };
 
-    /* 分组容器 */
+    /* Group container */
     const group = (...kids) => {
       const g = document.createElement('span');
       g.className = 'vm-group';
@@ -1177,7 +1188,7 @@ class VideoMarginPlugin extends Plugin {
     };
 
     /*
-     * 图标：Lucide 线性图标（24×24 viewBox / stroke 2 / currentColor），
+     * Icons use Lucide line artwork (24x24 viewBox, stroke width 2, currentColor) to match Obsidian's icon style and remain clear at small sizes.
      * 与 Obsidian 自身图标体系一致，小尺寸渲染清晰。
      */
     const svgIcon = (paths) =>
@@ -1188,7 +1199,7 @@ class VideoMarginPlugin extends Plugin {
       settings: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
     };
 
-    /* 图标按钮（44 高点击区 / 36 视觉尺寸） */
+    /* Icon button: 44 px hit area and 36 px visual size. */
     const icon = (glyph, tip, fn) => {
       const b = document.createElement('button');
       b.className = 'vm-ibtn';
@@ -1202,7 +1213,7 @@ class VideoMarginPlugin extends Plugin {
       return b;
     };
 
-    /* 行内数字（按媒体时间记录） */
+    /* Inline media-time value */
     const stepper = () => {
       const wrap = document.createElement('span');
       wrap.className = 'vm-step';
@@ -1265,7 +1276,7 @@ class VideoMarginPlugin extends Plugin {
     s.hoverBar = false;
     s.collapsed = false;
 
-    // 自动收起的交互时钟：鼠标进入/按下/键盘聚焦都重新计时
+    // Reset the auto-collapse timer on pointer entry, pointer down, or keyboard focus.
     const touched = () => {
       s.lastInteractAt = Date.now();
       this.expandBar(s);
@@ -1309,14 +1320,14 @@ class VideoMarginPlugin extends Plugin {
      */
     this.applyLayout(s);
     /*
-     * 玻璃折射不在这里一次性触发。
+     * Do not trigger glass refraction only once during mount.
      *
-     * 真机实测：mount() 之后 DOM 会被重建，此刻捕获的 <video> 立即 detach，
-     * 挂在它身上的 loadeddata 永远不会再触发；一次性 setTimeout 也可能正好
+     * The DOM may be rebuilt after mount(), detaching the captured video element before loadeddata fires.
+     * A one-shot timeout may run while readyState is still zero, leaving no later opportunity to capture a frame.
      * 落在 readyState=0 的时刻，之后再也没有第二次机会。
-     * 结果就是工具栏长期停留在 CSS backdrop-blur（毛玻璃），
+     * Without a later retry, the toolbar would remain a CSS backdrop blur rather than sampling the live video for refraction.
      * 而用户明确区分过"真实折射"与"普通模糊"（#22）。
-     * 因此改为由 tick() 驱动：只要工具栏可见却没有 canvas，就再试一次。
+     * Let tick() retry whenever the toolbar is visible but the warp canvas is missing.
      */
     let hold;
     s.recEl.addEventListener('pointerdown', (event) => {
@@ -1330,7 +1341,7 @@ class VideoMarginPlugin extends Plugin {
       if (s.skipToggle) { s.skipToggle = false; event.preventDefault(); event.stopImmediatePropagation(); }
     }, true);
 
-    /* 折射过滤器就绪后套上 */
+    /* Apply the refraction filter after the filter resource is ready. */
     this.applyGlass(s);
 
     // Coalesce the moving edge highlight to one update per frame.
@@ -1355,9 +1366,9 @@ class VideoMarginPlugin extends Plugin {
     if (s.ro) s.ro.disconnect();
     try {
       s.ro = new ResizeObserver(() => {
-        // fitBar 会改 data-fit 从而改变自身尺寸，直接在回调里同步改会触发
+        // fitBar changes its own dimensions through data-fit;
         // "ResizeObserver loop completed with undelivered notifications"。
-        // 推到下一帧再量，且同一帧内只排一次。
+        // measure on the next frame and schedule at most one measurement per frame.
         if (s.fitRaf) return;
         s.fitRaf = requestAnimationFrame(() => {
           s.fitRaf = null;
@@ -1366,15 +1377,15 @@ class VideoMarginPlugin extends Plugin {
         });
       });
       s.ro.observe(bar);
-      // 父容器变窄（分栏/侧边栏展开）时工具栏也要跟着收
+      // Refit the toolbar when the parent container narrows (split panes or an expanded sidebar).
       const parentEl = bar.parentElement;
       if (parentEl) s.ro.observe(parentEl);
     } catch (_) {}
   }
 
   /**
-   * 按钮之间的液态高光片。
-   * 指针进入一个控件，高光片从上一个控件滑过去 —— 这是“按钮间有动效”的可见部分。
+   * Liquid highlight sheet that moves between buttons.
+   * When the pointer enters a control, the highlight slides from the previous control to it.
    */
   bindLens(s) {
     const bar = s.bar;
@@ -1403,7 +1414,7 @@ class VideoMarginPlugin extends Plugin {
     });
   }
 
-  /** Fairy 保持睁眼，跟随开启时才转动瞳孔。 */
+  /** Keep Fairy's eye open; rotate the pupil only while follow is enabled. */
   bindFairy(s) {
     const eye = s.recEl?.querySelector('.vm-eye');
     const gaze = s.recEl?.querySelector('.vm-eye-gaze');
@@ -1478,26 +1489,26 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 把工具栏挪到**视频真实画面**的顶边上，而不是 view-content 的顶边。
+   * Position the toolbar at the top edge of the actual video image, not at the top edge of view-content.
    *
-   * 为什么必须有这一步（真机实测，含具体数字）：
-   *   视频元素 656×680，源是 640×360，`object-fit: contain` 让它上下各有 156px 黑边。
-   *   于是"真实画面"在屏幕上是 y=246..615，而工具栏固定在 y=84..128——
+   * This alignment is required because object-fit: contain may leave black bars inside the video element.
+   * For example, a 656x680 video element displaying a 640x360 source can leave 156 px letterboxes above and below.
+   * The actual image may therefore occupy a much smaller vertical region than the element.
    *   **两者完全不重叠**。折射采样采到的是白底/黑边，
-   *   canvas 画了但视觉上完全没有折射，用户看到的仍是一条白胶囊。
+   * Sampling the toolbar over a white background or black letterbox produces no visible video refraction.
    *
-   * 这正是"把普通模糊叫 Liquid Glass"的最后一层原因：不是折射算法没实现，
+   * The issue is not the refraction algorithm; the toolbar has no video pixels beneath its sampling area.
    * 是折射没东西可折。
    *
-   * 只对本地 `<video>` 做（webview 里画面铺满，不需要）。
-   * 用户拖到画面外时按边界夹住，不把工具栏推到看不见的地方。
+   * Apply this adjustment only to local video elements; webview content already fills its capture area.
+   // A completed drain invocation does not imply that every queued job completed successfully.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
     if (!bar) return;
     const video = s.view?.containerEl?.querySelector?.('video');
     if (!video) {
-      // webview 场景：清掉之前为本地视频设的内联位置，回到 CSS 的 top
+      // For webviews, clear any inline positioning left by the local-video path and restore the CSS top position.
       if (bar.style.top) bar.style.removeProperty('top');
       return;
     }
@@ -1510,25 +1521,25 @@ class VideoMarginPlugin extends Plugin {
     const natural = this.naturalPictureRect(video, videoRect);
     if (!natural) return;
 
-    // 目标：工具栏顶部落在画面顶部内侧一点，这样 warp 采样区整块都在画面里。
+    // Place the toolbar slightly inside the image's top edge so the entire warp sampling region stays within the video.
     const inset = 10;
     const desiredViewportY = natural.top + inset;
-    // 换算成相对 slot 的偏移（slot 是定位上下文）
+    // Convert the target position to an offset relative to the positioning slot.
     const top = Math.round(desiredViewportY - slotRect.top);
-    // 夹住：不允许跑到 slot 之外（否则会被 overflow 裁掉或浮到别的内容上）
+    // Clamp the position to the slot bounds to avoid overflow clipping or overlap with adjacent content.
     const maxTop = Math.max(0, Math.round(slotRect.height - bar.getBoundingClientRect().height - 2));
     const clamped = Math.max(0, Math.min(top, maxTop));
     bar.style.top = `${clamped}px`;
   }
 
   /**
-   * 视频元素里"真实画面"的矩形（考虑 object-fit 的黑边）。
+   * Return the rectangle occupied by the actual video image, accounting for object-fit letterboxing.
    *
-   * 实现在 glass.js：它和折射是同一件事（浮在画面上才有东西可折），
+   * glass.js owns this logic so it can be covered by unit tests; this method only forwards the required values.
    * 放在那边才能被单测直接覆盖。这里只做转发，避免两份实现漂移。
    *
-   * 注意不能 `{ ...video }` 展开：videoWidth/videoHeight 是原型上的 getter，
-   * 展开只拷自有属性，会得到 undefined 并让整个对齐静默失效（真机踩过）。
+   * Do not spread the video element: videoWidth/videoHeight are prototype getters and would be omitted.
+   * Passing undefined dimensions would silently break image alignment; pass a minimal explicit object instead.
    * 改为传一个最小的形状对象。
    */
   naturalPictureRect(video, rect) {
@@ -1541,7 +1552,7 @@ class VideoMarginPlugin extends Plugin {
     }, rect);
   }
 
-  /** 外观切换后重建玻璃（sync 只挂载与重绘，不会重跑 applyGlass） */
+  /** Rebuild the glass layer after appearance changes; sync only mounts and redraws it. */
   reapplyStyle() {
     for (const s of this.sessions.values()) {
       if (!s.bar || !s.bar.isConnected) continue;
@@ -1553,13 +1564,13 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 工具栏宽度自适应。
+   * Adapt the toolbar width to the available media-pane width.
    *
-   * 分栏后视频面板可能只有 290px，而完整工具栏要 350px —— 溢出的部分会被
-   * .view-content 的 overflow 裁掉，看起来就像"左边被切了"。
+   * A split pane may leave only 290 px for video while the full toolbar requires 350 px.
+   * Overflow clipping can make the toolbar appear cut off on the left.
    *
-   * 逐级往下收，直到实际宽度装得进容器为止（不是三个独立阈值）：
-   * 阈值写法在收窄后仍按完整宽度比较，会导致降到某一级就再也不回升。
+   * Move through compact layouts until the toolbar fits the actual container width.
+   * Comparing thresholds against the full width after shrinking can prevent the toolbar from expanding again.
    */
   fitBar(s) {
     const bar = s.bar;
@@ -1575,8 +1586,8 @@ class VideoMarginPlugin extends Plugin {
       return;
     }
 
-    // 宽度测量只在首次挂载 / CSS 变化时进行一次；ResizeObserver 后续只做纯数值比较。
-    // 旧实现每次容器变化都执行 5 轮写 data-fit + 读 offsetWidth，造成反复同步布局。
+    // Measure width only on first mount or CSS changes; ResizeObserver callbacks then perform numeric comparisons only.
+    // The previous implementation repeatedly wrote data-fit and read offsetWidth five times per resize, forcing synchronous layout.
     if (!s.fitWidths) {
       const previous = bar.dataset.fit || 'full';
       const widths = Object.create(null);
