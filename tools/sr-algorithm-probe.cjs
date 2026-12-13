@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 读出 SR 1.15.4 当前的**调度算法**与相关设置（Issue #16 要求"明确算法"）。
+ * Read the active **scheduling algorithm** and related settings from SR 1.15.4 (Issue #16 requires the algorithm to be identified explicitly).
  *
- * 为什么必须读而不是假设：SR 同时支持 SM-2 与 FSRS，**默认是哪个由插件决定**，
- * 而且要用户在设置里手动切换。issue 原文强调的是"不能只生成卡就宣称在用 FSRS"。
- * 所以这里读它自己承认的 settings，把实际状态记下来。
+ * Read the actual setting instead of making an assumption: SR supports both SM-2 and FSRS, and **the plugin determines the default**.
+ * Users can also switch algorithms manually in settings. The issue explicitly says that generating cards alone is not evidence that FSRS is active.
+ * Read the settings exposed by SR itself and record the actual state.
  *
- * 只读。
+ * Read-only.
  */
 
 const fs = require('node:fs');
@@ -29,18 +29,18 @@ const OUT_DIR = path.join(__dirname, '..', '_diag', 'sr-verify');
     if (!settings) return { error: '拿不到 settings' };
 
     const out = { allKeys: Object.keys(settings) };
-    // 与调度算法相关的键
+    // Keys related to the scheduling algorithm.
     const algoKeys = Object.keys(settings).filter((k) => /algorithm|fsrs|sm2|sm-2|schedul/i.test(k));
     out.algorithmSettings = {};
     for (const k of algoKeys) {
       const v = settings[k];
       out.algorithmSettings[k] = (v && typeof v === 'object') ? '[object]' : v;
     }
-    // 常见键名直接取（不同版本命名不同，多个都试）
+    // Check common key names directly because names vary between versions.
     for (const k of ['baseEase', 'algorithm', 'schedulingAlgorithm', 'fsrs', 'enableFsrs', 'useFsrs']) {
       if (k in settings) out['direct_' + k] = (settings[k] && typeof settings[k] === 'object') ? '[object]' : settings[k];
     }
-    // 卡片上是否有 FSRS 字段（stability/difficulty/state）
+    // Check whether cards expose FSRS fields (`stability`, `difficulty`, or `state`).
     const root = core?.fullDeckTree;
     const sample = [];
     const walk = (node, d) => {
