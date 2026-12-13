@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 真实截图取证（#21 / #22 一直缺的那一半）。
+ * Real screenshot evidence for the missing half of Issues #21 / #22.
  *
- * 之前几轮我用的是"计算样式 + DOM 结构"判据，只能证明"有层次、有分组、有 canvas"，
- * 不能证明"看起来对"。用户要的是实际效果，所以这里真的把窗口截下来存成 PNG。
+ * Earlier checks used computed styles and DOM structure, proving only that layers, groups, and a canvas existed.
+ * They could not prove that the result looked right. The user needs the actual visual result, so this script captures the window and saves it as a PNG.
  *
- * 截图来自 Electron 的 webContents.capturePage，不是拼贴也不是示意。
- * 产出路径打印在最后，供人工查看。
+ * The screenshot comes from Electron's `webContents.capturePage`; it is neither a collage nor an illustration.
+ * The output path is printed at the end for manual inspection.
  */
 
 const fs = require('node:fs');
@@ -17,10 +17,10 @@ const { listTargets, connect, sleep } = require('./cdp-real-course.cjs');
 const OUT = 'D:\\9_Code_Workspace\\_diag\\vm-shots';
 
 async function capture(cdp, label, file) {
-  // 用 CDP 的 Page.captureScreenshot，而不是 @electron/remote：
-  // 后者在 Obsidian 加载的插件上下文里不可用（模块未暴露），实测报
+  // Use CDP's `Page.captureScreenshot` instead of `@electron/remote`:
+  // The latter is unavailable in Obsidian's plugin context because the module is not exposed; real testing produced
   // "Cannot read properties of undefined (reading 'getCurrentWebContents')"。
-  // CDP 截图是渲染进程真实画面，不依赖任何插件可见的 API。
+  // CDP screenshots capture the renderer's actual output and do not depend on plugin-exposed APIs.
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     .catch((e) => ({ error: String(e?.message || e) }));
   if (shot?.error || !shot?.data) {
@@ -40,7 +40,7 @@ async function capture(cdp, label, file) {
   const main0 = targets0.find((t) => t.type === 'page' && /^app:\/\//.test(t.url || ''));
   if (!main0) { console.error('没有主窗口'); process.exitCode = 2; return; }
 
-  // 先把设置窗口打开（它可能是独立 target，之后再查列表）
+  // Open the settings window first; it may be a separate target, so inspect the target list afterward.
   const boot = await connect(main0.webSocketDebuggerUrl);
   await boot.evaluate(`(() => { app.setting?.open?.(); return true; })()`).catch(() => false);
   await sleep(1500);
@@ -53,7 +53,7 @@ async function capture(cdp, label, file) {
 
   const cdp = await connect(main.webSocketDebuggerUrl);
 
-  // ---- 1. Home 工作台 ----
+  // ---- 1. Home workspace ----
   await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     for (const leaf of app.workspace.getLeavesOfType('video-margin-player')) {
@@ -65,7 +65,7 @@ async function capture(cdp, label, file) {
   })()`);
   const homeShot = await capture(cdp, 'Home 工作台', 'home.png');
 
-  // ---- 2. 工具栏（打开本地视频，等折射画出来） ----
+  // ---- 2. Toolbar (open a local video and wait for refraction to render) ----
   await cdp.evaluate(`(async () => {
     const file = app.vault.getFiles().find((f) => f.name === '测试视频.mp4');
     if (!file) return false;
@@ -79,7 +79,7 @@ async function capture(cdp, label, file) {
     return true;
   })()`);
 
-  // 等折射 canvas 真的出现（异步），否则截到的是毛玻璃
+  // Wait for the refraction canvas to appear (the operation is asynchronous); otherwise the screenshot will show only frosted glass.
   for (let i = 0; i < 15; i += 1) {
     const ok = await cdp.evaluate(`(() => {
       const b = [...document.querySelectorAll('.vm-bar')].find((x) => x.getBoundingClientRect().width > 0);
@@ -90,7 +90,7 @@ async function capture(cdp, label, file) {
   }
   const toolbarShot = await capture(cdp, '悬浮工具栏（含折射）', 'toolbar.png');
 
-  // 是否真的画了折射层（截图之外的结构证据）
+  // Check whether the refraction layer was actually painted (structural evidence in addition to the screenshot).
   const glassState = await cdp.evaluate(`(() => {
     const b = [...document.querySelectorAll('.vm-bar')].find((x) => x.getBoundingClientRect().width > 0);
     const c = b?.querySelector('.vm-glass-warp canvas');
@@ -99,7 +99,7 @@ async function capture(cdp, label, file) {
   })()`).catch(() => ({}));
   console.log('  玻璃状态:', JSON.stringify(glassState));
 
-  // ---- 3. 设置页（独立窗口，要连另一个 target） ----
+  // ---- 3. Settings page (separate window; connect to another target) ----
   let settingsShot = null;
   if (settingsWin) {
     const scdp = await connect(settingsWin.webSocketDebuggerUrl);
@@ -112,7 +112,7 @@ async function capture(cdp, label, file) {
     await sleep(1000);
     settingsShot = await capture(scdp, '设置页（概览）', 'settings-overview.png');
 
-    // 切到"学习笔记"主题再截一张，证明分栏真的换内容
+    // Switch to the "Study Notes" theme and capture another screenshot to verify that the pane content actually changes.
     await scdp.evaluate(`(() => {
       const links = [...document.querySelectorAll('.vm-settings-nav-link')];
       const t = links.find((x) => /学习笔记/.test(x.textContent || ''));
