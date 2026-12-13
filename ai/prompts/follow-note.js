@@ -54,11 +54,14 @@ const {
  * 3.8.0：在该组合上保留 #126 的完整当前目标笔记上下文与 #129 的自适应格式参考；
  *   参考不是模板。允许模型在有真实证据且确有帮助时使用语义时间轴或 Mermaid；
  *   仍禁止编造时间和来源链接。3.7.0 已在旧分支被使用，因此本次递增到 3.8.0。
- * 3.9.0：增加离线可选的格式参考库和编辑流程。
- * 3.17.0：生产请求不再注入规则形态建议和整套模板目录。NotePlan、课程元信息、
- *   完整目标笔记与证据共同决定结构；格式库只保留为离线评测资料。
- * 3.18.0：图片改为正向价值判断。课堂结构、题图、界面、实物对照或明显提升记忆的
- *   许可外部图都可主动请求；仍禁止自绘 SVG/图片和写坏路径。
+ * 3.9.0: Added an optional offline format-reference library and an editing workflow.
+ * 3.17.0: Removed rule-engine shape suggestions and the full template catalog from
+ * production requests. NotePlan, course metadata, the complete target note, and evidence
+ * jointly guide structure; the format library remains an offline evaluation resource.
+ * 3.18.0: Adopted positive value-based guidance for visuals. The model may request
+ * classroom structures, problem figures, interfaces, physical comparisons, or licensed
+ * external images when they improve recall; generated images, SVGs, and invented paths
+ * remain prohibited.
  * 3.19.0: Added relationship-aware structure guidance: headings for locatable knowledge
  * units, tables for comparisons, numbered steps for processes, and paragraphs for
  * focused explanations. No fixed section count is imposed.
