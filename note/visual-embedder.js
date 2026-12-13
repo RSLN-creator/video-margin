@@ -53,10 +53,10 @@ function isRenderableImage(path) {
  * Match visual requests to assets.
  *
  * Matching priority, from strongest to weakest:
- *   1. `sourceEvidenceRefs` 命中资产的 `evidenceId` —— 最强，说明"就是这一帧"
- *   2. `sourceInterval` 包含资产 `atMs` —— 题目时间窗，解决模型拿不到精确证据 ID
- *   3. `relatedTopic` 与资产的 topicKey 精确相同 —— 外部资产在 resolver 阶段的绑定
- *   4. `relatedTopic` 与资产的 `alt` 有共同词 —— 遗留视频裁图的弱匹配
+ *   1. `sourceEvidenceRefs` matches the asset's `evidenceId` — strongest evidence that it is the exact frame.
+ *   2. `sourceInterval` contains the asset's `atMs` — the problem's time window, useful when the model lacks an exact evidence ID.
+ *   3. `relatedTopic` exactly matches the asset's `topicKey` — binding for external assets during resolution.
+ *   4. `relatedTopic` shares a term with the asset's `alt` — a weak match for legacy video crops.
  * Do not use semantic similarity; that would require a model, while this layer must remain deterministic and testable.
  *
  * @returns {{matched: Array, unmatched: Array}}
@@ -375,7 +375,7 @@ function dropExistingEmbeds(markdown, noteBody) {
 
   for (const line of lines) {
     let next = line;
-    // 逐个替换掉与笔记重复的引用；同一行可能有多个。
+    // Replace every reference that duplicates an existing note embed; a single line may contain several.
     next = next.replace(/!\[\[([^\]]+)\]\]/g, (whole, target) => {
       const stem = (String(target).split('/').pop() || '').replace(/\.[^.]+$/, '');
       if (!/^sha256-[0-9a-f]{8,}$/i.test(stem)) return whole;
@@ -386,7 +386,7 @@ function dropExistingEmbeds(markdown, noteBody) {
       seen.add(stem);
       return whole;
     });
-    // 只剩空白（或只剩被删引用留下的空格）的行不再保留，避免正文出现空行堆叠。
+    // Drop lines that contain only whitespace (including spaces left by removed references) to avoid accumulating blank lines in the note body.
     if (!next.trim()) {
       if (line.trim()) continue;
       kept.push(next);
