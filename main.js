@@ -871,10 +871,10 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 生成可机读的跟随诊断。
+   * Build a machine-readable follow diagnostic.
    *
-   * 只读取媒体身份、运行相位、目标路径和账本计数；不包含字幕、截图、密钥或
-   * 请求正文。自动化工具与命令面板使用同一份事实，避免各自猜“是否在跟随”。
+   * Read only media identity, runtime phase, target path, and ledger counts. Never
+   * include subtitles, screenshots, credentials, or request bodies. Automation tools
    */
   async followDiagnostic(view = null) {
     view ??= this.activeView() || this.allMediaViews()[0] || null;
