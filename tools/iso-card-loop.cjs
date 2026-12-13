@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 完整闭环真机验证（#38）：
- *   卡片带图 → SR 收录 → 真实答题 → 再生 → 图片与排期都还在。
+ * Full-cycle real-device verification (#38): 
+ *   Image-bearing card → SR ingestion → real review → regeneration → image and schedule both remain intact.
  *
- * 这是把前几轮分别验证过的三件事串起来跑一遍。
+ * This connects the three behaviors that were verified separately in earlier rounds.
  */
 
 const { listTargets, connect, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
@@ -31,14 +31,14 @@ const RUN = `(async () => {
   const sr = app.plugins.plugins['obsidian-spaced-repetition'];
   const out = {};
 
-  // 1) 真实 PNG 附件
+  // 1) Real PNG attachment.
   const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
   const folder = 'assets';
   if (!app.vault.getAbstractFileByPath(folder)) { try { await app.vault.createFolder(folder); } catch (e) {} }
   const ex = app.vault.getAbstractFileByPath(${JSON.stringify(IMG)});
   if (ex) await app.vault.modifyBinary(ex, png.buffer); else await app.vault.createBinary(${JSON.stringify(IMG)}, png.buffer);
 
-  // 2) 笔记 + 生成
+  // 2) Note and card generation.
   const n = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE)});
   if (n) await app.vault.modify(n, ${JSON.stringify(BODY)}); else await app.vault.create(${JSON.stringify(NOTE)}, ${JSON.stringify(BODY)});
   await new Promise((r) => setTimeout(r, 500));
@@ -59,7 +59,7 @@ const RUN = `(async () => {
   };
   out.afterGenerate = await read();
 
-  // 3) 真实答题
+  // 3) Real card review.
   await app.commands.executeCommandById('obsidian-spaced-repetition:srs-review-flashcards');
   await new Promise((r) => setTimeout(r, 1600));
   const deck = [...document.querySelectorAll('.tree-item-inner')].find((e) => (e.textContent || '').trim() === '闭环验收');
@@ -74,12 +74,12 @@ const RUN = `(async () => {
   if (good) { good.click(); await new Promise((r) => setTimeout(r, 1600)); }
   out.afterScore = await read();
 
-  // 4) 再生
+  // 4) Regenerate cards.
   await p.makeReviewCards(file);
   await new Promise((r) => setTimeout(r, 1200));
   out.afterRegen = await read();
 
-  // 5) SR 再收录，看还剩几张
+  // 5) Let SR ingest the cards again and check how many remain.
   await sr._dataManager.sync();
   await new Promise((r) => setTimeout(r, 1000));
   const walk = (node, depth = 0, acc = []) => {
