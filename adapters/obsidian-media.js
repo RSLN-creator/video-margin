@@ -305,7 +305,7 @@ class MediaAdapter {
         Cross-check the reported part against video.duration; a mismatch means page state has not caught up.
         // During this part-switch window, the reported identity is untrusted.
         //
-        This check uses only page-provided pages[].duration and video.duration.
+        // This check uses only page-provided pages[].duration and video.duration.
         // It requires neither an external request nor a guessed identity.
         if (st.p !== undefined && st.videoData && st.videoData.pages && v && v.duration > 0) {
           var cur = null;
@@ -354,7 +354,7 @@ class MediaAdapter {
 
   meta(view) {
     // Without a media view, return empty metadata rather than throwing.
-    Commands and scripts may run outside a media pane and can handle { title: '', video: '' } explicitly.
+    // Commands and scripts may run outside a media pane and can handle { title: '', video: '' } explicitly.
     // This avoids throwing and does not interrupt the broader workflow.
     if (!view) return { title: '', video: '', duration: 0 };
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
@@ -369,15 +369,15 @@ class MediaAdapter {
     const fm = file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
     const wv = view.containerEl && view.containerEl.querySelector('webview');
 
-    Source URL precedence: frontmatter -> current webview URL -> legacy src attribute.
+    // Source URL precedence: frontmatter -> current webview URL -> legacy src attribute.
     let src = isWebviewer ? '' : fm.video || fm.media || fm.src || '';
     if (wv) {
       // Bilibili navigation is an SPA transition. The webview src attribute may remain stale after selecting another part.
-      getURL() reflects the current page and prevents a new video from being bound to the previous part's note.
+      // getURL() reflects the current page and prevents a new video from being bound to the previous part's note.
       try {
         if (typeof wv.getURL === 'function') src = wv.getURL() || src;
       } catch (error) {
-        getURL() may throw during navigation. Fall back to src but retain the diagnostic reason.
+        // getURL() may throw during navigation. Fall back to src but retain the diagnostic reason.
         // This helps distinguish an identity mismatch from an unexpected title change.
         this.recordDiagnostic('metaWarnings', { field: 'url', error });
       }
@@ -394,7 +394,7 @@ class MediaAdapter {
     let partUnstable = false;
     if (wv && /bilibili\.com/.test(src)) {
       playedCid = this.biliPlayedCidCache?.get(wv) ?? null;
-      This synchronous path cannot await; refreshPlayedPart() performs the asynchronous read.
+      // This synchronous path cannot await; refreshPlayedPart() performs the asynchronous read.
       // Follow refreshes the value before each sample through FollowSession.onBeforeSample.
       // Use the cache here and never guess when no cached value is available.
       if (playedCid?.part && playedCid.hrefP && playedCid.part !== playedCid.hrefP) {
@@ -403,7 +403,7 @@ class MediaAdapter {
           u.searchParams.set('p', String(playedCid.part));
           src = u.href;
         } catch (error) {
-          Keep the original value when the URL is invalid; identity correction requires a parseable address.
+          // Keep the original value when the URL is invalid; identity correction requires a parseable address.
           Constructing a malformed URL is worse than leaving one sample uncorrected; retain the reason.
           this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', error });
         }
@@ -413,13 +413,13 @@ class MediaAdapter {
       partUnstable = Boolean(playedCid?.stale);
     }
 
-    Prefer the webview document.title; view.title may reflect an adjacent note in split panes.
+    // Prefer the webview document.title; view.title may reflect an adjacent note in split panes.
     let title = isWebviewer ? '' : fm.title || '';
     if (!title && wv && typeof wv.getTitle === 'function') {
       try {
         title = wv.getTitle() || '';
       } catch (error) {
-        Continue to the next title source when this read fails; retain diagnostics to distinguish a genuinely missing title from a metadata-read failure.
+        // Continue to the next title source when this read fails; retain diagnostics to distinguish a genuinely missing title from a metadata-read failure.
         a failed read, which may indicate a host-version compatibility issue.
         this.recordDiagnostic('metaWarnings', { field: 'title', error });
       }
@@ -474,7 +474,7 @@ class MediaAdapter {
     return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE ? L.courseGroupKey(key) : key;
   }
 
-  Return current note-naming rules; defaults and the settings preview share this source.
+  // Return current note-naming rules; defaults and the settings preview share this source.
   noteNameOptions() {
     return {
       template: this.plugin.settings.noteNameTemplate || '',
@@ -554,7 +554,7 @@ class MediaAdapter {
     noteKey() removes the part suffix in per-course mode for binding,
     but noteNameFor() needs the part identity to recognize multi-part courses.
     // Passing noteKey would prevent the per-course naming branch from recognizing the part.
-    Keep binding on noteKey and naming on media identity; the two have different responsibilities.
+    // Keep binding on noteKey and naming on media identity; the two have different responsibilities.
     return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
   }
 
@@ -571,7 +571,7 @@ class MediaAdapter {
       const path = `${this.noteTargetPath(meta)}.md`;
       const occupied = this.plugin.app.vault.getAbstractFileByPath(path);
       if (!occupied) return false;
-      A note for another part of the same course is not a collision; part-aware naming handles it.
+      // A note for another part of the same course is not a collision; part-aware naming handles it.
       const fm = this.plugin.app.metadataCache.getFileCache(occupied)?.frontmatter || {};
       const occupiedVideo = fm.video || fm.media || fm.src;
       if (!occupiedVideo) return true;   // Treat an unknown owner as a collision to avoid overwriting a possibly user-owned file.
@@ -844,7 +844,7 @@ class MediaAdapter {
     const webview = view?.containerEl?.querySelector?.('webview');
     const epId = /:ep(\d+)$/.exec(key)?.[1] || null;
 
-    Resolve the current episode: a single-episode URL is explicit; a season URL requires player state.
+    // Resolve the current episode: a single-episode URL is explicit; a season URL requires player state.
     let episode = null;
     let seasonData = null;
     let seasonId = /:ss(\d+)$/.exec(key)?.[1] || null;
@@ -871,9 +871,9 @@ class MediaAdapter {
         the episode identity is guessed and must not be used to write notes.
         // Mismatched episode content is more damaging than missing subtitles.
         const episodes = seasonData.episodes || [];
-        Prefer the cid reported by the actual player; it identifies the current episode without guessing.
+        // Prefer the cid reported by the actual player; it identifies the current episode without guessing.
         // This avoids rejecting follow when the player can identify an episode but the season URL cannot.
-        The season URL contains no episode number; the previous fallback relied on duration and resume state.
+        // The season URL contains no episode number; the previous fallback relied on duration and resume state.
         // A cid maps directly to an episode in the list, so no guess is needed when it is available.
         // If cid is unavailable, retain the existing duration/resume fallback.
         try {
@@ -883,7 +883,7 @@ class MediaAdapter {
             : null;
           if (byCid) episode = byCid;
         } catch (error) {
-          Missing player state is not necessarily an error; Cheese pages often expose no data-cid.
+          // Missing player state is not necessarily an error; Cheese pages often expose no data-cid.
           // Continue with duration and resume-position fallbacks, and distinguish an absent cid from
           // Distinguish an absent player field from a failed read, which may indicate a host-version compatibility issue.
           this.recordDiagnostic('metaWarnings', { field: 'cheese-cid', error });
@@ -942,7 +942,7 @@ class MediaAdapter {
     const cid = Number(episode.cid) || 0;
     if (!cid || !aid) return null;
     Cache the season ID so identity() can compose an episode identity such as ep…@ss….
-    Do not change the current return value; identity() is synchronous and reads this cache only.
+    // Do not change the current return value; identity() is synchronous and reads this cache only.
     if (seasonId && episode.__guessed) this.cheeseEpisodeBySeason?.delete(`bilibili:cheese:ss${seasonId}`);
     if (episode.id && seasonId && !episode.__guessed) {
       this.cheeseEpisodeBySeason ||= new Map();
@@ -1040,7 +1040,7 @@ class MediaAdapter {
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
       // Prevent cross-part contamination: when the URL contains a cid, it must match the selected part.
       // Bilibili AI subtitle URLs do not include cid in their path or query.
-      Treat this as unverifiable rather than mismatched; rejecting these URLs would disable AI subtitles.
+      // Treat this as unverifiable rather than mismatched; rejecting these URLs would disable AI subtitles.
       // This would silently turn those courses into subtitle-free videos and reduce note quality.
       const trackCid = Number(url.searchParams.get('cid'));
       if (trackCid && trackCid !== cid) return status('error');
