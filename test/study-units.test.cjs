@@ -193,7 +193,7 @@ test('转出的单元能被 cards.renderCards 直接渲染出卡', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 真机数据校正：什么样的内容不该出卡                                    */
+/* Real-device data corrections: content that should not produce cards        */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -496,7 +496,7 @@ test('the same full example question repeated in a chapter is still deduplicated
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实课程笔记的卡片质量门（#38）                                      */
+/* Card-quality gate for real course notes (#38)                               */
 /* ------------------------------------------------------------------ */
 
 /*
