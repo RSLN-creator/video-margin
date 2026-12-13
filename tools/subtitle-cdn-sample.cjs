@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * B 站字幕 CDN 修复后采样（只读，不写任何笔记）。
+ * Read-only sampling of Bilibili's caption CDN after the fix; no notes are written.
  *
- * 这个脚本是什么：直接打 B 站公开接口，把 `domain/subtitle-verify.js` 的判据
- * 用在**真实返回**上，得到修复后"取到正确字幕 / 拦截错误字幕"的实际比例。
+ * This script calls Bilibili's public endpoints directly and applies the checks from `domain/subtitle-verify.js`
+ * to **real responses**, measuring how often the fixed flow retrieves the correct captions or rejects incorrect ones.
  *
- * 为什么必须真跑：交接里的 2–3/10 是修复**前**的失败率。
- * 修复后的有效性只能用修复后的样本来证明；重用旧数字等于没验证。
+ * Why this must run against live responses: the 2–3-in-10 failure rate in the handoff was measured **before** the fix.
+ * The fix can only be validated with post-fix samples; reusing the old figures would not verify it.
  *
- * 它复刻 main.js:biliSubtitle 的判定链（不去调用插件内部方法，因为那需要
- * 一个活的 Obsidian webview 与登录 cookie）：
- *   1. view 接口拿 pages[].cid / duration
- *   2. player/v2 拿 subtitle.subtitles[].subtitle_url
- *   3. 带 cid 的 URL 必须与所选分P一致；不带 cid 属于"无法核对"
- *   4. 取正文 → 时长吻合 + 标题共现两层校验
- *   5. 不通过则最多重取 4 次
+ * It reproduces the decision flow in `main.js:biliSubtitle` instead of calling plugin internals, which would require
+ * a live Obsidian webview and an authenticated cookie:
+ *   1. Fetch `pages[].cid` and `duration` from the view endpoint.
+ *   2. Fetch `subtitle.subtitles[].subtitle_url` from `player/v2`.
+ *   3. A URL containing `cid` must match the selected part; a URL without `cid` is unverifiable.
+ *   4. Fetch the caption body, then validate it against both duration and title co-occurrence.
+ *   5. Retry up to four times when validation fails.
  *
- * 用法：node tools/subtitle-cdn-sample.cjs [--bv BV1xx] [--rounds 10]
+ * Usage: `node tools/subtitle-cdn-sample.cjs [--bv BV1xx] [--rounds 10]`
  */
 
 const https = require('node:https');
@@ -26,7 +26,7 @@ const { subtitleBelongsToVideo } = require('../domain/subtitle-verify');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-/** 简单 GET → JSON；失败返回 null，不抛。 */
+/** Perform a simple GET and parse JSON; return `null` on failure instead of throwing. */
 function getJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   return new Promise((resolve) => {
     let settled = false;
@@ -48,18 +48,18 @@ function getJson(url, { timeoutMs = 8000, headers = {} } = {}) {
 }
 
 /**
- * 登录态：B 站字幕接口对未登录请求返回 need_login_subtitle:true 且空列表，
- * 未登录根本拿不到正文。所以采样要么带 Cookie，要么只能采到"无字幕轨"。
+ * Authentication: Bilibili's caption endpoint returns `need_login_subtitle: true` and an empty list to unauthenticated requests.
+ * Without authentication, the caption body is unavailable. Sampling therefore needs a cookie; otherwise it can only observe the "no caption track" response.
  *
- * 通过环境变量传入，**不落盘、不回显**：
+ * Pass the cookie through an environment variable; **never persist or echo it**:
  *   VM_BILI_COOKIE="SESSDATA=...; bili_jct=..."
- * 在同一个 shell 里临时设置，采样结束即失效。
+ * Set it temporarily in the same shell; it is discarded when sampling ends.
  */
 const COOKIE = process.env.VM_BILI_COOKIE || '';
 const hasCookie = Boolean(COOKIE);
 const authHeaders = () => (hasCookie ? { Cookie: COOKIE } : {});
 
-/** 与 main.js 的 cues 映射保持一致：过滤无文本/无时间的条目。 */
+/** Match the cue mapping in `main.js`: filter entries without text or timestamps. */
 function toCues(body) {
   if (!Array.isArray(body?.body)) return [];
   return body.body
@@ -67,7 +67,7 @@ function toCues(body) {
     .filter((cue) => Number.isFinite(cue.start) && cue.text);
 }
 
-/** 取某个分P 的字幕正文（含 cid 一致性检查）。 */
+/** Fetch captions for a selected part, including `cid` consistency checks. */
 async function fetchTrack({ bvid, cid, url }) {
   if (!url) return { kind: 'no-url' };
   let parsed;
@@ -75,7 +75,7 @@ async function fetchTrack({ bvid, cid, url }) {
   if (parsed.protocol !== 'https:') return { kind: 'bad-protocol' };
   if (!/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(parsed.hostname)) return { kind: 'bad-host' };
   const trackCid = Number(parsed.searchParams.get('cid'));
-  // URL 带 cid 且与所选分P不一致 = 确定的串集；不带 cid 属于"无法核对"
+  // If a URL contains a `cid` that does not match the selected part, it is a confirmed cross-part mismatch; without `cid`, the result is unverifiable.
   if (trackCid && trackCid !== cid) return { kind: 'cid-mismatch', trackCid };
   const body = await getJson(parsed.href, { headers: authHeaders() });
   const cues = toCues(body);
@@ -83,10 +83,10 @@ async function fetchTrack({ bvid, cid, url }) {
 }
 
 /**
- * 复刻 biliSubtitle 的重取逻辑，返回本次采样的完整判定轨迹。
+ * Reproduce the refetch logic from `biliSubtitle` and return the full decision trace for this sample.
  *
- * 关键：每次重取都重新请求 player/v2，因为要拿到新的 auth_key——
- * 旧实现在这里只请求一次正文，串台后就永远串台。
+ * Important: request `player/v2` again on every retry to obtain a fresh `auth_key`.
+ * The old implementation fetched the caption body only once, so a cross-part response remained wrong permanently.
  */
 async function sampleOnce({ bvid, page, title }) {
   const info = await getJson(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`);
@@ -101,7 +101,7 @@ async function sampleOnce({ bvid, page, title }) {
   const trace = [];
   let last = null;
 
-  // 第 0 次 + 最多 4 次重取，与 main.js 的 `for (let attempt = 0; attempt < 4; ...)` 对齐
+  // Initial attempt plus up to four retries, matching `for (let attempt = 0; attempt < 4; ...)` in `main.js`.
   for (let attempt = 0; attempt <= 4; attempt += 1) {
     const result = await getJson(
       `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`,
@@ -165,7 +165,7 @@ function arg(name, fallback) {
       ? `ok  cues=${r.cueCount} 末条=${r.spanEnd}s 时长=${r.durationSeconds}s matches=${r.matches} 尝试=${r.attempts}`
       : `${r.status} ${r.last?.reason || r.last?.status || ''} 尝试=${r.trace?.length ?? 0}`;
     console.log(`第 ${String(i + 1).padStart(2)} 轮: ${brief}`);
-    // 轻微间隔，避免把 CDN 当成压测
+    // Use a short delay so the CDN is not subjected to load-test traffic.
     await new Promise((res) => setTimeout(res, 400));
   }
 
@@ -194,6 +194,6 @@ function arg(name, fallback) {
       console.log(`  第${t.attempt}次 末条=${t.lastEnd}s matches=${t.matches} → ${t.reason}`);
     }
   }
-  // 失败即非零退出，便于当作验收门用
+  // Exit with a non-zero status on failure so this script can serve as an acceptance gate.
   if (!ok.length) process.exitCode = 1;
 })().catch((e) => { console.error('采样异常：', e); process.exitCode = 1; });
