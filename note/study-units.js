@@ -36,7 +36,7 @@ const EXAMPLE_KIND = 'example';
 /** Normalize concept names using the same deduplication rules as course-context (trim whitespace and lowercase). */
 const keyOf = (value) => String(value || '').replace(/\s+/g, '').toLowerCase();
 
-/** 章节路径的去重键：忽略编号前缀与副标题（只看"是不是同一节"）。 */
+/** Build a chapter-path deduplication key, ignoring numbering prefixes and subtitles so equivalent section names match. */
 function chapterDedupeKey(sectionPath) {
   return (Array.isArray(sectionPath) ? sectionPath : [])
     .map((title) => String(title || '')
@@ -47,40 +47,39 @@ function chapterDedupeKey(sectionPath) {
     .join('/');
 }
 
-/** 取单元的答案主干并去掉标点，供 sameAnswer 比较。 */
+/** Normalize the main answer text by removing punctuation before sameAnswer comparison. */
 function normalizeAnswerText(unit) {
   const raw = [unit.definition, unit.conditions, unit.answerNote].filter(Boolean).join(' ');
   return String(raw)
-    .replace(/\\[a-zA-Z]+/g, '')   // LaTeX 命令
+    .replace(/\\[a-zA-Z]+/g, '')   // Remove LaTeX command names before comparing answer text.
     .replace(/[\s，,。；;：:、（）()【】\[\]{}"'“”‘’]/g, '')
     .toLowerCase();
 }
 
 /**
- * 答案是不是"在说同一件事"。
+ * Determine whether two answers express the same underlying fact.
  *
- * 不用严格相等：转录会把同一句话写成略有差异的版本
- * （`从负电荷指向正电荷` / `从负电荷到正电荷`、`为一对…` / `是一对…`）。
- * 严格比较永远漏判，而漏判的代价是用户在 SR 里背两个几乎相同的概念。
+ * Do not require exact equality: transcription may render the same sentence with minor wording differences
+ * (for example, "points from negative to positive" versus "points toward positive from negative").
+ * Strict equality misses these duplicates, leaving learners to review nearly identical concepts as separate cards.
  *
- * 判据（两步都要过）：
- *   1. 短的一侧必须几乎完整地出现在长的一侧（最长公共子串 ≥90%）；
- *   2. 短句不能只是长句的一小部分（占比 ≥0.6），否则
- *      "X 是 A" 会把 "X 是 A，且 B" 吞掉——那是两条不同的知识。
+ * Both conditions must hold:
+ * 1. The shorter string must appear almost entirely in the longer string (longest common substring >= 90%).
+ * 2. The shorter string must not be only a small fragment of the longer one (length ratio >= 0.6); otherwise
+ *    "X is A" could absorb "X is A and B", even though those statements encode different knowledge.
  *
- * 为什么不用双字片段命中率：中文短句里"的""与""是"这类高频双字，
- * 能让两句完全不同的定义也拿到 0.8 命中。实测把
- * `单位正电荷在电场中受到的力…` 与 `介质中电位移矢量与介电常数的比值…`
- * 误判成同一条，直接吞掉一张卡。
+ * Do not use bigram hit rate. Common Chinese bigrams such as particles and conjunctions can make unrelated
+ * definitions score as high as 0.8. A real evaluation incorrectly merged the definition of electric force
+ * with the definition of electric displacement and silently removed a review card.
  */
 function sameAnswer(a, b) {
   if (!a || !b) return false;
   const [shortStr, longStr] = a.length <= b.length ? [a, b] : [b, a];
-  if (shortStr.length < 8) return false;      // 太短无从比较，保守起见不合并
+  if (shortStr.length < 8) return false;      // Too short to compare reliably; conservatively keep both answers.
   if (longStr.includes(shortStr)) {
     return shortStr.length / longStr.length >= 0.6;
   }
-  // 允许个别字差异：最长公共子串占短句 ≥90%
+  // Allow minor wording differences when the longest common substring covers at least 90% of the shorter answer.
   let best = 0;
   for (let i = 0; i < shortStr.length; i += 1) {
     for (let j = i + best + 1; j <= shortStr.length; j += 1) {
@@ -118,20 +117,20 @@ function unitIdFor(prefix, sourceId, courseId, sectionPath, name) {
 }
 
 /**
- * 概念 → 记忆/输出单元。
+ * Convert a concept into a study and recall unit.
  *
- * 真机数据（隔离库 P6）暴露的问题：从正文按"术语 + 紧跟其后的句子"提取定义时，
- * 有些术语后面跟的**不是定义**，而是：
- *   - 题目重述（`**例题1**：求…的镜像` → 卡问"例题1 是什么？"答"求…"）；
- *   - 步骤残句（`**余弦定理**` 后面是"把 R 和 R' 表示出来"）；
- *   - 以破折号/连接词开头的续句（"——所以这个镜像电荷应当放在球内"）。
+ * Real-device data from the isolated P6 vault exposed a defect in extracting definitions as "term + next sentence":
+ * the sentence after a term was not always a definition. It could be:
+ * - A restatement of a problem (for example, an example label followed by "find the image charge").
+ * - A fragment of a solution step (for example, "cosine law" followed by "express R and R'").
+ * - A continuation beginning with an em dash or connector (for example, "therefore the image charge belongs inside the sphere").
  *
- * 这些卡问答同向或答非所问，是噪声。判据用确定性规则：
- *   1. If the term is a **container label** such as example, problem, or exercise, do not create a concept card; the example unit owns it.
- *   2. If the definition begins with words such as "find", "given", "let", "—", or "therefore", it is a problem statement or continuation, not a definition.
- *   3. If the definition is shorter than 8 characters, it is not a sufficient answer (consistent with course-context's threshold).
+ * These cases produce questions and answers that repeat each other or do not answer the question. Apply deterministic filters:
+ * 1. A container label such as example, problem, or exercise does not create a concept card; the example unit owns it.
+ * 2. Definitions beginning with action or continuation words ("find", "given", "let", "—", or "therefore") are not definitions.
+ * 3. A definition shorter than eight characters is not a sufficient answer.
  *
- * Build `relations` only from facts already present in the context; do not infer them semantically.
+ * Build `relations` only from facts already present in the context; do not infer relationships semantically.
  */
 function conceptUnit(concept, options = {}) {
   const name = String(concept.name || '').trim();
@@ -199,15 +198,15 @@ function conceptUnit(concept, options = {}) {
 function formulaUnit(formula, options = {}) {
   const expression = String(formula.expression || '').trim();
   if (!expression) return null;
-  // 省略式不算完整公式：`\cdots` / `...` 说明这一行本身就是残的。
+  // An ellipsis means the expression is incomplete and must not become a formula recall unit.
   if (/\\cdots|\\dots|\.\.\./.test(expression)) return null;
   const symbols = String(formula.symbols || '').trim();
   const conditions = String(formula.conditions || '').trim();
   const derivation = String(formula.derivation || '').trim();
-  // 没有可解释内容就不出卡：问答同向的卡不算复习材料。
+  // Without explanatory content, the question and answer would repeat the same expression.
   if (!symbols && !conditions && !derivation) return null;
-  // 公式的"名字"就是表达式本身：它是唯一的稳定标识，
-  // 用一句自然语言标题会让同一公式在不同片段被当成两张卡。
+  // The expression itself is the formula's stable identity. A natural-language title could make the same formula
+  // appear as two separate cards when it is encountered in different segments.
   const courseId = String(options.courseId || '').trim();
   const sectionPath = Array.isArray(formula.sectionPath) ? formula.sectionPath.slice() : (formula.sectionTitle ? [formula.sectionTitle] : []);
   const formulaId = unitIdFor('formula', formula.formulaId, courseId, sectionPath, expression);
@@ -236,7 +235,7 @@ function formulaUnit(formula, options = {}) {
   };
 }
 
-/** 例题 → 单元。已完成与未完成的都保留：未完成也应复习"怎么下手"。 */
+/** Convert an example into a study unit. Keep both completed and unfinished examples: unfinished work is still useful for reviewing how to start. */
 function exampleUnit(example, options = {}) {
   const question = String(example.questionSummary || '').trim();
   const steps = String(example.currentStep || example.steps || '').trim();
@@ -269,15 +268,15 @@ function exampleUnit(example, options = {}) {
 }
 
 /**
- * 上下文索引 → 单元清单。
+ * Convert a course-context index into a list of study units.
  *
- * 顺序：概念 → 公式 → 例题。这不是随意排的：复习一门课时先认概念、
- * 再用公式、最后过例题，与课程本身的推进一致，也让"按权重截断"时
- * 例题（权重最高）不会因为顺序靠后而被整类丢掉。
+ * Order units as concepts -> formulas -> examples. This follows the progression of a course and ensures that
+ * examples (the highest-priority review material) are not discarded solely because they appear at the end when
+ * the list is truncated by weight.
  *
- * @param {object} context `course-context.emptyContext()` 的形状
+ * @param {object} context Shape returned by `course-context.emptyContext()`.
  * @param {object} [options]
- * @param {number} [options.maxUnits] 单元数上限；截断时优先保留例题与公式
+ * @param {number} [options.maxUnits] Maximum number of units; examples and formulas are retained first when truncating.
  * @returns {Array<object>}
  */
 function toStudyUnits(context, options = {}) {
@@ -289,19 +288,19 @@ function toStudyUnits(context, options = {}) {
   const push = (unit, kindKey) => {
     if (!unit) return;
     /*
-     * 拿不出答案的单元不出卡。
+     * Do not generate cards for units that have no answer.
      *
-     * 真机实测（`课程/E1 首次播放.md`，7257 字符）：25 个加粗术语里有 17 个
-     * 在重建阶段既无定义也无条件——它们只是正文里被强调的词
-     * （`极性相反`、`总的电荷量`、`对静电场、时变场均成立…`）。
+     * A real-device test using the P6 sample course note (7,257 characters) found that 17 of 25 bolded terms
+     * had neither a definition nor conditions after context reconstruction. They were simply emphasized phrases
+     * in the prose (for example, polarity-related wording or references to total charge).
      *
-     * 重建层有意保留它们（"忠实记录笔记里出现过哪些术语"，见
-     * `test/context-rebuild.test.cjs`），所以过滤必须放在卡片层：
-     * 概念没有任何答案内容时直接跳过，而不是生成
-     * "XX 的定义与物理意义是什么？"→ 空白的卡。
+     * The reconstruction layer intentionally preserves these terms to record which terminology appeared in the note
+     * (see `test/context-rebuild.test.cjs`). Filtering therefore belongs at the card layer: skip a concept with no
+     * answer content instead of creating an empty card that asks "What is the definition and physical meaning of X?".
      *
-     * 这正是用户说的"没有答案、没有实际考查价值的卡片"。
-     * 例题与公式不适用这条：例题有题干本身就是可考的，公式有表达式本身就是答案。
+     * This implements the requirement to avoid cards with no answer and no actual assessment value.
+     * Examples and formulas are different: an example's problem statement is examinable content, and a formula's
+     * expression is itself an answer.
      */
     if (kindKey === CONCEPT_KIND) {
       const hasAnswer = Boolean(
@@ -311,9 +310,9 @@ function toStudyUnits(context, options = {}) {
       );
       if (!hasAnswer) return;
     }
-    // 同一知识点跨片段只保留一次。例题的展示名为了 UI 会截到 60 字，
-    // 不能拿这个短名去重：两道题共享长前缀时会被误合并、静默丢题。
-    // 例题使用完整题干；概念/公式仍按其完整名称（公式表达式）归一化。
+    // Keep the same knowledge unit only once across segments. The example display name is truncated to 60 characters
+    // for the UI, so it cannot be used for deduplication: two problems with a shared prefix could be merged silently.
+    // Use the full problem statement for examples; normalize concepts and formulas by their complete names.
     const chapter = Array.isArray(unit.sectionPath) ? unit.sectionPath.join('/') : '';
     const identityText = kindKey === EXAMPLE_KIND ? unit.question : unit.name;
     const key = `${kindKey}:${chapter}:${keyOf(identityText)}`;
@@ -321,19 +320,19 @@ function toStudyUnits(context, options = {}) {
     seen.add(key);
 
     /*
-     * 同名 + 同答案 + **同章节** → 同一节课讲了两次，只留一张。
+     * Same name + same answer + same chapter means the same concept was explained twice in one chapter; keep one card.
      *
-     * 真机实测（`课程/E1 首次播放.md`）：
-     *   「电偶极子」在 `2.3 标量电位和电偶极子` 与 `电偶极子与远场（偶极）近似`
-     *   两节各出一次，定义是同一句话的两种转录。
+     * A real-device test using the P6 sample course found "electric dipole" in both `2.3 Scalar potential and
+     * electric dipole` and `Electric dipole and far-field approximation`. The definition was the same sentence
+     * rendered by two transcription variants.
      *
-     * 为什么必须要求同章节：同名跨章节常常是真两处独立教学。
-     * `电势` 在「静电场」与「电介质」各讲一次是两节课，
-     * 既有契约要求两条都保留（见 `test/study-units.test.cjs`
-     * "重复概念按章节语境区分"）。合并它们会丢掉后一节的内容。
+     * Require the same chapter because the same concept name across chapters often represents two independent
+     * teaching contexts. Electric potential appears separately in electrostatics and dielectrics; the existing
+     * contract requires both cards (see `test/study-units.test.cjs`, "duplicate concepts are scoped by chapter context").
+     * Merging them would discard the later lesson's content.
      *
-     * 章节比较用去重键：转录会把同一节写成
-     * `2.3 标量电位和电偶极子` 与 `2.3 标量电位和电偶极子：…` 两个变体。
+     * Compare normalized chapter keys because transcription may render one section as
+     * `2.3 Scalar potential and electric dipole` or `2.3 Scalar potential and electric dipole: ...`.
      */
     if (kindKey !== EXAMPLE_KIND) {
       const answerText = normalizeAnswerText(unit);
@@ -370,8 +369,8 @@ function toStudyUnits(context, options = {}) {
 
   const max = Number.isInteger(options.maxUnits) && options.maxUnits > 0 ? options.maxUnits : 0;
   if (max && units.length > max) {
-    // 截断时按"值不值得考"排序：例题 > 公式 > 概念，同类保持原顺序。
-    // 直接 slice 会把最后面的例题整类砍掉，而例题恰恰是最该复习的。
+    // When truncating, rank by review value: examples > formulas > concepts, preserving order within each kind.
+    // A plain slice would remove the trailing examples as a whole, even though they are the highest-priority units.
     const rank = (unit) => (unit.kind === UNIT_KIND.EXAMPLE ? 0 : unit.kind === UNIT_KIND.FORMULA ? 1 : 2);
     const kept = units
       .map((unit, index) => ({ unit, index, rank: rank(unit) }))
@@ -385,11 +384,11 @@ function toStudyUnits(context, options = {}) {
 }
 
 /**
- * 复习卡牌组名。
+ * Build the spaced-repetition deck name.
  *
- * 用笔记文件名而不是完整路径：`#flashcards/Video Notes/课程 3` 里的 `/`
- * 会让 Spaced Repetition 把层级拆成嵌套牌组，而路径中的空格与中文
- * 在牌组标签里既难读也容易与同名文件冲突。
+ * Use the note filename rather than the full path. A slash in a tag such as `#flashcards/Video Notes/Course 3`
+ * creates nested decks in Spaced Repetition. Spaces and non-ASCII characters in path-derived tags are also
+ * harder to read and can collide with files that share a basename.
  */
 function deckNameFor(courseTitle, { fallback = 'video-margin' } = {}) {
   const base = String(courseTitle || '').trim() || fallback;
