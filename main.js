@@ -1027,7 +1027,7 @@ class VideoMarginPlugin extends Plugin {
     else s.follow?.stop();
     if (!s.follow?.draining) this.followers.delete(s.follow);
     cancelAnimationFrame(s.fitRaf);
-    s.runToken = (s.runToken || 0) + 1; // 作废在途的 start / step
+    s.runToken = (s.runToken || 0) + 1; // Invalidate any in-flight start or step operation.
     s.enabled = false;
     s.pending = false;
     s.stopFairy?.();
@@ -1127,8 +1127,8 @@ class VideoMarginPlugin extends Plugin {
     bar.dataset.style = this.settings.style;
 
     /* Keep the glass-warp layer separate: the container stays transparent and only the warp layer distorts the background.
-       这是 rdev/liquid-glass-react（6.8k★）的结构：backdrop 层可以“起波纹”，
-       内容层永远清晰；之前整块 bar 刷 backdrop-filter，底部自然像实心板。 */
+       The rdev/liquid-glass-react reference separates the backdrop warp from the content layer, allowing the backdrop to ripple.
+       Keep the content layer sharp. Applying backdrop-filter to the entire bar made its lower edge look like a solid slab. */
     const warp = document.createElement('span');
     warp.className = 'vm-glass-warp';
     warp.setAttribute('aria-hidden', 'true');
@@ -1556,7 +1556,7 @@ class VideoMarginPlugin extends Plugin {
   reapplyStyle() {
     for (const s of this.sessions.values()) {
       if (!s.bar || !s.bar.isConnected) continue;
-      s.fitWidths = null; // 主题字体 / CSS 变量变化后重新测量一次
+      s.fitWidths = null; // Recalculate widths after theme fonts or CSS variables change.
       this.applyLayout(s);
       this.applyGlass(s);
       this.paint(s);
@@ -2098,7 +2098,7 @@ class VideoMarginPlugin extends Plugin {
     for (const view of this.media.allMediaViews?.() ?? []) {
       try {
         if (this.media.identity(this.media.meta(view)) === binding.key) return view;
-      } catch (_) { /* 视图可能正在销毁 */ }
+      } catch (_) { /* The view may be in the process of being destroyed. */ }
     }
     return null;
   }
@@ -2983,7 +2983,7 @@ ${payload}`;
           return;
         }
         // When no jobs remain, waiting longer cannot change the outcome: insufficient coverage, reaching the end, or cancelled segments are deterministic results.
-        // 都是确定性结论，必须立刻把真实原因告诉用户，不能空转 60 秒后说“仍在处理”。
+        // These outcomes are deterministic. Report the actual reason immediately instead of waiting 60 seconds to say processing is still underway.
         // Capture persistence has settled; any remaining pending work belongs to the generation pump.
         if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
