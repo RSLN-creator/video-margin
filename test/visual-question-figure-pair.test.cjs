@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * 「题干 + 图形」必须裁成一张图（Issue #17 的核心验收项）。
+ * The problem statement and its figure must be cropped together as one image (Issue #17's core acceptance criterion).
  *
- * 真实缺陷：规划层只沿"同一行"扩展。典型板书布局是**题干在上、电路图在下**，
- * 于是同一道题被拆成两个候选——
- *   - 文字候选只有题干，图不在里面；
- *   - 图形候选只有电路，条件和问题不在里面。
- * 两者单独看都"完整"，合起来却是两张各自残缺的图。这比裁错更糟：
- * 它看起来是对的，用户拿到一张只有干巴巴电路、没有已知条件的图，
- * 自己都不知道少了什么。
+ * Actual defect: the planner expanded only along the same row. A typical board layout places the **problem statement above the circuit diagram**,
+ * so one problem was split into two candidates:
+ *   - The text candidate contained only the statement, without the figure.
+ *   - The figure candidate contained only the circuit, without the conditions or question.
+ * Each candidate looked "complete" on its own, but together they were two incomplete images. This is worse than an obviously incorrect crop:
+ * the result looks plausible, but the user receives a bare circuit without its known conditions,
+ * and may not realize what is missing.
  *
- * 判据（与 `figurePartnersFor` 的注释一致）：
- *   1. 题干底到图顶的间距不超过 pairMaxGapRatio 倍较矮者高度；
- *   2. 横向重叠至少占较窄者 pairMinOverlapRatio —— 左右分栏不该并；
- *   3. 中间夹着别的文字块时不算同一题（那更可能是下一题的图）。
+ * Criteria (consistent with the comments on `figurePartnersFor`):
+ *   1. The gap from the bottom of the statement to the top of the figure must not exceed `pairMaxGapRatio` times the smaller height.
+ *   2. Horizontal overlap must cover at least `pairMinOverlapRatio` of the narrower block; side-by-side columns must not be paired.
+ *   3. An intervening text block means they do not belong to the same problem; the figure is more likely associated with the next problem.
  *
- * 这些用例断言的是**规划结果里的候选区域确实同时覆盖两块**，
- * 而不是"源码里有 pair 这个词"。
+ * These tests assert that a candidate region in the **planner's output covers both blocks**,
+ * not merely that the source code contains the word `pair`.
  */
 
 const assert = require('node:assert/strict');
@@ -27,7 +27,7 @@ const planner = require('../ai/visual-region-planner');
 
 const FRAME = { frameWidth: 1920, frameHeight: 1080 };
 
-/** 归一化框是否完整包住某个块（允许 2% 边距误差）。 */
+/** Check whether a normalized box fully contains a block, allowing 2% margin tolerance. */
 function covers(region, box, tol = 0.02) {
   return region.x <= box.x + tol
     && region.y <= box.y + tol
@@ -46,7 +46,7 @@ function plan(layout, options = {}) {
   });
 }
 
-/** 典型板书：题干两行在上，电路图在下方。 */
+/** Typical board layout: a two-line problem statement above a circuit diagram. */
 function boardWithFigureBelow() {
   const text1 = { id: 't1', bbox: { x: 0.10, y: 0.10, w: 0.60, h: 0.06 }, text: '例1 求图示电路中的电流' };
   const text2 = { id: 't2', bbox: { x: 0.10, y: 0.17, w: 0.55, h: 0.06 }, text: '已知 U=12V，R=4Ω' };
@@ -82,7 +82,7 @@ test('配对候选排在最前：用户拿到的是「题目原图」而不是�
 });
 
 test('左右分栏（文字在左、图在右）不会被误并成一道题', () => {
-  // 水平重叠为 0 的两块是并排的两栏，不是"题干 + 图"。
+  // Two blocks with zero horizontal overlap are side-by-side columns, not a problem-statement/figure pair.
   const text = { id: 't1', bbox: { x: 0.05, y: 0.10, w: 0.40, h: 0.20 }, text: '1. 求下列各式的值' };
   const figure = { id: 'f1', bbox: { x: 0.60, y: 0.10, w: 0.35, h: 0.40 }, kind: 'diagram' };
   const candidates = plan({
@@ -99,7 +99,7 @@ test('左右分栏（文字在左、图在右）不会被误并成一道题', ()
 
 test('中间夹着别的文字块时不配对（图属于下一题）', () => {
   const question = { id: 't1', bbox: { x: 0.10, y: 0.05, w: 0.60, h: 0.05 }, text: '例1 求电流' };
-  // 另一题的题干正夹在中间
+  // The statement of another problem is directly between them.
   const nextQuestion = { id: 't2', bbox: { x: 0.10, y: 0.20, w: 0.60, h: 0.05 }, text: '例2 求电压' };
   const figure = { id: 'f1', bbox: { x: 0.12, y: 0.30, w: 0.50, h: 0.35 }, kind: 'circuit' };
 
@@ -109,7 +109,7 @@ test('中间夹着别的文字块时不配对（图属于下一题）', () => {
     figureBlocks: [figure],
   });
 
-  // 例1 与电路之间隔了例2，不能让例1 的配对框一路伸到电路上
+  // Example 2 separates Example 1 from the circuit; Example 1's pairing box must not extend all the way to the circuit.
   const crossQuestion = candidates.filter((c) => c.reasons.join(' ').includes('尺度 pair')
     && covers(c.region, question.bbox)
     && covers(c.region, figure.bbox));
@@ -143,7 +143,7 @@ test('配对候选的 reasons 说明它带了图形，可追溯', () => {
   const candidates = plan({ contentBox, textBlocks, figureBlocks });
   const paired = candidates.find((c) => c.reasons.join(' ').includes('尺度 pair'));
   assert.ok(paired, '应当有配对候选');
-  // 理由里必须能看出完整性/覆盖率算过，而不是只有一个 "pair" 标签
+  // The reason must show that completeness/coverage was evaluated, not merely contain a `pair` label.
   assert.match(paired.reasons.join(' '), /完整性/, '必须记录完整性评分依据');
   assert.match(paired.reasons.join(' '), /覆盖率/, '必须记录覆盖率评分依据');
   assert.ok(paired.score > 0, '分数不能是 0：0 分是整帧兜底专用');
