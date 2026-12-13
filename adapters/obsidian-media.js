@@ -192,8 +192,8 @@ class MediaAdapter {
   isMediaView(view) {
     if (!view) return false;
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
-    // mx-url / mx-file：MX 媒体笔记视图（带 file，可写笔记）
-    // webviewer：Obsidian 内建网页浏览器（有 url，需另建笔记）
+    // mx-url / mx-file: MX media-note views with a file that can receive notes.
+    // webviewer: Obsidian's built-in browser; it has a URL and requires a separate note.
     if (type === VIEW_TYPE || type === 'mx-url' || type === 'mx-file') return true;
     if (type === 'webviewer') {
       const guest = view.containerEl?.querySelector('webview');
@@ -885,7 +885,7 @@ class MediaAdapter {
         } catch (error) {
           Missing player state is not necessarily an error; Cheese pages often expose no data-cid.
           Continue with duration and resume-position fallbacks, and distinguish an absent cid from
-          // "读取本身失败"——后者会随播放器版本变化而出现。
+          // Distinguish an absent player field from a failed read, which may indicate a host-version compatibility issue.
           this.recordDiagnostic('metaWarnings', { field: 'cheese-cid', error });
         }
         let playingDuration = 0;
@@ -1052,7 +1052,7 @@ class MediaAdapter {
       if (!cues.length) return status('empty');
       Validate subtitle ownership; real CDN responses have sometimes belonged to other videos.
       Some sampled responses contained unrelated content rather than the requested course subtitles.
-      // "作为科学界小有分量的奖项"等完全无关的东西。
+      // The other samples contained unrelated news and award-description text.
       The URL may not expose a cid, and a shared auth_key can still return unrelated content.
       Use duration and title overlap to detect mismatches; prefer no subtitles
       over writing another video's speech into the user's course notes.
@@ -1077,7 +1077,7 @@ class MediaAdapter {
       }
       if (!verdict.ok) {
         Retry missing or rejected subtitle URLs; a single attempt is not reliable enough.
-        // （2 次是别人视频的内容、5 次根本没给 URL），只试一次等于永远拿不到。
+        // Some attempts returned another video's content or no URL at all.
         Each retry must refetch player/v2 to obtain a fresh auth_key.
         Abandoning immediately would turn a transient mismatch into a permanent subtitle failure.
         Cap retries at four, then return an explicit error so the caller can degrade safely.
