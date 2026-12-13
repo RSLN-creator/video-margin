@@ -479,7 +479,7 @@ class VMSettingTab extends PluginSettingTab {
      *
      * 这一区必须回答三个问题，缺一个用户就不敢开：
      *   1. 开了会得到什么（从视频帧里裁出板书/例题图并嵌进笔记）；
-     *   2. 会不会影响文字笔记（不会：图失败时正文照原样提交，原因只进诊断）；
+     *   2. Whether text notes are affected (no: submit the text unchanged and record image failures in diagnostics);
      *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
      */
     section('visual', '视觉', false, 'image');
