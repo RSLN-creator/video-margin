@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 核对"当前 Obsidian 进程里真正加载的插件代码"是哪一份。
+ * Identify which plugin code is actually loaded in the current Obsidian process.
  *
- * 为什么需要单列一个检查：`app.plugins.disablePlugin()` + `enablePlugin()` 不一定
- * 重新从磁盘读 main.js —— Obsidian 会缓存已加载的 bundle。于是
- * "文件已替换、哈希已一致"与"运行的是新代码"是两件事。
+ * Why this check is separate: `app.plugins.disablePlugin()` followed by `enablePlugin()` does not necessarily
+ * reload `main.js` from disk because Obsidian caches the loaded bundle. Therefore,
+ * "the file was replaced and its hash matches" does not prove that the new code is running.
  *
- * 本脚本用**只有新代码才有的符号**判断：
- *   - `reviewTargetFile`（本轮新加，旧版没有）
- *   - `persistSegment` / `pumpGeneration`（P1 拆分，更早的版本没有）
+ * This script checks for **symbols that exist only in the new code**:
+ *   - `reviewTargetFile` (added in this round; absent from the old version).
+ *   - `persistSegment` / `pumpGeneration` (introduced by the P1 extraction; absent from earlier versions).
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');
@@ -31,7 +31,7 @@ const { listTargets, connect } = require('./cdp-real-course.cjs');
       pumpGeneration: typeof p.pumpGeneration,
       ingestIntoSegment: typeof p.ingestIntoSegment,
     };
-    // 新版才有 reviewTargetFile；它的存在说明加载的是本轮之后的 bundle。
+    // `reviewTargetFile` exists only in the new version, so its presence identifies a bundle built after this change.
     return {
       loaded: true,
       marks,
