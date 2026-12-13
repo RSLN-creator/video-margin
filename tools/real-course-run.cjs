@@ -77,7 +77,7 @@ function snapshotNote(p) {
   await cdp.evaluate(`
     (async () => {
       const plugin = app.plugins.plugins['video-margin'];
-      // Use the plugin's `openMedia` command or its equivalent entry point.
+      // Use the plugin's "openMedia" command or its equivalent entry point.
       if (plugin.openUrl) { await plugin.openUrl(${JSON.stringify(URL_)}); return 'openUrl'; }
       if (plugin.open) { await plugin.open(${JSON.stringify(URL_)}); return 'open'; }
       return 'no-entry';
