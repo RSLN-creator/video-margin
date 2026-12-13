@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * 生产请求携带视频身份与观众语境，但不再注入规则引擎预先判定的形态。
- * 知识/记录/混合的判断由课程级 NotePlan、元信息和证据共同完成。
+ * Production requests carry video identity and audience context without receiving
+ * a predefined content shape from a rule engine. The course-level NotePlan, media
+ * metadata, and evidence inform the model's knowledge/record/mixed classification.
  */
 
 const assert = require('node:assert/strict');
