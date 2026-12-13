@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 图片搜索提供方测试。
+ * Tests for image-search providers.
  *
- * 守的是"搜索失败不抛到 UI"这条：限流、断网、超时、取消都是常态，
- * 全部必须变成结构化 {ok:false, code, reason}。任何一处直接抛错，
- * 调用方就得再写一套 try/catch，迟早有一处漏掉。
+ * Protect the rule that search failures must not throw into the UI. Rate limits, network loss, timeouts, and cancellation are normal conditions.
+ * Represent all such failures as structured `{ok:false, code, reason}` results. If any failure throws directly, callers
+ * must add their own `try/catch`, and eventually one of those paths will be missed.
  */
 
 const assert = require('node:assert/strict');
@@ -17,7 +17,7 @@ const {
   normalizeResults,
 } = require('../adapters/image-search-provider');
 
-/** 最小响应对象：只需要 ok / status / json / headers。 */
+/** Minimal response object exposing only `ok`, `status`, `json`, and `headers`. */
 function jsonResponse(body, { status = 200 } = {}) {
   return {
     ok: status >= 200 && status < 300,
@@ -28,7 +28,7 @@ function jsonResponse(body, { status = 200 } = {}) {
   };
 }
 
-/** 记录调用参数的假 fetch，避免测试真的发网络请求。 */
+/** Mock `fetch` that records call parameters without making real network requests. */
 function fakeFetch(handler) {
   const calls = [];
   const impl = async (url, options) => {
@@ -74,7 +74,7 @@ test('正常响应解析成统一结果结构', async () => {
   assert.equal(first.licenseUrl, 'https://creativecommons.org/licenses/by-sa/4.0/');
   assert.equal(first.provider, 'testsrc');
 
-  // 查询词与条数必须真的进了请求，而不是只在本地拼了一句
+  // The query and result count must be included in the actual request, not merely assembled locally.
   const sent = new URL(fetchImpl.calls[0].url);
   assert.equal(sent.searchParams.get('q'), 'PN 结 示意图');
   assert.equal(sent.searchParams.get('limit'), '3');
@@ -110,7 +110,7 @@ test('非 2xx 转成结构化失败，并按状态给出可操作提示', async 
 
 test('超时转成 TIMEOUT，不抛异常', async () => {
   const fetchImpl = fakeFetch((url, options) => new Promise((resolve, reject) => {
-    // 模拟"网络一直不返回"，由 provider 自己的超时闸门中断
+    // Simulate a request that never resolves and verify that the provider's own timeout guard aborts it.
     const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
     if (options.signal?.aborted) return onAbort();
     options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -220,7 +220,7 @@ test('全部条目都缺关键字段时返回 BAD_PAYLOAD 而不是 EMPTY', () =
   const fetchImpl = fakeFetch(() => jsonResponse({ results: [{ title: 'x' }] }));
   const provider = createSearchProvider({ fetchImpl, endpoint: ENDPOINT });
   return provider.search({ query: 'x' }).then((result) => {
-    // EMPTY 会让用户以为"没搜到"；这里实际是"搜到了但格式不认识"，必须能区分
+    // `EMPTY` would make users think no results were found. The actual case is that results were found but their format was unrecognized; these outcomes must be distinguishable.
     assert.equal(result.ok, false);
     assert.equal(result.code, SEARCH_CODE.BAD_PAYLOAD);
     assert.match(result.reason, /缺少图片直链或来源页面/);
