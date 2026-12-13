@@ -37,8 +37,7 @@ jobs:
       - name: English comments in changed source lines
         run: node tools/check-english-comments.cjs --diff-base origin/main
 
-      - name: English source comments (full repository report)
-        continue-on-error: true
+      - name: English source comments (full repository, blocking)
         run: node tools/check-english-comments.cjs
 
       - name: Replay stats self-consistency
