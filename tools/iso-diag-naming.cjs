@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 诊断：为什么改了 settings 之后 noteTargetPath 不跟着变。
+ * Diagnose why `noteTargetPath` does not change after settings are updated.
  *
- * 两个可疑点：
- *   1. `noteGrouping` 的值域没对上（比如插件里存的是中文或别的字符串）；
- *   2. `per-course` 分支没生效（课程号没拼进去）。
+ * Two likely causes:
+ *   1. The `noteGrouping` value does not match the expected domain (for example, the plugin stores a localized or otherwise unexpected string).
+ *   2. The `per-course` branch is not active, so the course identifier is not included.
  *
- * 直接把插件看到的真实字段值与两种归属下的计算结果一起打出来。
+ * Print the actual field values seen by the plugin alongside the calculated paths for both grouping modes.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -35,7 +35,7 @@ const BV = 'BV1Jc6TYoEzQ';
     out.afterSetTemplate = s.noteNameTemplate;
     out.templatePath = p.media.noteTargetPath(meta);
 
-    // 还原
+    // Restore the previous state.
     s.noteGrouping = before.grouping; s.noteNameTemplate = before.template;
     return out;
   })()`);
