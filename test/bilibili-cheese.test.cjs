@@ -102,7 +102,7 @@ test('identity() 对 cheese 不补 #p1', () => {
     'bilibili:cheese:ep1658776',
     '补 #p1 会把整季每一集写进同一篇',
   );
-  // 普通视频仍然补 #p1（既有行为不变）
+  // Ordinary videos must still receive #p1; preserve the existing behavior.
   assert.equal(
     adapter.identity({ video: 'https://www.bilibili.com/video/BV15d6EYSEKa/' }),
     'bilibili:BV15d6EYSEKa#p1',
@@ -525,7 +525,7 @@ test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () =
     '整季付费课程页同样要放行');
   assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3')), true,
     '普通视频行为不变');
-  // 不是播放页的 cheese 路径不放行
+  // Do not allow cheese paths outside the playback page.
   assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/cheese/detail/ss136679049')), false);
   // Reject all non-Bilibili origins.
   assert.equal(capture.trustedGuest(guest('https://evil.example/cheese/play/ep1658776')), false);
