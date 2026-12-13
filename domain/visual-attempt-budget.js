@@ -1,48 +1,48 @@
 'use strict';
 
 /**
- * 配图尝试上限：同一个知识点最多试几次取图，超了就转为简洁文字讲解。
+ * Visual-attempt budget: limit image retrieval attempts per knowledge point and switch to a concise text explanation when exhausted.
  *
- * 这是产品要求，不是技术限制。用户的原意：
- *   "如果一个地方适合示意图但是没法有，你就可以上限比如说 n 次就不尝试插图，
- *    而是简洁描述转为文字讲解这段"
+ * This is a product requirement, not a technical limitation. The user's intent was:
+ *   "When a topic would benefit from a diagram but no suitable image is available, try at most n times and then stop requesting images
+ *    and explain the topic concisely in text instead."
  *
- * 为什么需要它：
- *   取图可能是"搜索免费但慢 / 下载可能失效 / 许可可能不明"的长链路。
- *   对一个知识点反复重试，会同时浪费配额、时间与用户注意力，
- *   而收益趋近于零——如果三次都拿不到，第四次大概率也拿不到。
+ * Why this is needed:
+ *   Image retrieval is a multi-stage process: search may be free but slow, downloads may fail, and licenses may be unclear.
+ *   Repeated attempts for one topic waste quota, time, and user attention,
+ *   while expected benefit approaches zero; if three attempts fail, a fourth is unlikely to succeed.
  *
- * 不可违反的约束：
- *   - **必须真的放弃**，不能"再试一次"式地无限重试。超限后返回明确信号，
- *     由上层把正文转为文字讲解而不是留一个空洞。
- *   - 计数按**知识点**（topicKey）而不是按任务：同一知识点在多个片段里被讲到时，
- *     应当共用同一份配额，否则换一段就重新开始，等于没有上限。
- *   - 计数只在**真的尝试过**时增加。字典查不到、许可未配置这类"没试"的情况不该消耗配额——
- *     否则用户配好密钥后才发现配额已经被空转耗光。
- *   - 不持久化到磁盘：这是会话级熔断器，重启后重置是合理行为
- *     （重启往往意味着用户又愿意等了）。持久化反而会让"昨天试过了"
- *     阻止今天再试，那不是用户想要的。
- *   - 不 require obsidian，不读 DOM，可离线穷举测试。
+ * Invariants:
+ * - Stop for real; do not retry indefinitely. When the limit is reached, return an explicit signal
+ *   so the caller can replace the missing image with a text explanation rather than leaving a gap.
+ * - Count by knowledge point (topicKey), not by job. When the same topic appears in multiple segments,
+ *   all segments share one budget; resetting the counter for each segment would make the limit ineffective.
+ * - Increment the counter only when an attempt actually occurs. Missing dictionary entries or unconfigured license support are not attempts
+ *   and must not consume the budget; otherwise users could configure credentials only to find that the budget was already exhausted.
+ * - Do not persist this counter to disk. It is a session-level circuit breaker, so resetting it after restart is reasonable
+ *   because restarting often means the user is willing to try again. Persistence would let yesterday's attempts
+ *   prevent a new attempt today, which is not the intended behavior.
+ * - Do not require Obsidian or read the DOM; the logic must support exhaustive offline tests.
  */
 
-/** 默认上限。3 次覆盖"换一个检索词 / 换一页 / 换一条候选"的常见组合。 */
+/** Default limit. Three attempts cover common variations: another query, another page, or another candidate. */
 const DEFAULT_MAX_ATTEMPTS = 3;
 
-/** 尝试结果分类。只有前两类消耗配额。 */
+/** Attempt outcomes. Only the first two outcomes consume budget. */
 const ATTEMPT_OUTCOME = Object.freeze({
-  /** 真的发出了搜索/下载请求 */
+  /** A search or download request was actually sent. */
   TRIED: 'tried',
-  /** 真的产出了可用资产 */
+  /** A usable asset was actually produced. */
   SUCCEEDED: 'succeeded',
-  /** 未尝试：能力未配置、需求不成立、已取消 */
+  /** No attempt occurred: capability not configured, no valid need, or cancellation. */
   SKIPPED: 'skipped',
 });
 
 class VisualAttemptBudget {
   /**
    * @param {object} [options]
-   * @param {number} [options.maxAttempts] 每个知识点允许的尝试次数
-   * @param {number} [options.maxTopics] 最多记多少个知识点（防无界增长）
+   * @param {number} [options.maxAttempts] Maximum number of attempts allowed per knowledge point.
+   * @param {number} [options.maxTopics] Maximum number of topics retained to prevent unbounded growth.
    */
   constructor({ maxAttempts = DEFAULT_MAX_ATTEMPTS, maxTopics = 200 } = {}) {
     const limit = Math.trunc(Number(maxAttempts));
@@ -52,7 +52,7 @@ class VisualAttemptBudget {
     this.topics = new Map();
   }
 
-  /** 取（或建）某知识点的计数。超 maxTopics 时淘汰最早的，避免无界增长。 */
+  /** Get or create a topic counter. Evict the oldest entry when maxTopics is exceeded to prevent unbounded growth. */
   entry(topicKey) {
     const key = String(topicKey || '').trim() || '(unnamed)';
     let item = this.topics.get(key);
@@ -68,10 +68,10 @@ class VisualAttemptBudget {
   }
 
   /**
-   * 还能不能试。
+   * Determine whether another attempt is allowed.
    *
-   * 已经成功过的知识点直接返回 false：图已经有了，不该再取第二张。
-   * 这不是"配额用完"，是"没必要"——两种原因必须能区分，否则 UI 会给错提示。
+   * Return false immediately for a topic that already succeeded; an image exists and a second one should not be fetched.
+   * This means "not needed", not "budget exhausted". Keep the reasons distinct so the UI can show the correct message.
    *
    * @returns {{allowed:boolean, reason:string, attempts:number, remaining:number, exhausted:boolean}}
    */
@@ -92,12 +92,12 @@ class VisualAttemptBudget {
   }
 
   /**
-   * 记账。
+   * Record an attempt.
    *
    * @param {string} topicKey
    * @param {object} result
-   * @param {string} result.outcome ATTEMPT_OUTCOME 之一
-   * @param {string} [result.reason] 失败原因，用于转文字讲解时说明
+   * @param {string} result.outcome One of the ATTEMPT_OUTCOME values.
+   * @param {string} [result.reason] Failure reason, used when explaining why the output switched to text.
    */
   record(topicKey, { outcome, reason = '' } = {}) {
     const { key, item } = this.entry(topicKey);
@@ -109,18 +109,18 @@ class VisualAttemptBudget {
       item.succeeded = true;
       item.lastReason = '';
     }
-    // SKIPPED 不消耗配额：没真试过就不该算数
+    // SKIPPED does not consume budget because no attempt actually occurred.
     this.topics.set(key, item);
     return this.canAttempt(key);
   }
 
-  /** 该知识点是否已放弃（配额尽且未成功）。上层据此转文字讲解。 */
+  /** Whether the topic has been abandoned because its budget is exhausted without success; the caller uses this to switch to text. */
   shouldFallbackToText(topicKey) {
     const status = this.canAttempt(topicKey);
     return status.exhausted;
   }
 
-  /** 快照，供 UI 显示"这个知识点试了 3 次，已转为文字讲解"。 */
+  /** Snapshot for the UI, such as showing that a topic reached three attempts and was switched to a text explanation. */
   snapshot() {
     return {
       maxAttempts: this.maxAttempts,
@@ -134,22 +134,22 @@ class VisualAttemptBudget {
     };
   }
 
-  /** 释放内存（dispose 时调用）。 */
+  /** Release in-memory state during dispose. */
   clear() {
     this.topics.clear();
   }
 }
 
 /**
- * 给"放弃配图"的正文生成简洁文字讲解提示。
+ * Build a concise text-explanation hint for a note section where image retrieval was abandoned.
  *
- * 为什么不只是删掉图片需求：用户明确要求"转为文字讲解这段"。
- * 留白会让读者以为漏看；写一大段道歉则是噪音。
- * 这里给的是一句可读的说明 + 建议的补充方向，让读者知道该自己脑补什么。
+ * Do not merely remove the image request: the user explicitly asked for the topic to be explained in text instead.
+ * Leaving a blank space looks like missing content, while a long apology adds noise.
+ * Return one readable explanation plus a suggested direction for elaboration, so readers know what the text should cover.
  *
  * @param {object} input
- * @param {string} input.topic 知识点名
- * @param {string} [input.reason] 最后一次失败原因
+ * @param {string} input.topic Knowledge-point name.
+ * @param {string} [input.reason] Reason for the final failed attempt.
  * @param {number} [input.attempts]
  */
 function buildTextFallbackNote({ topic = '', reason = '', attempts = 0 } = {}) {
@@ -157,7 +157,7 @@ function buildTextFallbackNote({ topic = '', reason = '', attempts = 0 } = {}) {
   const why = String(reason || '').trim();
   const tried = Number.isFinite(attempts) && attempts > 0 ? `已尝试 ${attempts} 次` : '未能取得';
   const suffix = why ? `（${why}）` : '';
-  // 一句话说清三件事：这里本来要图、为什么没有、读者该怎么读
+  // State three things in one sentence: an image was originally requested, why none is available, and how the reader should interpret the section.
   return `> **${name}**：${tried}取图未果${suffix}。以下以文字说明该示意内容，请结合正文与视频回看理解。`;
 }
 
