@@ -1,22 +1,25 @@
 'use strict';
 
-/*
- * Obsidian 媒体视图适配器：从播放器视图读时间轴、标题、来源、身份与字幕。
+/**
+ * Obsidian media-view adapter. Read playback timing, titles, source identity, and
+ * subtitles from player views.
  *
- * 关键数据流：视图 DOM/webview → meta() → identity()/noteKey() → 笔记路径；
- * 字幕走 B 站接口并以 domain/subtitle-verify 校验归属。
+ * Data flow: view DOM/webview -> meta() -> identity()/noteKey() -> note path.
+ * Bilibili subtitles are fetched through the player API and validated with
+ * domain/subtitle-verify before they are accepted.
  *
- * 不可违反的约束：
- *   - 拿不到就返回空/0，绝不编造时长或标题；
- *   - 分P身份不稳定时宁可少记一拍，也不把证据写进错的分P（PART_STABLE_WAIT_MS）；
- *   - 只读视图，不写笔记、不改账本。
+ * Invariants:
+ * - Return empty values or zero when metadata is unavailable; never invent titles or durations.
+ * - When Bilibili part identity is unstable, skip the sample rather than attaching
+ *   evidence to the wrong part (see PART_STABLE_WAIT_MS).
+ * - This adapter is read-only: it does not write notes or mutate the job ledger.
  */
 
 const L = require('../logic');
 const subtitleVerify = require('../domain/subtitle-verify');
-// 插件自建播放器视图的类型标识。本适配器要在"哪些视图算媒体视图"里用到它，
-// 所以从契约层取（contracts 不依赖 Obsidian，可被纯 Node 加载），
-// 不能从 player.js 取：那个文件在顶层 require('obsidian')。
+// Import the plugin-owned player view type from the contracts layer. This adapter
+// must load in plain Node tests, while player.js requires Obsidian at module scope.
+
 const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
 
 /**
@@ -113,7 +116,7 @@ function safeDiagnosticLabel(value, fallback = 'unknown') {
   return /^[A-Za-z0-9_.:-]{1,80}$/.test(text) ? text : fallback;
 }
 
-/** 只保留主机名：原始 URL 会带 bvid/cid/auth_key 等课程身份与可点击地址。 */
+/** Keep only the hostname; raw URLs may contain course identifiers and authentication-bearing parameters. */
 function diagnosticHost(value) {
   try {
     const url = new URL(String(value || ''));
@@ -145,7 +148,7 @@ function diagnosticError(error) {
   };
 }
 
-/** 每个桶只留"排查需要的形状"，其它字段一律丢掉。 */
+/** Retain only the fields needed for diagnosis; discard all other bucket data. */
 function sanitizedDiagnostic(bucket, detail = {}) {
   const failure = diagnosticError(detail.error);
   switch (bucket) {
@@ -222,8 +225,8 @@ class MediaAdapter {
       try {
         leaves = workspace.getLeavesOfType(type) || [];
       } catch (error) {
-        // 未知视图类型只影响这一种类型，不影响其它类型：跳过它并记下原因，
-        // 否则"某个视图永远找不到"会表现为神秘的漏采集。
+        // Skip an unsupported view type without aborting discovery of other views.
+        // Record the reason so a missing view is not mistaken for unexplained lost capture.
         this.recordDiagnostic('viewScanWarnings', { type, error });
       }
       for (const leaf of leaves) {
@@ -231,8 +234,8 @@ class MediaAdapter {
         if (v && this.isMediaView(v) && !out.includes(v)) out.push(v);
       }
     }
-    // 兜底：直接扫描 DOM，覆盖上面没枚举到的自定义视图。
-    // 这里只在有 video 元素时才认，避免把普通笔记面板算成媒体视图。
+    // Fall back to a DOM scan for custom view types not enumerated above.
+    // Require a video element so ordinary note panes are not treated as media views.
     const doc = this.plugin?.app?.workspace?.containerEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     doc?.querySelectorAll?.('.workspace-leaf-content')?.forEach?.((el) => {
       if (!el.querySelector('video')) return;
