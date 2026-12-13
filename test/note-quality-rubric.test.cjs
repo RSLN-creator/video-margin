@@ -23,7 +23,7 @@ const {
 const { GOLDEN_SAMPLES, provenanceSummary, samplesByCategory, CATEGORIES } = require('../ai/golden-set');
 const { buildEvidenceMessages, requestStats } = require('../ai/golden-set-runner');
 
-/* ---------------- 旁观者叙述 ---------------- */
+/* ---------------- Observer-style narration ---------------- */
 
 test('课堂转述句式必须被识别，并给出可定位的原文片段', () => {
   const text = '老师首先介绍了高斯定理，然后进入例题 9。老师指出，由于球体具有对称性，因此可以选择球形高斯面。';
@@ -55,7 +55,7 @@ test('单处转述在允许额度内不判违规，超过才判', () => {
   assert.equal(evaluateNote(many).violations.some((v) => v.id === 'observer-narration'), true);
 });
 
-/* ---------------- 片段级元叙述 ---------------- */
+/* ---------------- Segment-level meta narration ---------------- */
 
 test('真实笔记里的片段元叙述必须被识别（这条判据是实测逼出来的）', () => {
   // Neither of the two real notes contained the literal phrase "the teacher says"; the defect was this broader class of narration.
@@ -87,7 +87,7 @@ test('偶尔说明一次证据缺口不判违规（那是必要的诚实）', ()
   assert.equal(result.violations.some((v) => v.id === 'meta-narration'), false);
 });
 
-/* ---------------- 字段化模板 ---------------- */
+/* ---------------- Structured field templates ---------------- */
 
 test('四件套字段模板必须被识别', () => {
   const text = [
@@ -107,7 +107,7 @@ test('少量小标题不算模板化（正常教材也用小标题）', () => {
   assert.equal(result.templated, false);
 });
 
-/* ---------------- 公式与推导 ---------------- */
+/* ---------------- Formulas and derivations ---------------- */
 
 test('公式块与行内公式分开统计', () => {
   const text = '行内 $a=b$ 与 $c=d$，以及\n\n$$\\int_0^1 f(x)dx = F(1)-F(0)$$\n';
@@ -131,7 +131,7 @@ test('有推导过程的公式段不触发警告', () => {
   assert.equal(result.violations.some((v) => v.id === 'formula-without-derivation'), false);
 });
 
-/* ---------------- 空值与边界 ---------------- */
+/* ---------------- Empty values and boundaries ---------------- */
 
 test('空正文判为 critical，不返回半成品分数', () => {
   const result = evaluateNote('');
@@ -198,7 +198,7 @@ test('不同知识点只共享常用词时不会被判成高相似段落', () =>
   assert.equal(audit.similarParagraphs.length, 0);
 });
 
-/* ---------------- 对照汇总的诚实性 ---------------- */
+/* ---------------- Honesty of comparison summaries ---------------- */
 
 test('对照汇总必须声明哪些维度不能机器判定', () => {
   const report = compareGoldenSet([
@@ -225,7 +225,7 @@ test('七个评分维度齐全，且标明哪些不能由代码判定', () => {
   assert.equal(factual.machineCheckable, false, '事实准确性必须标为不可机器判定');
 });
 
-/* ---------------- Golden Set 本体 ---------------- */
+/* ---------------- Golden Set dataset ---------------- */
 
 test('Golden Set 至少 24 条，覆盖规范点名的七类内容', () => {
   assert.ok(GOLDEN_SAMPLES.length >= 24, `样本数不足：${GOLDEN_SAMPLES.length}`);
@@ -272,7 +272,7 @@ test('样本不得自带标准答案（会让评估退化成比对）', () => {
   }
 });
 
-/* ---------------- 运行器 ---------------- */
+/* ---------------- Runner ---------------- */
 
 test('样本能构建出真实提示词消息，且证据 ID 可追溯', () => {
   const built = buildEvidenceMessages(GOLDEN_SAMPLES[0]);
@@ -306,7 +306,7 @@ test('请求体积可统计，用于判断是否挤压输出预算', () => {
   assert.equal(stats.systemChars, buildEvidenceMessages(GOLDEN_SAMPLES[1]).system.length);
 });
 
-/* ---------------- 正文占位语（F-01 的验收缺口） ---------------- */
+/* ---------------- Body placeholders (F-01 acceptance gap) ---------------- */
 
 /*
  * Defect background: F-01 removed placeholder instructions from the prompt and removed review-placeholder phrases from
