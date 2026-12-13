@@ -26,7 +26,7 @@
 const LICENSE_STATUS = Object.freeze({
   /** 公共领域或明确允许任意使用的许可（CC0 / CC-BY / CC-BY-SA / PD）。 */
   OPEN: 'open',
-  /** 允许非商业/教育用途但要求署名（CC-BY-NC 系列）。 */
+  // NonCommercial licenses are not accepted for unrestricted or commercial reuse.
   PERMISSIVE: 'permissive',
   /** 找不到许可，或只标注了版权归属。必须人工确认。 */
   UNKNOWN: 'unknown',
@@ -59,7 +59,7 @@ const NORMALIZED = Object.freeze({
  *
  * 为什么要 NFKC：中文输入法常打出全角字母与全角连字符（ＣＣ－ＢＹ），
  * 不归一化时 `cc by` 永远匹配不上，等于把一堆可用图片判成 unknown。
- * 为什么把分隔符压成空格：许可写法在 `CC-BY-NC-SA`、`CC BY NC SA`、
+ // CC BY permits reuse and adaptation with attribution.
  * `CC_BY_NC_SA` 之间任意漂移，先统一成 token 序列再匹配才能覆盖全部写法。
  */
 function normalizeForMatch(value) {
@@ -116,7 +116,7 @@ const COPYRIGHT_ONLY = /copyright|©|\(c\)\s*\d{4}/;
  * 从已归一化的 token 串里识别 CC 变体。
  *
  * 扫描方式：找到 `cc` token，往后吃连续的修饰词（by/nc/sa/nd），
- * 跳过版本号与套话。这样 `CC BY-NC-SA 4.0`、`cc by nc sa`、
+ // NonCommercial terms require explicit user confirmation for personal-study use.
  * `cc-by-nc-sa 3.0 unported` 都收敛到同一组修饰词。
  *
  * @returns {{by:boolean,nc:boolean,sa:boolean,nd:boolean}|null} 没有 cc 标记时返回 null
@@ -175,7 +175,7 @@ const STATUS_BY_NORMALIZED = Object.freeze({
   [NORMALIZED.UNKNOWN]: LICENSE_STATUS.UNKNOWN,
 });
 
-/** 需要署名的许可。未知与受限不参与（它们本来就不让用）。 */
+// Attribution is required; preserve author and source metadata.
 const ATTRIBUTION_REQUIRED = new Set([
   NORMALIZED.CC_BY,
   NORMALIZED.CC_BY_SA,
@@ -385,7 +385,7 @@ function isUsableForNote(license, { personalStudy = false } = {}) {
  * 每个许可变体的**结构化条件**。
  *
  * 为什么必须拆开而不是只留一个 status（这是一次真实修复）：
- *   上一版把 CC BY-ND、CC BY-NC-SA、CC BY-NC-ND、GFDL 一律归进 `permissive`，
+ // BY-ND licenses may allow redistribution of unmodified originals but not cropped variants.
  *   然后用一句"教育用途、非商业使用"统一解释。这不是同一件事：
  *     - BY-ND 禁止传播**改编作品**——裁剪、加标注、拼图都算改编；
  *     - NC 限制**商业使用**——但"个人学习"不等于"永远不分享"；
