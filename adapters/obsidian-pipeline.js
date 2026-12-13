@@ -1,24 +1,26 @@
 'use strict';
 
 /**
- * 2.0 运行链路装配：把新架构接到 Obsidian 的真实存储与模型上。
+ * Assemble the 2.0 pipeline against Obsidian's real storage and model services.
  *
- * 这个模块是什么：`main.js` 到 `PipelineCoordinator` 之间唯一的组装层。
- * `main.js` 只负责创建它、在 onload 时 resume/drain、在 onunload 时 dispose；
- * 任何"证据怎么取、笔记怎么写、模型怎么调"都不回到 `main.js` 里。
+ * This is the only composition layer between main.js and PipelineCoordinator.
+ * main.js creates it, resumes/drains it during onload, and disposes it during
+ * onunload. Evidence capture, note persistence, and model requests stay outside
+ * main.js and remain owned by their respective modules.
  *
- * 关键数据流：
- *   createPipeline2({ app, settings, model, noteFolder }) → { coordinator, state, ... }
- *   coordinator.ingest(segment) → 任务入账（queued）
- *   coordinator.drain()         → 生成 → 校验 → 提交
+ * Data flow:
+ *   coordinator.ingest(segment) -> queued job
+ *   coordinator.drain() -> generation -> validation -> commit
  *
- * 不可违反的约束：
- *   - settings.pipeline2 是**内部装配标志**，不是用户开关：它只用来挡住
- *     "还没完成迁移就装配"的调用方。装配层在它不为 true 时返回 disabled，
- *     文案必须说清是配置问题，不能说成"用户没打开开关"——设置页已经没有那个开关了。
- *   - 只写 settings.pipeline2VaultScope 允许的库；正式库需要显式开关，隔离库默认放行。
- *   - 所有 Obsidian API 调用集中在本文件，下层模块仍然不依赖 Obsidian。
- *   - 模型密钥从 Settings 读，本模块不落盘、不打印。
+ * Invariants:
+ * - settings.pipeline2 is an internal assembly flag, not a user-facing toggle.
+ *   When false, report that setup is incomplete; do not tell users to enable a
+ *   setting that no longer exists.
+ * - Write only to vaults allowed by settings.pipeline2VaultScope. Real vaults
+ *   require explicit authorization; isolated test vaults may be enabled by pipeline2.
+ * - Keep all Obsidian API calls in this adapter so lower layers remain host-independent.
+ * - Read model credentials through the plugin's SecretStorage integration; never
+ *   persist or log credentials here.
  */
 
 const path = require('node:path');
@@ -70,37 +72,29 @@ const ASSET_DIR = 'Video Notes/_assets';
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
 
 /**
- * 创建视觉素材桥。
+ * Create the visual-asset bridge.
  *
- * 桥同时承载**两个可独立启用的来源**：
- *   1. 视频裁切（`settings.visualAssets`）——现场帧 → 版面分析 → 裁剪成图；
- *   2. 外部搜图（`settings.imageSearchText` / `imageSearchByImage`）——提供方检索 → 下载落盘。
- * 两者都关时不装配（返回 null，行为与未引入本能力前完全一致）；
- * **任一开启就要装配**，因为桥自身已按来源分别判断可用性
- * （`VisualPipelineBridge.enabled` 是 videoReady || externalReady）。
+ * The bridge can host two independently enabled sources:
+ * 1. Video-frame crops (settings.visualAssets): capture -> layout analysis -> crop.
+ * 2. External image search (settings.imageSearchText / imageSearchByImage):
+ *    provider search -> safe download.
  *
- * 这条判据曾经写错过（S6-A 修复）：上一版只认 `settings.visualAssets`，
- * 于是"只开联网搜图、不裁视频"的配置在装配层就被拦掉，
- * 而桥里那条 externalReady 分支永远走不到——开关打开却一张图也拿不到。
- * 冗余的开关注入（createExternalImageRuntime 也读了同一组开关）不是巧合，
- * 而是这两处必须保持同一判据：装配层决定"要不要造桥"，桥决定"用哪条来源"。
+ * Return null when both sources are disabled. Assemble the bridge when either source
+ * is enabled because VisualPipelineBridge.enabled evaluates videoReady || externalReady.
  *
- * 为什么适配器在这里创建、而不是从 settings 读函数（第一轮审查 P1 之问题 B）：
- *   设置对象必须可序列化（要写进 data.json）。把 `visualLayoutExtractor`
- *   当作 settings 上的函数引用保存，只有两个结局：序列化时被丢掉，
- *   或者读回来是一个丢失了闭包的空壳。两种都会让"开启视觉能力"变成
- *   "enabled=true 但永远不产出图"。
- *   正确做法是：settings 只存**参数**（是否开启、裁剪策略、质量、上限），
- *   运行时能力在适配器层创建，再作为依赖注入。
+ * Keep this assembly condition aligned with createExternalImageRuntime(): this layer
+ * decides whether to construct the bridge, while the bridge selects the active source.
+ *
+ * Create platform functions here and inject them at runtime; never store functions
+ * in settings, which must remain serializable.
  *
  * @param {object} deps
- * @param {object} deps.settings 插件设置（只读参数）
- * @param {() => object|null} deps.getModel 模型适配器
- * @param {object} deps.assetStore
- * @param {(input:object) => Promise<Uint8ClampedArray>} [deps.decodeFrame] 平台解码能力
- * @param {(input:object) => Promise<object>} [deps.decodeCrop] 平台解码+裁剪能力
- * @param {(input:object) => Promise<Buffer>} [deps.encodeImage] 平台编码能力
- * @param {object|null} [deps.externalImages] 外部图片协调器（已由 createExternalImageRuntime 造好）
+ * @param {object} deps.settings Plugin settings (configuration values only)
+ * @param {() => object|null} deps.getModel Model adapter
+ * @param {(input:object) => Promise<Uint8ClampedArray>} [deps.decodeFrame] Platform frame decoder
+ * @param {(input:object) => Promise<object>} [deps.decodeCrop] Platform decode-and-crop function
+ * @param {(input:object) => Promise<Buffer>} [deps.encodeImage] Platform image encoder
+ * @param {object|null} [deps.externalImages] External-image coordinator created by createExternalImageRuntime()
  * @returns {VisualPipelineBridge|null}
  */
 function createVisualBridge({
@@ -109,33 +103,33 @@ function createVisualBridge({
   externalImages = null,
 } = {}) {
   const videoEnabled = settings?.visualAssets === true;
-  // 外部来源是否启用：与 createExternalImageRuntime 同一组开关，任一跳也算开
+  // External sources use the same switches as createExternalImageRuntime(); either enabled source activates the bridge.
   const externalEnabled = settings?.imageSearchText === true || settings?.imageSearchByImage === true;
   if (!videoEnabled && !externalEnabled) return null;
 
   /**
-   * 视频裁切组件**只在真的开了视频视觉时创建**。
+   * Create video crop components only when video-frame visuals are enabled.
    *
-   * 为什么不做成"总是创建、用到再说"：裁剪器与版面提取器会持有平台解码能力
-   * （canvas / createImageBitmap），在没有对应能力的宿主上是纯负担；
-   * 更重要的是"只开搜图"的配置不该因为视频侧的缺件而在诊断里报错，
-   * 那会让用户以为搜图失败是视频功能引起的。
+   * Avoid unconditional construction: crop and layout components hold platform decoders such as canvas and createImageBitmap.
+   * They add overhead on hosts that do not provide those capabilities.
+   * External-only image search must not report missing video-decoder capabilities.
+   * Otherwise users may misdiagnose an image-search failure as a video-capture failure.
    */
   let visualCoordinator = null;
   let layoutExtractor = null;
   let semanticSelector = null;
   if (videoEnabled) {
-    // 裁剪器：有平台解码能力就用它（能解 JPEG/WebP），否则退回内置 PNG 实现。
-    // 两种都不可用（例如既没有 canvas 又遇到 JPEG 帧）时，裁剪会明确报
+    // Prefer the platform decoder when available (including JPEG/WebP); otherwise use the built-in PNG implementation.
+    // If neither path is available, report UNSUPPORTED_FORMAT instead of silently returning the original frame.
     // UNSUPPORTED_FORMAT，而不是静默返回原图。
     const cropper = frameCropperLib.createFrameCropper({ decodeCrop, encode: encodeImage });
 
     /**
-     * 版面提取器：注入平台的帧解码能力。
+     * Layout extraction uses the platform frame decoder.
      *
-     * 没有解码能力时**仍然返回提取函数**，但每次调用都会返回
+     * Return an extractor even when no decoder is available; each invocation reports NO_DECODER.
      * `{ok:false, code:'NO_DECODER'}`。这比"直接不创建"更好：
-     * 桥能启动，失败原因会经 onError 上报到诊断，用户看到的是
+     * This lets the bridge initialize and reports frame-specific failures through diagnostics.
      * "这一帧无法分析版面"而不是"视觉功能没有生效"这种无从下手的状态。
      */
     layoutExtractor = async ({ buffer, mime }) => {
@@ -203,19 +197,19 @@ function createVisualBridge({
     embedder: visualEmbedder,
     assetStore,
     onState,
-    // 版面提取器交给桥：它负责"先取版面、再规划"这一顺序，
-    // 协调器只吃纯数据（见 VisualAssetCoordinator.plan 的 layouts 参数）。
+    // The bridge owns the order of layout extraction followed by planning;
+    // the coordinator receives plain data through VisualAssetCoordinator.plan({ layouts }).
     layoutExtractor,
-    // 配置上限：一个知识点试 N 次拿不到就转文字讲解（用户明确要求）。
+    // Respect the configured attempt limit; explain the concept in text when no useful visual is found.
     maxAttemptsPerTopic: Number(settings?.visualMaxAttempts ?? 3),
-    // 外部来源。这一行曾经缺失（S6-A 修复）：调用方传了、函数签名没接、
-    // 于是 new VisualPipelineBridge 拿到的永远是 null，
-    // 桥内部的 externalReady 判定恒为 false——Q3 的整条链路在运行时是断的。
+    // Pass the external-image coordinator into the bridge; omitting it would leave externalReady permanently false.
+    // Without this dependency, the bridge cannot invoke the configured external-image path.
+    // Keep this runtime wiring covered by integration tests, not only constructor-level unit tests.
     // 单测直接 new VisualPipelineBridge 传参，正好绕过了这个接缝。
     externalImages,
     semanticSelectionEnabled: settings?.visualSemanticSelection === true,
-    // 图片需求规划：只有它接上，"视频原图已覆盖 / 纯公式推导不搜网图"才真正生效；
-    // 否则规划器是死代码，外部搜图会无条件按请求原文去搜。
+    // Connect the image-need planner so existing video frames can satisfy requests and formula-only derivations can avoid web search.
+    // Without the planner, external searches would run directly from every raw model request.
     imageNeedPlanner: require('../ai/image-need-planner'),
     imageNecessity: imageNecessityLib,
     externalImagePolicy: settings?.externalImagePolicy || 'whitelist',
