@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 覆盖索引的持久化：版本、回退保护、幂等、读盘失败不降级。
+ * Coverage-index persistence: versioning, rollback protection, idempotency, and no silent fallback on read failure.
  *
- * 这里最容易造成的伤害是"把已覆盖的记录读丢"，那会让整门课被重写一遍。
- * 所以读盘失败必须报错，不能当成空索引。
+ * The most damaging failure here is losing previously covered records, which would cause an entire course to be rewritten.
+ * A disk-read failure must therefore surface as an error, not be treated as an empty index.
  */
 
 const assert = require('node:assert/strict');
