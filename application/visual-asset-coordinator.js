@@ -67,15 +67,16 @@ function isAbortError(error) {
 }
 
 class VisualAssetCoordinator {
-/**
- * @param {object} deps
- * @param {object} deps.assetStore AssetStore instance implementing saveVisual, readBytes, and has.
- * @param {object} deps.planner Planner implementing planCandidates, fullFrameCandidate, and PLANNER_VERSION.
- * @param {object} deps.completeness Evaluator implementing evaluateCandidate and decide.
- * @param {object} deps.cropper Cropper implementing crop({ buffer, rect, mime }).
- * @param {(state:object) => void} [deps.onState] Progress callback used by the UI.
- * @param {(error:Error) => void} [deps.onError] Nonfatal errors that must still be recorded.
- */
+  /**
+   * @param {object} deps
+   * @param {object} deps.assetStore AssetStore instance implementing saveVisual, readBytes, and has.
+   * @param {object} deps.planner Planner implementing planCandidates, fullFrameCandidate, and PLANNER_VERSION.
+   * @param {object} deps.completeness Evaluator implementing evaluateCandidate and decide.
+   * @param {object} deps.cropper Cropper implementing crop({ buffer, rect, mime }).
+   * @param {(input:{buffer:Buffer, mime:string}) => Promise<string|null>} [deps.fingerprinter] Content hash used for near-duplicate suppression.
+   * @param {(state:object) => void} [deps.onState] Progress callback used by the UI.
+   * @param {(error:Error) => void} [deps.onError] Nonfatal errors that must still be recorded.
+   */
   constructor(deps = {}) {
     for (const key of ['assetStore', 'planner', 'completeness', 'cropper']) {
       if (!deps || !deps[key]) throw new Error(`VisualAssetCoordinator 缺少依赖：${key}`);
@@ -84,6 +85,7 @@ class VisualAssetCoordinator {
     this.planner = deps.planner;
     this.completeness = deps.completeness;
     this.cropper = deps.cropper;
+    this.fingerprinter = typeof deps.fingerprinter === 'function' ? deps.fingerprinter : null;
     this.semanticSelector = typeof deps.semanticSelector === 'function' ? deps.semanticSelector : null;
     this.onState = typeof deps.onState === 'function' ? deps.onState : () => {};
     this.onError = typeof deps.onError === 'function' ? deps.onError : null;
@@ -338,19 +340,34 @@ class VisualAssetCoordinator {
       }
 
       let selected = decision.accepted.map((entry) => entry.candidate);
+      // A table is the part of the page actually worth keeping: when the same frame also accepted a
+      // full text band, choosing the band degrades to a whole-page screenshot. Prefer an accepted table.
+      const acceptedTables = selected.filter((candidate) => candidate.kind === VISUAL_KIND.TABLE);
+      if (acceptedTables.length) selected = acceptedTables;
       let fallback = decision.fallback;
       const frameReasons = [];
       if (!selected.length) {
-        const full = this.planner.fullFrameCandidate({
-          frameEvidenceId: evidenceId,
-          atMs: frame.atMs,
-          frameWidth: layout.frameWidth ?? null,
-          frameHeight: layout.frameHeight ?? null,
-          kind: VISUAL_KIND.OTHER,
-          reasons: ['完整性判定未通过，使用整帧', ...decision.reasons],
-        });
+        // Crop to the content band (black borders trimmed, player UI strip cut), not a whole-page screenshot.
+        const full = this.planner.contentFrameCandidate
+          ? this.planner.contentFrameCandidate({
+            layout,
+            frameEvidenceId: evidenceId,
+            atMs: frame.atMs,
+            frameWidth: layout.frameWidth ?? null,
+            frameHeight: layout.frameHeight ?? null,
+            kind: VISUAL_KIND.OTHER,
+            reasons: ['完整性判定未通过，使用内容带', ...decision.reasons],
+          })
+          : this.planner.fullFrameCandidate({
+            frameEvidenceId: evidenceId,
+            atMs: frame.atMs,
+            frameWidth: layout.frameWidth ?? null,
+            frameHeight: layout.frameHeight ?? null,
+            kind: VISUAL_KIND.OTHER,
+            reasons: ['完整性判定未通过，使用整帧', ...decision.reasons],
+          });
         selected = [full];
-        fallback = 'full-frame';
+        fallback = this.planner.contentFrameCandidate ? 'content-band' : 'full-frame';
         frameReasons.push(...(decision.reasons.length ? decision.reasons : ['无可用候选']));
         reasons.push(`${evidenceId}：${frameReasons.join('；')}`);
       } else if (fallback) {
@@ -443,6 +460,21 @@ class VisualAssetCoordinator {
       return { ok: false, code: FAILURE_CODE.UNSUPPORTED_FORMAT, reason: `不支持的图片格式：${sniffed}`, visualId };
     }
 
+    // The content fingerprint only serves deduplication, so a failure never blocks the write:
+    // no hash simply means this image has no fingerprint.
+    let dhash = null;
+    if (this.fingerprinter) {
+      try {
+        dhash = await this.fingerprinter({ buffer: cropped.buffer, mime: sniffed });
+      } catch (error) {
+        this.recordFailure({
+          frameEvidenceId,
+          code: FAILURE_CODE.CROP_INVALID,
+          reason: `图片指纹计算失败：${error.message}`,
+        });
+      }
+    }
+
     let saved;
     try {
       saved = await this.assetStore.saveVisual({
@@ -486,8 +518,9 @@ class VisualAssetCoordinator {
           sourceFrame: frameEvidenceId,
           candidateId: visualId,
           score: candidate?.score ?? 0,
-          ...(fallback === 'full-frame' ? {
-            fallback: 'full-frame',
+          ...(dhash ? { dhash } : {}),
+          ...(['full-frame', 'content-band'].includes(fallback) ? {
+            fallback,
             fallbackReasons: Array.isArray(fallbackReasons)
               ? fallbackReasons.filter((reason) => typeof reason === 'string' && reason.trim())
               : [],

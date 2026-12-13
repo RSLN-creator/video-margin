@@ -87,6 +87,10 @@ test('未标记库直接放行但状态不冒充“已确认的隔离库”', ()
   assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
   assert.match(result.paths.semanticTimeline, /^\.obsidian\/plugins\/video-margin\/pipeline2\/course-semantic-timeline$/);
   assert.ok(result.semanticTimelineStore, '语义时间轴存储必须由生产装配层暴露给 UI');
+  // Retention and unload need real production entry points, not just imported modules.
+  assert.equal(typeof result.finalizeCourseAssets, 'function', '装配层必须暴露附件收尾入口');
+  assert.equal(typeof result.assetStore.listCourseAssets, 'function', '附件存储必须支持按课程列出');
+  assert.equal(typeof result.assetStore.removeAssets, 'function', '附件存储必须支持按课程删除');
   // Do not write the job ledger to the vault root or a course directory.
   assert.ok(!result.paths.jobStore.startsWith('课程/'));
   result.dispose();

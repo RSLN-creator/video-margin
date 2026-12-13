@@ -35,6 +35,13 @@ const { createCourseSemanticTimelineStore } = require('../infrastructure/course-
 const assembler = require('../note/markdown-assembler');
 const contextLib = require('../domain/course-context');
 const audioEvidence = require('../domain/audio-evidence');
+const {
+  finalizeCourseAssets,
+  collectReferencedAssetPaths,
+  mergeManagedSection,
+  INDEX_START,
+  INDEX_END,
+} = require('../application/course-asset-retention');
 const evidenceLib = require('../ai/evidence-builder');
 const parserLib = require('../ai/response-parser');
 const formulaGuard = require('../ai/formula-guard');
@@ -54,6 +61,7 @@ const imageDownloadLib = require('../adapters/image-download');
 const imageSearchProviderLib = require('../adapters/image-search-provider');
 const deepseekImageSearch = require('../adapters/deepseek-image-search');
 const deepseekTextImageSearch = require('../adapters/deepseek-text-image-search');
+const wikimediaImageSearch = require('../adapters/wikimedia-image-search');
 const externalImageJudge = require('../adapters/external-image-judge');
 const frameLayoutLib = require('../adapters/frame-layout');
 const frameCropperLib = require('../adapters/frame-cropper');
@@ -118,6 +126,14 @@ function createVisualBridge({
   let visualCoordinator = null;
   let layoutExtractor = null;
   let semanticSelector = null;
+  // Image content fingerprint: dHash serves deduplication only; without a decoder it is null and dedup
+  // falls back to topic plus timestamp.
+  const fingerprintBuffer = typeof decodeFrame === 'function'
+    ? async ({ buffer, mime }) => {
+      const rgba = await decodeFrame({ buffer, mime, gridWidth: 32, gridHeight: 32 });
+      return require('../ai/image-fingerprint').dhashFromRgba(rgba, 32, 32);
+    }
+    : null;
   if (videoEnabled) {
     // Prefer the platform decoder when available (including JPEG/WebP); otherwise use the built-in PNG implementation.
     // If neither path is available, report UNSUPPORTED_FORMAT instead of silently returning the original frame.
@@ -186,6 +202,7 @@ function createVisualBridge({
       planner: visualPlanner,
       completeness: visualCompleteness,
       cropper,
+      fingerprinter: fingerprintBuffer,
       semanticSelector,
       onState,
       onError: typeof onState === 'function' ? null : null,
@@ -207,6 +224,7 @@ function createVisualBridge({
     // Keep this runtime wiring covered by integration tests, not only constructor-level unit tests.
     // Cover this runtime wiring with integration tests; direct constructor tests can bypass this dependency seam.
     externalImages,
+    imageFingerprint: fingerprintBuffer,
     semanticSelectionEnabled: settings?.visualSemanticSelection === true,
     // Connect the image-need planner so existing video frames can satisfy requests and formula-only derivations can avoid web search.
     // Without the planner, external searches would run directly from every raw model request.
@@ -229,22 +247,109 @@ function createVisualBridge({
  * with source attribution and an uncertainty marker. Unknown licenses remain
  * rejected by default.
  */
-function createExternalImageRuntime({ settings, getModel, assetStore, onState = null } = {}) {
+function createExternalImageRuntime({ settings, getModel, assetStore, onState = null, requestUrl = null } = {}) {
   const textEnabled = settings?.imageSearchText === true;
   const imageEnabled = settings?.imageSearchByImage === true;
   if (!textEnabled && !imageEnabled) return null;
 
+  // Image download: with Obsidian requestUrl this uses the Chromium network stack (including the system
+  // proxy), otherwise it falls back to Node's pinned-address transport. In practice Node https ignores
+  // the proxy and Commons direct links end in ECONNRESET, which is why external images never downloaded.
+  const configuredMaxBytes = Number(settings?.imageDownloadLimits?.maxBytes);
+  const maxBytes = Number.isFinite(configuredMaxBytes) && configuredMaxBytes > 0
+    ? configuredMaxBytes
+    : 8 * 1024 * 1024;
+  const fetchImpl = typeof requestUrl === 'function'
+    ? async (url, init = {}) => {
+      if (init.signal?.aborted) throw new Error('request aborted');
+      const timeoutMs = Number(settings?.imageDownloadLimits?.timeoutMs) || 15000;
+      let timer = null;
+      let onAbort = null;
+      const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('image request timeout')), timeoutMs);
+        if (init.signal) {
+          onAbort = () => reject(new Error('request aborted'));
+          init.signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+      let response;
+      try {
+        response = await Promise.race([
+          requestUrl({ url, method: init.method || 'GET', headers: init.headers || {}, throw: false }),
+          timeout,
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (onAbort) init.signal.removeEventListener('abort', onAbort);
+      }
+      if (init.signal?.aborted) throw new Error('request aborted');
+      const buffer = Buffer.from(response.arrayBuffer || new ArrayBuffer(0));
+      // requestUrl buffers internally, so the stream limiter downstream cannot
+      // protect memory; reject oversized responses at this boundary.
+      if (buffer.length > maxBytes) throw new Error(`image exceeds ${maxBytes} bytes`);
+      const headerValue = (name) => {
+        const key = String(name || '').toLowerCase();
+        const headers = response.headers || {};
+        const found = Object.keys(headers).find((item) => item.toLowerCase() === key);
+        return found ? String(headers[found]) : null;
+      };
+      return {
+        status: response.status,
+        headers: { get: headerValue },
+        body: (async function* body() { if (buffer.length) yield buffer; })(),
+        async arrayBuffer() {
+          return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+        },
+        cancel: async () => {},
+      };
+    }
+    : null;
   const downloader = imageDownloadLib.createImageDownloader({
     limits: settings?.imageDownloadLimits || {},
+    ...(fetchImpl ? { fetchImpl } : {}),
   });
 
-  // The text-search provider requires a non-empty searchProvider in resolve().
-  // When text search is disabled, provide a stub that always reports NOT_CONFIGURED.
-  // Do not create an empty generic provider, which would imply a user-supplied endpoint is misconfigured.
-  // The stub means the feature is disabled, which requires a different UI message.
-  // Keep disabled and misconfigured states distinguishable in the UI.
-  const searchProvider = textEnabled
+  // Text image search requires a non-empty searchProvider in resolve(). When text
+  // search is disabled, provide a stub that always reports NOT_CONFIGURED. Do not
+  // use an empty generic provider: that means the user supplied a bad endpoint,
+  // while the stub means the feature is off; the UI must distinguish them.
+  // External images query Wikimedia Commons first: it provides direct image URLs
+  // and per-image licenses, and results match textbook/circuit topics better.
+  // DeepSeek web search returned unrelated page images in real samples, so it is
+  // only a fallback when Commons has no result.
+  const deepseekSearch = textEnabled
     ? deepseekTextImageSearch.createDeepSeekTextImageSearch({ model: getModel() })
+    : null;
+  const commonsSearch = wikimediaImageSearch.createWikimediaImageSearch({
+    requestJson: typeof requestUrl === 'function'
+      ? async (url) => {
+        const res = await Promise.race([
+          requestUrl({ url, method: 'GET', throw: false }),
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Commons request timeout')), 15000);
+            if (typeof timer.unref === 'function') timer.unref();
+          }),
+        ]);
+        if (!res || res.status !== 200) throw new Error(`HTTP ${res?.status ?? 'unknown'}`);
+        return typeof res.json === 'object' && res.json ? res.json : JSON.parse(res.text);
+      }
+      : null,
+  });
+  const searchProvider = textEnabled
+    ? {
+      provider: 'wikimedia+deepseek',
+      async search(args) {
+        const commons = await commonsSearch.search(args);
+        if (commons?.ok && Array.isArray(commons.results) && commons.results.length) return commons;
+        const fallback = await deepseekSearch.search(args);
+        if (fallback?.ok && Array.isArray(fallback.results) && fallback.results.length) return fallback;
+        return {
+          ok: false,
+          code: 'EMPTY',
+          reason: `Commons：${commons?.reason || '没有结果'}；DeepSeek：${fallback?.reason || '没有结果'}`,
+        };
+      },
+    }
     : {
       provider: 'disabled',
       async search() {
@@ -391,6 +496,8 @@ function obsidianAssetStore(app, baseDir) {
     },
     // Read audio through the adapter rather than the vault because attachment folders may contain non-Markdown files.
     readBinary: async (p) => Buffer.from(await adapter.readBinary(p)),
+    listDir: (p) => adapter.list(p),
+    removePath: (p) => adapter.remove(p),
     usedBytes: async () => {
       let total = 0;
       const walk = (folder) => {
@@ -433,6 +540,63 @@ function obsidianNotes(app) {
 }
 
 /**
+ * Finish course attachments after a note completes.
+ *
+ * Reference discovery must include vault-wide resolved links, not just the
+ * target note; otherwise cleanup can delete assets used by another note. A
+ * missing/unreadable target or a user-owned attachment target fails closed.
+ */
+async function finalizeObsidianCourseAssets({
+  app, assetStore, jobStore, targetPath, courseTitle, policy,
+} = {}) {
+  const file = app.vault.getAbstractFileByPath(targetPath);
+  if (!file || file.extension !== 'md') throw new Error('目标笔记不存在，拒绝清理附件');
+  const jobs = await jobStore.all();
+  const targetJobs = jobs.filter((job) => job.targetPath === targetPath);
+  const courseAssetKeys = [...new Set(targetJobs.map((job) => job.courseAssetKey).filter(Boolean))];
+  if (!courseAssetKeys.length) {
+    return { policy, removed: [], failed: [], retained: [], attachmentPath: null };
+  }
+  const markdown = await app.vault.read(file);
+  const referenced = collectReferencedAssetPaths({
+    markdown,
+    markdownPath: targetPath,
+    assetDirectory: ASSET_DIR,
+    resolvedLinks: app.metadataCache?.resolvedLinks || {},
+  });
+  return finalizeCourseAssets({
+    policy,
+    courseAssetKeys,
+    targetPath,
+    courseTitle: courseTitle || file.basename,
+    jobs: targetJobs,
+    allJobs: jobs,
+    referencedPaths: [...referenced],
+    assetStore,
+    upsertAttachmentNote: async (attachmentPath, section) => {
+      const existing = app.vault.getAbstractFileByPath(attachmentPath);
+      if (existing) {
+        if (existing.extension !== 'md') throw new Error('附件索引路径已被非 Markdown 文件占用');
+        const previous = await app.vault.read(existing);
+        if (!previous.includes(INDEX_START) || !previous.includes(INDEX_END)) {
+          throw new Error('附件索引名称已被用户笔记占用，未修改该笔记');
+        }
+        const updated = mergeManagedSection(previous, section);
+        if (updated !== previous) await app.vault.modify(existing, updated);
+        return;
+      }
+      const dir = path.posix.dirname(attachmentPath);
+      if (typeof app.vault.create === 'function') {
+        await app.vault.create(attachmentPath, mergeManagedSection('', section));
+      } else {
+        await ensureDir(app.vault.adapter, dir);
+        await app.vault.adapter.write(attachmentPath, mergeManagedSection('', section));
+      }
+    },
+  });
+}
+
+/**
  * Adapt coordinator input ({ system, message, images }) into a real DeepSeek
  * chat/completions request.
  *
@@ -450,7 +614,7 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
     },
     generate: async ({
       system, message, images = [], signal, maxTokensCap = null, disableThinking = false,
-      requireImageInput = false,
+      requireImageInput = false, cacheKey = null,
     }) => {
       const model = getModel();
       if (!model) throw errorWithKind('模型未就绪', ERROR_KIND.BAD_REQUEST);
@@ -563,6 +727,9 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         max_tokens: effectiveMaxTokens,
         stream: false,
       };
+      // Stable cache identity: all segments of one course send the same user value so gateways with
+      // cache affinity or prefix caching route the requests onto the same context.
+      if (cacheKey) body.user = String(cacheKey).slice(0, 64);
       if (disableThinking || settings.effort === 'none') {
         body.thinking = { type: 'disabled' };
         body.temperature = disableThinking ? 0.1 : 0.3;
@@ -607,15 +774,24 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
           providerInputModalities: modelMetadata?.inputModalities ?? null,
           estimatedInputTokens: finalEstimate.estimatedTotalTokens,
           inputEstimateMethod: finalEstimate.method,
-          actualUsage: data?.usage ? {
-            promptTokens: Number(data.usage.prompt_tokens) || null,
-            completionTokens: Number(data.usage.completion_tokens) || null,
-            totalTokens: Number(data.usage.total_tokens) || null,
-            promptCacheHitTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_hit_tokens
-              ?? data.usage.prompt_tokens_details?.cached_tokens) || 0,
-            promptCacheMissTokens: Number(data.usage.prompt_tokens_details?.prompt_cache_miss_tokens) || 0,
-            reasoningTokens: Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0,
-          } : null,
+          actualUsage: data?.usage ? (() => {
+            const details = data.usage.prompt_tokens_details || {};
+            const hitRaw = details.prompt_cache_hit_tokens
+              ?? details.cached_tokens
+              ?? data.usage.prompt_cache_hit_tokens;
+            const missRaw = details.prompt_cache_miss_tokens
+              ?? data.usage.prompt_cache_miss_tokens;
+            return {
+              promptTokens: Number(data.usage.prompt_tokens) || null,
+              completionTokens: Number(data.usage.completion_tokens) || null,
+              totalTokens: Number(data.usage.total_tokens) || null,
+              promptCacheHitTokens: Number.isFinite(Number(hitRaw)) ? Number(hitRaw) : 0,
+              // Keep null when the provider omits the field so pricing can derive
+              // misses from prompt tokens instead of trusting a fabricated zero.
+              promptCacheMissTokens: missRaw == null || !Number.isFinite(Number(missRaw)) ? null : Number(missRaw),
+              reasoningTokens: Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0,
+            };
+          })() : null,
           thinking: body.thinking
             ? (body.thinking.type === 'enabled' ? `enabled:${body.reasoning_effort ?? ''}` : 'disabled')
             : null,
@@ -829,11 +1005,11 @@ async function canvasImageEncoder({ width, height, data }) {
  * Missing preference provider means the user has not configured a custom preference.
  * Do not fall back to settings.prompt; the default prompt is not a user preference.
  */
-function createPipeline2({ app, settings, getModel, onState = null, getPreferences = null }) {
-  // The settings page no longer exposes an enable-pipeline toggle.
-  // When settings.pipeline2 is false, setup may be incomplete or the caller may have skipped setupPipeline2.
-  // Both cases mean configuration is not ready, not that the user disabled the feature.
-  // Keep the UI wording aligned with this internal state; do not refer to a removed setting.
+function createPipeline2({ app, settings, getModel, onState = null, getPreferences = null, requestUrl = null }) {
+  // The settings page no longer exposes an enable-pipeline toggle. A false
+  // settings.pipeline2 therefore means configuration is not ready: either an old
+  // data.json has not run the setupPipeline2 migration, or the caller skipped it.
+  // Say "not ready", not "disabled", or users will search for a removed setting.
   if (settings?.pipeline2 !== true) {
     return { enabled: false, reason: '链路配置未就绪：settings.pipeline2 未迁移完成' };
   }
@@ -867,9 +1043,9 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
   const transcriptStore = obsidianCourseTranscriptStore(app, stateDir);
   const semanticTimelineStore = obsidianCourseSemanticTimelineStore(app, stateDir);
 
-  // External image search is optional; return null when disabled so the bridge uses video crops only.
-  // Create the coordinator before the visual bridge so it can be injected as an external source.
-  const externalImages = createExternalImageRuntime({ settings, getModel, assetStore, onState: null });
+  // External image search is optional; null means the bridge uses video crops only.
+  // Create it before the visual bridge so it can be injected as an external source.
+  const externalImages = createExternalImageRuntime({ settings, getModel, assetStore, onState: null, requestUrl });
 
   const coordinator = new PipelineCoordinator({
     jobStore,
@@ -980,6 +1156,8 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
       semanticTimeline: path.posix.join(stateDir, COURSE_SEMANTIC_TIMELINE_DIR),
       assets: ASSET_DIR,
     },
+    /** Retain or clean generated course attachments after a note completes. */
+    finalizeCourseAssets: (args) => finalizeObsidianCourseAssets({ app, assetStore, jobStore, ...args }),
     /** Recover interrupted state when the plugin loads; do not issue model requests implicitly. */
     resume: () => coordinator.resume(),
     /** Let the caller decide when to drain the queue so plugin startup does not spend API credits. */
@@ -990,6 +1168,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
 
 module.exports = {
   createPipeline2,
+  finalizeObsidianCourseAssets,
   createVisualBridge,
   createExternalImageRuntime,
   vaultAllowed,

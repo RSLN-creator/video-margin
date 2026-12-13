@@ -13,7 +13,8 @@ const coverageAuditLib = require('../domain/coverage-audit');
 const writingDensity = require('../domain/writing-density');
 const followContext = require('../domain/follow-context');
 const { estimateInputTokens } = require('../ai/model-capabilities');
-const { retrieveRelevantTranscriptEvidence } = require('../domain/transcript-retrieval');
+const { modelCost } = require('../pricing');
+const { retrieveRelevantTranscriptEvidence, isHistoricalEntry } = require('../domain/transcript-retrieval');
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
 const outlineLib = require('../ai/course-outline');
@@ -129,6 +130,12 @@ function transcriptArchiveCourseId(job) {
   return job?.courseId;
 }
 
+/** Milliseconds to mm:ss, used only for the leading marker of full-history transcript lines. */
+function formatClock(ms) {
+  const total = Math.max(0, Math.floor(Number(ms) / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
 function titleFromMedia(media) {
   if (!media) return '';
   const sourceKey = String(media.sourceKey || '');
@@ -193,6 +200,8 @@ class PipelineCoordinator {
       throw new Error('PipelineCoordinator 缺少依赖：embedSanitizer.stripEmbeds（过滤异常时的兜底剥离）');
     }
     Object.assign(this, deps);
+    /** Model cost cap per note in CNY; generation stops once exceeded so one note cannot burn budget. */
+    this.costCapCny = Number.isFinite(deps.costCapCny) ? deps.costCapCny : 2;
     // Serialize ingest decisions through enqueue so simultaneous seek/replay events
     // cannot both miss an in-flight job before either one reaches the job store.
     this.ingestTail = Promise.resolve();
@@ -1318,6 +1327,14 @@ class PipelineCoordinator {
     if (rawSnapshot === null || rawSnapshot === undefined) {
       return this.block(jobId, BLOCK_REASON.TARGET_MISSING, `目标笔记不存在：${targetPath}`);
     }
+    const spentCny = await this.noteSpendCny(targetPath).catch(() => 0);
+    if (Number.isFinite(this.costCapCny) && this.costCapCny > 0 && spentCny >= this.costCapCny) {
+      return this.block(
+        jobId,
+        BLOCK_REASON.COST_CAP,
+        `这篇笔记的模型费用估算已达 ¥${spentCny.toFixed(2)}，超过单篇上限 ¥${this.costCapCny}；停止继续生成`,
+      );
+    }
     const noteBaseDigest = digest(rawSnapshot);
 
     // Complete transcription and add its output to the evidence bundle before requesting the model.
@@ -1406,6 +1423,7 @@ class PipelineCoordinator {
     });
     let contextView = buildContextView(nearContext);
     let historicalEvidence = '';
+    let fullTranscriptText = '';
     let courseOutlineText = '';
     let retrievalSummary = null;
     if (this.transcriptStore && typeof this.transcriptStore.all === 'function') {
@@ -1416,6 +1434,18 @@ class PipelineCoordinator {
             courseId: archiveCourseId,
             targetPath,
           });
+          // Full history transcript: only rows before this segment start, ordered by time, length-capped.
+          // Placing it early and append-only is what keeps the prefix cache hit rate high.
+          const currentRanges = effectiveBundle.incrementalRanges ?? [effectiveBundle.range];
+          const historyLines = archivedRows
+            .filter((row) => isHistoricalEntry(row, job.media, effectiveBundle.range, currentRanges))
+            .sort((a, b) => a.startMs - b.startMs)
+            .map((row) => `[${formatClock(row.startMs)}] ${String(row.text || '').replace(/\s+/g, ' ').trim()}`)
+            .filter((line) => line.length > 10);
+          // Keep the most recent history when the cap is reached; the immediately
+          // preceding part matters more than the oldest rows of the course.
+          const historyText = historyLines.join('\n');
+          fullTranscriptText = historyText.length > 60000 ? historyText.slice(-60000) : historyText;
           const retrieval = retrieveRelevantTranscriptEvidence({
             entries: archivedRows,
             media: job.media,
@@ -1477,11 +1507,15 @@ class PipelineCoordinator {
     const preference = this.readPreferences();
     const outputLanguage = this.readOutputLanguage();
     const notePlanMode = /笔记类型：(knowledge|record|mixed)/.exec(courseOutlineText || '')?.[1] || null;
-    const buildMessageForContext = (candidateView) => this.prompt.buildUserMessage({
+    const buildMessageForContext = (candidateView, { full = true } = {}) => this.prompt.buildUserMessage({
       sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: candidateView,
       historicalEvidence,
-      // Use rawSnapshot only as the compare-and-swap baseline and Markdown assembly input; do not inject the entire note into the model by default.
+      // Full context: append-only historical subtitles first, then the complete note,
+      // both before this segment's evidence. If the input budget is exceeded, the
+      // builder below falls back to segmented context without these blocks.
+      courseNoteContext: full && contextStrategy === 'full' ? rawSnapshot : '',
+      historicalTranscript: full && contextStrategy === 'full' ? fullTranscriptText : '',
       title: courseTitle,
       // Category, uploader, and description help the model choose between explanatory and record-style note organization.
       videoMeta: job.media?.videoMeta ?? null,
@@ -1494,7 +1528,8 @@ class PipelineCoordinator {
       customPrompt: preference,
       outputLanguage,
     });
-    let message = buildMessageForContext(contextView);
+    let message = buildMessageForContext(contextView, { full: true });
+    let includeFullContext = true;
 
     // The full strategy is not a hidden character cap. Build the complete
     // request first and only trim the recent-note block when the selected
@@ -1510,6 +1545,19 @@ class PipelineCoordinator {
     }
     if (Number.isFinite(inputBudgetTokens) && inputBudgetTokens > 0) {
       const systemForEstimate = this.prompt.buildSystemPrompt({});
+      const fullEstimate = estimateInputTokens({
+        text: `${systemForEstimate}\n${message}`,
+        imageCount: Array.isArray(effectiveBundle.frames) ? effectiveBundle.frames.length : 0,
+      });
+      if (fullEstimate.estimatedTotalTokens > inputBudgetTokens) {
+        // Over budget: rebuild without the complete transcript and note, keeping segment evidence.
+        includeFullContext = false;
+        message = buildMessageForContext(contextView, { full: false });
+        this.stateErrors.push(Object.assign(new Error('全量上下文超出输入预算，已退回分段上下文'), {
+          code: 'FULL_CONTEXT_BUDGET_EXCEEDED',
+        }));
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
       const imageCount = Array.isArray(effectiveBundle.frames) ? effectiveBundle.frames.length : 0;
       const fitted = followContext.fitNearContextToInputBudget({
         markdown: rawSnapshot,
@@ -1517,7 +1565,7 @@ class PipelineCoordinator {
         inputBudgetTokens,
         estimate: (candidate) => {
           const candidateView = buildContextView(candidate);
-          const candidateMessage = buildMessageForContext(candidateView);
+          const candidateMessage = buildMessageForContext(candidateView, { full: includeFullContext });
           return estimateInputTokens({
             text: `${systemForEstimate}\n${candidateMessage}`,
             imageCount,
@@ -1527,7 +1575,7 @@ class PipelineCoordinator {
       if (fitted.budgetLimited) {
         nearContext = fitted;
         contextView = buildContextView(nearContext);
-        message = buildMessageForContext(contextView);
+        message = buildMessageForContext(contextView, { full: includeFullContext });
       }
     }
 
@@ -1816,6 +1864,8 @@ class PipelineCoordinator {
     // If the disk digest matches expectedDigest, recovery can acknowledge the successful prior write.
     const expectedDigest = digest(merged);
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTING, {
+      // Keep the exact committed visual references and provenance with the recoverable draft.
+      draft: normalized,
       expectedNoteDigest: expectedDigest,
       updatedAtMs: Date.now(),
     });
@@ -1968,6 +2018,21 @@ class PipelineCoordinator {
   async buildCourseOutline({ rows, title = '', key = '', videoMeta = null, signal = null } = {}) {
     this.outlineCache ||= new Map();
     if (this.outlineCache.has(key)) return this.outlineCache.get(key);
+    // Follow mode already plans the outline in the background from the whole-episode transcript. If a
+    // segment run reaches this point first it would build a truncated outline from the first segment,
+    // cache it, and permanently displace the whole-episode outline.
+    if (key && this.outlinePriming?.has(key)) {
+      const pending = this.outlinePriming.get(key);
+      if (pending && typeof pending.then === 'function') {
+        // Never let one slow outline request block the first segment generation
+        // beyond this bound; fall back to building from the available rows.
+        await Promise.race([
+          pending.catch(() => ''),
+          new Promise((resolve) => { const timer = setTimeout(resolve, 20000); if (typeof timer.unref === 'function') timer.unref(); }),
+        ]);
+      }
+      if (this.outlineCache.has(key)) return this.outlineCache.get(key);
+    }
     if (!outlineLib.shouldBuildOutline(rows)) {
       this.outlineCache.set(key, '');
       return '';
@@ -1991,6 +2056,38 @@ class PipelineCoordinator {
     return text;
   }
 
+  /**
+   * Stable cache identity for one course. Uses courseId rather than jobId: every segment has a
+   * different jobId, so keying on it would mean a fresh cache per segment.
+   */
+  cacheIdentityFor(job) {
+    const course = String(job?.courseId || job?.media?.sourceKey || job?.media?.videoId || 'unknown')
+      .trim()
+      // Part number does not affect cache identity: all parts of one BV share a single course context.
+      .replace(/#p\d+$/i, '');
+    const normalized = course.replace(/[^A-Za-z0-9:._-]+/g, '-').slice(0, 56);
+    return `vm:${normalized || 'unknown'}`;
+  }
+
+  /**
+   * Cumulative model cost for one note in CNY, estimated on the higher-priced side.
+   * Only metered usage counts; legacy unmetered jobs count as 0 and stay visible in diagnostics.
+   */
+  async noteSpendCny(targetPath) {
+    if (!targetPath || !this.jobStore || typeof this.jobStore.all !== 'function') return 0;
+    const jobs = await this.jobStore.all();
+    let usd = 0;
+    for (const job of jobs) {
+      if (String(job?.targetPath || '') !== String(targetPath)) continue;
+      const usage = job?.actualUsage;
+      if (!usage) continue;
+      const cost = modelCost(job?.model || 'deepseek-flash', usage);
+      if (!cost) continue;
+      usd += (cost.hit?.[1] || 0) + (cost.miss?.[1] || 0) + (cost.output?.[1] || 0);
+    }
+    return usd * 7.1;
+  }
+
   async generateWithRetry({
     job, bundle, message, allowed, signal = null, preference = '',
     outputLanguage = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN',
@@ -2009,6 +2106,9 @@ class PipelineCoordinator {
           system: this.prompt.buildSystemPrompt({}),
           message,
           images: (bundle?.frames ?? []).map((f) => f.path),
+          // One fixed cache identity per course. The official API caches prefixes automatically, so
+          // this field serves compatible gateways with affinity routing and is harmless for the API.
+          cacheKey: this.cacheIdentityFor(job),
           signal,
         });
       } catch (error) {

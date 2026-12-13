@@ -187,3 +187,98 @@
 - 质量 rubric 新增整篇重复审计：重复标题、完全/高相似段落、重复图片、记忆点密度。相似段落只告警，不自动删正文；0.82 阈值避免把 R/C/L 共用规则误判为复制。
 - 真实驱动原先按 committed 数停表，播放期间会额外排队：请求 3 段实测 4 段，4× 时甚至 9 段。现改为新任务数达到目标即停止，并将轮询降到 1 秒。
 - 视频 API 的 `tname/tname_v2` 当前为空，而 `tid_v2` 与页面频道配置存在新旧映射差异。没有可靠当前分类时不硬编码猜测，继续留作上游/页面解析问题。
+## Cycle 4 · 2026-12-12：卸载可靠性与课后附件
+
+### 领域学习
+
+- 查阅 Mayer 与 Fiorella 关于多媒体学习中降低无关加工的综述，重点对应 coherence、signaling 与 spatial contiguity 原则。
+- 应用于产品时只作为成品检查线索：剔除无助理解的装饰信息，用少量结构提示帮助定位，并让图片紧邻它解释的知识段。
+- Cambridge 同章还总结 redundancy 与 temporal contiguity。人工复核继续检查图中文字是否重复正文、证据帧是否贴近对应解释。
+- 配套的 essential-processing 章节提出 learner-paced segmenting。复核时检查主题是否按理解步骤形成完整单元，避免让采样窗口决定知识结构。
+- 不把研究压成固定章节或每段配图配额。下一轮仍需在真实课程中比较理解性、图文相关性和重复情况。
+- 来源：Fiorella 与 Mayer，Cambridge Handbook of Multimedia Learning，2021 章节摘要，https://www.cambridge.org/core/books/abs/cambridge-handbook-of-multimedia-learning/principles-for-reducing-extraneous-processing-in-multimedia-learning/F29A19FCD34C542806F736E0661C05F5
+- 来源：Mayer，Cambridge Handbook of Multimedia Learning，Principles for Managing Essential Processing，https://www.cambridge.org/core/books/abs/cambridge-handbook-of-multimedia-learning/principles-for-managing-essential-processing-in-multimedia-learning/A9E77D0172F905AC957689D1771E2888
+
+### 实现
+
+- `FollowSession` 的持久化队列不超过 `maxPending`。达到上限时暂停新采样、保留未结算窗口并报告未保存数量；卸载时先限时刷盘，再释放共享 pipeline。
+- 新增全局 `courseAssetRetention`。默认 `cleanup` 只清理课程目录内未被任何笔记引用的插件图片/音频；用户文件类型、路径越界项和已引用图片保留。
+- `retain-index` 保留最终嵌入图片并创建同目录 `${课程标题}的附件.md`，记录 Obsidian 链接、时间点、来源与许可。索引使用插件拥有区块，重跑幂等，命名冲突时不修改用户笔记。
+- 视觉草稿在 `COMMITTING` 阶段持久化，保证重启恢复仍能找到最终图片和许可元数据。
+- 附件清理只在课程 frontmatter 成功写入完成状态后运行。清理失败记录在诊断和真实跟随 manifest 中，不回滚已完成笔记。
+- 清理前汇总同媒体身份下所有可恢复 Job 的帧、音频和视觉草稿引用，避免完成另一目标笔记时删掉仍待恢复任务的证据；只按插件生成的哈希图片和时间区间音频文件名识别清理候选。
+- 音频附件名包含完整 SHA256。同课程同时间区间重试相同音频会复用同一路径，不同采集内容会落到不同路径，Job 中记录的哈希与文件内容保持一致。
+
+### 验证边界
+
+- 定向测试覆盖队列硬上限、卸载先刷盘、失败提示、课程路径范围、引用保护、原始帧/音频清理、索引幂等与许可追溯。
+- 完整核心与 future 测试全绿；测试脚本与磁盘文件清单一致。具体数量以 `node tools/test-counts.cjs` 的当次输出为准，不在日志手抄。
+- `npm run build` 成功，`npm run check:catch` 扫描 80 个文件无命中，`npm run check:stats` 通过，`node tools/test-counts.cjs --json` 的 `ok=true`。
+- 正式库已完成 Python 导入篇 60.020–90.276 秒的跟随复验，1/1 Job committed、无 pending，2 张不同的课堂图已在笔记中渲染。对照显示正文缩短 33.4%，记忆点由 2 降为 0，且省略了具体主题清单。人工证据与定量 diff 见 `_diag/formal-vault/asset-retention-20261212/learning-ab.md`。
+- 该导入片段不含公式或代码，推导准确性为 N/A；正式课程完成后触发的真实清理与附件索引打开尚未验收。队列与附件策略单测、核心套件及构建已通过。
+
+## Cycle 4 · 2026-12-12：热门榜矩阵与同提示词 GPT 对照
+
+### 热门榜矩阵（第 1 批 10 条）
+
+- 知识区 7 条、科技区 3 条真实跟随，全部 prompt `3.21.0`；成品 1,313–2,209 字符，形态覆盖 knowledge / mixed / record。
+- 状态与逐条观察记在 `_diag/popular-matrix-20261212/runtime-status.md`，产物是当次 manifest + 截图。
+- `tech-01` 暴露字幕与视频归属不符（拿到 iPhone 评测字幕），`tech-01-retest` 改用同主题 ASR 后 4/4 committed；根因在字幕获取链路，未在本轮改代码。
+- `knowledge-07` 请求 3 段实际排队 4 段，3 段 committed；属于驱动停止条件，不是丢内容。
+
+### GPT 网页版同提示词对照（第 21 轮）
+
+- 请求直接由 `buildSystemPrompt()` + `buildUserMessage()` 生成，3.21.0，system 2,798 + user 3,943 字符，31 条真实字幕；GPT 侧新对话、Think 蓝色、非画布。
+- 同一 45 秒片段：GPT 358 字符、编号列表、0 表格、0 视觉请求、0 待核实；本地 538 字符、4 行表格、1 张真实课堂帧、2 条待核实。
+- GPT 的 28 条 `evidenceRefs` 全部命中真实字幕 ID，没有编造；`section` 为 `start` 且只写本段。
+- 结论：结构收益来自提示词本身，不是模型差异；本轮不新增规则，3.21.0 保持不变。唯一待观察项是“不确定性分流”阈值。
+- 证据：`docs/gpt-compare/round-21/`。
+
+### 新增真实失败样本（knowledge-08）
+
+- 第 1 段被拒：模型在 `evidenceRefs` 里写了不存在的 `sub-013-36228`，校验直接失败，整段不落盘；第 2 段正常 committed。
+- 这不是字幕缺失：同段证据已进请求，是模型改写/编造证据 ID。当前链路对这类拒绝不重试，代价是丢掉一整段（约 46 秒）的内容。
+- 待决定的最小改法：同段只重试一次，并在重试消息里点名“只能逐字复制给定的证据 ID”，仍失败才记 failed。是否引入取决于是否接受“极少数段落多一次请求”。
+
+## Cycle 5 · 2026-12-13：真实使用反馈与 UI/生命周期修复
+
+- 正式库真实使用（模电 5 小时课、罗翔案、分P切换、新仓库）暴露 7 类问题；逐条根因与状态见 `docs/ui-feedback-2026-12-13.md`。
+- 已部署 `0.4.12 @ cb6f2b3-dirty`（SHA `3A52C097…`）：悬浮窗只留中间秒数、状态文案统一「时间 + 状态」、未跟随的 B 站页自动收成 Fairy 小球、tick 补扫漏挂、start 前刷新真实分P、迟到采样不再改写已停止会话、完成时给终态、tidy 对新版笔记给正确提示、泵退避补唤醒。
+- 关键修复：`note-rollup.js` 不再把装配层降级后的标题判成“手写段落”——这正是那篇 09 笔记 32 个标题从未被整篇整理的原因。
+- 验证：核心 1,651 通过；部署哈希一致；真机探针确认 4 个视频页出栏、0 个 `vm-step-btn`、新页面 `collapsed=1 / orb`。
+- 未修：结束检测兜底、分P切换后第一下点击语义、提示词标题粒度（3.22.0 候选）、storage-error 停泵。
+
+## Cycle 5 · 2026-12-13：Fairy 圆形与配图链路第一刀
+
+- 收缩态从 44×48 椭圆改为 44×44 正圆（去掉 48px 覆盖），点球展开、点眼睛才开始；真机几何验证通过。
+- 提示词 3.22.0：表格已写成 Markdown 时不再请求截图；一个知识单元最多一张；不自绘/不程序重建。
+- 真实 ep1658777 验收（3 段 /1 段两次）：表格段未再截图；图片为内容带裁切 1043×835/609×805；截图带 `[mm:ss](…&t=…#t=…)` 时间链接。
+- 跨段近似去重按"主题 + 时间"第一版上线；dHash 与外部图链路仍待做。
+
+### 配图第二轮（dHash + 外部图）
+
+- dHash 去重（9×8、Hamming≤8）上线：资产带 `provenance.dhash`，嵌入前与笔记已有图/本次已插图比对。
+- 3.22.1：清理模型手写的半截时间链接，只保留程序生成格式。
+- 外部图首次真实跑通：Commons 优先 + requestUrl 走宿主网络栈；`BJT transistor symbol`/`NPN transistor` 下载到 CC BY、CC BY-SA、CC0 各图并落盘；尺寸不足的候选被正确拒绝。
+- 仍待：外部图插入正文的端到端验证、课程目录迁移。
+
+- 外部图补充：Commons 优先 + 宿主 requestUrl 网络栈已能真实下载 CC BY/CC BY-SA/CC0 图片；中文主题检索为空，需英文查询或翻译兜底；正文插入仍待真实验收。
+
+- 外部图端到端跑通：Commons 检索 + requestUrl 下载 + CC BY/CC BY-SA/CC0 许可 + 嵌入正文并带来源/作者/许可；中文主题需模型给英文 alt（3.22.2）。
+
+- 课程目录 `{{course}}` 上线并真机验证（`Video Notes/模电/09 …`）。
+- 表格紧裁真实负结果：1280×1402 证据帧的细线表在 0.55/0.4 覆盖率下均未检出，contentBox 也被顶部标题文字误导；需要改检测方法，暂不宣称可用。
+
+- 表格紧裁真实跑通：亮度裁黑边 + 双判据线检测 + 均匀线串 + base 尺度 + 表格优先，生产链路裁出 568×260，四列/手写标注/用途行都在图内。
+
+- 表格紧裁接回 bridge 后曾再次回退：完整性的「相邻题目」规则把多组单元格当相邻题；表格候选豁免该规则 + 逐行文本补边界后，真实帧桥接输出 table 568×260 并带时间链接。
+
+- dHash 端到端：补上 embedVisuals 的 fingerprintPath/recentVisuals 透传与 knownMarkdown 扫描后，同页重编码帧正确 skipped-existing。
+- 表格补边加 ±6% 上限，真实帧从 1127×303（带水印/空白）收到 760×303。
+
+- 表格误报修复：整页练习曾是 kind=table；加面积/宽高上限后真表格仍检出、整页练习不再误报。
+
+- 表格重复闸门补两处：识别“横向对比”类措辞；把 existingMarkdown 一起纳入判断（表常写在上一条片段）。真实桥接验证 skipped-not-needed、0 图。
+
+- 真实跟随 165s 段验证表格闸门：读到现有笔记的表后 skipped-not-needed，笔记 0 图。
+- 单段多候选只留最高分一张，防止同一知识点重复截图。

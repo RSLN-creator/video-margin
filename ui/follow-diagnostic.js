@@ -55,26 +55,26 @@ function classifyFollowSession(session, { now = Date.now(), intervalSeconds = 45
   const lastPersistAt = finite(session.lastPersistAt);
   if (!lastPersistAt) {
     if (session.lastPlaying === false && finite(session.lastReportAt)) {
-      return { phase: 'paused', label: '播放已暂停', reason: '视频当前未播放' };
+      return { phase: 'paused', label: '已暂停', reason: '视频当前未播放' };
     }
     const intervalMs = Math.max(5, Number(intervalSeconds) || 45) * 1000;
     const graceMs = Math.max(15000, intervalMs * 2 + FIRST_CAPTURE_GRACE_MS);
     if (now - startedAt > graceMs) {
       return {
         phase: 'first-capture-timeout',
-        label: '已启动但未落段',
+        label: '首段超时',
         reason: `启动后 ${graceMs}ms 内没有持久化片段`,
       };
     }
     return {
       phase: 'waiting-first-capture',
-      label: '已启动，等待首段',
+      label: '等待首段',
       reason: '尚无持久化片段，不能判定跟随成功',
     };
   }
 
   if (session.lastPlaying === false) {
-    return { phase: 'paused', label: '播放已暂停', reason: '视频当前未播放' };
+    return { phase: 'paused', label: '已暂停', reason: '视频当前未播放' };
   }
   return {
     phase: 'following',

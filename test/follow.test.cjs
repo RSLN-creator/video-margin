@@ -35,6 +35,23 @@ test('模型积压时仍持续采样，分 P 导航后的队列持有原身份',
   follow.dispose();
 });
 
+test('flushAndDispose drains the persisted queue before disposing', async () => {
+  let persisted = 0;
+  const follow = new FollowSession({
+    identify: () => ({ key: 'k' }), snapshot: async () => null,
+    bind: async (source) => ({ ...source, cues: [] }), resetAudio: async () => {},
+    persist: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); persisted += 1; return 'ok'; },
+    report: () => {}, speechEnabled: () => false, intervalSeconds: () => 5,
+  });
+  follow.jobs.push({ binding: { key: 'k' }, from: 0, to: 1, page: {}, audio: null });
+  void follow.drain();
+  const result = await follow.flushAndDispose({ timeoutMs: 200 });
+  assert.equal(persisted, 1);
+  assert.equal(result.timedOut, false);
+  assert.equal(result.pending, 0);
+  assert.equal(follow.disposed, true);
+});
+
 test('重叠字幕优先于语音：有字幕的段不触碰音频转写', async () => {
   // This behavior was previously tested through the legacy `collectEvidence` helper, which was retired with dead code (see the note at the end of `follow.js`).
   // Assert the observable behavior instead: when `FollowSession` settles a segment,

@@ -318,3 +318,67 @@ test('排除整块以外的裁剪不改变块的位置（不该乱动无关内�
     assert.ok(block.bbox.y > 0.2, '没有 UI 条时块位置不该被改动');
   }
 });
+
+test('表格：横竖线覆盖率达到阈值才识别，低置信不误报', () => {
+  const { detectTableBlocks, DEFAULTS } = require('../adapters/frame-layout');
+  const width = 200;
+  const height = 120;
+  const edge = new Float32Array(width * height);
+  const paint = (x, y) => { edge[y * width + x] = 1; };
+  for (const y of [30, 50, 70, 90]) for (let x = 40; x <= 160; x += 1) paint(x, y);
+  for (const x of [40, 80, 120, 160]) for (let y = 30; y <= 90; y += 1) paint(x, y);
+  const found = detectTableBlocks(edge, width, height, { x: 0, y: 0, w: 1, h: 1 }, DEFAULTS);
+  assert.equal(found.length, 1);
+  assert.ok(found[0].confidence >= 0.6);
+  assert.ok(found[0].bbox.x > 0.15 && found[0].bbox.x < 0.25);
+  assert.ok(found[0].bbox.y > 0.2 && found[0].bbox.y < 0.3);
+
+  const empty = new Float32Array(width * height);
+  assert.deepEqual(detectTableBlocks(empty, width, height, { x: 0, y: 0, w: 1, h: 1 }, DEFAULTS), []);
+});
+
+test('黑边按亮度裁掉，不被黑底白字标题骗过', () => {
+  const { trimContentBoxByLuma, DEFAULTS } = require('../adapters/frame-layout');
+  const width = 200; const height = 120;
+  const rowLuma = new Float32Array(height).fill(250);
+  const colLuma = new Float32Array(width).fill(250);
+  for (let y = 0; y < 21; y += 1) rowLuma[y] = 5;
+  for (let y = 100; y < 120; y += 1) rowLuma[y] = 5;
+  const box = trimContentBoxByLuma({ x: 0, y: 0, w: 1, h: 1 }, rowLuma, colLuma, width, height, DEFAULTS);
+  assert.ok(box.y >= 0.16 && box.y <= 0.18);
+  assert.ok(box.h > 0.62 && box.h < 0.70);
+});
+
+test('深色幻灯片内容不会被当成黑边裁掉', () => {
+  const { trimContentBoxByLuma, DEFAULTS } = require('../adapters/frame-layout');
+  const width = 200; const height = 120;
+  const rowLuma = new Float32Array(height).fill(30);
+  const colLuma = new Float32Array(width).fill(30);
+  const box = trimContentBoxByLuma({ x: 0, y: 0, w: 1, h: 1 }, rowLuma, colLuma, width, height, DEFAULTS);
+  assert.deepEqual(box, { x: 0, y: 0, w: 1, h: 1 });
+});
+
+test('浅灰表格线靠亮度凹陷检出', () => {
+  const { detectTableBlocks, DEFAULTS } = require('../adapters/frame-layout');
+  const width = 200; const height = 120;
+  const edge = new Float32Array(width * height);
+  const rowLuma = new Float32Array(height).fill(250);
+  const colLuma = new Float32Array(width).fill(250);
+  const rows = [40, 60, 80, 95];
+  const cols = [50, 90, 130, 170];
+  for (const y of rows) { rowLuma[y] = 225; for (let x = 50; x <= 170; x += 1) edge[y * width + x] = 0.6; }
+  for (const x of cols) { colLuma[x] = 225; for (let y = 40; y <= 95; y += 1) edge[y * width + x] = 0.6; }
+  const found = detectTableBlocks(edge, width, height, { x: 0, y: 0, w: 1, h: 1 }, DEFAULTS, { rowLuma, colLuma });
+  assert.equal(found.length, 1);
+  assert.ok(found[0].bbox.y > 0.3 && found[0].bbox.y < 0.36);
+});
+
+
+test('横竖线铺满整页时不判表格（防整页练习误报）', () => {
+  const { detectTableBlocks, DEFAULTS } = require('../adapters/frame-layout');
+  const width = 200; const height = 120;
+  const edge = new Float32Array(width * height);
+  for (const y of [5, 40, 75, 110]) for (let x = 0; x < width; x += 1) edge[y * width + x] = 1;
+  for (const x of [5, 70, 135, 195]) for (let y = 0; y < height; y += 1) edge[y * width + x] = 1;
+  assert.deepEqual(detectTableBlocks(edge, width, height, { x: 0, y: 0, w: 1, h: 1 }, DEFAULTS), []);
+});

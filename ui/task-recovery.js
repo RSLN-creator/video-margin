@@ -21,6 +21,7 @@ const BLOCK_LABELS = Object.freeze({
   [BLOCK_REASON.DRAFT_INVALID]: '草稿未通过校验，需重排重新生成',
   [BLOCK_REASON.RETRY_EXHAUSTED]: '自动重试已耗尽，确认网络或配置后重排',
   [BLOCK_REASON.TRANSCRIPT_ARCHIVE]: '字幕/ASR 档案写入失败，需检查存储后重排',
+  [BLOCK_REASON.COST_CAP]: '本篇笔记已达到费用上限，确认后可继续生成或调整上限',
 });
 
 function shortText(value, max = 88) {

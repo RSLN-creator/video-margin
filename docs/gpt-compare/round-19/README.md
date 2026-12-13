@@ -14,7 +14,7 @@
 
 ## 二、拿到的 fixture
 
-`_work/fixtures-new-domains/`
+`_diag/archive/quality-fixtures/fixtures-new-domains/`
 
 | 文件 | bvid | 字幕条数 | 抓到的标题 |
 |---|---|---|---|
@@ -27,7 +27,7 @@
 
 ## 三、两段实跑
 
-用 `_work/e2e-fixture.cjs`（fixture 输入 + 完整生产链路，含大纲）：
+用 `_diag/archive/quality-fixtures/e2e-fixture.cjs`（fixture 输入 + 完整生产链路，含大纲）：
 
 1. **知识.json 第 76 条起 24 段**：成品 247 字，模型自己发现“本段语音与标题（巴黎公社）不对应”，
    写进待核实并明确不据此推断战局——这是**跨源一致性检查**的正确行为。

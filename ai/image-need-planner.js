@@ -50,9 +50,10 @@ const SIGNALS = Object.freeze({
     '空间', '几何', '位置', '方向', '分布', '布局', '拓扑',
     '示意图', '原理图', '框图', '流程图', '电路图', '波形图', '相图',
     '特性曲线', '伏安特性', '频谱', '响应曲线', '接线图', '时序图',
+    '符号', '器件', '晶体管', '运放', '电路',
     'comparison', 'compare', 'difference', 'structure', 'topology',
     'diagram', 'schematic', 'layout', 'waveform', 'curve', 'chart',
-    'geometry', 'spatial', 'assembly',
+    'geometry', 'spatial', 'assembly', 'symbol', 'transistor', 'circuit',
   ],
   textual: [
     '公式', '推导', '证明', '求解', '计算', '定理', '表达式', '方程式',

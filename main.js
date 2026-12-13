@@ -1,19 +1,17 @@
 'use strict';
 /*
- * Video Margin — video lesson notes
+ * Video Margin — in-video lesson notes
  *
- * Tested capture baseline (2026-11-30):
- * - Bilibili videos are hosted in Obsidian webviews. Their webContents can be
- *   accessed through @electron/remote.
- * - wc.capturePage() captures a 1381x1529 frame in about 92 ms without pausing playback.
- * - This avoids iframe cross-origin restrictions and shadow DOM access. It is the
- *   supported in-app capture path that does not interrupt playback.
- * - Local videos use canvas.drawImage as the fallback.
+ * Capture baseline (verified on a real machine, 2026-11-30):
+ *   Bilibili videos render inside an Obsidian <webview>; @electron/remote exposes its webContents,
+ *   and wc.capturePage() captures a 1381x1529 frame in about 92 ms without pausing playback.
+ *   This bypasses iframe cross-origin limits and shadow DOM, and is the only in-app capture path that does not interrupt playback.
+ *   Local videos fall back to canvas.drawImage.
  *
  * Module boundaries:
- * - logic.js: pure timeline, item-parsing, and WAV-encoding functions.
- * - adapters/: host integrations for capture, media (MX), and model (DeepSeek).
- * - main.js: plugin lifecycle, sessions, UI, and scheduling.
+ *   logic.js        pure functions (timeline, item parsing, WAV encoding) - independently testable
+ *   adapters/       capture / media (MX) / model (DeepSeek) - one concern each
+ *   main.js         plugin shell: sessions, UI, scheduling
  */
 
 const { Plugin, Setting, Notice, MarkdownView, Modal, requestUrl } = require('obsidian');
@@ -53,6 +51,8 @@ const {
 const { VMSettingTab } = require('./ui/settings-tab');
 const { NotePreview } = require('./ui/note-preview');
 const { NoteRollupService } = require('./application/note-rollup-service');
+const { flushFollowersBeforeDispose } = require('./application/follow-shutdown');
+const { RETENTION_POLICY } = require('./application/course-asset-retention');
 const { SemanticTimelineModal } = require('./ui/semantic-timeline-modal');
 const { buildRecoveryView } = require('./ui/task-recovery');
 const { TaskRecoveryModal, NotePickerModal } = require('./ui/task-recovery-modal');
@@ -63,31 +63,26 @@ const { estimateInputTokens } = require('./ai/model-capabilities');
 /* ============================ Constants ============================ */
 
 /**
- * Maximum time a session may remain in the checking state.
+ * Maximum time a session may stay in the checking state.
  *
- * If the selector never opens or the probe never settles, start() can remain
- * suspended and the session would stay in checking forever. Expire the state so
- * the user can retry instead of leaving an unrecoverable "checking" status.
+ * If the picker never opens or never settles, start() stays suspended on await,
+ * leaving the state stuck on checking. Expire it so the user can click retry again,
+ * instead of turning the checking label into an unrecoverable dead state.
  *
- * The normal startup path (preflight, probe, and note binding) takes seconds.
- * The probe itself times out after five seconds; twenty seconds covers slow
- * connections without making users wait unnecessarily.
+ * Rationale: the normal startup path (preflight, probe, note binding) takes seconds,
+ * and the probe itself times out after 5 s; 20 s covers a slow network without a long wait.
  */
 const START_CHECKING_TIMEOUT_MS = 20000;
 
 /**
- * Fairy H.D.D eye icon.
+ * Fairy H.D.D eye icon (Zenless Zone Zero).
  *
- * Asset: dsh-fairy-zzz-for-jediliu (MIT, Copyright 2026 Chengzhibense):
- * https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
- * The upstream Fairy-DSH project is Apache-2.0. Fairy and Zenless Zone Zero
- * character names and trademarks remain the property of their respective owners.
+ * Asset: dsh-fairy-zzz-for-jediliu (MIT, Copyright 2026 Chengzhibense),
+ *       https://github.com/jediliu005/dsh-fairy-zzz-for-jediliu/blob/main/icon.svg
+ * The upstream Fairy-DSH project is Apache-2.0; Fairy and Zenless Zone Zero names and trademarks remain with their owners.
+ * This adaptation keeps the eye geometry and colors, drops the background box and halo, and lets CSS drive the blink.
  *
- * This adaptation keeps the eye geometry and colors, removes the background
- * rectangle and glow, and lets CSS control the open/closed states.
- *
- * Multiple toolbars may exist on one page, so every gradient ID must include
- * a suffix to avoid collisions.
+ * Several toolbars can share one page, so gradient IDs need a suffix or they overwrite each other.
  */
 function fairyEye(suffix) {
   const sfx = String(suffix || 'x');
@@ -149,10 +144,10 @@ function fairyEye(suffix) {
 /* ============================ Frame-capture adapter ============================ */
 
 /**
- * Capture a video frame using these sources in priority order:
- * 1. webview webContents.capturePage() for Bilibili/online video without interrupting playback.
- * 2. video element plus canvas for local files.
- * 3. Return null when neither source is available.
+ * Frame capture, in priority order:
+ *  1. webview webContents.capturePage() - Bilibili/online video without interrupting playback
+ *  2. <video> + canvas - local files
+ *  3. Give up and return null
  */
 
 /* ============================ Plugin ============================ */
@@ -160,6 +155,8 @@ function fairyEye(suffix) {
 class VideoMarginPlugin extends Plugin {
   async onload() {
     const saved = await this.loadData();
+    // Expose to diagnostic commands and device probes: external image, subtitle, and similar requests use the host network stack.
+    this.requestUrl = requestUrl;
     this.settings = Object.assign({}, DEFAULTS, saved || {});
     // Existing installations stored `balanced` before whole-note context became
     // the product default. Migrate that legacy value once; a later user choice
@@ -173,9 +170,9 @@ class VideoMarginPlugin extends Plugin {
     }
     this.settings.noteBindings = Object.assign(Object.create(null), this.settings.noteBindings);
     this.unloading = false;
-    // Follow-enabled state is runtime-only; reloading the plugin must not start API usage automatically.
+    // Follow-enabled is runtime-only and not persisted: reloading the plugin must not start spending API credits
     delete this.settings.enabled;
-    // Silently upgrade legacy built-in prompts when the user has not customized them; they do not define a usable note structure.
+    // Legacy built-in prompts ('recorder' or 'teacher speaks/student notes') had no real note structure; upgrade silently when untouched
     const oldPrompt = String(saved?.prompt || '');
     const legacyPrompt =
       [LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT].includes(oldPrompt);
@@ -219,14 +216,15 @@ class VideoMarginPlugin extends Plugin {
     const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
-    // Keep a persistent status-bar entry that remains accessible when the toolbar is collapsed or hidden.
+    // Persistent entry point: the status bar stays visible and clickable even when the toolbar is an orb or hidden.
     //
-    // The toolbar collapses after follow starts, so users need a persistent way to reopen it without searching the command palette.
-    // The status bar is the always-visible Obsidian entry point; use it to show follow state and stop follow.
-    // Use the status bar to display the current follow state and stop follow.
-    // Create sessions before syncing the status bar because synchronization runs before pipeline assembly.
-    // Bind methods used as event/timer callbacks because Obsidian does not guarantee that callback `this` is preserved.
-    this.syncStatusBar = this.syncStatusBar.bind(this);
+    // Device feedback: after follow starts the controls collapse into an orb, and reopening them means searching the palette,
+    // so users had to search for VIDEO every time. The status bar is Obsidian's only always-visible spot that needs no command,
+    // so it carries both jobs: show the current state and stop follow.
+    // The status bar syncs before pipeline assembly, so sessions must exist first; otherwise onload throws and the plugin never loads.
+    // These methods run as event/timer callbacks, and Obsidian does not guarantee the `this` binding;
+    // without binding, this.allMediaViews inside syncStatusBar throws "reading 'allMediaViews'".
+    this.syncStatusBar = this.syncStatusBar.bind(this); // callbacks may lose `this`
     this.allMediaViews = this.allMediaViews.bind(this);
     this.statusBarClick = this.statusBarClick.bind(this);
     this.sessions = new Map();
@@ -269,7 +267,7 @@ class VideoMarginPlugin extends Plugin {
     this.model = new ModelAdapter(this);
     this.audio = null;
     this.usage = Object.create(null);
-    // If settings opens before assembly completes, report that assembly is in progress rather than showing an empty or falsely ready state.
+    // If settings opens before assembly finishes, report assembly in progress instead of blank or falsely enabled.
     this.pipelineLink = { kind: LINK_KIND.PENDING };
 
     this.addSettingTab(new VMSettingTab(this));
@@ -289,18 +287,17 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Migrate the internal pipeline assembly flag silently.
+   * Migrate the internal assembly flag settings.pipeline2 silently.
    *
-   * settings.pipeline2 is not a user-facing toggle and has no settings control.
-   * It exists so adapters/obsidian-pipeline can reject callers that assemble the
-   * pipeline before configuration migration has completed.
+   * This field is not a user-facing toggle and has no settings control. It exists for one reason:
+   * to let the assembly layer (adapters/obsidian-pipeline) reject callers that assemble before migration runs.
    *
-   * Older data.json files may contain false from the former old/new pipeline switch.
-   * Since the legacy write path was removed, false now means "not migrated", not
-   * "use another pipeline". Upgrade it to true and persist without prompting:
-   * users still have one supported pipeline.
+   * History: it used to switch between the old and new pipelines, so older data.json files may hold false.
+   * After the legacy write path was removed, false no longer means 'use the other path', only 'not migrated yet'.
+   * So false is silently upgraded to true and persisted - no notice, because for the user
+   * nothing happened: there is only one pipeline anyway.
    *
-   * Idempotency: avoid a disk write when the value is already true.
+   * Idempotent: skip the disk write when already true, avoiding one extra IO on every startup.
    */
   async migratePipelineFlag() {
     if (this.settings.pipeline2 === true) return false;
@@ -310,34 +307,34 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Return the original user writing preference, or an empty string when it equals
-   * the built-in default prompt.
+   * The raw user writing preference; returns an empty string when it equals the built-in default.
    *
-   * This is the single source of truth for both setupPipeline2 dependency injection
-   * and the settings preview. Duplicating the DEFAULT_PROMPT comparison would allow
-   * the preview and production request to drift apart.
+   * Single source of truth: both pipeline assembly (setupPipeline2) and the settings preview call this.
+   * Duplicating the DEFAULT_PROMPT comparison in both places would eventually drift into
+   * 'the preview says it applies but the request omits it' - the exact seam behind F-02.
    */
   customPrompt() {
     return customPromptFrom(this.settings);
   }
 
   /**
-   * Assemble and manage the 2.0 pipeline lifecycle.
+   * Assembly and lifecycle of the 2.0 pipeline.
    *
-   * This method creates the pipeline, restores persisted state, and lets user actions
-   * decide when queued jobs are drained. Evidence, model, and note-writing logic stay
-   * in adapters/obsidian-pipeline.js and application/; do not move business logic into
-   * main.js.
+   * This method only creates the pipeline, restores state, and leaves drain timing to user actions.
+   * Evidence, model, and note-writing logic live in adapters/obsidian-pipeline.js and application/;
+   * do not move business logic into this file, or main.js becomes a monolith again.
    *
-   * The 2.0 pipeline is now the only supported path, not an optional switch. Preserve
-   * two safety boundaries:
-   * - Real vaults require explicit settings.pipeline2AllowRealVault authorization.
-   * - Assembly failures must be reported clearly; never fall back silently to a
-   *   different system.
+   * It is now the only pipeline, no longer an optional switch. Before consolidation this was
+   * `generate: pipeline2 ? ingestIntoSegment : generateSegment`:
+   * a long-lived coexistence of two architectures; after deleting the legacy branch the new pipeline must always be installed,
+   * otherwise follow fails silently with no execution path.
+   * Two hard boundaries remain:
+   *   - real vaults still require explicit settings.pipeline2AllowRealVault authorization (vaultAllowed);
+   *   - assembly failures must be reported, never a silent fallback to another system.
    *
-   * Store a structured result in this.pipelineLink rather than a concatenated message.
-   * The settings UI must distinguish authorization required, assembly failure, and
-   * ready state because each requires a different user action.
+   * Store the assembly result in this.pipelineLink as a structured value, not a pre-built message:
+   * the settings tab must distinguish unauthorized (a security boundary), assembly failure, and ready,
+   * because each needs a different user action; parsing a string prefix would eventually break.
    */
   async setupPipeline2() {
     if (this.pipeline2) return;
@@ -347,20 +344,23 @@ class VideoMarginPlugin extends Plugin {
         app: this.app,
         settings: this.settings,
         getModel: () => this.model,
-        // User writing preferences (F-02) were previously missing from production requests.
-        // The settings text affected only the retired pipeline and Golden Set evaluation.
-        // This layer decides whether the user supplied a custom preference; the pipeline receives only the original preference text.
+        // User writing preference (F-02): production requests never passed it before; the settings prompt
+        // only affected the retired pipeline and Golden Set evaluation. This layer now decides
+        // whether the user actually wrote a preference, and the pipeline receives only the raw text.
         //
-        // Match the legacy behavior: a value equal to the built-in default is not a custom preference.
-        // Injecting the built-in prompt again after the system constraints would waste tokens and change the request tone.
-        // Injecting the built-in prompt again after system constraints wastes tokens and changes the request tone.
+        // Same rule as the legacy path: a value equal to the built-in default counts as 'not written'.
+        // The built-in default is a full prompt; injecting it as a preference would restate the default
+        // rules after the hard constraints, wasting budget and changing the tone.
         getPreferences: () => this.customPrompt(),
         onState: (snapshot) => { this.lastPipelineState = snapshot; },
+        // External image search goes through Obsidian requestUrl (Chromium network stack, system proxy included);
+        // plain Node https ignores the proxy on this machine and fails outright.
+        requestUrl,
       });
       if (!created.enabled) {
-        // At this point, the only remaining disallowed case is a real user vault without explicit authorization.
-        // This is a security boundary, not an assembly error; tell the user that follow will not write notes.
-        // Explain the authorization boundary before the user starts follow rather than showing an unexplained failure afterward.
+        // At this point the only remaining case is a real vault without explicit authorization.
+        // That is a security boundary, not an error, but the user must know follow will not write notes,
+        // instead of clicking start and seeing a string of unexplained failures.
         this.pipelineLink = { kind: LINK_KIND.UNAUTHORIZED, detail: created.reason };
         new Notice(`Video Margin：${created.reason}。跟随不会写入笔记，请在设置里确认库授权。`);
         return;
@@ -390,7 +390,7 @@ class VideoMarginPlugin extends Plugin {
         isInactive: () => this.unloading === true,
       });
       this.pipelineLink = { kind: LINK_KIND.READY, scope: created.scope };
-      // Restore persisted state only; opening Obsidian must not trigger model requests or spend API credits.
+      // Restore state only; do not fire requests here: opening Obsidian must not immediately spend API credits
       const resumed = await created.resume();
       this.pipeline2Resume = resumed;
       if (resumed.errors?.length) {
@@ -400,8 +400,8 @@ class VideoMarginPlugin extends Plugin {
     } catch (error) {
       this.pipelineLink = { kind: LINK_KIND.FAILED, detail: error.message };
       console.error('[video-margin] 2.0 装配失败', error);
-      // Report failure to assemble the only supported pipeline immediately so users do not assume notes are being written.
-      // Otherwise users may assume the plugin is working until an entire lesson has gone unwritten.
+      // Assembly failure of the only pipeline must surface immediately, or the user assumes the plugin works
+      // until a whole lesson turns out to be missing from the note.
       this.notifyError('插件启动', error, '检查授权与设置', 9000);
     }
   }
@@ -409,13 +409,13 @@ class VideoMarginPlugin extends Plugin {
   /**
    * Manually drain the 2.0 job queue.
    *
-   * Report the number of processed jobs, remaining pending jobs, and jobs that
-   * require user action. Never describe "the queue was checked" as "everything completed".
+   * Report honestly: how many segments were processed, how many remain pending, how many need user action.
+   * Never describe 'the queue was checked' as 'everything completed'.
    */
   async drainPipeline2() {
     if (!this.pipeline2) {
-      // Do not refer to the removed pipeline-enable setting; report the actual reason for the unavailable action.
-      // Do not direct users to a settings control that no longer exists; report the actual reason.
+      // This used to say '2.0 pipeline is off in settings'; that toggle no longer exists,
+      // and the message would send the user to a nonexistent control. Report the real reason only.
       new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
       return;
     }
@@ -433,14 +433,10 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Open the manual recovery entry point for blocked and failed segments.
+   * Open the manual recovery entry point for blocked or failed segments.
    *
-   * List recoverable jobs without retrying them automatically. Only after the user
-   * chooses an action should the command call requeue or bindTarget; drain the queue
-   * only after that action succeeds.
-   *
-   * This is the user-facing recovery path for BLOCKED/FAILED jobs. The command palette
-   * and future recovery UI must share this implementation.
+   * List jobs only, never retry automatically; requeue/bindTarget runs on user choice, and the queue drains only on success.
+   * This is the only user-operable exit for BLOCKED/FAILED jobs; commands and future UI share it.
    */
   async openRecoveryDialog() {
     if (!this.pipeline2) {
@@ -468,11 +464,9 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Reconcile coverage against the current note without modifying either.
+   * Read-only coverage reconciliation for the current note; clearing requires a second confirmation in a modal.
    *
-   * Show only records whose expected draft cannot be found in the note. Do not delete
-   * them automatically because the missing content may have been manually edited.
-   * Clearing records requires a second confirmation in a modal.
+   * Report only records whose draft cannot be found in the body; never delete automatically, since the user may have edited them.
    */
   async openCoverageAuditDialog() {
     if (!this.pipeline2) {
@@ -581,7 +575,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** Return the number of videos currently being followed; settings uses it to decide whether Stop Follow is available. */
+  /** Number of videos currently being followed; settings uses it to decide whether Stop Follow is available. */
   activeFollowCount() {
     let count = 0;
     for (const s of this.sessions.values()) if (s.enabled && s.follow) count += 1;
@@ -589,11 +583,11 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Stop follow for every active media session.
+   * Stop follow for every active video.
    *
-   * This is not a pipeline shutdown. The pipeline remains assembled, and queued jobs
-   * stay in the ledger for the next drain. Expose this action in settings as an
-   * immediate safety control when the queue starts growing.
+   * This is not a pipeline shutdown: the pipeline stays assembled and queued segments wait in the ledger for the next drain.
+   * Settings exposes it because the drain button needs a real emergency stop beside it:
+   * when the queue is growing, the first thing a user wants is 'stop recording now'.
    */
   stopAllFollows() {
     let stopped = 0;
@@ -607,9 +601,8 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Open the note associated with the current video, similar to Media Extended:
-   * create a Markdown leaf on the right without replacing the video pane, or activate
-   * the existing note leaf when one is already open.
+   * Open the note for the same video the way Media Extended does:
+   * create a Markdown leaf on the right without touching the video pane, or switch to it when already open.
    */
   addUsage(cost, keys) {
     for (const key of keys) {
@@ -722,7 +715,7 @@ class VideoMarginPlugin extends Plugin {
     }
 
     const ws = this.app.workspace;
-    // Activate the existing leaf when the note is already open.
+    // The file is already open in a leaf: activate it
     const open = ws.getLeavesOfType('markdown').find((l) => l.view?.file?.path === file.path);
     if (open) {
       if (focus) ws.setActiveLeaf(open, { focus: true });
@@ -740,12 +733,8 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Migrate the legacy plaintext apiKey into SecretStorage and clear the plaintext
-   * value only after the secure write succeeds.
-   *
-   * Keep the plaintext value in memory only for the duration of this operation.
-   * On failure, preserve the original value and record the error so settings can
-   * explain that the migration did not complete.
+   * Move a legacy plaintext apiKey into SecretStorage and clear the plaintext copy on success.
+   * The plaintext lives only inside this function; on failure keep it and record the error so settings can show it.
    */
   async migrateKey() {
     const legacy = String(this.settings.apiKey || '').trim();
@@ -753,7 +742,7 @@ class VideoMarginPlugin extends Plugin {
     const inStore = this.secrets.cached;
 
     if (inStore) {
-      // If SecretStorage already contains the key, remove the redundant plaintext copy.
+      // The store already has a key: the plaintext is a redundant copy, delete it
       if (legacy) {
         this.settings.apiKey = '';
         await this.saveData(this.settings);
@@ -774,19 +763,37 @@ class VideoMarginPlugin extends Plugin {
 
   onunload() {
     this.unloading = true;
-    // On unload, abort in-flight requests and release runtime resources; keep persisted jobs for recovery at the next startup.
-    if (this.pipeline2) {
-      this.pipeline2.dispose();
-      this.pipeline2 = null;
+    if (this.pumpRetryTimer) { clearTimeout(this.pumpRetryTimer); this.pumpRetryTimer = null; }
+    const pipeline = this.pipeline2;
+    const follows = new Set(this.followers);
+    for (const session of this.sessions.values()) {
+      if (session.follow) follows.add(session.follow);
+      session.follow = null;
+      this.destroy(session);
     }
+    this.sessions.clear();
     this.noteRollupService = null;
     this.notePreview?.close();
-    for (const follow of this.followers) follow.dispose();
-    for (const s of this.sessions.values()) this.destroy(s);
-    this.sessions.clear();
     if (this.audio) this.audio.pause();
     document.querySelectorAll('.vm-panel').forEach((e) => e.remove());
     document.querySelectorAll('.vm-host').forEach((e) => e.classList.remove('vm-host'));
+
+    void flushFollowersBeforeDispose({ followers: [...follows], pipeline, timeoutMs: 1500 })
+      .then((result) => {
+        if (this.pipeline2 === pipeline) this.pipeline2 = null;
+        this.followers.clear();
+        if (result.pending > 0) {
+          new Notice(`插件卸载时有 ${result.pending} 段未保存，请查看跟随诊断`, 9000);
+        }
+        if (result.failed > 0) console.warn('[video-margin] unload flush incomplete', result);
+      })
+      .catch((error) => {
+        pipeline?.dispose();
+        if (this.pipeline2 === pipeline) this.pipeline2 = null;
+        this.followers.clear();
+        console.error('[video-margin] unload flush failed', error);
+        new Notice('插件卸载时刷盘失败，请查看跟随诊断', 9000);
+      });
   }
 
   /* ---------------- Commands ---------------- */
@@ -820,16 +827,15 @@ class VideoMarginPlugin extends Plugin {
     this.addCommand({ id: 'link-today', name: '将随堂笔记链接到今天', checkCallback: when((_, view) => this.linkCurrentMediaNote(view)) });
     this.addCommand({ id: 'capture-once', name: '立即记一条', checkCallback: when((s) => this.step(s, { force: true })) });
     this.addCommand({ id: 'dump-subtitles', name: '写入整段字幕', checkCallback: when((s, v) => this.dumpSubtitles(v)) });
-    this.addCommand({ id: 'tidy-note', name: '整理本篇笔记（去重、统一结构）', checkCallback: when((s) => this.tidy(s)) });
-    // Review workflow: build card files from course context and open the review entry point.
-    // These commands expose the review-card capability to users; the underlying modules previously had no user-facing entry point.
-    // note/cards.js was previously exercised only by tests.
+    // Review loop (Issue #16): generate the card file from course context and open the review entry.
+    // These commands are the first user-reachable surface for the card feature;
+    // before this, only tests called note/cards.js.
     //
-    // Do not reuse when(): it requires the active leaf to be a media view.
-    // Review cards are normally opened from the course Markdown note, after the media pane may have been closed.
-    // At that point the active leaf is a Markdown view and no media view may exist.
-    // Reusing when() would hide the command at the exact time the user needs it.
-    // The command would disappear from the palette without an actionable explanation.
+    // Why not reuse when(): it requires the active leaf to be a media view.
+    // Review cards are the opposite: users open the course note body to review,
+    // so the active leaf is Markdown and the media view may already be closed.
+    // when() would hide the command exactly when it is needed (checkCallback returns false),
+    // leaving no palette entry and no clue; that is how the device test failed.
     this.addCommand({
       id: 'make-review-cards',
       name: '生成本课程的复习卡',
@@ -862,7 +868,7 @@ class VideoMarginPlugin extends Plugin {
     });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     this.addCommand({ id: 'open-semantic-timeline', name: '打开本课程的语义时间轴', checkCallback: when((_, view) => this.openSemanticTimeline(view)) });
-    // Manually drain pending 2.0 jobs; do not auto-run on vault open because each model request may incur API costs.
+    // 2.0: manually drain pending jobs. Never auto-run on vault open, to avoid spending quota.
     this.addCommand({
       id: 'pipeline2-drain',
       name: '2.0：处理待记录片段',
@@ -878,12 +884,6 @@ class VideoMarginPlugin extends Plugin {
       name: '2.0：检查当前笔记覆盖索引',
       callback: () => this.openCoverageAuditDialog(),
     });
-    this.addCommand({ id: 'clean-legacy-note', name: '备份当前笔记并清理旧版标记', checkCallback: (checking) => {
-      const file = this.app.workspace.getActiveFile();
-      if (file?.extension !== 'md') return false;
-      if (!checking) void this.cleanLegacyNote(file).catch((e) => new Notice(this.short(e)));
-      return true;
-    } });
     this.addCommand({ id: 'test-connection', name: '测试 DeepSeek 连接', callback: () => this.ping() });
   }
 
@@ -895,8 +895,8 @@ class VideoMarginPlugin extends Plugin {
   /**
    * Build a machine-readable follow diagnostic.
    *
-   * Read only media identity, runtime phase, target path, and ledger counts. Never
-   * include subtitles, screenshots, credentials, or request bodies. Automation tools
+   * Read only media identity, runtime phase, target path, and ledger counts; never subtitles, screenshots, keys, or
+   * request bodies. Automation and the command palette share one set of facts instead of guessing follow state.
    */
   async followDiagnostic(view = null) {
     view ??= this.activeView() || this.allMediaViews()[0] || null;
@@ -1018,6 +1018,9 @@ class VideoMarginPlugin extends Plugin {
         label: '',
         panel: null,
         overLight: true,
+        // On first sight of a Bilibili webviewer, collapse the toolbar into the Fairy orb: one click starts follow,
+        // hovering expands the full toolbar. Local video and player views keep their normal shape.
+        autoOrb: view?.getViewType?.() === 'webviewer',
       };
       this.sessions.set(id, s);
     }
@@ -1030,7 +1033,7 @@ class VideoMarginPlugin extends Plugin {
     else s.follow?.stop();
     if (!s.follow?.draining) this.followers.delete(s.follow);
     cancelAnimationFrame(s.fitRaf);
-    s.runToken = (s.runToken || 0) + 1; // Invalidate any in-flight start or step operation.
+    s.runToken = (s.runToken || 0) + 1; // invalidate any in-flight start or step
     s.enabled = false;
     s.pending = false;
     s.stopFairy?.();
@@ -1049,12 +1052,12 @@ class VideoMarginPlugin extends Plugin {
   /**
    * Find every media view in the workspace, not only the active leaf.
    *
-   * MediaAdapter owns the authoritative implementation used by viewOfBinding().
-   * Keep this plugin method as a forwarding facade; duplicating the scan here
-   * would allow two implementations to drift and silently miss views.
+   * MediaAdapter owns the only implementation (viewOfBinding calls it directly).
+   * This method only forwards; a second copy would drift,
+   * and the drift shows up as a silent failure where one caller never finds the view.
    */
   allMediaViews() {
-    // The media adapter may not exist before pipeline assembly; the status bar can synchronize before assembly runs.
+    // media may not exist before assembly; the status-bar sync runs before assembly.
     return this.media?.allMediaViews?.() ?? [];
   }
 
@@ -1103,8 +1106,8 @@ class VideoMarginPlugin extends Plugin {
     }
     for (const [id, s] of [...this.sessions]) {
       if (seen.has(id)) continue;
-      // Dispose a session when its view has disappeared, even if the session still reports enabled.
-      // Retaining enabled sessions after their views disappear would leak sessions and keep the 1,200-frame buffer in memory.
+      // Reclaim a session once its view is gone, even if it still reports enabled.
+      // Skipping enabled sessions used to leak a session and keep the 1,200-frame buffer resident.
       if (s.enabled) {
         new Notice('视频页已关闭，跟随笔记已停止', 3000);
       }
@@ -1115,7 +1118,8 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Mount the toolbar as one compact top row above the media view content.
+   * Mount the UI as one compact top row.
+   * It floats in a reserved strip above the view content.
    */
   mount(s) {
     const host = s.view.containerEl;
@@ -1129,15 +1133,15 @@ class VideoMarginPlugin extends Plugin {
     bar.setAttribute('aria-orientation', 'horizontal');
     bar.dataset.style = this.settings.style;
 
-    /* Keep the glass-warp layer separate: the container stays transparent and only the warp layer distorts the background.
-       The rdev/liquid-glass-react reference separates the backdrop warp from the content layer, allowing the backdrop to ripple.
-       Keep the content layer sharp. Applying backdrop-filter to the entire bar made its lower edge look like a solid slab. */
+    /* Keep the glass warp on its own layer: the container stays transparent and only the warp distorts the background.
+       This follows rdev/liquid-glass-react (6.8k stars): the backdrop layer ripples
+       while the content layer stays sharp; applying backdrop-filter to the whole bar made its lower edge look solid. */
     const warp = document.createElement('span');
     warp.className = 'vm-glass-warp';
     warp.setAttribute('aria-hidden', 'true');
     bar.appendChild(warp);
 
-    /* Liquid highlight sheet that slides between buttons as the pointer moves across controls. */
+    /* Liquid highlight sheet that slides between buttons as the pointer moves across controls */
     const lens = document.createElement('span');
     lens.className = 'vm-lens';
     lens.setAttribute('aria-hidden', 'true');
@@ -1145,9 +1149,9 @@ class VideoMarginPlugin extends Plugin {
     s.barWarp = warp;
     s.barLens = lens;
 
-    /* Main follow toggle: Fairy H.D.D eye icon.
-       The SVG asset is assets/fairy-eye.svg, adapted from dsh-fairy-zzz-for-jediliu under the MIT license.
-       The eye closes when follow is off and opens with a breathing halo when follow is on. */
+    /* Main toggle: the Fairy H.D.D eye (Zenless Zone Zero)
+       Asset: assets/fairy-eye.svg, adapted from dsh-fairy-zzz-for-jediliu (MIT).
+       Off closes the eye (outer ring plus one lash line); on opens it with a breathing halo. */
     const sw = document.createElement('button');
     sw.className = 'vm-rec';
     sw.type = 'button';
@@ -1157,6 +1161,12 @@ class VideoMarginPlugin extends Plugin {
     sw.innerHTML = fairyEye(String(s.id || 'x').replace(/[^a-zA-Z0-9]/g, ''));
     sw.onclick = (e) => {
       e.stopPropagation();
+      // While collapsed, expand first: the product requires one click on the orb to expand, then a click on the eye to start,
+      // so a stray tap never starts recording.
+      if (s.collapsed) {
+        this.expandBar(s);
+        return;
+      }
       this.toggle(s);
     };
 
@@ -1167,11 +1177,11 @@ class VideoMarginPlugin extends Plugin {
     status.className = 'vm-status';
     status.textContent = '未开启';
 
-    /* Secondary label (countdown / last capture), shown with reduced emphasis. */
+    /* Secondary label (countdown / last capture), shown with reduced emphasis */
     const sub = document.createElement('span');
     sub.className = 'vm-sub';
 
-    /* Timeline progress marker */
+    /* Timeline progress orb */
     const orb = document.createElement('span');
     orb.className = 'vm-orb';
 
@@ -1191,8 +1201,8 @@ class VideoMarginPlugin extends Plugin {
     };
 
     /*
-     * Icons use Lucide line artwork (24x24 viewBox, stroke width 2, currentColor) to match Obsidian's icon style and remain clear at small sizes.
-     * Use Lucide line icons (24x24 viewBox, stroke width 2, currentColor) to match Obsidian's icon system and remain clear at small sizes.
+     * Icons: Lucide line artwork (24x24 viewBox, stroke 2, currentColor) to match
+     * Obsidian's own icon system and stay legible at small sizes.
      */
     const svgIcon = (paths) =>
       `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
@@ -1202,7 +1212,7 @@ class VideoMarginPlugin extends Plugin {
       settings: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
     };
 
-    /* Icon button: 44 px hit area and 36 px visual size. */
+    /* Icon button: 44 px hit area, 36 px visual size */
     const icon = (glyph, tip, fn) => {
       const b = document.createElement('button');
       b.className = 'vm-ibtn';
@@ -1216,23 +1226,17 @@ class VideoMarginPlugin extends Plugin {
       return b;
     };
 
-    /* Inline media-time value */
+    /* Inline media-time stepper.
+     * Keep only the middle value: clicking cycles presets; the -/+ buttons are gone
+     * because the floating window is narrow and side buttons waste space and invite mis-taps. */
     const stepper = () => {
       const wrap = document.createElement('span');
       wrap.className = 'vm-step';
-      const minus = document.createElement('button');
-      minus.className = 'vm-ibtn vm-step-btn';
-      minus.textContent = '−';
-      minus.title = '缩短记录间隔';
       const val = document.createElement('button');
       val.type = 'button';
       val.className = 'vm-step-val';
       val.textContent = `${this.settings.recordIntervalSec}s`;
       val.title = '记录间隔，点击切换预设';
-      const plus = document.createElement('button');
-      plus.className = 'vm-ibtn vm-step-btn';
-      plus.textContent = '+';
-      plus.title = '延长记录间隔';
 
       const apply = async (v) => {
         const next = recordInterval(v);
@@ -1240,21 +1244,13 @@ class VideoMarginPlugin extends Plugin {
         val.textContent = `${next}s`;
         await this.saveData(this.settings);
       };
-      minus.onclick = async (e) => {
-        e.stopPropagation();
-        await apply(this.settings.recordIntervalSec - 5);
-      };
-      plus.onclick = async (e) => {
-        e.stopPropagation();
-        await apply(this.settings.recordIntervalSec + 5);
-      };
       val.onclick = async (e) => {
         e.stopPropagation();
         const presets = [15, 30, 45, 60, 90, 120];
         const i = presets.indexOf(this.settings.recordIntervalSec);
         await apply(presets[(i + 1) % presets.length]);
       };
-      wrap.append(minus, val, plus);
+      wrap.append(val);
       return wrap;
     };
 
@@ -1265,7 +1261,6 @@ class VideoMarginPlugin extends Plugin {
       sep(),
       group(
         icon(ICONS.capture, '立即记一条', () => this.step(s, { force: true })),
-        icon(ICONS.tidy, '整理本篇（去重、统一结构）', () => this.tidy(s)),
         icon(ICONS.settings, '设置', () => this.togglePanel(s)),
       ),
     );
@@ -1279,7 +1274,7 @@ class VideoMarginPlugin extends Plugin {
     s.hoverBar = false;
     s.collapsed = false;
 
-    // Reset the auto-collapse timer on pointer entry, pointer down, or keyboard focus.
+    // Auto-collapse idle clock: pointer entry, pointer down, and keyboard focus all reset it
     const touched = () => {
       s.lastInteractAt = Date.now();
       this.expandBar(s);
@@ -1287,26 +1282,32 @@ class VideoMarginPlugin extends Plugin {
     bar.addEventListener('pointerenter', (event) => {
       if (event.pointerType === 'touch') return;
       s.hoverBar = true;
+      // Collapsed is a standalone orb: hover does not expand it; wait for a click.
+      // It used to expand on hover, so the orb stretched at the slightest touch and never looked like an orb.
+      if (s.collapsed) return;
       touched();
       this.refreshGuestGlass(s);
     });
     bar.addEventListener('pointerleave', () => {
       s.hoverBar = false;
       /*
-       * Keep the refraction layer mounted rather than removing it.
+       * Do not remove the refraction layer entirely.
        *
-       * The toolbar is normally visible. Removing the canvas when the pointer leaves would leave it as a CSS backdrop blur most of the time.
-       * That would present an ordinary translucent blur instead of the requested Liquid Glass refraction.
-       * Refresh the sample after pointer exit because the video keeps changing; do not retain a stale frame or clear the canvas.
-       * Keep the bar layer available while the panel is open as well.
+       * The toolbar is normally always visible: dropping the canvas on pointer leave means that most of the time
+       * the user sees only CSS backdrop-blur - ordinary translucent blur posing as Liquid Glass.
+       * Video frames change during playback, so redraw one fresh sample after pointer leave instead of keeping a stale frame
+       * or clearing the canvas; keep the bar layer available while the panel is open too.
        */
       s.lastInteractAt = Date.now();
       if (!s.panel) this.refreshGuestGlass(s);
     });
-    bar.addEventListener('pointerdown', (event) => { if (event.pointerType !== 'touch' || !s.collapsed) touched(); });
-    bar.addEventListener('focusin', touched);
+    bar.addEventListener('pointerdown', (event) => {
+      if (s.collapsed) return;
+      if (event.pointerType !== 'touch' || !s.collapsed) touched();
+    });
+    bar.addEventListener('focusin', () => { if (!s.collapsed) touched(); });
 
-    // In collapsed mode, the status bar expands the toolbar; the eye icon continues to control follow only.
+    // Clicking the status label expands while collapsed; the eye only toggles follow
     status.setAttribute('aria-label', '展开跟随工具栏');
     status.addEventListener('click', (e) => {
       if (!s.collapsed) return;
@@ -1318,19 +1319,19 @@ class VideoMarginPlugin extends Plugin {
     this.bindFairy(s);
 
     /*
-     * The title bar is a solid color (white in light themes), so a glass layer over it has no background detail to refract.
-     * Float and center the toolbar over the video so the refraction samples meaningful pixels.
+     * Key point: the title bar is a solid color (white in light themes), so glass over it is invisible.
+     * Float and center the toolbar over the video so refraction has real pixels to bend.
      */
     this.applyLayout(s);
     /*
-     * Do not trigger glass refraction only once during mount.
+     * Glass refraction is not triggered just once here.
      *
-     * The DOM may be rebuilt after mount(), detaching the captured video element before loadeddata fires.
-     * A one-shot timeout may run while readyState is still zero, leaving no later opportunity to capture a frame.
-     * A one-shot timeout may run while readyState is still zero, leaving no later opportunity to capture a frame.
-     * Without a later retry, the toolbar would remain a CSS backdrop blur rather than sampling the live video for refraction.
-     * Users explicitly distinguish real refraction from ordinary blur (Issue #22).
-     * Let tick() retry whenever the toolbar is visible but the warp canvas is missing.
+     * Device test: the DOM is rebuilt after mount(), so a captured <video> detaches immediately
+     * and its loadeddata never fires; a one-shot setTimeout can also land exactly
+     * while readyState is 0, with no second chance afterwards.
+     * The toolbar then stays on CSS backdrop-blur (frosted glass),
+     * while the user explicitly distinguishes real refraction from ordinary blur (#22).
+     * So tick() drives it: whenever the bar is visible without a canvas, try again.
      */
     let hold;
     s.recEl.addEventListener('pointerdown', (event) => {
@@ -1344,7 +1345,7 @@ class VideoMarginPlugin extends Plugin {
       if (s.skipToggle) { s.skipToggle = false; event.preventDefault(); event.stopImmediatePropagation(); }
     }, true);
 
-    /* Apply the refraction filter after the filter resource is ready. */
+    /* Apply the refraction filter once its resource is ready */
     this.applyGlass(s);
 
     // Coalesce the moving edge highlight to one update per frame.
@@ -1369,9 +1370,9 @@ class VideoMarginPlugin extends Plugin {
     if (s.ro) s.ro.disconnect();
     try {
       s.ro = new ResizeObserver(() => {
-        // fitBar changes its own dimensions through data-fit;
-        // "ResizeObserver loop completed with undelivered notifications"。
-        // measure on the next frame and schedule at most one measurement per frame.
+        // fitBar changes data-fit and therefore its own size; mutating synchronously in the callback triggers
+        // "ResizeObserver loop completed with undelivered notifications".
+        // measure on the next frame instead, and schedule at most once per frame.
         if (s.fitRaf) return;
         s.fitRaf = requestAnimationFrame(() => {
           s.fitRaf = null;
@@ -1380,7 +1381,7 @@ class VideoMarginPlugin extends Plugin {
         });
       });
       s.ro.observe(bar);
-      // Refit the toolbar when the parent container narrows (split panes or an expanded sidebar).
+      // Narrow parent containers (split panes, expanded sidebar) must shrink the toolbar too
       const parentEl = bar.parentElement;
       if (parentEl) s.ro.observe(parentEl);
     } catch (_) {}
@@ -1388,7 +1389,7 @@ class VideoMarginPlugin extends Plugin {
 
   /**
    * Liquid highlight sheet that moves between buttons.
-   * When the pointer enters a control, the highlight slides from the previous control to it.
+   * When the pointer enters a control, the highlight glides over from the previous one - the visible part of the inter-button motion.
    */
   bindLens(s) {
     const bar = s.bar;
@@ -1417,7 +1418,7 @@ class VideoMarginPlugin extends Plugin {
     });
   }
 
-  /** Keep Fairy's eye open; rotate the pupil only while follow is enabled. */
+  /** Keep the Fairy eye open; rotate the pupil only while follow is on. */
   bindFairy(s) {
     const eye = s.recEl?.querySelector('.vm-eye');
     const gaze = s.recEl?.querySelector('.vm-eye-gaze');
@@ -1492,24 +1493,26 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Position the toolbar at the top edge of the actual video image, not at the top edge of view-content.
+   * Place the toolbar at the top edge of the actual video image, not of view-content.
    *
-   * This alignment is required because object-fit: contain may leave black bars inside the video element.
-   * For example, a 656x680 video element displaying a 640x360 source can leave 156 px letterboxes above and below.
-   * The actual image may therefore occupy a much smaller vertical region than the element.
-   * The toolbar and actual image do not overlap; refraction samples only the white background or letterbox area.
-   * Sampling the toolbar over a white background or black letterbox produces no visible video refraction.
+   * Why this is required (measured on device, with numbers):
+   *   the video element is 656x680 showing a 640x360 source, so object-fit: contain leaves 156 px bars above and below.
+   *   The real image therefore sits at y=246..615 while the toolbar is pinned at y=84..128:
+   *   they do not overlap at all. Refraction samples the white background or black bars,
+   *   so the canvas draws but no refraction is visible and the user still sees a white capsule.
    *
-   * The issue is not the refraction algorithm; the toolbar has no video pixels beneath its sampling area.
+   * This is the final reason ordinary blur passed for Liquid Glass: not a missing refraction algorithm,
+   * but nothing to refract.
    *
-   * Apply this adjustment only to local video elements; webview content already fills its capture area.
+   * Only for local <video> elements; webview content already fills its capture area.
+   * Clamp to the slot bounds so dragging never pushes the toolbar out of sight.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
     if (!bar) return;
     const video = s.view?.containerEl?.querySelector?.('video');
     if (!video) {
-      // For webviews, clear any inline positioning left by the local-video path and restore the CSS top position.
+      // Webview case: clear any inline position left by the local-video path and restore the CSS top
       if (bar.style.top) bar.style.removeProperty('top');
       return;
     }
@@ -1522,26 +1525,26 @@ class VideoMarginPlugin extends Plugin {
     const natural = this.naturalPictureRect(video, videoRect);
     if (!natural) return;
 
-    // Place the toolbar slightly inside the image's top edge so the entire warp sampling region stays within the video.
+    // Target: land the toolbar just inside the image top so the whole warp sample stays on the picture.
     const inset = 10;
     const desiredViewportY = natural.top + inset;
-    // Convert the target position to an offset relative to the positioning slot.
+    // Convert to an offset relative to the slot (the positioning context)
     const top = Math.round(desiredViewportY - slotRect.top);
-    // Clamp the position to the slot bounds to avoid overflow clipping or overlap with adjacent content.
+    // Clamp inside the slot; otherwise overflow clips it or it floats over unrelated content
     const maxTop = Math.max(0, Math.round(slotRect.height - bar.getBoundingClientRect().height - 2));
     const clamped = Math.max(0, Math.min(top, maxTop));
     bar.style.top = `${clamped}px`;
   }
 
   /**
-   * Return the rectangle occupied by the actual video image, accounting for object-fit letterboxing.
+   * Rectangle of the actual video image inside the element, accounting for object-fit bars.
    *
-   * glass.js owns this logic so it can be covered by unit tests; this method only forwards the required values.
-   * Keep this calculation in glass.js so unit tests can cover it directly; this method only forwards values.
+   * Implemented in glass.js because it is part of refraction (glass only bends what it floats over),
+   * and living there lets unit tests cover it. This method only forwards.
    *
-   * Do not spread the video element: videoWidth/videoHeight are prototype getters and would be omitted.
-   * Passing undefined dimensions would silently break image alignment; pass a minimal explicit object instead.
-   * Pass a minimal explicit shape object instead of spreading the DOM video element.
+   * Never spread the element with { ...video }: videoWidth/videoHeight are prototype getters,
+   * so spreading copies only own properties and yields undefined, silently breaking alignment (seen on device).
+   * Pass a minimal explicit shape object instead.
    */
   naturalPictureRect(video, rect) {
     if (!video) return null;
@@ -1557,7 +1560,7 @@ class VideoMarginPlugin extends Plugin {
   reapplyStyle() {
     for (const s of this.sessions.values()) {
       if (!s.bar || !s.bar.isConnected) continue;
-      s.fitWidths = null; // Recalculate widths after theme fonts or CSS variables change.
+      s.fitWidths = null; // re-measure after theme font or CSS variable changes
       this.applyLayout(s);
       this.applyGlass(s);
       this.paint(s);
@@ -1565,13 +1568,13 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Adapt the toolbar width to the available media-pane width.
+   * Adapt the toolbar width to the media pane.
    *
-   * A split pane may leave only 290 px for video while the full toolbar requires 350 px.
-   * Overflow clipping can make the toolbar appear cut off on the left.
+   * A split pane may leave only 290 px for video while the full toolbar needs 350 px, and overflow clipping
+   * cuts the extra width, which looks like the left side was chopped off.
    *
-   * Move through compact layouts until the toolbar fits the actual container width.
-   * Comparing thresholds against the full width after shrinking can prevent the toolbar from expanding again.
+   * Step down through layouts until the real width fits the container (not three independent thresholds):
+   * threshold checks keep comparing against the full width after shrinking and never grow back.
    */
   fitBar(s) {
     const bar = s.bar;
@@ -1587,8 +1590,8 @@ class VideoMarginPlugin extends Plugin {
       return;
     }
 
-    // Measure width only on first mount or CSS changes; ResizeObserver callbacks then perform numeric comparisons only.
-    // The previous implementation repeatedly wrote data-fit and read offsetWidth five times per resize, forcing synchronous layout.
+    // Measure widths only on first mount or CSS changes; ResizeObserver callbacks then compare numbers only.
+    // The old implementation wrote data-fit and read offsetWidth five times per resize, forcing sync layout.
     if (!s.fitWidths) {
       const previous = bar.dataset.fit || 'full';
       const widths = Object.create(null);
@@ -1616,16 +1619,16 @@ class VideoMarginPlugin extends Plugin {
   refreshGuestGlass(s) {
     if (this.settings.style !== 'liquid' || this.unloading) return;
     const guest = s.view.containerEl.querySelector('webview');
-    // Local vault videos have no webview; use the video element to sample pixels for refraction.
-    // Without this path, local video would show only a CSS blur rather than real refraction.
-    // Users explicitly require real refraction to be distinguishable from ordinary blur (Issue #22).
+    // Local vault videos have no webview: sample pixels from the <video> element for refraction.
+    // Without this branch, local playback shows only a CSS blur - frosted glass, not refraction,
+    // and the user explicitly requires the two to be distinguishable (#22).
     if (!guest) {
       const video = s.view.containerEl.querySelector('video');
       if (!video) return;
       if (video.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-      // The toolbar is always visible, so refraction cannot depend on pointer hover alone.
-      // The default target is the toolbar; switch to the panel layer only while the panel is open.
-      // Use the panel as the refraction target only while it is open; otherwise keep the toolbar as the target.
+      // The toolbar is always visible, so refraction cannot depend on hover alone:
+      // users would otherwise see plain CSS blur most of the time. The default target is the bar;
+      // switch to the panel layer only while the panel is open.
       const target = s.panel ? 'panel' : 'bar';
       const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
       if (!warp) return;
@@ -1643,15 +1646,15 @@ class VideoMarginPlugin extends Plugin {
       const capture = paintVideoEdges(warp, video, isCurrent)
         .then((result) => {
           /*
-           * Choose text contrast from the actual sampled image luminance.
+           * Choose text contrast from the actual sampled luminance.
            *
-           * The previous overLight flag considered only the Obsidian theme, leaving dark text over dark video in light themes.
-           * Dark text became nearly invisible over dark red video frames.
-           * This made the disabled label almost invisible when placed over a dark red video frame.
+           * The old overLight flag looked only at the Obsidian theme, so light themes kept dark text
+           * over dark video; in the device screenshot the 'off' label
+           * was nearly invisible over the dark red gradient.
            *
-           * A luminance threshold of 0.55 distinguishes dark backgrounds and switches to light text.
-           * This threshold favors readable text over dark video imagery while avoiding low contrast on mid-tone backgrounds.
-           * The slightly higher threshold keeps text bright enough over dark video content.
+           * Threshold 0.55: below it the background counts as dark and text turns light. This is not arbitrary:
+           * WCAG 4.5:1 contrast is tightest for both black and white around mid grey (about 0.18 luminance),
+           * so a slightly higher cutoff keeps text bright enough over dark video.
            */
           if (target === 'bar' && result && typeof result.luminance === 'number') {
             const dark = result.luminance < 0.55;
@@ -1673,8 +1676,8 @@ class VideoMarginPlugin extends Plugin {
     }
     if (!this.playerCapture.trustedGuest(guest)) return;
     if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-    // As with local video, the toolbar is always visible; the default refraction target is the bar.
-    // Do not fall back to CSS blur just because the pointer is not hovering.
+    // Same as the local-video branch: the toolbar is always visible and the bar is the default target,
+    // so never fall back to plain CSS blur just because the pointer is not hovering.
     const target = s.panel ? 'panel' : 'bar';
     const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
     if (!warp) return;
@@ -1709,7 +1712,7 @@ class VideoMarginPlugin extends Plugin {
     if (s.panel) s.panel.dataset.overLight = light;
   }
 
-  /** Update only the status text (used by the 1 Hz countdown) to avoid re-rendering the whole toolbar. */
+  /** Refresh the status text only (1 Hz countdown) to avoid re-laying out the whole toolbar. */
   paintStatus(s) {
     const bar = s.bar;
     if (!bar) return;
@@ -1722,15 +1725,9 @@ class VideoMarginPlugin extends Plugin {
       s.statusEl.setAttribute('aria-label', statusText);
     }
     if (s.subEl) {
-      const bits = [];
-      if (Number.isFinite(s.lastWriteAt)) bits.push(`上次 ${L.formatTime(s.lastWriteAt)}`);
-      // Show the persisted queue length: it means the segment is safely captured but has not yet become a note.
-      // Without this indicator, users may assume capture is not working and start follow again.
-      const queued = this.lastPipelineState?.pipeline?.pending;
-      if (Number.isFinite(queued) && queued > 0) bits.push(`待整理 ${queued} 段`);
-      // Capture-side backpressure is the only state that degrades visual sampling; report it separately from pending note generation.
-      if (Number.isFinite(s.pendingSegments) && s.pendingSegments > 0) bits.push(`采集中断 ${s.pendingSegments} 段`);
-      const subText = bits.join(' · ');
+      // Queue length and capture backpressure are internal bookkeeping the user does not need;
+      // the floating window keeps only 'time + state', with details in the diagnostic panel.
+      const subText = '';
       s.subEl.textContent = subText;
       // The secondary line is also ellipsized by CSS, so expose its full text.
       s.subEl.title = subText;
@@ -1740,9 +1737,9 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Collapse into the Fairy icon and a compact follow-status strip.
-   * Set data-collapsed on the bar; CSS hides the timeline, secondary icons, and subtitle.
-   * Keep the eye and status indicator visible so clicking the status bar can restore the full toolbar.
+   * Collapse into the Fairy orb plus a compact follow-status strip.
+   * This only sets data-collapsed on the bar; CSS hides the stepper, icons, and subtitle,
+   * while the eye and status light stay visible so clicking the status label restores the full toolbar.
    */
   collapseBar(s) {
     if (!s.bar || s.collapsed) return;
@@ -1757,9 +1754,28 @@ class VideoMarginPlugin extends Plugin {
   expandBar(s) {
     if (!s.bar) return;
     s.lastInteractAt = Date.now();
+    // The user already interacted: stop collapsing back to the orb automatically.
+    s.autoOrb = false;
     if (!s.collapsed) return;
     s.collapsed = false;
     s.bar.dataset.collapsed = '0';
+    s.statusEl.tabIndex = -1;
+    this.applyGlass(s);
+  }
+
+  /**
+   * Collapse the toolbar to the Fairy orb while follow has not started.
+   *
+   * Why: in a new vault, the first Bilibili page would otherwise show a full toolbar
+   * (or nothing) and require clicking the Fairy eye to start; users want an orb on page open,
+   * one click to start. Only the not-following shape changes: hovering still expands the full
+   * toolbar (pointerenter -> expandBar).
+   */
+  collapseToOrb(s) {
+    if (!s.bar || s.collapsed) return;
+    s.collapsed = true;
+    s.bar.dataset.collapsed = '1';
+    s.bar.dataset.collapseMode = 'orb';
     s.statusEl.tabIndex = -1;
     this.applyGlass(s);
   }
@@ -1772,7 +1788,10 @@ class VideoMarginPlugin extends Plugin {
     bar.dataset.phase = s.phase || 'idle';
 
     const on = Boolean(s.enabled);
-    if (!on) this.expandBar(s);
+    if (!on) {
+      if (s.autoOrb) this.collapseToOrb(s);
+      else this.expandBar(s);
+    }
     if (s.recEl) {
       s.recEl.setAttribute('aria-checked', String(on));
       s.recEl.dataset.on = on ? '1' : '0';
@@ -1790,7 +1809,7 @@ class VideoMarginPlugin extends Plugin {
     else this.start(s);
   }
 
-  /** Show the status-bar entry point while idle and the stop action while following. */
+  /** Status-bar label: show the entry point when idle and Stop Follow while following. */
   syncStatusBar() {
     const el = this.statusBarEl;
     if (!el) return;
@@ -1801,8 +1820,8 @@ class VideoMarginPlugin extends Plugin {
       const waiting = runtime.phase === 'waiting-first-capture';
       const degraded = ['sample-stalled', 'first-capture-timeout', 'degraded'].includes(runtime.phase);
       el.setText(waiting ? '等待首段 · 点此停止'
-        : degraded ? '跟随需处理 · 点此停止'
-          : runtime.phase === 'paused' ? '跟随暂停 · 点此停止'
+        : degraded ? '需处理 · 点此停止'
+          : runtime.phase === 'paused' ? '已暂停 · 点此停止'
             : '跟随中 · 点此停止');
       el.setAttribute('aria-label', `Video Margin：${runtime.reason}；点击停止`);
       el.dataset.state = 'on';
@@ -1817,7 +1836,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** Status-bar click behavior: stop when following, start when a media view is active, or open the workspace otherwise. */
+  /** Status-bar click: stop while following, start when a media view exists, otherwise open the workbench. */
   statusBarClick() {
     const active = [...this.sessions.values()].find((item) => item.enabled);
     if (active) { this.stop(active); return; }
@@ -1838,12 +1857,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async start(s) {
-    // Prevent concurrent starts while checking so two calls cannot create separate FollowSession instances.
+    // Guard: no concurrent start while checking, so two starts cannot create two FollowSession objects.
     //
-    // The checking state must recover if a selector fails to open or never settles.
-    // Otherwise the state remains stuck and every subsequent start attempt returns immediately.
-    // Users experience this as an unresponsive plugin.
-    // Expire the previous check after a bounded interval so the user can start again.
+    // But checking must self-heal: if the picker never opens or never settles,
+    // the state stays on checking and this guard returns every later click immediately,
+    // which looks like an unresponsive plugin (reproduced on device).
+    // So after a bounded age the previous check is treated as dead and a new start is allowed.
     if (s.phase === 'checking') {
       const age = Date.now() - (s.phaseAt || 0);
       if (age < START_CHECKING_TIMEOUT_MS) return;
@@ -1855,7 +1874,7 @@ class VideoMarginPlugin extends Plugin {
     const token = s.runToken = (s.runToken || 0) + 1;
     s.phase = 'checking';
     s.phaseAt = Date.now();
-    s.label = '检查中…';
+    s.label = '检查中';
     this.paint(s);
     const view = s.view;
     const identify = () => {
@@ -1865,6 +1884,10 @@ class VideoMarginPlugin extends Plugin {
     try {
       // A season URL does not identify the currently playing Cheese episode.
       // Resolve it before creating a note; last_ep_id alone is only a resume hint.
+      // Refresh the real playing part first: after a part switch the URL and player lag by about 1.5 s,
+      // and without this the new note opens with the old part identity (device: switching to p10 still opened p9).
+      try { await this.media.refreshPlayedPart?.(view); } catch (_) { /* if the refresh fails, keep going with the URL identity */ }
+      if (token !== s.runToken) return;
       const initialMeta = this.media.meta(view);
       const initialVideoKey = L.videoKey(initialMeta?.video || '');
       if (initialVideoKey.startsWith('bilibili:cheese:')) {
@@ -1892,56 +1915,67 @@ class VideoMarginPlugin extends Plugin {
       if (token !== s.runToken) return;
       if (!probe.ok) return this.rejectStart(s, probe);
       const source = identify();
-      // Note binding may open a separate picker. The toolbar should not keep showing
-      // the checking state while the picker waits for user input.
-      // Determine whether this invocation will actually ask the user and show the matching status.
+      // The {{course}} folder template needs a course name: the season title for a paid course, the video title for a BV video.
+      // Resolve it before the picker, or needsNoteChoice and note creation would use two different paths.
+      const courseTitle = await this.media.courseTitleFor?.(view, source.meta).catch(() => '');
+      if (token !== s.runToken) return;
+      if (courseTitle) source.meta = { ...source.meta, courseTitle };
+      // Binding a note may open a picker. The picker is a separate overlay, so the toolbar must not keep showing
+      // 'checking' while it waits: that looks like a frozen plugin (confirmed on device).
+      // Predict whether this run will really ask the user, and set the matching label.
       const willAsk = this.needsNoteChoice(view, source.meta);
       if (willAsk) {
         s.phase = 'choosing';
-        s.label = '请在上方选择笔记…';
+      s.label = '请在上方选择笔记';
         this.paint(s);
       }
       const binding = source.key && await this.bindSource(view, source, true);
       if (token !== s.runToken) return;
-      // If the user closes the picker without selecting a note, return to retryable idle instead of leaving the session in choosing.
+      // If the user closes the picker without choosing, return to retryable idle instead of staying on choosing
       if (!binding || identify().key !== source.key) {
         s.phase = 'idle';
         s.label = '已取消';
         this.paint(s);
         return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
       }
-      // Each start action creates a new viewing session.
+      // Each start click is a new viewing session.
       //
-      // A binding object is shared across segments and may retain a sessionId from the previous follow run.
-      // Clear the old value before creating the new FollowSession; otherwise every new segment could inherit the previous session identity.
-      // Reusing the old ID would attach the previous session identity to every new segment.
-      // Clear the stale ID, create the session, then explicitly assign the new identity.
+      // The binding is shared across segments and may still hold a sessionId from the previous run.
+      // Without clearing it first, the new FollowSession sees 'binding.sessionId exists'
+      // and reuses the old identity for every new segment (device: replaying 4 segments kept the first sessionId).
+      // So clear it, create the session, then write the new identity explicitly.
+      // Finish the whole-course subtitles -> knowledge outline first, then write the first segment:
+      // otherwise the first segment has no outline, or writes against half of one and garbles later chapter names.
+      s.label = '准备知识框架';
+      this.paint(s);
+      await this.waitForOutlineReady(binding);
+      if (token !== s.runToken) return;
       if (binding) delete binding.sessionId;
       const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const follow = new FollowSession({
         identify,
         bind: (next) => this.bindSource(view, next, true),
         snapshot: (force) => this.playerCapture.snapshot(view, {
-          // When capture backpressure is active, stop sampling new frames rather than discarding already captured segments.
-          // Keep the capture clock running so segment boundaries and the timeline remain accurate.
+          // When capture is backpressured, stop sampling new frames: backpressure means fewer frames, not dropped captured segments.
+          // The capture clock keeps reporting, so segment boundaries and the timeline stay accurate.
           frame: !follow.backpressured, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
           maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
-        // Refresh the actual playing Bilibili part before sampling; the URL may lag by about 1.5 seconds during automatic part changes.
-        // Without this refresh, new-part frames and subtitles could be attributed to the previous part.
+        // Refresh the real playing part before sampling: Bilibili automatic episode switching lags the URL by about 1.5 s,
+        // and without it the new part's frames and subtitles are attributed to the old part identity.
         onBeforeSample: () => this.media.refreshPlayedPart(view),
-        // Capture has one responsibility: turn evidence into a persisted job.
+        // Capture has one job: turn evidence into a persisted job.
         //
-        // The previous generate path combined capture, an immediate model request, and note writing.
-        // A slow model request blocked capture, and a full queue could drop the segment.
-        // The legacy queue had a 12-segment limit and rejected further captures as generation backlog.
-        // Capture and generation are now decoupled: persistence is local and does not require a network request.
-        // Model latency affects when the note is finished, not whether the segment has been safely recorded.
+        // This used to be generate, chaining capture -> model request -> note write in one path.
+        // That shape had an unacceptable property: a slow model blocked the capture queue, and a full queue dropped segments
+        // (the legacy queue capped at 12 and rejected further segments as a generation backlog).
+        // Capture and generation are now decoupled: persistence is a local write with no network request, so model latency only affects
+        // when the note is finished, not whether the lesson was recorded.
         //
-        // Both persistence and generation still use the same coordinator; there is no second note-writing entry point.
-        persist: (job) => this.persistSegment(job),
+        // The pipeline stays single: persistence and generation both go through the same coordinator, with no second write path.
+        persist: (job, signal) => this.persistSegment(job, signal),
         report: (state) => {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
@@ -1949,16 +1983,16 @@ class VideoMarginPlugin extends Plugin {
 
         // ASR enablement is independent of which pipeline writes the note.
         //
-        // Do not gate audio capture on pipeline selection; the previous condition disabled audio whenever pipeline 2.0 was active.
-        // That left subtitle-free lessons with screenshots only, without notifying the user.
-        // That would turn a capture limitation into product behavior without telling the user.
-        // Subtitle-free lessons would silently degrade to screenshots even when the user enabled audio transcription.
-        // Audio now enters EvidenceBundle for persistence and transcription, following the user's setting.
+        // This used to read settings.asrFallback && !this.pipeline2: enabling 2.0 disabled audio capture entirely.
+        // The rationale was that 2.0 had no audio field and would drop it,
+        // but that froze a capture defect into product behavior: the user enabled speech and saw no error,
+        // while subtitle-free lessons silently degraded to screenshots and the lecture audio was unrecoverable.
+        // Audio now enters EvidenceBundle (persistence plus transcription), and capture follows the setting unconditionally.
         speechEnabled: () => this.settings.asrFallback === true,
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
         sessionId: followSessionId,
-        // Retry Bilibili subtitle retrieval once before settling the segment so a transient failure does not leave the entire lesson without subtitles.
+        // Retry Bilibili subtitle retrieval before settling the segment so one transient failure does not leave the lesson subtitle-free.
         onBeforeSettle: (binding) => this.ensureSubtitles(binding),
         onEnded: (snapshot, outcome) => { void this.handleFollowEnded(follow, snapshot, outcome); },
       });
@@ -1973,7 +2007,7 @@ class VideoMarginPlugin extends Plugin {
       s.lastPersistMediaAt = null;
       s.lastPlaying = null;
       s.phase = 'waiting-first-capture';
-      s.label = '已启动，等待首段';
+      s.label = '等待首段';
       this.expandBar(s);
       this.paint(s);
       await this.openNoteFor(view, { file: binding.file });
@@ -1986,24 +2020,25 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Predict whether this follow start will open the note picker.
+   * Whether this follow start will open the note picker.
    *
-   * This affects only the toolbar label (checking vs. choose a note);
+   * Affects only the toolbar label ('checking' vs 'choose a note');
    * noteFileFor() remains the single source of truth for note selection.
    *
-   * This method belongs to the host plugin, so use this.app rather than this.plugin.app.
-   * this.plugin.app is the adapter-layer access pattern, not the plugin's own API.
+   * This method belongs to the host plugin, so use this.app, not this.plugin.app:
+   * the latter is the adapter-layer (MediaAdapter) access pattern.
    *
-   * Using this.plugin.app throws a TypeError; the catch below would misclassify it as a failed prediction.
-   * The picker would be required while the toolbar remained stuck on the checking label.
+   * Device consequence (this bug was once hidden by the catch below): writing this.plugin.app throws
+   * a TypeError, the catch below treats it as a failed prediction and returns false,
+   * so the picker was required while the toolbar kept showing 'checking' - a frozen-looking plugin.
    */
   needsNoteChoice(view, meta) {
     try {
       if (!this.media.identity(meta)) return false;
       const key = this.media.noteKey(meta);
       const app = this.app;
-      // Legacy settings may not contain noteBindings; Object.hasOwn(undefined) would throw.
-      // This is only a label prediction and must never interrupt follow startup.
+      // settings.noteBindings may be missing in old configs; Object.hasOwn(undefined) throws,
+      // and this is only a label prediction, so it must never interrupt startup.
       const bindings = this.settings?.noteBindings || {};
       const hasExplicit = Object.hasOwn(bindings, key);
       if (hasExplicit && app.vault.getFileByPath(bindings[key] || '')?.extension === 'md') return false;
@@ -2015,15 +2050,15 @@ class VideoMarginPlugin extends Plugin {
           const fm = app.metadataCache.getFileCache(file)?.frontmatter;
           return this.media.noteKey({ video: fm?.video || fm?.media || fm?.src }) === key;
         });
-        // Match noteFileFor(): create a note automatically when there are no candidates and no path collision.
-        // Without notePathCollision(), the toolbar could promise automatic creation while the code opens the picker.
+        // Keep in step with noteFileFor: with no candidates and no name collision, create automatically without asking.
+        // Without the notePathCollision check the label would promise auto-create while the code opens the picker.
         if (!exact.length && !this.media.notePathCollision(meta)) return false;
       }
       return true;
     } catch (_) {
-      // If prediction fails, keep the existing label rather than letting a cosmetic message interrupt startup.
-      // Record the exception because this catch once hid a real this.plugin/TypeError bug.
-      // Keep the failure visible to diagnostics instead of swallowing it silently.
+      // If the prediction fails, treat it as 'no label change': a cosmetic label must never fail startup.
+      // But this catch once hid a real bug (this.plugin -> TypeError),
+      // so record the exception for diagnosis instead of swallowing it silently.
       if (!this.needsNoteChoiceErrors) this.needsNoteChoiceErrors = [];
       this.needsNoteChoiceErrors.push(_);
       if (this.needsNoteChoiceErrors.length > 10) this.needsNoteChoiceErrors.shift();
@@ -2032,22 +2067,28 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async bindSource(view, { key, meta }, choose) {
-    // Use the API title when creating a note; the DOM title may briefly belong to the previous video after in-site navigation.
+    // Use the API title when creating a note: the DOM title briefly stays on the previous video after in-site navigation.
     let chosenMeta = meta;
     if (this.media.noteTitleFor) {
       const apiTitle = await this.media.noteTitleFor(view, meta).catch(() => '');
       if (apiTitle) chosenMeta = { ...meta, title: apiTitle };
     }
+    // A re-bind during follow (part switch) bypasses start(), so fill in the course name here
+    // or the {{course}} folder degrades to the page title.
+    if (!chosenMeta.courseTitle && this.media.courseTitleFor) {
+      const courseTitle = await this.media.courseTitleFor(view, meta).catch(() => '');
+      if (courseTitle) chosenMeta = { ...chosenMeta, courseTitle };
+    }
     const file = await this.media.noteFileFor(view, { choose, meta: chosenMeta });
     if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
-    // Category, uploader, and description help the model choose between explanatory and record-style note organization.
+    // Category/uploader/description decide between knowledge notes and record notes; missing values do not block follow.
     binding.videoMeta = this.media.videoMeta ? this.media.videoMeta(view, meta) : Promise.resolve(null);
     binding.subtitles = (this.settings.useSubtitles ? this.media.cues(view, meta) : Promise.resolve([]))
       .then((cues) => {
         binding.cues = L.dedupeCues(cues);
         binding.subtitleStatus = cues.status || (binding.cues.length ? 'available' : 'empty');
         binding.subtitleAttemptedAt = Date.now();
-        // When the full course transcript is available, prime the course outline so the first segment can use it.
+        // The whole course subtitles are already here: plan the course outline now so the first segment can use it.
         this.primeCourseOutline(binding);
       }).catch(() => {
         binding.subtitleStatus = 'error';
@@ -2057,26 +2098,26 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Retry subtitle retrieval only after a source has been bound.
+   * Retry subtitles only after a source has been bound.
    *
-   * Initial subtitle retrieval runs once during bindSource(), but the Bilibili API can intermittently return no track, unrelated subtitles, or a timeout.
-   * The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
-   * Treating one failed attempt as permanent would make all later segments fall back to screenshots only.
-   * Users would see a video with no subtitles even though the initial failure was transient.
+   * Why retry: subtitles are fetched once during bindSource, and the Bilibili endpoint intermittently returns
+   * 'no track / mismatched track / timeout'; on device, 2 of 5 fetches for the same course failed.
+   * One failure would pin binding.cues to empty forever, degrading every later segment of the lesson to screenshots,
+   * so the user sees 'the plugin stopped fetching subtitles today' when the real cause was a one-second hiccup.
    *
-   * Retry only while subtitles are still missing and apply a cooldown per binding.
-   * Do not issue another subtitle request on every capture tick.
+   * Retry only while subtitles are still missing, with a per-binding cooldown,
+   * so no sampling tick fires another subtitle request.
    */
   async ensureSubtitles(binding) {
     if (!this.settings.useSubtitles) return;
     if (!binding || binding.cues?.length) return;
     const now = Date.now();
     const last = binding.subtitleAttemptedAt || 0;
-    // Retry at most every 20 seconds; the Bilibili subtitle endpoint itself caches responses for 15 seconds.
+    // Retry at most every 20 s; the Bilibili subtitle endpoint caches responses for 15 s
     if (now - last < 20000) return;
     binding.subtitleAttemptedAt = now;
     try {
-      // Clear the subtitle cache to force a new request instead of reusing the previous failed 15-second cache entry.
+      // Clear the subtitle cache to force a real request instead of hitting the previous failed 15 s cache entry
       this.media.subtitleRequests?.delete?.(binding.key);
       const cues = await this.media.cues(this.viewOfBinding(binding) || undefined, binding.meta);
       const list = L.dedupeCues(cues);
@@ -2091,15 +2132,15 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** Find the media view associated with a binding; subtitle retrieval needs the webview instance. */
+  /** Find the media view that currently carries a binding (subtitle retry needs the view to reach the webview). */
   viewOfBinding(binding) {
-    // allMediaViews() returns an array of view objects, not wrappers shaped as { view }.
-    // Incorrect destructuring would silently produce undefined and prevent subtitle retrieval.
-    // This kind of mismatch may not throw; it simply makes the feature appear inactive.
+    // allMediaViews() returns view objects, not { view } wrappers.
+    // Destructuring it wrongly yields undefined, the retry never finds a view, and subtitles stay empty forever -
+    // such mistakes throw nothing and only surface as 'the feature does nothing', so stay close to the API.
     for (const view of this.media.allMediaViews?.() ?? []) {
       try {
         if (this.media.identity(this.media.meta(view)) === binding.key) return view;
-      } catch (_) { /* The view may be in the process of being destroyed. */ }
+      } catch (_) { /* the view may be mid-teardown */ }
     }
     return null;
   }
@@ -2110,19 +2151,33 @@ class VideoMarginPlugin extends Plugin {
     s.follow?.stop();
     if (!s.follow?.draining) this.followers.delete(s.follow);
     s.phase = s.follow?.draining ? 'sending' : 'idle';
-    s.label = s.follow?.draining ? '正在结算尾段…' : '已停止';
+      s.label = s.follow?.draining ? '结算中' : '已停止';
     this.expandBar(s);
     this.paint(s);
+    // Return to the standalone orb after stop: otherwise one follow leaves the toolbar expanded forever and
+    // the user never sees an orb again. Keep it expanded while the final segment is still settling.
+    if (!s.follow?.draining) {
+      s.autoOrb = true;
+      this.collapseToOrb(s);
+    }
   }
 
   tick() {
+    // On first open of a webviewer the <webview> may appear after the workspace event;
+    // relying on active-leaf-change/layout-change would miss it and the page would show no orb.
+    // A bounded rescan every 1.5 s closes the gap and costs nothing once the toolbar exists.
+    if (Date.now() - (this.lastWebviewRescanAt || 0) > 1500) {
+      this.lastWebviewRescanAt = Date.now();
+      const mediaViews = this.allMediaViews();
+      if (mediaViews.some((view) => !this.sessionFor(view).bar?.isConnected)) this.sync();
+    }
     for (const s of this.sessions.values()) {
       if (!s.enabled) continue;
       const idle = Number(this.settings.collapseAfterSec) * 1000;
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
       if (!s.follow) {
         s.phase = 'error';
-        s.label = '跟随会话丢失';
+        s.label = '会话丢失';
         this.paint(s);
         continue;
       }
@@ -2130,36 +2185,36 @@ class VideoMarginPlugin extends Plugin {
         .catch((error) => this.reportFollow(s, { error }))
         .finally(() => { s.lastSampleAttemptAt = Date.now(); });
     }
-    // Refresh glass refraction as the video changes rather than capturing only one frame.
+    // Glass refraction follows the video frame instead of sampling once.
     //
-    // Cover two runtime cases:
-    // 1. Reused views do not rerun mount(), so do not rely on a one-time capture.
-    // 2. A one-time sample becomes stale while playback continues.
-    // Stale samples misalign the refracted edges with the current video image.
-    // A real run showed playback advancing from 2.5 s to 5.0 s while the refraction pixels remained unchanged.
+    // Two real cases must be covered:
+    //   1. reused views do not rerun mount(), so one capture at mount time is not enough;
+    //   2. playback keeps changing, so a single sample leaves the glass on the first frame -
+    //      edges and image misalign, which looks like fake glass (device test:
+    //      video time moved from 2.5 s to 5.0 s while refraction pixels stayed identical).
     //
-    // Throttle to one sample every 500 ms and redraw only during playback.
-    // A paused frame does not change; redrawing only wastes CPU and pixel-capture work.
+    // Throttle to one sample every 500 ms and redraw only during playback: a paused frame does not change,
+    // so redrawing earns nothing and wastes CPU plus pixel-capture work.
     if (this.settings.style === 'liquid') {
       for (const s of this.sessions.values()) {
         if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
         const video = s.view?.containerEl?.querySelector?.('video');
         const guest = s.view?.containerEl?.querySelector?.('webview');
         /*
-         * Recalculate layout alignment on each sample rather than only once in applyLayout().
+         * Recompute layout alignment on every sample, not only inside applyLayout.
          *
-         * Letterbox geometry becomes known only after the video metadata loads.
-         * For example, the visible image top may move to y=245 after object-fit: contain is applied.
-         * If applyLayout() ran before metadata was available, videoHeight was zero and alignment was skipped with no automatic retry.
-         * The toolbar could then remain at the container top and sample the white background instead of video pixels.
+         * Device test: object-fit: contain bars are known only after the video metadata loads,
+         * the image top moved from the container top down to y=245, while applyLayout ran before metadata existed,
+         * so videoHeight was 0 and alignment was skipped with no retry mechanism afterwards.
+         * The toolbar stayed at y=84 (container top), refraction sampled white, and the canvas drew nothing visible.
          */
         if (video && video.videoHeight > 0) this.alignBarToPicture(s);
-        // Local video: refresh only during playback; preserve the existing canvas while paused or when no video is present.
+        // Local video: refresh only during playback; keep the current canvas while paused or when no video exists.
         if (video && (video.paused || video.ended)) {
           if (s.barWarp?.querySelector?.('canvas')) continue;
         }
-        // Webviews do not expose a reliable playback signal; sampling on every tick would be expensive.
-        // Treat an existing canvas as already sampled and let hover/panel interactions trigger updates.
+        // A webview has no reliable playback signal, and redrawing every tick would keep capturing frames at real cost;
+        // keep 'an existing canvas means already painted' and let hover/panel paths update it.
         if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
         this.refreshGuestGlass(s);
       }
@@ -2172,12 +2227,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Map follow state to toolbar labels.
+   * Follow state -> toolbar label.
    *
-   * Capture and generation are independent paths, so expose their states separately:
-   * Capture-side backpressure (segments waiting in memory) means frames are at risk of being dropped.
-   * Generation backlog (persisted queue length) means notes are not finished yet, but evidence is not lost.
-   * Combining them would hide the only state that can lose captured classroom evidence.
+   * Capture and generation are independent paths (P1), so they must be shown separately:
+   *   - capture backpressure (segments in memory not yet persisted) means frames are being dropped, and the user must see it;
+   *   - generation backlog (persisted queue length) means notes are unfinished but nothing is lost.
+   * Merging both into one sentence hides the first, and only the first can lose classroom footage.
    */
   reportFollow(s, state) {
     if (state.position !== undefined) {
@@ -2186,56 +2241,80 @@ class VideoMarginPlugin extends Plugin {
       s.lastPosition = state.position;
       s.lastPlaying = state.playing;
       s.lastReportAt = Date.now();
-      if (!s.follow.draining && s.phase !== 'error') {
-        if (!state.playing) { s.phase = 'paused'; s.label = '播放已暂停'; }
+      // Unify labels into 'time + state': the floating window is narrow and long sentences truncate to
+      // 'started, waiting for the first...', leaving the user unsure what is pending. Time comes from the media;
+      // with no valid position only the state word is shown.
+      const at = (sec) => (Number.isFinite(sec) ? `${L.formatTime(sec)} ` : '');
+      // Late sample callbacks can arrive after stop(); without an enabled check a stopped session
+      // would be relabeled 'paused', making the user think the click did nothing.
+      if (s.enabled && !s.follow.draining && s.phase !== 'error') {
+        if (!state.playing) { s.phase = 'paused'; s.label = `${at(state.position)}已暂停`; }
         else if (s.phase === 'paused') {
           s.phase = s.lastPersistAt ? 'armed' : 'waiting-first-capture';
-          s.label = s.lastPersistAt ? '等待记录间隔' : '已启动，等待首段';
+          s.label = s.lastPersistAt ? `${at(state.position)}等待记录` : '等待首段';
         }
       }
+    }
+    // Sampling skips whole ticks while the part identity is unstable (the partUnstable branch in follow.js).
+    // Without an exit here the UI stuck on the previous label and looked frozen.
+    if (state.unstablePart) {
+      s.phase = 'unstable';
+      s.label = '分P确认中';
     }
     if (state.backpressure !== undefined) s.pendingSegments = state.backpressure;
     if (state.generating) {
       s.phase = 'sending';
-      s.label = state.pending ? `整理中 · 待处理 ${state.pending}` : '整理中…';
+      s.label = state.pending ? `整理中 · ${state.pending} 段` : '整理中';
     }
     if (state.error) {
       s.phase = 'error';
-      // Persistence failure requires immediate action to avoid losing evidence; generation failure can usually wait for retry.
-      s.label = `本段未保存 · ${this.shortCode(L.errorCode(state.error))}`;
+      // Persistence and generation failures need different user actions: the first needs immediate attention (evidence may be lost), the second can wait.
+      s.label = `未保存 · ${this.shortCode(L.errorCode(state.error))}`;
+    }
+    // Leaving 'tidying' must happen after the generation pump drains: otherwise the frame remains on
+    // 'tidying' after the video ends and the user sees an endless cleanup.
+    if (state.generating === false && s.phase === 'sending') {
+      s.phase = s.enabled ? 'armed' : 'idle';
+      s.label = s.enabled ? '等待记录' : '已停止';
+    }
+    if (state.storageStalled) {
+      s.phase = 'error';
+      const pending = Number.isFinite(state.pending) ? state.pending : state.backpressure;
+      s.pendingSegments = pending;
+      s.label = `存储停滞 · ${pending || 0} 段`;
     }
     if (state.persisted !== undefined) {
       s.phase = s.enabled ? 'armed' : 'idle';
       s.lastPersistAt = Date.now();
       s.lastPersistMediaAt = state.persisted;
-      s.label = `已保存 ${L.formatTime(state.persisted)} · ${state.source}`;
+      s.label = `${L.formatTime(state.persisted)} 已保存`;
     }
     if (state.written !== undefined) {
       s.phase = s.enabled ? 'armed' : 'idle';
       s.lastWriteAt = state.written;
-      s.label = `已记 ${L.formatTime(state.written)} · ${state.source}`;
+      s.label = `${L.formatTime(state.written)} 已记录`;
     }
     this.paint(s);
   }
 
   /**
-   * Persist and enqueue a captured segment without making a model request.
+   * Persist and enqueue one captured segment without a model request.
    *
-   * Capture and generation are separate because model latency must not block the capture queue.
-   * When the two paths were coupled, slow generation filled the queue and dropped segments.
-   * Whether evidence was captured and when it becomes a note are separate concerns.
-   * Capture guarantees evidence retention; generation controls processing throughput.
-   * Letting network conditions decide whether a lesson is retained is unacceptable.
+   * Why two steps (P1 one-click follow):
+   * chaining capture and generation lets a slow model block the capture queue, and a full queue drops segments.
+   * 'whether this lesson was recorded' and 'when it becomes a note' are separate concerns:
+   * the first is evidence integrity, the second generation throughput. Letting the second decide the first means network conditions
+   * decide whether classroom content survives.
    *
-   * This method converts the segment, persists evidence (frames/audio), and enqueues the job.
-   * pumpGeneration() later processes persisted jobs; slow generation only delays the note.
+   * So this method only converts the shape, persists evidence (frames/audio), and enqueues.
+   * pumpGeneration() takes jobs from the persistent ledger; slow generation only delays the note.
    *
-   * @returns {Promise<string>} Evidence-source label used by the UI
+   * @returns {Promise<string>} evidence-source label for the UI
    */
   async persistSegment(job, signal) {
     if (!this.pipeline2) throw new Error(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
-    // toSegment() is async because it must resolve the job.audio Promise.
-    // Without await, segment would itself be a Promise and later code would treat it as an object.
+    // toSegment is async: it must resolve the job.audio Promise.
+    // Without await, segment becomes a Promise and every later step uses it as an object.
     const segment = await captureBridge.toSegment(job, {
       durationMs: this.durationMsOf(job),
       nowMs: Date.now(),
@@ -2245,10 +2324,10 @@ class VideoMarginPlugin extends Plugin {
     const ingested = await this.pipeline2.coordinator.ingest(segment);
     const { bundle, job: queued } = ingested;
 
-    // Short-circuit when the course interval has already been written; do not persist, enqueue, or request the model again.
-    // A repeated view is a normal outcome, not a failure; make the already-recorded state visible to the user.
-    // Silent no-op behavior could otherwise look like the plugin did nothing.
-    // This branch has no new job, so it cannot be interpreted through a job status.
+    // Course-coverage short circuit: this course interval was already written, so do not persist, enqueue, or call the model.
+    // A replay is a normal outcome, not a failure, but the user must see 'already recorded';
+    // a silent no-op would look like the plugin did nothing.
+    // Note: job is null on this branch (no new task), so it cannot be judged by job status.
     if (ingested.covered) {
       new Notice('这一段已经记过，本次重播不重复写入');
       return '已覆盖 · 未重复写入';
@@ -2270,35 +2349,35 @@ class VideoMarginPlugin extends Plugin {
       return `需要处理 · ${status}`;
     }
 
-    // Do not guess a destination when no note is bound; keep the job persisted until the user binds it.
+    // Do not guess a path when the target note is missing: leave the job persisted until the user binds one
     if (queued?.status === JOB_STATUS.PERSISTED) {
       new Notice('这一段已保存，但还没有绑定目标笔记；绑定后会自动补齐');
     }
 
-    // Start the background generation pump after persistence. Capture and generation are independent asynchronous paths.
-    // A slow pump increases the persisted queue but does not block capture; queued jobs survive plugin restarts.
+    // Hand the job to the background pump right after persistence. Pump and capture are independent async chains:
+    // a slow pump only grows the queue and never blocks capture; the queue lives on disk and survives restarts.
+    // A new segment means real queue progress, so the backoff wake-up counter restarts here.
+    this.pumpRetryCount = 0;
+    if (this.pumpRetryTimer) { clearTimeout(this.pumpRetryTimer); this.pumpRetryTimer = null; }
     this.pumpGeneration(signal);
     return this.evidenceLabel(segment, bundle);
   }
 
   /**
-   * Background generation pump: read due jobs from the persistent ledger, then
-   * generate and commit them one at a time.
+   * Background generation pump: take due jobs from the persistent ledger, then generate and commit them one at a time.
    *
-   * This pump is fully decoupled from capture. It works from the disk-backed ledger,
-   * not an in-memory capture queue, so plugin reloads, stopped follow sessions, and
-   * closed media views do not lose unfinished segments.
+   * Fully decoupled from capture: it works from the ledger (disk), not an in-memory queue,
+   * so plugin reloads, stopped follows, and closed pages do not make it forget unfinished segments.
    *
-   * It is single-concurrency and idempotent: only one pump runs at a time, and
-   * concurrent calls await the same Promise. Failures do not propagate into capture;
-   * capture already succeeded, while generation outcome is recorded on the job.
+   * Single-concurrency and idempotent: one pump at a time, and repeated calls await the same Promise.
+   * Failures do not propagate to capture: capture already succeeded, and generation failure is recorded on the job.
    */
   pumpGeneration(signal = null) {
     if (!this.pipeline2) return null;
     if (this.generationPump) return this.generationPump;
     const run = (async () => {
       try {
-        // drain() selects the oldest eligible job by createdAtMs and respects REQUEUE backoff.
+        // drain() picks the oldest eligible job by createdAtMs and respects REQUEUE backoff.
         const summary = await this.pipeline2.drain({ signal: signal || undefined });
         for (const result of summary.results || []) {
           if (result.ok) this.afterSegmentCommitted(result.jobId, signal);
@@ -2308,19 +2387,34 @@ class VideoMarginPlugin extends Plugin {
         }
         return summary;
       } catch (error) {
-        // Record pump-level failures. The pump is no longer attached to capture, so a silent failure would leave notes unwritten forever.
+        // Pump failures must leave a trace: the pump is no longer attached to capture, so a silent failure means notes are never written.
         console.warn('[video-margin] 生成泵异常', error);
         if (!this.unloading) new Notice(`生成队列处理失败：${this.short(error)}`, 8000);
         return null;
       } finally {
         this.generationPump = null;
+        // Jobs in retry backoff do not wake up by themselves: the pump is only woken by persistence,
+        // and after the video ends there is no further persistence, so the queue would sit at 'pending N' forever.
+        // Add a bounded wake-up at a fixed interval (at most 6 times), then hand over to manual drain.
+        if (!this.unloading && !this.pumpRetryTimer && (this.pumpRetryCount || 0) < 6) {
+          try {
+            const counts = await this.pipeline2?.jobStore?.counts?.();
+            if (Number(counts?.pending) > 0) {
+              this.pumpRetryCount = (this.pumpRetryCount || 0) + 1;
+              this.pumpRetryTimer = setTimeout(() => {
+                this.pumpRetryTimer = null;
+                void this.pumpGeneration();
+              }, 20000);
+            }
+          } catch (_) { /* if counting fails, skip the extra wake-up; the next persist still wakes the pump */ }
+        }
       }
     })();
     this.generationPump = run;
     return run;
   }
 
-  /** Compatibility entry point for legacy callers: persist the segment, then await this pump cycle. */
+  /** Compatibility entry for legacy callers: persist the segment, then await this pump cycle. */
   async ingestIntoSegment(job, signal) {
     const label = await this.persistSegment(job, signal);
     await this.pumpGeneration(signal);
@@ -2328,30 +2422,30 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Run post-commit side effects after a segment is written: daily-note linking and TTS.
+   * Post-commit finish for one written segment: daily-note linking and speech.
    *
-   * These operations previously lived only in the legacy generateSegment path. Move
-   * them before removing that path so the migration does not silently remove features
-   * users already rely on.
+   * Both features used to hang only off the legacy generateSegment; move them before deleting that branch,
+   * or 'removing old code' would also remove features users actually rely on.
    *
-   * Both side effects are non-blocking: their failure must not turn a committed note
-   * into a failed job, but each failure must remain visible to the user.
+   * Two shared constraints:
+   *   - non-blocking: both are side effects, and failure must not turn 'this segment was written' into a failure;
+   *   - visible: failures must be reported, never silent, or the user thinks the setting did nothing.
    */
 
   /**
-   * Prime the course outline after the full subtitle set is available.
+   * Prime the course outline once the full subtitle set is available (fire and forget; failure does not block follow).
    *
-   * Planning during segment generation would use only the transcript ranges already
-   * processed, leaving the first segment without a course-wide outline. Start planning
-   * here without waiting; failure must not block follow.
+   * Generation reads the transcript only from processed segments, so without planning here
+   * the first segment never has an outline.
    */
   primeCourseOutline(binding) {
     const coordinator = this.pipeline2?.coordinator;
-    if (!coordinator || typeof coordinator.primeCourseOutline !== 'function') return;
+    if (!coordinator || typeof coordinator.primeCourseOutline !== 'function') return null;
     const cues = Array.isArray(binding?.cues) ? binding.cues : [];
-    if (cues.length < 20) return;
+    if (cues.length < 20) return null;
+    let task = null;
     try {
-      const task = Promise.resolve(binding?.videoMeta)
+      task = Promise.resolve(binding?.videoMeta)
         .catch(() => null)
         .then((videoMeta) => coordinator.primeCourseOutline({
           courseId: String(binding?.key || '').split('#')[0],
@@ -2365,13 +2459,33 @@ class VideoMarginPlugin extends Plugin {
     } catch (error) {
       this.notifyError('生成课程大纲', error, '不影响继续跟随');
     }
+    return task;
+  }
+
+  /**
+   * Wait for the whole-course outline (knowledge framework) before generation starts.
+   *
+   * The subtitle endpoint may be slow or fail, so bound the wait: continue without an outline
+   * rather than leaving 'start follow' stuck in preparation forever.
+   */
+  async waitForOutlineReady(binding, timeoutMs = 20000) {
+    if (!binding) return;
+    const timeout = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await Promise.race([
+      Promise.resolve(binding.subtitles).catch(() => null),
+      timeout(timeoutMs),
+    ]);
+    const task = this.primeCourseOutline(binding);
+    if (task && typeof task.then === 'function') {
+      await Promise.race([task.catch(() => ''), timeout(timeoutMs)]);
+    }
   }
 
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;
-    // All three post-commit actions require a destination note path; read it from the job ledger and skip when unavailable.
-    // A partially completed side effect must not make a committed job look failed.
+    // All three post-commit steps need the target note path, read from the job ledger; skip silently when unavailable
+    // (a half-finished side effect must not look like 'this segment failed' - the job itself is committed).
     const wantsFollowScrolled = this.settings.followScroll !== false;
     const wantsRollup = Number(this.settings.autoRollupEverySegments) > 0;
     if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled && !wantsRollup) return;
@@ -2401,7 +2515,7 @@ class VideoMarginPlugin extends Plugin {
           });
       }
     }).catch((error) => {
-      // A ledger-read failure affects only post-commit side effects; keep the committed job state and record the error.
+      // A ledger read failure only affects side effects; keep the job state, but leave a trace
       if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
   }
@@ -2419,23 +2533,24 @@ class VideoMarginPlugin extends Plugin {
   /**
    * Scroll the newly written segment into view without stealing focus.
    *
-   * During follow, the user may be operating the video (seeking or changing parts) or
-   * reading another pane. Calling setActiveLeaf() or focus() would steal the keyboard
-   * from the user, which is worse than not auto-scrolling.
+   * Why a hard constraint, not a preference: during follow the user is likely operating the video (seeking,
+   * switching parts) or reading another pane. Any setActiveLeaf / focus() steals the caret
+   * from the user - jumping away mid-typing is far worse than not auto-scrolling.
    *
-   * Use only the source-mode editor's own scroll API and never change activeLeaf:
-   * - Do nothing when the editor leaf is not active.
-   * - Detect manual upward scrolling from the actual viewport position, not only the
-   *   cursor. Appending text does not move the cursor, and users may read older content
-   *   while the cursor remains at the end.
-   * - Reading mode has no reliable "scroll to this line" API, so skip it.
+   * So use only the source-mode editor's own scroll API and never touch activeLeaf:
+   *   - when the editor's leaf is not the active leaf, leave it completely alone (scrolling would be invisible);
+   *   - detect upward scrolling from the real scroll position, not just the cursor:
+   *     appending does not move the cursor, so while reading older content at the top the cursor is still at the end -
+   *     judging by cursor alone would drag the user from the top to the bottom; conversely, a note never opened keeps the cursor at
+   *     line 0, so long notes would never scroll (silent failure).
+   *   - reading mode has no reliable 'scroll to this range' API, so skip it instead of shipping half a feature.
    */
   revealLatestSegment(file, signal) {
     if (signal?.aborted || this.unloading) return;
     const leaf = this.app.workspace.getLeavesOfType('markdown')
       .find((item) => item.view?.file?.path === file.path);
     if (!leaf) return;
-    // The user is not working in this leaf; do not activate it just to scroll.
+    // The user is not working in this leaf: do not activate it, so there is no point scrolling it.
     if (this.app.workspace.activeLeaf !== leaf) return;
     const editor = leaf.view?.editor;
     if (!editor) return;
@@ -2444,7 +2559,7 @@ class VideoMarginPlugin extends Plugin {
       const cursorLine = Number(editor.getCursor?.()?.line);
       const cursorNearEnd = !Number.isFinite(cursorLine) || lastLine - cursorLine <= 20;
 
-      // Use the viewport as the source of truth: do not interrupt the user while they are reading above the bottom.
+      // The viewport is the criterion: if the user is scrolled up (viewport not at the bottom), do not interrupt.
       const info = editor.getScrollInfo?.();
       const totalHeight = editor.getDoc?.()?.height;
       const hasScrollInfo = info && Number.isFinite(info.top) && Number.isFinite(info.height) && Number.isFinite(totalHeight);
@@ -2452,30 +2567,30 @@ class VideoMarginPlugin extends Plugin {
         const atBottom = info.top + info.height >= totalHeight - 24;
         if (!atBottom) return;
       } else if (!cursorNearEnd) {
-        // Fall back to cursor position when scroll metrics are unavailable; this is weaker but better than no protection.
+        // Fall back to the cursor when scroll metrics are unavailable (weaker, but better than nothing)
         return;
       }
-      // Pass center=false to scroll only far enough to reveal the line; center=true would leave half a screen of blank space.
-      // Scrolling does not move the cursor; this method never changes activeLeaf or explicitly focuses the editor.
-      // This method never changes the active leaf or explicitly focuses the editor.
+      // The second argument is center: false reveals the line, true centers the last line and leaves
+      // half a screen of blank space. It does not move the cursor; focus is untouched because this method
+      // never switches the active leaf and never focuses the editor.
       editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
     } catch (_) {
-      // Scroll failures do not affect note persistence and should not interrupt the user.
+      // Scroll failures do not affect the write and are not worth interrupting the user for
     }
   }
 
-  /** Return total video duration in milliseconds. Use zero when unavailable; the media fingerprint accepts zero and must not invent a duration. */
+  /** Total video duration in ms. Use 0 when unavailable - the media fingerprint accepts 0, never invent one. */
   durationMsOf(job) {
     const d = Number(job?.page?.last?.duration ?? job?.page?.first?.duration);
     return Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : 0;
   }
 
   /**
-   * Return a source label that distinguishes transcript evidence from other capture
-   * sources. ASR is evidence like a screenshot, but less reliable than native subtitles.
+   * Source label independent of the pipeline.
    *
-   * Labeling it only as a screenshot would hide that speech evidence exists; labeling
-   * it as subtitles would incorrectly imply the text came directly from the instructor.
+   * Transcription must show up here: it is evidence like a screenshot, but less reliable than subtitles.
+   * Labeling it a screenshot would make the user think the segment has no audio basis and suspect a missed note;
+   * folding it into subtitles would pass machine transcription off as the lecturer's words.
    */
   evidenceLabel(segment, bundle) {
     const hasText = Boolean(bundle?.subtitles?.length);
@@ -2491,7 +2606,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
 
-  /** Map error codes to concise UI messages without exposing credential material. */
+  /** Error code -> UI phrase (never contains key material). */
   shortCode(code) {
     return (
       {
@@ -2595,20 +2710,6 @@ class VideoMarginPlugin extends Plugin {
     } else await this.app.vault.process(file, apply);
   }
 
-  async cleanLegacyNote(file) {
-    const didWrite = await this.noteLedger.commit(() => file.path, () => this.readNote(file), async (raw, text) => {
-      await this.backupNote(file, raw, true);
-      await this.updateNote(file, raw, text);
-    }, (raw) => {
-      const result = L.legacyNoteMarkers(raw, this.settings.noteHeading || L.NOTE_HEADING);
-      if (result.text === raw) return null;
-      const heads = new Set(result.heads);
-      return { text: result.text, segments: result.segments, blocks: L.scanBlocks(result.text).blocks
-        .filter((block) => heads.has(block.start)).map((block) => digest(block.text)) };
-    });
-    new Notice(didWrite ? '已备份并清理旧版 Video Margin 标记' : '当前随堂笔记未发现旧版标记');
-  }
-
   applyEditor(editor, text) {
     const original = editor.getValue();
     if (original === text) return;
@@ -2620,7 +2721,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
 
-  /** Persist the complete subtitle set. */
+  /** Persist the full subtitle set. */
   noSubtitleReason(status) {
     if (status === 'locked') return '这集还没购买，只能看到试看内容；购买后才能获取完整字幕与笔记';
     if (status === 'login') return 'B 站字幕接口需要登录态，请确认当前 Web Viewer 已登录';
@@ -2653,19 +2754,15 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** Manually reorganize all plugin-owned entries with deduplication and a consistent structure. */
+  /** Tidy: let the model rewrite all managed entries (dedupe, unify structure). User-triggered only. */
   /**
-   * Reorganize only entries owned by this plugin in the current note.
+   * Tidy: let the model merge and dedupe entries this plugin wrote.
    *
-   * User-triggered operation. Never ask the model to rewrite the entire note.
-   *
-   * Safety boundary:
-   * - Process only entries with a legacy ownership marker or a unique matching ledger digest.
-   * - Preserve MX manual screenshot blocks, handwritten paragraphs, headings, and frontmatter.
-   * - Remove the managed blocks first, then insert the reorganized result by timestamp;
-   *   never replace the surrounding note.
-   * - Back up the original note under the plugin directory before writing so the user
-   *   can roll back if anything goes wrong.
+   * Safety boundary (this operation can silently destroy data, so the rules are fixed):
+   *   - only entries with a legacy marker or a unique matching ledger digest
+   *   - MX manual screenshot blocks, any handwritten paragraph, headings, and frontmatter are untouched
+   *   - remove managed blocks first, then insert the tidied result by timestamp instead of replacing the whole note
+   *   - back up to the plugin folder before writing so a failure can be rolled back
    */
   async tidy(s) {
     const view = s.view;
@@ -2683,7 +2780,7 @@ class VideoMarginPlugin extends Plugin {
     const managed = blocks.filter((b) => b.managed && (b.text.split('\n')[0].includes(L.VM_MARK)
       || (counts.get(digest(b.text)) === 1 && known.has(digest(b.text)))));
     if (managed.length < 2) {
-      new Notice(`只有 ${managed.length} 条本插件笔记，无需整理（手动截图与手写内容不参与）`, 5000);
+      new Notice(`只有 ${managed.length} 条可整理的托管条目，无需整理`, 5000);
       return;
     }
     new Notice(`正在整理 ${managed.length} 条…`);
@@ -2750,7 +2847,7 @@ ${payload}`;
     }
   }
 
-  /** Back up the original note in the plugin directory so a failed reorganization can be rolled back. */
+  /** Back up the original note in the plugin folder so a failed tidy can be recovered. */
   async backupNote(file, raw, required = false) {
     try {
       const dir = `${this.app.vault.configDir}/plugins/video-margin/_backup`;
@@ -2764,17 +2861,14 @@ ${payload}`;
   }
 
   /**
-   * Write the reorganized managed content back into the note.
-   *
-   * Remove only the original plugin-owned blocks, then insert the new entries in
-   * timestamp order. Preserve handwritten content, MX screenshots, and headings in
-   * their original positions.
+   * Write the tidied result back: remove the original managed blocks, then reinsert the new content by timestamp.
+   * Handwritten content, MX screenshots, and headings in between stay exactly where they are.
    */
   applyTidy(raw, managed, cleaned) {
-    // Remove only the lines belonging to plugin-owned blocks.
+    // Remove the managed blocks (only their own lines)
     let text = L.removeBlocks(raw, managed.map((b) => ({ start: b.start, bodyEnd: b.bodyEnd })));
 
-    // Split model output into entries and reinsert each item in timestamp order.
+    // Split the model output into entries and insert each by timestamp
     const pieces = [];
     const lines = cleaned.replace(/\r\n/g, '\n').split('\n');
     let cur = null;
@@ -2814,11 +2908,11 @@ ${payload}`;
   /* ---------------- Review cards (Issue #16) ---------------- */
 
   /**
-   * Store review cards in a separate file beside the course note, using a filename suffix.
+   * Review cards live next to the course note, with a filename suffix.
    *
-   * Do not put card content in the course note body. The Spaced Repetition plugin uses
-   * a standalone line containing `?` as a question/answer separator; embedding cards
-   * in the course note would turn ordinary questions in the prose into card separators.
+   * Why a separate file instead of the note body (a hard constraint from note/cards.js, honored here):
+   * the Spaced Repetition layout treats a standalone '?' line in the text as a question/answer separator.
+   * Cards inside the body would turn every question in the note into a card separator.
    */
   reviewCardsPath(file) {
     const dir = file.parent?.path && file.parent.path !== '/' ? `${file.parent.path}/` : '';
@@ -2827,41 +2921,42 @@ ${payload}`;
   }
 
   /**
-   * Determine whether a file is already a review-card file rather than a course note.
+   * Whether this file is itself a review-card file rather than a course note.
    *
-   * Users may naturally open a card file and invoke "Generate Review Cards" again.
-   * Prevent this from creating a doubled suffix and treating every existing `?`
-   * separator as course-note content.
+   * Why check: users naturally open a card file, read it, and click 'generate review cards' again;
+   * the active file is then the card file. Without this guard the plugin would generate cards from cards,
+   * producing '... · review cards · review cards.md', and its '?' separators
+   * would make the next run treat a separator-dense dirty note as input and amplify it.
    *
-   * Check the plugin-owned filename suffix rather than searching for #flashcards in
-   * the body, since a user may add that tag to an ordinary note.
+   * Use the suffix rather than searching for #flashcards in the body: the latter misfires on a handwritten
+   * note carrying that tag, while the filename rule is owned by this plugin.
    */
   isReviewCardsFile(file) {
     return / · 复习卡$/.test(String(file?.basename || ''));
   }
 
   /**
-   * Resolve the course note targeted by a review-card command.
+   * Resolve which note a review-card command acts on.
    *
-   * Consider the user's current context in this order:
-   * 1. The active Markdown file, which is the natural source when the user is reviewing a course note.
-   * 2. The note bound to the active media view, allowing generation while watching a video.
-   * 3. Return null when neither exists, so the command is hidden rather than appearing inert.
+   * Three sources, ordered by what the user is looking at right now:
+   *   1. the active Markdown file - the intuitive case: the user opens the course note body to review;
+   *   2. the note bound to the active media view - generation also works while watching a video;
+   *   3. neither -> return null, so the command is absent from the palette instead of doing nothing.
    *
-   * Prefer the active Markdown note: the shared when() predicate only recognizes media
-   * views, but review cards are commonly generated while the user is reading a note.
+   * Why 1 must come first: on device, when() recognized only media views,
+   * so the command vanished exactly when review is used - while reading the note.
    */
   reviewTargetFile() {
     const active = this.app.workspace.getActiveFile?.();
     if (active?.extension === 'md') {
-      // Do not use an active review-card file as its own source; that would create a doubled suffix and reprocess its '?' separators.
-      // The card file's question separators would be treated as course-note content and expand into malformed cards.
+      // A review-card file must not be its own source: that would create '<card> · review cards.md',
+      // and the card's '?' separators would be treated as body text and amplified.
       if (this.isReviewCardsFile(active)) return this.reviewCardsSourceOf(active);
       return active;
     }
     const view = this.activeView();
     if (!view) return null;
-    // Use the note bound to the active media view; offer binding once when no note is attached (choose=false avoids a picker).
+    // Use the note bound to the media view; when unbound, give binding one chance (choose=false, no picker).
     const meta = this.media.meta(view);
     const key = this.media.identity(meta);
     if (!key) return null;
@@ -2887,7 +2982,7 @@ ${payload}`;
     return null;
   }
 
-  /** Validate the completion conditions without writing files; shared by commands, natural playback end, and tests. */
+  /** Decide only, write nothing. Shared by commands, natural end, and tests. */
   async evaluateCourseCompletion(file, { manual = false, timeline = null } = {}) {
     if (!file || file.extension !== 'md') return null;
     const follow = this.followForFile(file);
@@ -2897,11 +2992,10 @@ ${payload}`;
   }
 
   /**
-   * Determine course completion, update frontmatter, and notify the user about the next review.
+   * Course completion: decide -> write frontmatter -> prompt the next review.
    *
-   * Do not treat video playback reaching the end as sufficient. Completion also requires
-   * adequate coverage, an empty queue, and no failed jobs. Manual confirmation may waive
-   * the requirement to finish playback naturally, but never waives coverage or job-state checks.
+   * Do not treat 'video ended' as completion: watch coverage, an empty queue, and no failed jobs are all required;
+   * manual confirmation only waives 'natural playback end', never coverage or job state.
    */
   async markCourseComplete(file, { manual = false, quiet = false } = {}) {
     const result = await this.evaluateCourseCompletion(file, { manual });
@@ -2914,15 +3008,15 @@ ${payload}`;
       return result;
     }
     await this.writeCourseFrontmatter(file, result);
+    const assetResult = await this.finalizeCourseAssetsSafely(file);
     if (!quiet) new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
+    if (!quiet && assetResult.failed?.length) new Notice(`课程完成，${assetResult.failed.length} 个附件未能处理`, 8000);
+    if (!quiet && assetResult.attachmentPath) new Notice('课程图片附件索引已更新', 5000);
     this.sync();
     return result;
   }
 
-  /**
-   * Update frontmatter atomically, changing only fields owned by this plugin and
-   * preserving user properties and tags.
-   */
+  /** Write frontmatter atomically; overwrite only plugin-owned fields and keep user properties and tags. */
   async writeCourseFrontmatter(file, result) {
     const fileManager = this.app.fileManager;
     if (!fileManager?.processFrontMatter) throw new Error('当前 Obsidian 不支持写入笔记属性');
@@ -2931,10 +3025,10 @@ ${payload}`;
     const due = reviewDueFrom();
     await fileManager.processFrontMatter(file, (frontmatter) => {
       Object.assign(frontmatter, fields);
-      // Fill completion and review fields only when absent; repeated execution must not overwrite the original completion date or a user-edited next-review date.
-      // Preserve a next-review date already changed by the user or the review workflow.
-      // Use the date of the first real playback sample for started_at; fall back to today only when no sample exists.
-      // Do not substitute the completion date for the course start date; cross-day learning would become inaccurate.
+      // Completion date and review plan fill blanks only: rerunning must not overwrite the first completion date
+      // or a next-review date already changed by the user or the review workflow.
+      // started_at comes from the first real playback sample; fall back to today only when no sample exists,
+      // never substituting the completion date for the course start date (cross-day learning would skew).
       const startedAt = Number.isFinite(result.startedAtMs) ? localDateString(result.startedAtMs) : today;
       frontmatter.started_at = frontmatter.started_at || startedAt;
       frontmatter.completed_at = frontmatter.completed_at || today;
@@ -2948,17 +3042,43 @@ ${payload}`;
     });
   }
 
+  async finalizeCourseAssetsSafely(file) {
+    try {
+      const finalize = this.pipeline2?.finalizeCourseAssets;
+      if (typeof finalize !== 'function') {
+        return { policy: this.settings.courseAssetRetention || RETENTION_POLICY.CLEANUP, removed: [], failed: [], retained: [], attachmentPath: null };
+      }
+      const result = await finalize({
+        targetPath: file.path,
+        courseTitle: file.basename,
+        policy: this.settings.courseAssetRetention || RETENTION_POLICY.CLEANUP,
+      });
+      this.lastCourseAssetRetention = { targetPath: file.path, atMs: Date.now(), ...result };
+      return result;
+    } catch (error) {
+      console.error('[video-margin] course asset retention failed', error);
+      const result = {
+        policy: this.settings.courseAssetRetention || 'cleanup',
+        removed: [],
+        retained: [],
+        failed: [{ reason: error?.message || String(error) }],
+        attachmentPath: null,
+      };
+      this.lastCourseAssetRetention = { targetPath: file?.path || null, atMs: Date.now(), ...result };
+      return result;
+    }
+  }
+
   /**
-   * Finalize a naturally completed playback only after capture persistence has settled.
+   * Finish after natural playback ends: wait for persistence to settle before deciding completion.
    *
-   * FollowSession.whenIdle() guarantees the last segment's persist() has reached a
-   * terminal state (success or explicit failure), so it is visible in JobStore.
-   * This is a semantic barrier, not an arbitrary delay. The previous queueMicrotask
-   * and polling approach could miss a final segment that was still being persisted.
+   * FollowSession.whenIdle() guarantees the timing: when control reaches here, the last segment's persist()
+   * has reached a terminal state (success or explicit failure), so JobStore sees it. This is not 'wait longer'
+   * but waiting for a well-defined state; the old implementation used queueMicrotask plus polling and could miss
+   * a last segment that was still persisting.
    *
-   * If outcome.stalled is true, persistence failed and work remains queued. Do not
-   * write completion metadata or tell the user all notes are finished; report the
-   * actual failure reason instead.
+   * outcome.stalled means persistence failed and segments remain queued: do not write completion,
+   * do not claim everything is written, and surface the failure reason to the user.
    */
   async handleFollowEnded(follow, snapshot, outcome = null) {
     const file = follow?.binding?.file;
@@ -2975,7 +3095,13 @@ ${payload}`;
         if (!result) return;
         if (result.courseCompleted) {
           await this.writeCourseFrontmatter(file, result);
+          const assetResult = await this.finalizeCourseAssetsSafely(file);
           new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
+          if (assetResult.failed?.length) new Notice(`课程完成，${assetResult.failed.length} 个附件未能处理`, 8000);
+          if (assetResult.attachmentPath) new Notice('课程图片附件索引已更新', 5000);
+          // Completion must leave the session in a terminal state: otherwise the bar stays on 'waiting to record'
+          // and the user believes follow is still running when no new segment will arrive.
+          this.finishFollowSession(follow, '课程已完成');
           this.sync();
           return;
         }
@@ -2983,9 +3109,9 @@ ${payload}`;
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
         }
-        // When no jobs remain, waiting longer cannot change the outcome: insufficient coverage, reaching the end, or cancelled segments are deterministic results.
-        // These outcomes are deterministic. Report the actual reason immediately instead of waiting 60 seconds to say processing is still underway.
-        // Capture persistence has settled; any remaining pending work belongs to the generation pump.
+        // With no pending segments, waiting longer cannot complete: low coverage, reaching the end, or cancelled segments
+        // are deterministic outcomes, so report the real reason immediately instead of spinning for 60 s and saying 'still processing'.
+        // Capture persistence has settled (the barrier passed), so any pending here is generation-pump progress.
         if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
@@ -2999,14 +3125,30 @@ ${payload}`;
   }
 
   /**
-   * Resolve the course note associated with a review-card file.
+   * Give a follow session a clear terminal state: stop sampling, update the label, remove it from the follower set.
+   * Only for paths where this follow really ended (course completion), not for short backlogs.
+   */
+  finishFollowSession(follow, label) {
+    const session = [...this.sessions.values()].find((item) => item.follow === follow);
+    if (session) {
+      session.enabled = false;
+      session.phase = 'done';
+      session.label = label;
+      this.paint(session);
+    }
+    try { follow?.stop?.(); } catch (_) { /* idempotent stop */ }
+    if (follow) this.followers.delete(follow);
+    this.syncStatusBar();
+  }
+
+  /**
+   * Resolve the course note behind a review-card file.
    *
-   * Use only deterministic information already stored in the card file:
-   * 1. The `> Source note: [[path]]` reference written by buildCardsFile().
-   * 2. The filename suffix, mapping `X · Review Cards.md` back to `X.md` in the same folder.
+   * Two sources, both using only deterministic information already in the card file:
+   *   1. the '> source note: [[path]]' line in the card body (written by buildCardsFile);
+   *   2. the filename suffix: 'X · review cards.md' -> 'X.md' in the same folder.
    *
-   * Return null when neither source resolves. Never treat the card file itself as the
-   * course note.
+   * Return null when neither resolves - let the command disappear instead of treating the card file as the course note.
    */
   reviewCardsSourceOf(cardsFile) {
     const dir = cardsFile.parent?.path && cardsFile.parent.path !== '/' ? `${cardsFile.parent.path}/` : '';
@@ -3018,16 +3160,15 @@ ${payload}`;
   }
 
   /**
-   * Rebuild course context from the course-note Markdown body before generating cards.
+   * Rebuild course context from the course note body, then generate review cards.
    *
-   * Do not use an in-memory index: the production coordinator rebuilds context from
-   * rawSnapshot on every generation and does not retain a long-lived context instance.
-   * Using a separate in-memory source here would create two authorities; after restart,
-   * the index could be empty while the note still contains all course content.
+   * Why rebuild from the body instead of a memory index:
+   * the production path (coordinator.generateAndCommit) keeps no long-lived context instance;
+   * it calls rebuildFromMarkdown(rawSnapshot) every time. Cards reading a memory index
+   * would become a second source of truth: after a restart the index is empty and the user sees the cards vanish.
+   * The body is authoritative data; align with it.
    *
-   * The Markdown body is the source of truth.
-   *
-   * @param {TFile} file Target course note resolved by reviewTargetFile(); do not guess a path.
+   * @param {TFile} file target course note (resolved by reviewTargetFile; do not guess here)
    */
   async makeReviewCards(file) {
     try {
@@ -3041,32 +3182,32 @@ ${payload}`;
       // Markdown-rebuilt concept/formula/example IDs remain stable per course.
       const context = rebuildContextFromMarkdown(raw, { courseId });
       /*
-       * Review cards may reference only local image files that exist in the current Vault.
+       * Cards may reference only local images that really exist in the Vault; broken links stay out of review material.
        *
-       * An Obsidian embed such as ![[figure.png]] is a wikilink, not a filesystem path.
-       * Images often live in subfolders such as assets/.
-       * getAbstractFileByPath('figure.png') may return null because the link path must be resolved relative to the source note.
-       * A real run reproduced this: the note contained an image embed, but the generated card file had no image links.
-       * The original note contained valid image embeds, but the generated card file had none even though imagePaths was populated during context rebuilding.
+       * Key point: ![[some-image.png]] is an Obsidian wikilink, not a path.
+       * Images often live in subfolders such as assets/, and then
+       * getAbstractFileByPath('some-image.png') returns null, so this filter drops every image -
+       * exactly what happened on device: the note contained ![[vm-test-board.png]]
+       * but the generated card file had no embeds, while imagePaths was fine during context rebuild.
        *
-       * Resolve embeds with getFirstLinkpathDest(linkpath, sourcePath), which follows Obsidian's own link-resolution rules.
-       * This checks the source folder first and then resolves matching files across the Vault.
-       * Resolve the link to a real Vault-relative path before writing the embed so the card remains clickable.
+       * The correct approach is the link-resolution API: getFirstLinkpathDest(linkpath, sourcePath)
+       * follows Obsidian's own rules (same folder first, then a Vault-wide name match) to find the real file.
+       * On success, replace the path with the real relative path so the embed in the card is clickable.
        */
       const resolveImage = (candidate) => {
         const raw = String(candidate || '').trim().replace(/\\/g, '/');
         if (!raw) return null;
         const isImage = (p) => /\.(?:png|jpe?g|webp)$/i.test(String(p || ''));
-        // 1. Try it as a complete path first (for example, ![](attachments/x.png)).
+        // 1) Try it as a full path first (![](attachments/x.png) yields a path here)
         const direct = this.app.vault.getAbstractFileByPath(raw);
         if (direct && isImage(direct.path || raw)) return direct.path || raw;
-        // 2. Resolve an Obsidian wikilink (for example, ![[x.png]]) relative to the source note.
+        // 2) Otherwise resolve a wikilink (![[x.png]]) relative to the source note's folder
         const linkpath = raw.replace(/^\.\//, '');
         const resolved = this.app.metadataCache?.getFirstLinkpathDest?.(linkpath, file.path)
           || this.app.vault.getFirstLinkpathDest?.(linkpath, file.path)
           || null;
         if (resolved && isImage(resolved.path)) return resolved.path;
-        // 3. Discard unresolved links; a broken embed is worse than omitting the image.
+        // 3) Otherwise drop it: a broken link in the card is worse than no image
         return null;
       };
       for (const collection of [context.concepts, context.formulas, context.examples]) {
@@ -3082,13 +3223,13 @@ ${payload}`;
         sourceUrl,
       });
       if (!units.length) {
-        // Empty context is valid for handwritten notes or notes without concept/formula/example sections.
-        // Report that no reviewable content was found instead of creating an empty file that looks like a plugin failure.
+        // An empty context is not an error: it may be a handwritten note or a note with no concept/formula/example sections yet.
+        // Say 'no reviewable content' instead of creating an empty file that looks like a broken plugin.
         //
-        // Still reconcile an existing card file: the course note may have been reorganized or edited so that none of the previous review units remain.
-        // Remove stale cards rather than letting the user study material that no longer exists in the current note.
-        // The ten existing cards were stale; the current note no longer contained any reviewable units.
-        // Outdated cards can teach incorrect content and are worse than having no cards.
+        // But an existing card file must be handled: the note may have been tidied or edited until no reviewable units remain,
+        // while the old cards still exist. On device, deleting and regenerating revealed
+        // those 10 cards were stale and the current logic should produce none.
+        // Keeping stale cards makes the user study wrong content, worse than having no cards.
         const stale = this.app.vault.getAbstractFileByPath(this.reviewCardsPath(file));
         if (stale) {
           await this.app.vault.delete(stale);
@@ -3129,8 +3270,8 @@ ${payload}`;
         });
         const check = cards.validateCards(nextContent, preservedState.cards.length);
         if (!check.ok) {
-          // A validation failure means the Spaced Repetition plugin may parse the card file incorrectly (for example, an extra '?' could create an empty card).
-          // Prefer not writing the file to producing cards that appear valid but are misaligned.
+          // A validation failure means the card format would break the review plugin (an extra '?' line becomes an empty card).
+          // Prefer writing nothing over producing a file that looks valid but is misaligned.
           throw new Error(`卡片格式校验未通过：${check.reasons.join('；')}`);
         }
         return nextContent;
@@ -3159,13 +3300,13 @@ ${payload}`;
   }
 
   /**
-   * Open the review-card file associated with this course.
+   * Open this course's review cards.
    *
-   * Do not guess the user's review plugin or command ID; Spaced Repetition/FSRS integrations may expose different commands.
-   * A guessed command would produce a button that appears to do nothing.
-   * Tell the user which review plugin should handle the next step.
+   * Do not guess the user's review plugin or command ID: Spaced Repetition / FSRS integrations differ,
+   * and a wrong guess means a click that does nothing. Only do what is certain: open the card file
+   * and say in the notice which plugin should take the next step.
    *
-   * @param {TFile} file Course note resolved by reviewTargetFile()
+   * @param {TFile} file course note (resolved by reviewTargetFile)
    */
   async openReviewCards(file) {
     try {
@@ -3201,18 +3342,18 @@ ${payload}`;
     await this.audio.play().catch(() => {});
   }
 
-  /* ---------------- API credentials ---------------- */
-  /** Save the API key and verify it by reading it back; return the actual reason for any failure. */
+  /* ---------------- Credentials ---------------- */
+  /** Save the key: verify by reading it back; report the real reason for any failure. */
   async saveKey(value) {
     const r = await this.secrets.set(value);
     if (!r.ok) return r;
 
     if (r.storage === 'settings') {
-      // Older Obsidian versions do not expose SecretStorage; preserve compatibility through data.json and show the plaintext warning in settings.
+      // Older Obsidian versions have no SecretStorage: fall back to data.json with an explicit warning in settings.
       this.settings.apiKey = String(value || '').trim();
       await this.saveData(this.settings);
     } else if (this.settings.apiKey) {
-      // Remove the legacy plaintext copy only after SecretStorage write and read-back verification both succeed.
+      // Remove the legacy plaintext copy only after SecretStorage write and read-back both succeed.
       this.settings.apiKey = '';
       await this.saveData(this.settings);
     }
@@ -3223,8 +3364,8 @@ ${payload}`;
     const result = await this.secrets.clear();
     if (!result.ok) return result;
 
-    // Clear the plaintext copy only after SecretStorage deletion or the legacy data.json fallback has succeeded.
-    // Only then remove the plaintext copy and persist the updated settings.
+    // Delete the plaintext copy and persist only after SecretStorage deletion,
+    // or the legacy data.json fallback, has succeeded.
     if (this.settings.apiKey || result.storage === 'settings') {
       this.settings.apiKey = '';
       await this.saveData(this.settings);
@@ -3232,14 +3373,14 @@ ${payload}`;
     return result;
   }
 
-  /* ---------------- Diagnostics and tests ---------------- */
+  /* ---------------- Tests ---------------- */
   async debugDump() {
     const view = this.activeView();
     const out = { active: Boolean(view), at: new Date().toISOString() };
-    // The diagnostic export is a user-shareable file, not an internal log. Raw URLs may contain bvid/cid/auth_key.
-    // Subtitle URLs and cookie names are private and must not be exported verbatim.
-    // Troubleshooting needs to answer whether login failed, which host failed, and whether subtitles were retrieved.
-    // Hostnames, counts, and sizes provide that information without exposing private data.
+    // The diagnostic export is a user-facing file, not an internal log: raw URLs carry bvid/cid/auth_key,
+    // and subtitle URLs plus cookie names are private, so neither may be exported verbatim.
+    // Troubleshooting needs to know whether login failed, which host failed, and whether subtitles arrived;
+    // hostnames, counts, and lengths answer that without exposing private data.
     const safeHost = (value) => {
       try {
         const url = new URL(String(value || ''));

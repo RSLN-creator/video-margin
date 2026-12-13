@@ -75,9 +75,16 @@ function classifyParagraphOwnership(index, managedTexts = []) {
   const protectedIds = [];
   for (const paragraph of index?.paragraphs || []) {
     const text = normalizeForDuplicate(paragraph.text);
+    // A heading line is not a body paragraph: the assembler demotes the model's `##` to `###` while the
+    // draft still says `##`, so a raw comparison marks every heading as hand-written or of unknown
+    // origin and the whole-note rollup stays deferred forever. Compare with the heading marker stripped;
+    // the heading text must still appear in the draft, so a hand-written heading is not mistaken for managed.
+    const trimmed = paragraph.text.trim();
+    const headingOnly = !/\n/.test(trimmed) ? /^#{1,6}\s+(.+)$/.exec(trimmed) : null;
+    const comparable = headingOnly ? normalizeForDuplicate(headingOnly[1]) : text;
     const pluginCallout = /^>\s*\[!question\]-\s*待核实/.test(paragraph.text.trim());
     const pluginImage = /^!\[\[[^\]]+\]\]/.test(paragraph.text.trim());
-    const traceable = text && corpus.includes(text);
+    const traceable = comparable && corpus.includes(comparable);
     (traceable || pluginCallout || pluginImage ? managedIds : protectedIds).push(paragraph.id);
   }
   return { managedIds, protectedIds };

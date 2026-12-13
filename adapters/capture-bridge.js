@@ -230,6 +230,11 @@ async function toSegment(job, { durationMs = 0, nowMs = Date.now(), transcripts 
   const media = mediaFromBinding(binding, { durationMs });
   // Category, uploader, and description inform note organization. Keep null on lookup
   // failure; a metadata request failure must not discard the segment's other evidence.
+  // Image time links need the original video URL (BV `p` parameter, cheese episode link).
+  // Earlier only the identity key was stored, so the embedder knew atMs but could not build a clickable link.
+  if (binding.meta?.video) media.url = String(binding.meta.video);
+  // Category/uploader/description decide knowledge versus record organization.
+  // Missing values stay null; a metadata failure must not discard the segment's other evidence.
   if (binding.videoMeta) {
     media.videoMeta = await Promise.resolve(binding.videoMeta).catch(() => null);
   }

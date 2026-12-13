@@ -76,7 +76,7 @@ test('production prompt leaves structure to NotePlan and evidence; catalogue sta
     title: '模电测试课程',
     sequence: '[00:01.0] 字幕（sub-1）：KCL 节点电流方程',
   });
-  assert.equal(PROMPT_VERSION, '3.21.0');
+  assert.equal(PROMPT_VERSION, '3.22.5');
   assert.doesNotMatch(message, /可选模板库与本段推荐/);
   assert.doesNotMatch(message, /本门课的笔记形态建议/);
   assert.match(message, /本段直接证据/);

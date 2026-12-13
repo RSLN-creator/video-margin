@@ -188,7 +188,26 @@ function stripContinuationSuffix(title) {
   return null;
 }
 
+/**
+ * Obsidian treats only `$...$` and `$$...$$` as math, yet the model still emits
+ * `\(...\)` and `\[...\]`, which render as literal backslashes in reading view.
+ * This converts them deterministically and leaves fenced code blocks untouched.
+ */
+function normalizeMathDelimiters(markdown) {
+  const text = String(markdown || '');
+  if (!text.includes('\\(') && !text.includes('\\[')) return text;
+  return text.split(/(```[\s\S]*?```)/g).map((part) => {
+    if (part.startsWith('```')) return part;
+    return part
+      .replace(/\\\[([\s\S]*?)\\\]/g, (_, body) => `$$\n${String(body).trim()}\n$$`)
+      .replace(/\\\(([\s\S]*?)\\\)/g, (_, body) => `$${String(body).trim()}$`);
+  }).join('');
+}
+
 function normalizeSection(draft, { sections = [], currentSectionId = null } = {}) {
+  if (draft && typeof draft.markdown === 'string') {
+    draft = { ...draft, markdown: normalizeMathDelimiters(draft.markdown) };
+  }
   // Use the body as a fallback when the title carries no useful information; repeated prompt revisions did not reliably fix weak generic titles.
   const titled = sectionTitle.improveSectionTitle(draft);
   if (titled.replaced) draft = titled.draft;
@@ -327,7 +346,37 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
   const tailArr = lines.slice(end);
    // Trim trailing blank lines and append with exactly one blank-line separator.
   while (head.length > start + 1 && !head[head.length - 1].trim()) head.pop();
-  const merged = [...head, '', block.text.trimEnd()];
+  // When the new block repeats a heading that an existing section already uses, drop that heading
+  // line: the content stays, but no second same-named section appears. Otherwise the next assembly
+  // rejects the whole segment for a duplicate section title (measured: a repeated section blocked twice).
+  const seenTitles = new Set();
+  for (const line of head) {
+    const m = /^(#{1,6})\s+(.+)$/.exec(line.trim());
+    if (m) seenTitles.add(m[2].trim().toLowerCase());
+  }
+  const blockLines = block.text.trimEnd().split('\n');
+  let fence = null;
+  const deduped = [];
+  for (const line of blockLines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!fence) fence = marker;
+      else if (fence === marker) fence = null;
+      deduped.push(line);
+      continue;
+    }
+    if (!fence) {
+      const m = /^(#{1,6})\s+(.+)$/.exec(line.trim());
+      if (m) {
+        const key = m[2].trim().toLowerCase();
+        if (seenTitles.has(key)) continue;
+        seenTitles.add(key);
+      }
+    }
+    deduped.push(line);
+  }
+  const merged = [...head, '', deduped.join('\n')];
   const tail = tailArr.length ? ['', ...tailArr] : [''];
   return mergeNoteCallouts([...merged, ...tail].join('\n'));
 }
@@ -389,6 +438,7 @@ module.exports = {
   CONTINUATION_SUFFIXES,
   demoteManagedHeadings,
   normalizeSection,
+  normalizeMathDelimiters,
   assembleBlock,
   mergeIntoNote,
   uncertainCalloutItems,

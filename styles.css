@@ -1240,6 +1240,28 @@ button.vm-mini-switch::after {
   background: rgba(255, 255, 255, 0.48);
 }
 
+/*
+ * Collapsed state is one independent circular Fairy, not a cut-out segment of
+ * the bar. The orb rules below own the 44x44 size; this block only removes the
+ * plate, shadow, and status pill. Do not redeclare width/height here: the old
+ * 48px and 44px rules conflicted and rendered a 44x48 ellipse whose eye overflowed.
+ */
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] {
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"]::before,
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"]::after {
+  display: none;
+}
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-status,
+.vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-orb {
+  display: none;
+}
+
 /* Follow-first: land as soon as the pointer moves, no sluggish transition */
 .vm-lens {
   transition:
@@ -1291,9 +1313,22 @@ button.vm-mini-switch::after {
   inline-size: 44px;
   min-inline-size: 44px;
   block-size: 44px;
+  min-block-size: 44px;
+  aspect-ratio: 1;
   padding: 0;
   justify-content: center;
   border-radius: 50%;
+}
+.vm-toolbar-slot > .vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-rec {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  min-inline-size: 40px;
+  margin: 0;
+}
+.vm-toolbar-slot > .vm-bar[data-collapsed="1"][data-collapse-mode="orb"] .vm-eye {
+  width: 36px;
+  height: 36px;
 }
 .vm-bar[data-collapsed="1"] .vm-rec {
   flex: 0 0 34px;
@@ -2213,3 +2248,9 @@ button.vm-settings-nav-link:focus-visible {
   .vm-home-review-actions { align-items: flex-start; flex-direction: column; }
 }
 
+/* Settings ledger stats: a per-course sortable table that keeps native control density */
+.vm-usage-sort { display: flex; gap: 8px; margin: 8px 0; }
+.vm-usage-sort button { font-size: 12px; padding: 2px 10px; }
+.setting-item-description table { border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+.setting-item-description table th,
+.setting-item-description table td { border: 1px solid var(--background-modifier-border); padding: 3px 8px; text-align: left; }

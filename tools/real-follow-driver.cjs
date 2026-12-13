@@ -118,10 +118,10 @@ async function waitForVideo(app, view, timeoutMs = 60000) {
   while (Date.now() < deadline) {
     const guest = view?.containerEl?.querySelector?.('webview');
     if (guest?.isConnected) {
-      const state = await guest.executeJavaScript(
+      const state = await Promise.resolve().then(() => guest.executeJavaScript(
         "(()=>{const v=document.querySelector('video');return v?{ok:true,ready:Number.isFinite(v.duration),duration:v.duration,current:v.currentTime,paused:v.paused,url:location.href}:{ok:false,url:location.href}})()",
         true,
-      ).catch((error) => ({ ok: false, error: error.message }));
+      )).catch((error) => ({ ok: false, error: error.message }));
       if (state?.ok && state.ready) return state;
     }
     await sleep(1000);
@@ -288,6 +288,12 @@ async function readRunState({ leafId, beforeJobs, targetPath }) {
       text: note,
     },
     notePlans,
+    assetRetention: {
+      policy: p.settings.courseAssetRetention || 'cleanup',
+      lastFinalization: p.lastCourseAssetRetention?.targetPath === targetPath
+        ? p.lastCourseAssetRetention
+        : null,
+    },
     diagnostic,
   };
 }
@@ -417,6 +423,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
     notePlans: [],
     diagnostic: null,
     session: null,
+    assetRetention: { policy: 'cleanup', lastFinalization: null },
   };
   const committed = finalState.jobs.filter((job) => job.status === 'committed').length;
   const pendingJobs = finalState.jobs.filter((job) => ![
@@ -458,6 +465,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
     session: finalState.session,
     observations,
     diagnostic: finalState.diagnostic,
+    assetRetention: finalState.assetRetention,
     jobs: finalState.jobs,
     notePlans: finalState.notePlans,
     noteTail: finalState.note.text.slice(-4000),
@@ -508,6 +516,7 @@ async function stopRun({ leafId, previousInterval, previousAdaptive }) {
       jobId: job.id,
       diagnostics: job.visualDiagnostics,
     })),
+    assetRetention: result.assetRetention,
     quality: result.quality,
     screenshot,
   };

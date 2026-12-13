@@ -425,3 +425,27 @@ test('待核实区块里的"待核对"式措辞不会被误判为正文占位语
   assert.equal(PLACEHOLDER_PATTERN.test(bodyOnly), false, '正文主体必须干净');
   assert.ok(block.text.includes('需人工核对'), '待核实文字本身可以出现，不得为过断言而删除');
 });
+
+test('新块重复既有章节标题时不再制造第二个同名标题', () => {
+  const before = '## 随堂笔记\n\n### 共集电极电路\n\n第一段。\n';
+  const after = mergeIntoNote(before, { text: '### 共集电极电路\n\n第二段。\n' });
+  assert.equal((after.match(/### 共集电极电路/g) || []).length, 1);
+  assert.ok(after.includes('第二段。'));
+  assert.deepEqual(validateAssembly(before, after), { ok: true });
+});
+
+test('同一新块内部重复标题也只保留一个', () => {
+  const before = '## 随堂笔记\n\n### 开头\n\n甲。\n';
+  const after = mergeIntoNote(before, { text: '### 乙\n\n乙一。\n\n### 乙\n\n乙二。\n' });
+  assert.equal((after.match(/### 乙/g) || []).length, 1);
+  assert.ok(after.includes('乙一。') && after.includes('乙二。'));
+});
+
+test('公式定界符统一成 Obsidian 可渲染的 $ / $$', () => {
+  const { normalizeMathDelimiters } = require('../note/markdown-assembler');
+  const input = '行内 \\(a^2+b^2\\) 与块级 \\[\\frac{a}{b}\\]。\n\n```\n\\(代码里不动\\)\n```\n';
+  const out = normalizeMathDelimiters(input);
+  assert.ok(out.includes('$a^2+b^2$'));
+  assert.ok(out.includes('$$\n\\frac{a}{b}\n$$'));
+  assert.ok(out.includes('\\(代码里不动\\)'));
+});

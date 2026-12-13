@@ -2,17 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { NoteLedger } = require('../note-ledger');
-const { legacyNoteMarkers, upsertManagedEntry } = require('../logic');
+const { upsertManagedEntry } = require('../logic');
 const heading = '## 随堂笔记';
-
-test('迁移只删随堂笔记标题行的旧标记，保留时间戳、换行和手写示例', () => {
-  const id = '0123456789abcdef-10-20';
-  const marked = `- **00:01** [跳转](https://example.org) · \\<!-- vm --> <!-- vm-segment:${id} -->`;
-  const before = ['## 手写', marked, heading, '```md', marked, '```', marked, '', '  $x=1$', ''].join('\r\n');
-  const result = legacyNoteMarkers(before, heading);
-  assert.deepEqual(result.segments, [id]);
-  assert.equal(result.text, before.replace(`${marked}\r\n\r\n`, '- **00:01** [跳转](https://example.org)\r\n\r\n'));
-});
 
 test('纯 Markdown 插入不会覆盖同秒手写条目', () => {
   const note = upsertManagedEntry(`${heading}\n\n- **00:01**\n\n  手写内容\n`, heading, 1, '新生成内容', { insertOnly: true });

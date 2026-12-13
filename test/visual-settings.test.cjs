@@ -220,8 +220,20 @@ test('五个 MVP 主题各自承载明确分组，模型与预算不再藏进高
   assert.deepEqual(groups(0), ['链路状态', '库授权', '采集行为', '字幕来源']);
   assert.deepEqual(groups(1), ['访问密钥', '诊断与费用', '模型与预算', '输入输出预算']);
   assert.deepEqual(groups(2), ['笔记与命名', '上下文与篇幅', '语言与写作偏好']);
-  assert.deepEqual(groups(3), ['截图与配图']);
+  assert.deepEqual(groups(3), ['截图与配图', '课后附件']);
   assert.deepEqual(groups(4), ['整理与恢复']);
+});
+
+test('课后附件设置默认为清理并保存保留模式选择', async () => {
+  const view = render();
+  const dropdown = view.records
+    .flatMap((record) => record.controls)
+    .find((control) => control.kind === 'dropdown' && control.field === 'courseAssetRetention');
+  assert.ok(dropdown, '课后附件处理必须有真实设置控件');
+  assert.equal(dropdown.value, 'cleanup');
+  assert.deepEqual(dropdown.options.map(([value]) => value), ['cleanup', 'retain-index']);
+  await dropdown.onChange('retain-index');
+  assert.equal(view.plugin.settings.courseAssetRetention, 'retain-index');
 });
 
 

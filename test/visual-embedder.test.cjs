@@ -371,13 +371,14 @@ test('外部图片能进正文（上一版只收 VIDEO_CROP，搜到也用不上
     section: { action: 'continue', sectionId: 's' },
     markdown: 'PN 结加正向电压时导通。',
     evidenceRefs: [],
-    visualRequests: [{ relatedTopic: 'PN 结示意图', alt: 'PN 结示意图' }],
+    visualRequests: [{ relatedTopic: 'PN 结示意图', alt: 'PN 结示意图', sourceEvidenceRefs: ['evidence-frame-62000'] }],
   };
   const result = await embedVisuals(draft, [externalAsset()], { exists: async () => true });
 
   assert.ok(result.draft.markdown.includes('![['), '外部图片必须写进正文');
   assert.equal(result.inserted.length, 1);
   assert.equal(result.inserted[0].path, 'Video Notes/_assets/BV1xx/sha256-cccccccccccccccc.png');
+  assert.equal(result.inserted[0].atMs, 62000, '外部参考图继承其课堂证据的时间锚');
 });
 
 test('外部图片的图注带来源页、作者与许可（否则无法核实也无法署名）', async () => {
@@ -475,4 +476,88 @@ test('插入图片时保留可信来源证据、时间与知识主题元数据',
   assert.equal(result.inserted[0].atMs, 671000);
   assert.deepEqual(result.inserted[0].sourceEvidenceRefs, ['subtitle-1', 'frame-1']);
   assert.equal(result.inserted[0].relatedTopic, '极化强度');
+});
+
+test('视频截图带 Media 格式时间链接', () => {
+  const { videoTimeLink } = require('../note/visual-embedder');
+  const bv = videoTimeLink('https://www.bilibili.com/video/BV1Hu411s7J1?p=9', 29311);
+  assert.equal(bv, '[00:29.31](https://www.bilibili.com/video/BV1Hu411s7J1?p=9&t=29.311000#t=00:29.31)');
+  const cheese = videoTimeLink('https://www.bilibili.com/cheese/play/ep1658777', 5000);
+  assert.match(cheese, /\?t=5\.000000#t=00:05\.00/);
+  assert.equal(videoTimeLink('', 5000), '');
+});
+
+test('相邻片段同一知识点的近似截图只插入一次', async () => {
+  const request = { alt: '共射特性', relatedTopic: '共射电路输入输出电阻' };
+  const first = await insertImages(
+    { markdown: '共射电路输入输出电阻都属中等。', matched: [{ asset: asset({ assetId: 'sha256-1111111111111111', atMs: 120000 }), request }] },
+    { exists: async () => true },
+  );
+  assert.equal(first.inserted.length, 1);
+  const second = await insertImages(
+    { markdown: '共射电路输入输出电阻都属中等。', matched: [{ asset: asset({ assetId: 'sha256-2222222222222222', atMs: 125000 }), request }] },
+    { exists: async () => true, recentVisuals: [{ topic: request.relatedTopic, atMs: 120000 }] },
+  );
+  assert.equal(second.inserted.length, 0);
+  assert.match(second.skipped[0].reason, /近似截图/);
+});
+
+test('笔记里已有同一页的近似图时，dHash 去重跳过第二次插入', async () => {
+  const markdown = '已有笔记：\n\n![[Video Notes/_assets/old.png]]\n\n共射电路输入输出电阻都属中等。';
+  const result = await insertImages(
+    {
+      markdown,
+      matched: [{
+        asset: asset({ assetId: 'sha256-3333333333333333', provenance: { dhash: '0123456789abcdef' } }),
+        request: { relatedTopic: '共射电路' },
+      }],
+    },
+    { exists: async () => true, fingerprintPath: async () => '0123456789abcdef' },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.match(result.skipped[0].reason, /dHash/);
+});
+
+test('模型手写的时间链接会被清掉，只保留程序生成的链接', async () => {
+  const markdown = '正文段落。\n\n[03:18.3](https://www.bilibili.com/cheese/play/ep1658777?t=198.381000#t=03:18.3) 分压系数说明。';
+  const result = await insertImages(
+    {
+      markdown,
+      matched: [{
+        asset: asset({ assetId: 'sha256-dddddddddddddddd', path: 'Video Notes/_assets/sha256-dddddddddddddddd.png', atMs: 198381 }),
+        request: { relatedTopic: '分压系数' },
+      }],
+    },
+    { exists: async () => true, videoUrl: 'https://www.bilibili.com/cheese/play/ep1658777' },
+  );
+  const links = [...result.markdown.matchAll(/\[\d{2}:\d{2}\.\d{2}\]\(/g)];
+  assert.equal(links.length, 1, '只保留程序生成的规范链接');
+  assert.ok(result.markdown.includes('[03:18.38]('));
+  assert.ok(result.markdown.includes('![[Video Notes/_assets/sha256-dddddddddddddddd.png]]'));
+});
+
+
+test('已存在笔记（knownMarkdown）里的近似图也参与 dHash 去重', async () => {
+  const result = await insertImages(
+    {
+      markdown: '共射电路输入输出电阻都属中等。',
+      matched: [{
+        asset: asset({ assetId: 'sha256-4444444444444444', provenance: { dhash: '0123456789abcdef' } }),
+        request: { relatedTopic: '共射电路' },
+      }],
+    },
+    {
+      exists: async () => true,
+      knownMarkdown: '旧笔记：\n\n![[Video Notes/_assets/old.png]]',
+      fingerprintPath: async () => '0123456789abcdef',
+    },
+  );
+  assert.equal(result.inserted.length, 0);
+  assert.match(result.skipped[0].reason, /dHash/);
+});
+
+test('dHash 去重跳过不写“待补充”提示', async () => {
+  const { skippedVisualNote } = require('../note/visual-embedder');
+  assert.equal(skippedVisualNote([{ reason: '同一页的近似图片已存在（dHash）', duplicate: true }]), '');
+  assert.match(skippedVisualNote([{ reason: '图片不在磁盘上' }]), /待补充/);
 });

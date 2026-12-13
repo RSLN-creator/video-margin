@@ -62,6 +62,8 @@ const DEFAULTS = Object.freeze({
   edgeBandRatio: 0.25,
   /** Maximum fraction that may be removed from each side as a content border, preventing the entire frame from being classified as a border. */
   maxBandRatio: 0.18,
+  /** Luma below this value marks a band as a black border; leave room for intentionally dark slides. */
+  darkBandLuma: 24,
   /**
    * Player UI bar: a strong-edge band spanning at least 85% of the frame width and no more than 12% of its height.
    * At 1080p, Bilibili controls are about 48–64 px high (4.4%–5.9%), and the top navigation bar is about 60 px;
@@ -92,7 +94,15 @@ const DEFAULTS = Object.freeze({
   figureMaxTextRatio: 0.25,
   /** Minimum figure-block area relative to the full frame. */
   minFigureArea: 0.02,
-  /** Maximum number of reported text blocks. The planner expands each block into four scales, so too many blocks would exceed its candidate limit. */
+  /**
+   * Table detection. Tables consist of horizontal and vertical lines that are thin
+   * and short; judging by "dense edge regions" would count a full lecture page as
+   * one table. Find lines by coverage and require enough lines in both directions.
+   */
+  tableLineCoverage: 0.4,
+  tableMinHorizontalLines: 3,
+  tableMinVerticalLines: 2,
+  /** Maximum reported text blocks; the planner expands each into four scales, so too many would hit its candidate limit. */
   maxTextBlocks: 24,
   maxFigureBlocks: 8,
 });
@@ -421,6 +431,46 @@ function rowLumaProfile(luma, width, height) {
   return rows;
 }
 
+function columnLumaProfile(luma, width, height) {
+  const cols = new Float32Array(width);
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    for (let y = 0; y < height; y += 1) sum += luma[y * width + x];
+    cols[x] = sum / height;
+  }
+  return cols;
+}
+
+/**
+ * Trims black borders by luma: Bilibili frames often open with a white-on-black title card, so a pure
+ * edge projection counts those rows as content (measured on device, contentBox.y only reached 0.016 and
+ * the bars stayed in the image). Luma ignores text: a border row averages near 0, a slide averages 240+.
+ */
+function trimContentBoxByLuma(contentBox, rowLuma, colLuma, width, height, options) {
+  const x0 = Math.max(0, Math.floor(contentBox.x * width));
+  const y0 = Math.max(0, Math.floor(contentBox.y * height));
+  const x1 = Math.min(width, Math.ceil((contentBox.x + contentBox.w) * width));
+  const y1 = Math.min(height, Math.ceil((contentBox.y + contentBox.h) * height));
+  const dark = Number(options.darkBandLuma ?? 48);
+  const maxTrimX = Math.floor(width * options.maxBandRatio);
+  const maxTrimY = Math.floor(height * options.maxBandRatio);
+  let top = y0;
+  while (top < y1 && top - y0 < maxTrimY && rowLuma[top] < dark) top += 1;
+  let bottom = y1 - 1;
+  while (bottom > top && y1 - bottom < maxTrimY && rowLuma[bottom] < dark) bottom -= 1;
+  let left = x0;
+  while (left < x1 && left - x0 < maxTrimX && colLuma[left] < dark) left += 1;
+  let right = x1 - 1;
+  while (right > left && x1 - right < maxTrimX && colLuma[right] < dark) right -= 1;
+  if (right <= left || bottom <= top) return contentBox;
+  return {
+    x: left / width,
+    y: top / height,
+    w: (right - left + 1) / width,
+    h: (bottom - top + 1) / height,
+  };
+}
+
 /**
  * Text blocks: use row projection to find bands containing text, then use column projection to split each band into horizontal runs,
  * and finally merge vertically adjacent bands that overlap horizontally.
@@ -609,6 +659,142 @@ function detectFigureBlocks(edge, width, height, contentBox, textBlocks, options
     }));
 }
 
+/**
+ * Table blocks: find the grid by horizontal/vertical line coverage, not by dense edges.
+ *
+ * Table rules are thin, so overall edge density stays low and a figure-block test reads a whole handout
+ * page as one large image. Only two criteria are used here:
+ *   1. a row or column with at least 55% strong-edge pixels counts as a table line;
+ *   2. horizontal and vertical lines each reach the minimum count and the enclosed area is plausible.
+ * Confidence is derived from the line counts; the planner accepts high-confidence tables only and
+ * falls back to the content band otherwise.
+ */
+function detectTableBlocks(edge, width, height, contentBox, options, { rowLuma = null, colLuma = null, luma = null } = {}) {
+  const x0 = Math.max(0, Math.floor(contentBox.x * width));
+  const y0 = Math.max(0, Math.floor(contentBox.y * height));
+  const x1 = Math.min(width, Math.ceil((contentBox.x + contentBox.w) * width));
+  const y1 = Math.min(height, Math.ceil((contentBox.y + contentBox.h) * height));
+  if (x1 - x0 < 40 || y1 - y0 < 30) return [];
+
+  const lineCoverage = (index, axis, from = null, to = null) => {
+    let hit = 0;
+    let total = 0;
+    if (axis === 'row') {
+      for (let x = x0; x < x1; x += 1) { total += 1; if (edge[index * width + x] > 0.45) hit += 1; }
+    } else {
+      const start = from === null ? y0 : from;
+      const end = to === null ? y1 : to;
+      for (let y = start; y < end; y += 1) { total += 1; if (edge[y * width + index] > 0.45) hit += 1; }
+    }
+    return total ? hit / total : 0;
+  };
+
+  const cluster = (hits) => {
+    const groups = [];
+    for (const index of hits) {
+      const last = groups.at(-1);
+      if (last && index - last.at(-1) <= 2) last.push(index);
+      else groups.push([index]);
+    }
+    return groups.map((group) => Math.round(group.reduce((sum, value) => sum + value, 0) / group.length));
+  };
+
+  const medianAt = (profile, index, radius, min, max) => {
+    if (!profile) return 0;
+    const window = [];
+    for (let i = Math.max(min, index - radius); i <= Math.min(max - 1, index + radius); i += 1) window.push(profile[i]);
+    if (!window.length) return 0;
+    window.sort((a, b) => a - b);
+    return window[Math.floor(window.length / 2)];
+  };
+  const horizontal = [];
+  for (let y = y0; y < y1; y += 1) {
+    const coverage = lineCoverage(y, 'row');
+    // Light-grey table rules drop to 0.1-0.3 coverage after downsampling yet their row luma dips
+    // clearly below the surrounding white. Either signal counts as a line, so no table is lost to a
+    // strict coverage threshold.
+    const dip = rowLuma ? medianAt(rowLuma, y, 4, y0, y1) - rowLuma[y] : 0;
+    const isLine = rowLuma
+      ? (coverage >= 0.1 && dip >= 4) || coverage >= options.tableLineCoverage
+      : coverage >= options.tableLineCoverage;
+    if (isLine) horizontal.push(y);
+  }
+  const hLines = cluster(horizontal);
+  if (hLines.length < options.tableMinHorizontalLines) return [];
+
+  // Border edges and the player control bar also form horizontal lines, while table lines are
+  // roughly evenly spaced. Keep only the longest run whose gaps stay within 3x the median gap.
+  const regularRun = (lines) => {
+    if (lines.length < 3) return lines;
+    const gaps = lines.slice(1).map((value, index) => value - lines[index]);
+    const median = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)] || 1;
+    let best = [lines[0]];
+    let current = [lines[0]];
+    for (let i = 1; i < lines.length; i += 1) {
+      if (lines[i] - lines[i - 1] <= median * 3) current.push(lines[i]);
+      else current = [lines[i]];
+      if (current.length > best.length) best = current.slice();
+    }
+    return best;
+  };
+  const regularH = regularRun(hLines);
+  if (regularH.length < options.tableMinHorizontalLines) return [];
+
+  // Vertical lines span only the table rows, not the page: horizontal lines set the row band first.
+  const bandTop = Math.min(...regularH);
+  const bandBottom = Math.max(...regularH) + 1;
+  // Vertical lines exist only inside the table row band; whole-frame column averages are diluted by
+  // white space. With raw luma available, compute the band-local column averages once instead of per
+  // column.
+  let localColLuma = null;
+  if (luma) {
+    localColLuma = new Float32Array(width);
+    for (let cx = x0; cx < x1; cx += 1) {
+      let sum = 0;
+      for (let y = bandTop; y < bandBottom; y += 1) sum += luma[y * width + cx];
+      localColLuma[cx] = sum / Math.max(1, bandBottom - bandTop);
+    }
+  }
+  const vertical = [];
+  for (let x = x0; x < x1; x += 1) {
+    const coverage = lineCoverage(x, 'col', bandTop, bandBottom);
+    const profile = localColLuma || colLuma;
+    const dip = profile ? medianAt(profile, x, 4, x0, x1) - profile[x] : 0;
+    const isLine = profile
+      ? dip >= 6 || coverage >= options.tableLineCoverage
+      : coverage >= options.tableLineCoverage;
+    if (isLine) vertical.push(x);
+  }
+  const vLines = regularRun(cluster(vertical));
+  if (vLines.length < options.tableMinVerticalLines) return [];
+
+  const left = Math.min(...vLines);
+  const right = Math.max(...vLines);
+  const top = bandTop;
+  const bottom = bandBottom - 1;
+  const box = {
+    x: left / width,
+    y: top / height,
+    w: (right - left + 1) / width,
+    h: (bottom - top + 1) / height,
+  };
+  const area = box.w * box.h;
+  // Text rows on a full-page exercise sheet can fake lines; a real table covers at most half the frame.
+  if (area < 0.02 || area > 0.5 || box.w > 0.85 || box.h > 0.85) return [];
+
+  const hScore = Math.min(1, (hLines.length - 1) / 4);
+  const vScore = Math.min(1, (vLines.length - 1) / 3);
+  const confidence = Math.round((hScore * 0.6 + vScore * 0.4) * 100) / 100;
+  return [{
+    id: 'table-0',
+    bbox: box,
+    kind: 'table',
+    confidence,
+    rows: hLines.length - 1,
+    cols: vLines.length - 1,
+  }];
+}
+
 function boxesIntersect(a, b) {
   return Math.max(a.x, b.x) < Math.min(a.x + a.w, b.x + b.w)
     && Math.max(a.y, b.y) < Math.min(a.y + a.h, b.y + b.h);
@@ -657,10 +843,14 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
   const rows = rowProfile(edge, width, height);
   const cols = columnProfile(edge, width, height);
 
-  const contentBox = detectContentBox(rows, cols, width, height, opts);
-  const playerBars = detectPlayerBars(rows, rowLumaProfile(luma, width, height), width, height, contentBox, opts);
+  const rowLuma = rowLumaProfile(luma, width, height);
+  const colLuma = columnLumaProfile(luma, width, height);
+  const edgeBox = detectContentBox(rows, cols, width, height, opts);
+  const contentBox = trimContentBoxByLuma(edgeBox, rowLuma, colLuma, width, height, opts);
+  const playerBars = detectPlayerBars(rows, rowLuma, width, height, contentBox, opts);
   const rawTextBlocks = detectTextBlocks(edge, luma, width, height, contentBox, opts);
   const figureBlocks = detectFigureBlocks(edge, width, height, contentBox, rawTextBlocks, opts);
+  const tableBlocks = detectTableBlocks(edge, width, height, contentBox, opts, { rowLuma, colLuma, luma });
 
   // Player UI is not course content, but it should be **trimmed** from a block rather than causing the **entire block to be discarded**.
   //
@@ -708,6 +898,7 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
       textBlocks,
       textLines,
       figureBlocks,
+      tableBlocks,
       exclusions: playerBars,
       // Extractor diagnostics are consumed by the planner and acceptance reports but do not affect geometric decisions.
       diagnostic: {
@@ -718,6 +909,7 @@ async function extractLayout({ buffer, decode = null, gridWidth = DEFAULT_GRID_W
         textLines: textLines.length,
         rawTextBlocks: rawTextBlocks.length,
         figureBlocks: figureBlocks.length,
+        tableBlocks: tableBlocks.length,
         exclusions: playerBars.length,
         contentBox,
       },
@@ -786,6 +978,9 @@ module.exports = {
   rowLumaProfile,
   detectTextBlocks,
   detectFigureBlocks,
+  detectTableBlocks,
+  columnLumaProfile,
+  trimContentBoxByLuma,
   extractLayout,
   VISUAL_KIND,
 };

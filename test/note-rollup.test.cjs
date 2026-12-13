@@ -113,6 +113,21 @@ test('手写或来源不明段落被识别为保护内容，插件段落可整�
   assert.deepEqual(ownership.protectedIds, ['p1', 'p4']);
 });
 
+test('装配层把草稿的 ## 降成 ### 后，标题不再被当成手写段落', () => {
+  const markdown = '## 随堂笔记\n\n### 场效应管的两种分类\n\n正文段落。';
+  const index = indexParagraphs(markdown);
+  const ownership = classifyParagraphOwnership(index, ['## 场效应管的两种分类\n\n正文段落。']);
+  assert.deepEqual(ownership.protectedIds, []);
+  assert.deepEqual(ownership.managedIds, ['p1', 'p2']);
+});
+
+test('草稿里没出现过的标题仍然保护，不能被自动整理改写', () => {
+  const markdown = '## 随堂笔记\n\n### 我自己加的标题\n\n正文段落。';
+  const index = indexParagraphs(markdown);
+  const ownership = classifyParagraphOwnership(index, ['正文段落。']);
+  assert.deepEqual(ownership.protectedIds, ['p1']);
+});
+
 function serviceJobs(count, targetPath) {
   const drafts = [
     '### 旧结构\n\n定义段落。',

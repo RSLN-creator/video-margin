@@ -62,7 +62,8 @@ test('大纲渲染成可读条目，带时间与要点', () => {
   const text = outline.formatOutline(JSON.stringify({
     outline: [{ title: 'KCL', points: ['流入=流出', '列方程'], startSec: 20, endSec: 60 }],
   }));
-  assert.match(text, /^- KCL（20–60s）：流入=流出；列方程/);
+  assert.match(text, /### 知识框架/);
+  assert.match(text, /^- \*\*KCL\*\*（20–60s）：流入=流出；列方程/m);
 });
 
 test('课程级笔记计划进入同一份大纲参考，但不是固定模板', () => {
@@ -76,7 +77,7 @@ test('课程级笔记计划进入同一份大纲参考，但不是固定模板',
     },
     outline: [{ title: 'KCL', points: ['流入=流出'], startSec: 20, endSec: 60 }],
   }));
-  assert.match(text, /课程笔记计划/);
+  assert.match(text, /课程笔记结构基线/);
   assert.match(text, /笔记类型：knowledge/);
   assert.match(text, /图片策略：internal-first/);
   assert.match(text, /KCL/);
@@ -102,15 +103,15 @@ test('明显身份冲突会被纠正：模电不能落成记录型，搞笑短�
   assert.match(record, /笔记类型：record/);
 });
 
-test('大纲进入用户消息，但不是硬性结构', () => {
+test('大纲进入用户消息，并作为必须沿用的硬结构', () => {
   const message = buildUserMessage({
     title: '模电 第1课',
     sequence: '[字幕] KCL 流入等于流出',
     outline: '- KCL（20–60s）：流入=流出',
   });
-  assert.match(message, /## 课程笔记计划与大纲/);
+  assert.match(message, /## 课程笔记结构基线/);
   assert.match(message, /KCL（20–60s）/);
-  assert.match(message, /建议，不要机械套用/);
+  assert.match(message, /不得改名或另起同义标题/);
 });
 
 test('NotePlan 优先读取 hotComments，并兼容旧 comments 字段', () => {
@@ -141,4 +142,3 @@ test('输出里夹着说明文字时仍能抽出标题', () => {
   const messy = '好的，大纲如下：{"outline": [ {"title":"参考方向" , "points": ["p"]';
   assert.match(outline.formatOutline(messy), /参考方向/);
 });
-

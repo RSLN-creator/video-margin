@@ -142,7 +142,8 @@ test('needsNoteChoice 不能因配置缺失而抛错，打断启动', () => {
   // A real-device failure occurred when settings.noteBindings was missing: Object.hasOwn(undefined) threw
   // a TypeError and caused start() to fail, leaving the user unable to begin follow mode.
   const idx = mainSrc.indexOf('needsNoteChoice(view, meta)');
-  const body = mainSrc.slice(idx, idx + 1400);
+  const end = mainSrc.indexOf('\n  /**', idx + 10);
+  const body = mainSrc.slice(idx, end > idx ? end : idx + 3000);
   assert.ok(/settings\?\.noteBindings \|\| \{\}/.test(body), '必须给 bindings 默认值');
   assert.ok(/catch \(_\)/.test(body), '预判失败要吞掉并返回 false，不能让启动失败');
 });

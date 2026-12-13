@@ -233,12 +233,28 @@ function normalizeLayout(layout, { frameWidth = null, frameHeight = null } = {})
     textDensity: Number.isFinite(block.textDensity) ? Math.min(1, Math.max(0, block.textDensity)) : 0,
   }));
 
+  // Table blocks are detected separately by the frame extractor (line coverage); the planner only
+  // consumes their bbox and confidence.
+  const tableBlocks = (Array.isArray(input.tableBlocks) ? input.tableBlocks : []).map((block, i) => ({
+    id: String(block.id ?? `table-${i}`),
+    bbox: normalizeBox(block.bbox, { ...ctx, label: `layout.tableBlocks[${i}].bbox` }),
+    confidence: Number.isFinite(block.confidence) ? Math.min(1, Math.max(0, block.confidence)) : 0,
+    rows: Number(block.rows) || 0,
+    cols: Number(block.cols) || 0,
+  }));
+
+  // Text lines are finer than merged text blocks: a table crop most often loses the first or last
+  // characters of a line, so the planner pads the boundary with line boxes.
+  const textLines = (Array.isArray(input.textLines) ? input.textLines : []).map((line, i) => ({
+    bbox: normalizeBox(line.bbox, { ...ctx, label: `layout.textLines[${i}].bbox` }),
+  }));
+
   const exclusions = (Array.isArray(input.exclusions) ? input.exclusions : []).map((item, i) => ({
     bbox: normalizeBox(item.bbox, { ...ctx, label: `layout.exclusions[${i}].bbox` }),
     kind: String(item.kind ?? 'other'),
   }));
 
-  return { coordSpace, contentBox, textBlocks, figureBlocks, exclusions };
+  return { coordSpace, contentBox, textBlocks, figureBlocks, tableBlocks, textLines, exclusions };
 }
 
 /* ------------------------------------------------------------------ */
@@ -610,8 +626,35 @@ function planCandidates({
   const allBlocks = context.textBlocks.concat(context.figureBlocks);
 
   const proposed = [];
-  const push = (box, kind, scale, support, extraNotes = []) => {
-    const fitted = fitRegion(box, context, opts);
+  /**
+   * Table candidates are expanded to include headers and labels that sit on the border:
+   * cropping to the ruled frame alone cuts header text in half.
+   */
+  const expandToBlocks = (box, blocks) => {
+    let out = { ...box };
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (const block of blocks) {
+        const b = block.bbox;
+        const x = Math.max(out.x, b.x);
+        const y = Math.max(out.y, b.y);
+        const right = Math.min(out.x + out.w, b.x + b.w);
+        const bottom = Math.min(out.y + out.h, b.y + b.h);
+        if (right <= x || bottom <= y) continue;
+        const inside = b.x >= out.x - 1e-6 && b.y >= out.y - 1e-6
+          && b.x + b.w <= out.x + out.w + 1e-6 && b.y + b.h <= out.y + out.h + 1e-6;
+        if (inside) continue;
+        out = unionBox(out, b);
+      }
+    }
+    const grown = out.x < context.contentBox.x || out.y < context.contentBox.y
+      || out.x + out.w > context.contentBox.x + context.contentBox.w
+      || out.y + out.h > context.contentBox.y + context.contentBox.h;
+    return grown ? intersectBox(out, context.contentBox) || box : out;
+  };
+
+  const push = (box, kind, scale, support, extraNotes = [], { expand = false, scoreBoost = 0 } = {}) => {
+    const source = expand ? expandToBlocks(box, allBlocks) : box;
+    const fitted = fitRegion(source, context, opts);
     if (!fitted.region) return;
     const region = fitted.region;
 
@@ -639,7 +682,7 @@ function planCandidates({
         id: cropCandidateId(frameEvidenceId, visualRegion),
         kind,
         region: visualRegion,
-        score: scored.score,
+        score: Math.min(1, scored.score + scoreBoost),
         reasons: [
           `尺度 ${scale}`,
           ...scored.reasons,
@@ -654,6 +697,7 @@ function planCandidates({
       throw new Error(`候选区域未通过契约校验（${scale}/${kind}）：${error.message}`);
     }
     proposed.push(candidate);
+    return candidate;
   };
 
   // ---- Text blocks: merge into question/text groups, then expand at multiple scales ----
@@ -679,6 +723,45 @@ function planCandidates({
     for (const item of scalesFor(block.bbox, context, opts)) {
       push(item.box, kind, item.scale, [block.bbox]);
     }
+  }
+
+  // ---- Tables: high-confidence ruled regions first, and headers or labels on the border included ----
+  for (const table of context.tableBlocks || []) {
+    if (table.confidence < 0.6) continue;
+    // Tables are emitted only at the base scale that hugs the table: the band/row scales also mark
+    // the whole content area as a table, so the selection ends up being the page, not the table.
+    const base = scalesFor(table.bbox, context, opts).find((item) => item.scale === 'base');
+    if (!base) continue;
+    // Line-box padding: header and first-column text often sits a few pixels outside the ruled frame,
+    // and without padding the completeness check reads it as truncated text and drops the whole table.
+    let box = base.box;
+    // Padding stops at 6% width and 3% height: anything farther out is usually a watermark, page
+    // number, or neighbouring content, and including it drags blank space and the site watermark into
+    // the table image.
+    const limit = {
+      x: base.box.x - 0.06,
+      y: base.box.y - 0.06,
+      w: base.box.w + 0.12,
+      h: base.box.h + 0.12,
+    };
+    for (const line of [...(context.textLines || []), ...(context.textBlocks || [])]) {
+      const b = line.bbox;
+      const verticalOverlap = Math.min(box.y + box.h, b.y + b.h) - Math.max(box.y, b.y);
+      if (verticalOverlap <= 0) continue;
+      const horizontalGap = Math.max(box.x - (b.x + b.w), b.x - (box.x + box.w), 0);
+      if (horizontalGap <= 0.05) box = intersectBox(unionBox(box, b), limit) || box;
+    }
+    push(
+      box,
+      'table',
+      base.scale,
+      [table.bbox],
+      [`表格 ${table.rows}×${table.cols}，线框置信度 ${table.confidence}`],
+      // The table is already padded by line boxes under the 6% cap; generic text-block expansion
+      // would stretch it to full width through a page-wide watermark or title row (a measured frame
+      // went from w 0.62 to 0.93).
+      { expand: false, scoreBoost: 0.2 },
+    );
   }
 
   const deduped = dedupeById(proposed);
@@ -708,6 +791,49 @@ function fullFrameCandidate({ frameEvidenceId, atMs, frameWidth = null, frameHei
   });
 }
 
+/**
+ * Content-band fallback candidate.
+ *
+ * When every completeness check rejects, the full frame would go into the note with black borders and
+ * the player control bar (measured at 1280x1402, with the 16:9 slide in the middle).
+ * This at least crops to the content band and removes the horizontal player UI strip.
+ * Without any content-band evidence it returns the full frame rather than pretending to have cropped.
+ */
+function contentFrameCandidate({
+  layout = null,
+  frameEvidenceId,
+  atMs,
+  frameWidth = null,
+  frameHeight = null,
+  kind = VISUAL_KIND.OTHER,
+  options = {},
+  reasons = ['完整性判定未通过，使用内容带'],
+} = {}) {
+  if (!layout) {
+    return fullFrameCandidate({ frameEvidenceId, atMs, frameWidth, frameHeight, kind, reasons });
+  }
+  try {
+    const context = normalizeLayout(layout, { frameWidth, frameHeight });
+    const fit = fitRegion({ x: 0, y: 0, w: 1, h: 1 }, context, { ...DEFAULTS, ...options });
+    if (fit.region) {
+      const region = createVisualRegion({
+        frameEvidenceId, atMs, ...fit.region, frameWidth, frameHeight,
+      });
+      return createCropCandidate({
+        id: cropCandidateId(frameEvidenceId, region),
+        kind,
+        region,
+        score: 0,
+        reasons: [...reasons, ...fit.notes],
+      });
+    }
+  } catch (_) {
+    // Fall back to the full frame when layout hints fail: extra border beats a wrong crop.
+    void _;
+  }
+  return fullFrameCandidate({ frameEvidenceId, atMs, frameWidth, frameHeight, kind, reasons });
+}
+
 module.exports = {
   PLANNER_VERSION,
   DEFAULTS,
@@ -730,5 +856,6 @@ module.exports = {
   nonMaximumSuppression,
   dedupeById,
   planCandidates,
+  contentFrameCandidate,
   fullFrameCandidate,
 };

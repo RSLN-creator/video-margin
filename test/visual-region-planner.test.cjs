@@ -507,3 +507,22 @@ test('分辨率为负或零的候选被丢弃（无法裁剪）', () => {
   });
   assert.equal(candidates.length, 0);
 });
+
+test('表格候选优先，并把压在表头上的文字一起扩进来', () => {
+  const { planCandidates } = require('../ai/visual-region-planner');
+  const candidates = planCandidates({
+    frameEvidenceId: 'evidence-frame-1000',
+    atMs: 1000,
+    frameWidth: 1000,
+    frameHeight: 600,
+    layout: {
+      contentBox: { x: 0, y: 0, w: 1, h: 1 },
+      tableBlocks: [{ bbox: { x: 0.2, y: 0.3, w: 0.5, h: 0.4 }, confidence: 0.9, rows: 3, cols: 3 }],
+      textBlocks: [{ bbox: { x: 0.25, y: 0.25, w: 0.3, h: 0.06 } }],
+    },
+  });
+  const table = candidates.find((item) => item.kind === 'table');
+  assert.ok(table, '必须产出表格候选');
+  assert.ok(table.region.y <= 0.26, '表头文字必须被扩进裁剪区域');
+  assert.equal(candidates[0].kind, 'table', '表格候选应排在首位');
+});

@@ -509,6 +509,8 @@ test('external 请求只走联网外部图，不裁剪现场帧', async () => {
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
   assert.ok(result.draft.markdown.includes('![['));
   assert.equal(result.draft.visualAssets[0].source, 'external');
+  assert.equal(result.draft.visualAssets[0].provenance.sourceUrl, externalAsset.provenance.sourceUrl);
+  assert.equal(result.draft.visualAssets[0].license.status, externalAsset.license.status);
 });
 
 test('video_crop 请求只从课堂帧取图，不在失败后用外部图替代', async () => {
@@ -860,4 +862,59 @@ test('diagnostic redaction handles secret-like errors and prototype-shaped reque
   );
   assert.equal(Object.getPrototypeOf(summary.requestKinds), null);
   assert.equal(summary.requestKinds.__proto__, 1);
+});
+
+test('同一段接受多个候选时只保留分数最高的一张', async () => {
+  const produce = [
+    asset({ assetId: 'sha256-1111111111111111', path: 'Video Notes/_assets/c/sha256-1111111111111111.png', provenance: { score: 0.9 } }),
+    asset({ assetId: 'sha256-2222222222222222', path: 'Video Notes/_assets/c/sha256-2222222222222222.png', provenance: { score: 0.5 } }),
+  ];
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: fakeCoordinator({ produce }),
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich({ courseId: 'c', jobId: 'j' }, draftWithRequest(), { courseKey: 'c' });
+  const images = [...String(result.draft.markdown).matchAll(/!\[\[/g)];
+  assert.equal(images.length, 1);
+  assert.ok(result.draft.markdown.includes('sha256-1111111111111111.png'));
+});
+
+test('只有通用视觉对象先外搜，例题/板书/手写保留课堂原图', () => {
+  const bridge = new VisualPipelineBridge({ embedder, visualCoordinator: fakeCoordinator() });
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: 'NPN 晶体管符号', alt: 'NPN transistor symbol' }), true);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '共射电路波形', alt: 'common emitter waveform' }), true);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '例2.3.7原电路图与直流通路', alt: '例题电路' }), false);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '板书手写标注的三种组态', alt: '板书' }), false);
+});
+
+test('通用视觉请求先走外部图，成功时不再裁课堂帧', async () => {
+  const externalAsset = asset({
+    visualId: 'external:npn',
+    source: 'external',
+    evidenceId: null,
+    atMs: null,
+    path: 'Video Notes/_assets/c/ext-npn.png',
+    provenance: { sourceUrl: 'https://commons.wikimedia.org/wiki/File:NPN', imageUrl: 'https://upload.wikimedia.org/npn.png' },
+    license: { status: 'open', normalized: 'cc-by', note: 'CC BY' },
+    alt: 'NPN transistor symbol',
+  });
+  const video = fakeCoordinator();
+  let externalCalls = 0;
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: { async resolve() { externalCalls += 1; return { ok: true, assets: [externalAsset] }; } },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'c', jobId: 'j' },
+    draftWithRequest({
+      visualRequests: [{ kind: 'video_crop', relatedTopic: 'NPN 晶体管符号', alt: 'NPN transistor symbol' }],
+    }),
+    { courseKey: 'c' },
+  );
+  assert.equal(externalCalls, 1);
+  assert.equal(video.calls.plan, 0, '外部图已可用时不应再裁课堂帧');
+  assert.ok(result.draft.markdown.includes('ext-npn.png'));
 });

@@ -48,9 +48,9 @@ test('前文超预算时保留尾部（最近内容更相关）', () => {
 
 test('提示词要求只写新增步骤，明确禁止重复整题', () => {
   const p = buildSystemPrompt();
-  assert.ok(/已写入的正文/.test(p), '提示词要引用这个区块名');
+  assert.ok(/完整笔记/.test(p), '提示词要引用完整笔记区块');
   assert.ok(/只写新增内容/.test(p), '必须要求只写新增');
-  assert.ok(/不复述/.test(p), '必须禁止复述已写内容');
+  assert.ok(/不得复述/.test(p), '必须禁止复述已写内容');
   assert.ok(/例题/.test(p), '必须点名例题场景');
 });
 
@@ -72,4 +72,10 @@ test('纯重复片段允许极短连接说明，而不是重写整段', () => {
 test('老师纠正前文时必须标注修正关系', () => {
   const p = buildSystemPrompt();
   assert.ok(/更正/.test(p), '纠正关系必须显式标注');
+});
+
+test('大纲是结构基线，不是可选建议', () => {
+  const p = buildSystemPrompt();
+  assert.match(p, /课程大纲是这门课的结构基线/);
+  assert.match(p, /沿用该节标题与顺序/);
 });
