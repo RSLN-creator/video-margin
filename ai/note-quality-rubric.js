@@ -1,29 +1,28 @@
 'use strict';
 
 /**
- * 学习笔记质量评分：Golden Set 的判据实现。
+ * Evaluate learning-note quality against the machine-checkable parts of the Golden Set rubric.
  *
- * 这个模块是什么：把《多模态学习笔记质量规范》2.3–2.8 节的定性要求，
- * 落成**可重复、可解释**的机器判据。它不替代人评，只做人评之前的筛子——
- * 把"明显不合格"的先挑出来，把"看着还行"的交给人工抽检。
+ * This module turns qualitative requirements from the multimodal learning-note specification (§§2.3–2.8)
+ * into repeatable, explainable checks. It does not replace human review; it filters out obvious failures
+ * before reviewers inspect borderline or promising samples.
  *
- * 关键数据流：
- *   笔记正文 + 证据上下文 → evaluateNote() → { scores, violations, verdict }
- *   → 汇总进 golden set 报告（compareGoldenSet）。
+ * Data flow: note Markdown plus evidence context -> evaluateNote() -> { scores, violations, verdict }
+ * -> aggregate into the Golden Set report through compareGoldenSet().
  *
- * 不可违反的约束：
- *   - 只做**词面可判定**的检查。凡是需要理解语义才能判断的（"解释是否真的对"）
- *     一律不在这里下结论，交给人评或模型盲评，避免用规则冒充质量结论。
- *   - 每个判据必须给出命中的原文片段，不能只给分数。
- *   - 不因为"这条规则没命中"就宣称笔记没问题。
+ * Invariants:
+ * - Check only properties that can be determined lexically. Semantic correctness must be reviewed by people
+ *   or blinded model evaluation; deterministic rules must not masquerade as a quality verdict.
+ * - Every finding must include the matching source text, not only a score.
+ * - A rule that finds no issue does not prove that the note is correct.
  */
 
 /**
- * 规范 2.8 规定的七个评分维度。
+ * The seven scoring dimensions defined in section 2.8 of the rubric.
  *
- * 前四项与公式正确性**必须人评或盲评**：代码判不了"这句话对不对"。
- * 后两项里只有"旁观者叙述""字段模板"是机器可判的，其余仍需人看。
- * 这里集中定义，避免报告与代码各写一份维度名。
+ * The first four dimensions and formula correctness require human or blinded review; code cannot determine
+ * whether an explanation is mathematically or conceptually correct. Only observer narration and field-template
+ * patterns are fully machine-checkable among the remaining dimensions. Keep the names centralized here.
  */
 const NOTE_QUALITY_DIMENSIONS = Object.freeze([
   { key: 'factual', label: '事实准确性', machineCheckable: false },
@@ -36,20 +35,18 @@ const NOTE_QUALITY_DIMENSIONS = Object.freeze([
 ]);
 
 /**
- * 旁观者叙述的典型句式。命中处必须能定位到原文。
+ * Common observer-narration patterns. Every match must be traceable to the original note text.
  *
- * 为什么要允许"老师 + 副词 + 动词"这种松散结构：
- * 真实输出里最常见的是「老师首先介绍了」「老师接着指出」「老师又强调」，
- * 只写 `老师(说|指出)` 会漏掉中间那个副词，导致最典型的缺陷判不出来。
- * 但"恒等于"的代价是误伤：「老师给出的条件是……」这类正常引用也会命中。
- * 因此这里只统计密度，阈值由一个可配的 observerBudget 兜住，不做逐条封杀。
+ * Allow a loose "teacher + adverb + verb" structure because real output often says "the teacher first introduces"
+ * or "the teacher then points out". Matching only `teacher(says|points out)` would miss the intervening adverb.
+ * The loose pattern also catches legitimate attribution, so this check measures density rather than banning every
+ * match. The configurable observerBudget handles acceptable exceptions.
  */
 const OBSERVER_PATTERNS = [
   {
     id: 'teacher-says',
-    // 末尾的 (?!的) 是必须的：「老师给出的条件」「老师写的内容」是正常的出处引用，
-    // 规范明确允许在必要处交代来源，不能算课堂转述。带"的"的是定语用法，
-    // 带"了/到/着"或直接跟标点的才是叙述用法。
+    // The negative lookahead excludes attributive phrases such as "teacher-provided conditions"; these identify
+    // a source rather than narrate an action. Only verb-like forms should count as classroom narration.
     re: /老师(首先|接着|然后|随后|又|还|再|再次|最后|这里|此处)?(说|指出|强调|提到|讲到|介绍|讲|写出|给出|计算|认为|表示|问|回答)(?!的)/g,
     label: '以老师为叙述对象',
   },
@@ -60,25 +57,21 @@ const OBSERVER_PATTERNS = [
   { id: 'narrate-next', re: /(随后|然后)(他|老师)?(开始|进行|转向|进入)/g, label: '过程播报' },
 ];
 
-/** 固定字段模板的特征：同一段里出现多个"小标题：内容"的标签式结构。 */
+/** Detect fixed-field templates where one paragraph contains several labeled mini-headings. */
 const TEMPLATE_LABELS = ['定义', '概念', '原理', '公式', '适用条件', '成立条件', '易错点', '注意', '结论', '推导过程', '解题思路'];
 
 /**
- * 片段级元叙述：正文在讲"这段视频里有什么"，而不是在讲知识本身。
+ * Segment-level meta narration describes what a video segment contains instead of teaching the subject itself.
  *
- * 为什么必须单独列一组，而不是靠上面的旁观者句式：
- * 实测两篇真实笔记（`D:\10_Study\0-Obsidian\Video Notes`）全文后确认，
- * 里面**一个"老师说"都没有**，但存在大量这类句子：
- *   「由于当前视频片段仅为课程封面和导入」
- *   「**片段结论**」
- *   「本片段中第三章"恒定电流"的难度标注为一颗星」
- *   「当前片段（00:02 – 00:09）仅包含课程标题与主讲人信息」
- *   「视频内嵌字幕内容……系误识别或干扰信息，请忽略」
- * 它们同为规范 §2.7 禁止的"过程播报"，但用旁观者句式去查会命中 0 次、
- * 得出"笔记没问题"的错误结论。这条判据就是被那次实测逼出来的。
+ * Keep this detector separate from observer narration. A review of two real notes found no teacher-attribution
+ * phrasing, yet many passages still narrated the source material, such as statements that a segment contains only
+ * a course cover or introduction, a segment-summary heading, chapter difficulty labels, timestamped descriptions
+ * of the title and presenter, or warnings to ignore embedded subtitles.
+ * These are forms of process narration prohibited by rubric section 2.7, but the observer detector found none.
+ * This detector was added to close that measurable blind spot.
  *
- * 同样按密度判，不逐条封杀：一段里偶尔说明一次证据缺口是必要的
- * （如"本段只有板书，缺的部分待核对"），连续出现才是缺陷。
+ * As with observer narration, measure density rather than banning isolated mentions. A brief evidence-gap note
+ * may be necessary; repeated narration is the defect.
  */
 const META_NARRATION_PATTERNS = [
   { id: 'segment-scope', re: /(当前|本)(视频)?片段/g, label: '以片段为叙述对象' },
@@ -89,15 +82,15 @@ const META_NARRATION_PATTERNS = [
 ];
 
 /**
- * 通用命中扫描：给定一组 {id, re, label} 与文本，返回带上下文的命中。
+ * Scan text with a set of {id, re, label} patterns and return matches with surrounding context.
  *
- * 抽出来是因为旁观者句式与片段元叙述要同一套定位逻辑。
- * 报告里必须能看到命中处的原文，否则用户无法判断"这条判据是不是误伤"。
+ * Observer narration and segment-level meta narration share this location logic. Reports must include the
+ * original matching text so reviewers can determine whether a rule has produced a false positive.
  */
 function scanPatterns(patterns, text, { contextChars = 20 } = {}) {
   const hits = [];
   for (const pattern of patterns) {
-    // 每次检查重置 lastIndex：这些正则带 g 标志，复用会漏匹配
+    // Reset lastIndex before each scan; reusing a global regular expression otherwise skips matches.
     pattern.re.lastIndex = 0;
     let match;
     while ((match = pattern.re.exec(text)) !== null) {
@@ -114,25 +107,25 @@ function scanPatterns(patterns, text, { contextChars = 20 } = {}) {
 }
 
 /**
- * 统计旁观者叙述命中。
+ * Find observer-narration matches.
  *
- * 为什么允许少量命中：规范 2.2 明确保留了"课堂纠错、争议、明确引用"的例外。
- * 因此判据是"密度"而不是"是否出现"——超过阈值的才是真缺陷。
+ * The rubric explicitly allows limited exceptions for corrections, disputes, and direct attribution.
+ * Therefore this detector measures density rather than mere presence; only matches above the budget are violations.
  */
 function findObserverNarration(markdown) {
   return scanPatterns(OBSERVER_PATTERNS, String(markdown || ''));
 }
 
-/** 片段级元叙述命中。与旁观者叙述分开统计，原因见 META_NARRATION_PATTERNS 的注释。 */
+/** Find segment-level meta narration separately; see META_NARRATION_PATTERNS for the rationale. */
 function findMetaNarration(markdown) {
   return scanPatterns(META_NARRATION_PATTERNS, String(markdown || ''));
 }
 
 /**
- * 字段化模板检测。
+ * Detect field-based writing templates.
  *
- * 判据刻意保守：必须**同时**满足"标签出现在行首且带冒号"和"同段出现 ≥3 种标签"。
- * 只出现一两个标签是正常的教材写法（"成立条件如下"），不能算模板化。
+ * Keep this check conservative: a label must appear at the start of a line with a colon, and at least three
+ * distinct labels must occur in the same note. One or two labels are normal textbook writing, not a template.
  */
 function findTemplateFragments(markdown) {
   const lines = String(markdown || '').split('\n');
@@ -152,17 +145,18 @@ function findTemplateFragments(markdown) {
       }
     }
   }
-  // 少于 3 种标签不判模板化：那是正常行文，不是"定义—原理—公式—结论"四件套
+  // Fewer than three distinct labels are normal prose, not a fixed definition-principle-formula-conclusion template.
   if (seen.size < 3) return { templated: false, labels: [...seen], hits: [] };
   return { templated: true, labels: [...seen], hits: found };
 }
 
 /**
- * 缺口留白标记：`\cdots` 与省略号是**正确**的留缺口写法，它的存在不是缺陷。
+ * Count explicit gap markers. `\\cdots` and ellipses are valid ways to preserve uncertain source material,
+ * so their presence is not itself a defect.
  *
- * F-01 之后 "待核对" / "板书不清" 从正文撤走了（那是提示词指令造成的占位旁白），
- * 待核实内容改走结构化 uncertainClaims + 折叠 callout。因此这里只统计
- * **缺口符号**；若把新加的 callout 标题也算进来，等于用旧缺陷的尺子量新出口。
+ * After F-01, placeholder phrases were removed from the prompt and note body. Uncertain content now uses
+ * structured uncertainClaims and a collapsed review callout. Count only gap symbols here; counting the new
+ * callout heading would measure the old failure mode against the replacement output path.
  */
 function countPendingChecks(markdown) {
   const text = String(markdown || '');
@@ -176,22 +170,19 @@ function countPendingChecks(markdown) {
 }
 
 /**
- * 正文占位语：模型自己的工作状态写进了知识段落。
+ * Detect placeholder language that exposes the model's internal work state inside the knowledge text.
  *
- * 为什么必须有独立判据（F-01 的验收缺口）：
- *   F-01 把占位语指令从提示词里删掉，同时把 `待核对`/`板书不清` 从
- *   countPendingChecks 的 pattern 里一并删除——那两处删除各自正确，
- *   合起来却产生一个盲区：**正文里再出现占位语，没有任何机器判据会报**。
- *   v2 方案 §10 的验收门槛是"占位语命中 0"，没有这条判据就无法自动守住。
+ * A separate check is required to close the F-01 acceptance gap. F-01 removed placeholder instructions from the
+ * prompt and removed the same phrases from countPendingChecks. Both changes were correct independently, but
+ * together they left no machine rule to catch a placeholder reintroduced into the body. The v2 specification
+ * requires zero such hits, so this check makes that requirement enforceable.
  *
- * 为什么不复用 countPendingChecks：
- *   那个函数的语义是"留了几个缺口"（越多越可能好，是中性指标）；
- *   这里的语义是"犯了几处错"（出现即违规）。混成一个数会让
- *   `\cdots` 的正确使用和占位语错误相抵，越写缺口越"干净"。
+ * Do not reuse countPendingChecks: that function counts intentional gaps (a neutral signal), while this detector
+ * counts writing mistakes (any occurrence is a violation). Combining them could let valid `\\cdots` markers
+ * cancel out incorrect placeholder language.
  *
- * 只在正文判定，不看待核实 callout：callout 里出现"核对"是正常的，
- * 那是给用户看的核对清单。调用方传进来的 markdown 通常已含 callout，
- * 所以先剥掉它再判——否则正确实现会被自己的出口判成缺陷。
+ * Inspect the knowledge body only, not the verification callout. The callout legitimately contains review wording;
+ * strip it first so correct output is not flagged by its own review section.
  */
 const PLACEHOLDER_PATTERNS = [
   { id: 'placeholder-uncertain', re: /（?\s*此处?板书不清[^）\n]{0,12}）?/g, label: '正文标注板书不清' },
@@ -201,12 +192,11 @@ const PLACEHOLDER_PATTERNS = [
 ];
 
 /**
- * 剥掉折叠 callout 区块，只留知识正文。
+ * Remove collapsed verification callouts and retain only the knowledge body.
  *
- * 只剥 `> [!question]- 待核实` 这一类由 markdown-assembler 生成的区块：
- * 它的内容天然含"核对""待核实"等词，不剥会把正确实现判成缺陷。
- * 刻意不用"剥掉所有引用块"——正文里的 `> **公式已降级**：` 是程序写的
- * 行内说明，它不含占位语，但也不该被误伤成"没有正文"。
+ * Strip only generated review callout blocks. Their contents naturally contain review-related phrases, so
+ * including them would classify correct output as a defect. Do not strip every quote block: a program-generated
+ * formula-downgrade quote is contextual explanation and must not be mistaken for missing body text.
  */
 function stripUncertainCallout(markdown) {
   return String(markdown || '')
@@ -214,7 +204,7 @@ function stripUncertainCallout(markdown) {
     .reduce((acc, line) => {
       const isCalloutTitle = /^>\s*\[!question\]-\s*待核实\s*$/.test(line);
       const isCalloutBody = /^>/.test(line);
-      // 一旦进入 callout，连续以 `>` 开头的行都属其内容；遇到非 `>` 行就退出
+      // Once inside a callout, consume consecutive `>` lines until a non-quote line ends the block.
       if (isCalloutTitle) { acc.inCallout = true; return acc; }
       if (acc.inCallout && isCalloutBody) return acc;
       acc.inCallout = false;
@@ -224,7 +214,7 @@ function stripUncertainCallout(markdown) {
     .lines.join('\n');
 }
 
-/** 扫描正文占位语，返回命中列表（含 id 与原文片段）。 */
+/** Scan the knowledge body for placeholder phrases and return matches with their IDs and source text. */
 function findPlaceholders(markdown) {
   const body = stripUncertainCallout(markdown);
   const hits = [];
@@ -239,7 +229,7 @@ function findPlaceholders(markdown) {
   return hits;
 }
 
-/** 公式块统计：行内 $...$ 与独立 $$...$$ 分开数，用于检查"只有结论没有过程"。 */
+/** Count inline and display math separately to help detect notes that contain conclusions without derivations. */
 function countFormulas(markdown) {
   const text = String(markdown || '');
   const blockRe = /\$\$[\s\S]*?\$\$/g;
@@ -250,7 +240,7 @@ function countFormulas(markdown) {
   return { blocks: blocks.length, inline: inline.length };
 }
 
-/** 段落密度：过长的无空行大块文字在 Obsidian 里不易读。 */
+/** Measure the longest paragraph; large unbroken text blocks are difficult to read in Obsidian. */
 function longestParagraph(markdown) {
   const chunks = String(markdown || '')
     .split(/\n{2,}/)
@@ -392,11 +382,11 @@ function findRepetition(markdown) {
 }
 
 /**
- * 逻辑解释的**存在性**检查。
+ * Check only for the presence of reasoning cues, not the correctness of the reasoning.
  *
- * 这是最容易被误用的判据：代码只能看出"有没有因果连接词"，
- * 看不出"这个因果对不对"。因此它的结论只用于"明显缺失"的情形，
- * 且必须在报告里标明这是**弱证据**，不能当成质量结论。
+ * This is easy to misuse: code can detect causal connectors but cannot determine whether the causal claim is true.
+ * Use this result only to identify obvious omissions, label it as weak evidence in reports, and never treat it
+ * as a quality verdict.
  */
 const REASONING_CUES = [
   /因此|所以|从而|由此|因而/g,
@@ -412,7 +402,7 @@ function findReasoningCues(markdown) {
     return (text.match(re) || []).length;
   });
   return {
-    // 按"每千字出现次数"归一，否则长文本天然占优
+    // Normalize by occurrences per thousand characters so longer notes do not dominate by length alone.
     perKilo: text.length > 0 ? Math.round((counts.reduce((a, b) => a + b, 0) / text.length) * 1000 * 10) / 10 : 0,
     hasCondition: counts[3] > 0,
     hasCausal: counts[0] > 0,
@@ -421,13 +411,13 @@ function findReasoningCues(markdown) {
 }
 
 /**
- * 单条正文评分。
+ * Evaluate one note body.
  *
  * @param {object} input
- * @param {string} input.markdown 模型产出的正文
+ * @param {string} input.markdown Generated note body.
  * @param {object} [options]
- * @param {number} [options.observerBudget] 允许的旁观者叙述条数（默认 1，规范允许例外）
- * @returns {object} 逐维度的机器判据结果 + 违规清单
+ * @param {number} [options.observerBudget] Allowed observer-narration matches (default 1; exceptions are permitted).
+ * @returns {object} Machine-check results by dimension and a list of violations.
  */
 function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
   const text = String(markdown || '');
@@ -460,8 +450,8 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
     });
   }
 
-  // 片段元叙述的额度比旁观者叙述宽：一段里说一两次"本段只有板书"是必要的证据说明。
-  // 但连续出现（实测真实笔记里一段就有 3–4 处）说明模型在描述素材，不在讲知识。
+   // Allow a larger budget for segment meta narration: a brief note that a section contains only board work
+   // may be necessary, while repeated mentions indicate that the model is describing the source instead of teaching.
   if (meta.length > metaBudget) {
     violations.push({
       id: 'meta-narration',
@@ -480,7 +470,7 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
     });
   }
 
-  // 有公式却完全没有推导线索：说明可能只丢了结论
+   // A formula with no reasoning cues may indicate that only the result was preserved.
   if (formulas.blocks + formulas.inline > 0 && !reasoning.hasDerivation) {
     violations.push({
       id: 'formula-without-derivation',
@@ -497,9 +487,9 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
     });
   }
 
-  // 占位语零容忍：它是"模型把自己的工作状态写进知识段落"，
-  // 读者会误以为老师板书真的残缺。v2 方案 §10 的门槛是命中 0，
-  // 所以这里不给额度、不做密度判断——出现一处就是违规。
+   // Placeholder language has a zero-tolerance budget: it exposes the model's work state as if it were course content.
+   // Readers may mistake it for incomplete instructor material. The v2 specification requires zero matches,
+   // so this rule has no allowance and does not use a density threshold.
   if (placeholders.length > 0) {
     violations.push({
       id: 'placeholder-text',
@@ -575,10 +565,10 @@ function evaluateNote(markdown, { observerBudget = 1, metaBudget = 2 } = {}) {
 }
 
 /**
- * 对照评估：同一份证据，旧提示词 vs 新提示词。
+ * Compare the old and new prompts against the same evidence.
  *
- * 只比较**机器可判**的项，并明确列出"需要人评"的维度。
- * 不允许用机器分数替代 4.2/5 的样本平均质量结论。
+ * Compare only machine-checkable dimensions and explicitly list dimensions that require human review.
+ * Machine scores must never replace the sample-average quality judgment from section 4.2/5.
  *
  * @param {Array<{sampleKey:string, baseline:string, candidate:string}>} pairs
  */
@@ -617,7 +607,7 @@ function compareGoldenSet(pairs) {
       candidateObserverTotal: candidateObserver,
       baselineTemplatedSamples: baselineTemplated,
       candidateTemplatedSamples: candidateTemplated,
-      // 明文写出来，防止把这张表当成质量结论
+       // State this explicitly so the table cannot be mistaken for a quality verdict.
       humanReviewRequired: [
         '事实准确性（是否忠于证据）',
         '逻辑完整性（推导依据是否说明白）',
