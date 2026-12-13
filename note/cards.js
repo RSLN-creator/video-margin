@@ -134,7 +134,7 @@ function renderCards(units, options = {}) {
       skipped.push({ unit, reason: 'EMPTY_RECALL_CARD' });
     }
 
-    // 输出卡：只在值得时出
+    // Output card: generate only when the unit warrants it.
     if (deservesOutputCard(unit)) {
       const outputFront = sanitizeCardText(unit.outputQuestion || outputQuestionFor(unit));
       const outputBack = sanitizeCardText(unit.outputAnswer || outputAnswerFor(unit));
@@ -154,16 +154,16 @@ function renderCards(units, options = {}) {
 }
 
 /**
- * 记忆卡的问题面。
+ * Build the question side of a recall card.
  *
- * 三条规则都来自真机数据（隔离库 P6 的 10 张卡）：
+ * These three rules come from real-app evidence (10 cards in isolated vault P6):
  *
- * 1. **公式缺符号说明时不问"各项含义"。** 那会把问题原样还回去
- *    （问"中各项的含义是什么？"，答"同一个公式"）。没有符号数据就问
- *    "写出并说明适用条件"，答案由表达式与条件组成，问题与答案不同向。
- * 2. **例题不问"是什么"。** `例题1 是什么？` 不是可考问题；
- *    应该问它的条件与求解要点。
- * 3. 概念仍是"XX 是什么"，因为答案来自定义句，问答是不同向的。
+ * 1. **Do not ask for the meaning of each symbol when symbol definitions are missing.** That would make the answer repeat the question
+ *    (for example, asking "what does each term in this formula mean?" and answering "the same formula"). Without symbol definitions, ask
+ *    the learner to write the formula and explain its conditions of use; the expression and conditions provide an answer distinct from the question.
+ * 2. **Do not ask what an example problem is.** `What is Example 1?` is not an examinable question;
+ *    ask for its conditions and solution approach instead.
+ * 3. Concept cards may ask "What is X?" because the answer comes from a definition and does not repeat the question.
  */
 function questionFor(unit) {
   if (unit.kind === UNIT_KIND.FORMULA) {
@@ -184,17 +184,17 @@ function questionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    // StudyUnit.name is often just the first 60 chars of questionSummary.
-    // Use the full statement once instead of printing its prefix a second time.
+    // StudyUnit.name is often only the first 60 characters of questionSummary.
+    // Use the full statement once instead of repeating its prefix.
     const material = statement || title;
-    // 问句只问"怎么解"，题干作为材料单独一行。
+    // The question asks only how to solve it; present the problem statement separately as source material.
     //
-    // 曾经是 `题目材料：<题干>\n\n请独立求解：…`：
-    //   - "题目材料："是照抄课本的口语标签，用户明确不要；
-    //   - 它的位置让问句以题干开头，读起来像"让你复述题目"，
-    //     而真正要考的是解题路径；
-    //   - 三行里有两行是同一个题干（name 常是 questionSummary 的前 60 字）。
-    // 现在题干只出现一次，问句本身直接指向求解动作。
+    // The previous format was `Problem material: <statement>\n\nSolve independently: ...`:
+    //   - "Problem material:" copied an informal textbook-style label that the user explicitly rejected;
+    //   - its placement made the question begin with the problem statement, which read like a request to repeat the question;
+    //     the actual learning objective is the solution path;
+    //   - two of the three lines repeated the same problem statement because name is often the first 60 characters of questionSummary.
+    // Now the statement appears only once, and the question directly asks for the solving action.
     return `${material}\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。`;
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
@@ -202,9 +202,9 @@ function questionFor(unit) {
     .map((part) => String(part || '').trim()).filter(Boolean).join(' / ');
   const context = scope ? `在「${scope}」这一课程层级中，` : '在本课程中，';
   /*
-   * 概念卡按"手上有哪份数据"决定问什么，而不是一律问"X 是什么"。
+   * Choose a concept-card question based on the information actually available, rather than always asking "What is X?".
    *
-   * 用户明确要求：不能只问"这个概念是什么"，要具体到子概念与其成立条件。
+   * The user explicitly requires questions to go beyond "What is this concept?" and identify sub-concepts and their conditions.
    * 但"具体"不能靠编——只有在课堂记录真的给了条件/关系时才能问条件/关系，
    * 否则答案会是空的，那正是"没有学习价值的卡"。
    *
