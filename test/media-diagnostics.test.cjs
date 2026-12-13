@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 媒体诊断的容量、导出与脱敏契约。
+ * Contracts for media-diagnostic capacity, export, and redaction.
  *
- * 2026-12-11 起诊断条目只保留"排查需要的形状"：路径/来源/字段名 + 异常类别，
- * 不再落原始 message、完整 URL、字幕正文与 cookie 名——`_vm-debug.json`
- * 是交给用户的文件，原始 message 里常带 bvid/cid/auth_key 与字幕地址。
+ * Since 2026-12-11, diagnostic entries retain only the information needed for troubleshooting: path/source/field names and error category.
+ * Do not persist raw messages, full URLs, caption text, or cookie names; `_vm-debug.json`
+ * is shared with users, and raw messages often contain `bvid`, `cid`, `auth_key`, and caption URLs.
  */
 
 const assert = require('node:assert/strict');
@@ -29,7 +29,7 @@ test('MediaAdapter diagnostics retain the latest 50 entries per category', () =>
 
   const diagnostics = media.diagnostics();
   assert.equal(diagnostics.fetchErrors.length, 50);
-  // 容量按条目计：最早 5 条被挤掉，最后一条必须是第 54 次写入。
+  // Capacity is measured in entries: the oldest five are evicted, and the final entry must be write number 54.
   assert.equal(diagnostics.fetchErrors.at(-1).at.length > 0, true);
   assert.equal(diagnostics.cueErrors.length, 50);
   assert.ok(diagnostics.fetchErrors.every((entry) => typeof entry.at === 'string'));
