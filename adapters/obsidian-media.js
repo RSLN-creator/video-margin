@@ -404,7 +404,7 @@ class MediaAdapter {
           src = u.href;
         } catch (error) {
           // Keep the original value when the URL is invalid; identity correction requires a parseable address.
-          Constructing a malformed URL is worse than leaving one sample uncorrected; retain the reason.
+          // Constructing a malformed URL is worse than leaving one sample uncorrected; retain the reason.
           this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', error });
         }
       }
