@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 图片下载安全测试。
+ * Security tests for image downloads.
  *
- * 这一组是本阶段最重要的测试：每条用例守的是一个**绕过路径**，
- * 不是一个功能点。少一条，攻击面就多一条：
- *   - 只校验首个 URL → 重定向到内网；
- *   - 只匹配字符串 127.0.0.1 → 十进制/十六进制/八进制变体；
- *   - 相信 Content-Type → HTML 冒充 PNG；
- *   - 用 arrayBuffer() 一次性读完 → 超大文件打爆内存；
- *   - 异常时返回已读的 chunks → 半截图片被当成证据写入笔记。
- * 半截图片比没有图片更糟：用户会以为拿到了证据。
+ * These tests protect bypass paths, not just feature behavior. Every missing case would leave a distinct attack
+ * surface available:
+ * - Validating only the first URL allows redirects to internal networks.
+ * - Matching only the literal 127.0.0.1 misses decimal, hexadecimal, and octal address forms.
+ * - Trusting Content-Type lets HTML impersonate a PNG.
+ * - Reading the entire body with arrayBuffer() can exhaust memory on oversized responses.
+ * - Returning partially read chunks after an exception can persist a truncated image as evidence.
+ * A truncated image is worse than no image because the user may believe the evidence is complete.
  */
 
 const assert = require('node:assert/strict');
@@ -27,7 +27,7 @@ const {
 } = require('../adapters/image-download');
 
 /* ------------------------------------------------------------------ */
-/* 真实位图字节（魔数必须是真的，测试才有意义）                        */
+/* Real bitmap bytes. The file signature must be valid for the tests to be meaningful. */
 /* ------------------------------------------------------------------ */
 
 const PNG_1x1 = Buffer.from(
@@ -35,7 +35,7 @@ const PNG_1x1 = Buffer.from(
   'base64',
 );
 
-/** 最小 JPEG 头 + 填充，够过嗅探且体积可控。 */
+/** Build a minimal JPEG header with bounded padding; enough to pass sniffing without allocating a large fixture. */
 const JPEG_BYTES = Buffer.concat([
   Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
   Buffer.alloc(64, 0x20),
@@ -54,7 +54,7 @@ const HTML_BYTES = Buffer.from('<!doctype html><html><body>404 not found</body><
 const SVG_BYTES = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
 const SVG_NO_DECL = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
 
-/** 把字节包成可流式读取的响应体，模拟真实 fetch 的 body。 */
+/** Wrap bytes in a stream-like response body to simulate a real fetch response. */
 function streamBody(buffer, { chunkSize = 8 } = {}) {
   let offset = 0;
   return {
@@ -68,7 +68,7 @@ function streamBody(buffer, { chunkSize = 8 } = {}) {
   };
 }
 
-/** 构造一个响应对象；headers 只实现下载器实际用到的 get()。 */
+/** Construct a response object with only the headers.get() method used by the downloader. */
 function response({ status = 200, body = null, headers = {} } = {}) {
   const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
   return {
@@ -79,7 +79,7 @@ function response({ status = 200, body = null, headers = {} } = {}) {
   };
 }
 
-/** 按 URL 决定返回什么的假 fetch，记录每一跳。 */
+/** Fake fetch implementation that selects a response by URL and records each redirect hop. */
 function routedFetch(routes) {
   const calls = [];
   const impl = async (url, options) => {
@@ -95,16 +95,15 @@ function routedFetch(routes) {
 const IMAGE_URL = 'https://cdn.example.com/a.png';
 
 /**
- * 测试用 DNS 解析：除显式登记为内网的域名外，一律解析到公网地址。
+ * Test DNS resolver: unless a hostname is explicitly registered as internal, resolve it to a public address.
  *
- * 为什么这一组测试必须注入 dnslookup（2026-12-08 变更）：
- * 下载器新增了"解析后再按真实 IP 判一次"的防线，用来挡住
- * `127.0.0.1.nip.io` 这类字面正常、解析进内网的域名。
- * 而本组用例用的 `cdn.example.com` 是**不可解析的假域名**，
- * 真实 DNS 会失败，于是全部用例变成"主机名无法解析"。
+ * This resolver must be injected because the downloader now checks the resolved IP after DNS lookup to block
+ * hostnames that look public but resolve into private networks (for example, `127.0.0.1.nip.io`).
+ * The fixture host `cdn.example.com` is intentionally unresolvable, so using real DNS would make every request
+ * fail before the test reaches the behavior under test.
  *
- * 这不是放宽标准：内网判定仍然逐条测（下方有专门的解析型绕过用例），
- * 只是把"这个域名指向哪里"这件事显式化，避免依赖测试机网络。
+ * This does not weaken the security policy. Dedicated cases still verify private-address resolution; the injected
+ * resolver makes the hostname-to-address mapping explicit and independent of the test machine's network.
  */
 function fakeDns(map = {}) {
   const calls = [];
@@ -112,15 +111,15 @@ function fakeDns(map = {}) {
     calls.push(host);
     const fixed = map[host];
     if (fixed) return fixed.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
-    // 未登记的域名一律当作公网。刻意**不用** 203.0.113.0/24（TEST-NET-3）：
-    // 那一整段在 blocklist 里属于保留地址，用它会让所有用例变成 BLOCKED_HOST。
+    // Unregistered test hostnames resolve to a public address. Do not use the 203.0.113.0/24 TEST-NET-3 range:
+    // that reserved block is denied by the address filter and would make every fixture fail as BLOCKED_HOST.
     return [{ address: '93.184.216.34', family: 4 }];
   };
   lookup.calls = calls;
   return lookup;
 }
 
-/** 构造下载器时默认带上 fakeDns，保持既有用例语义不变。 */
+/** Create downloaders with fakeDns by default so the existing test cases keep deterministic semantics. */
 function makeDownloader(options = {}) {
   return createImageDownloader({ dnsLookup: fakeDns(), ...options });
 }
@@ -195,7 +194,7 @@ test('isBlockedHost：环回、私网、链路本地、组播全部拦掉', () =
 });
 
 test('isBlockedHost：IP 的十进制/十六进制/八进制变体一并拦掉', () => {
-  // 只匹配 127.0.0.1 字面量会把这三种全部放过——这是最常见的 SSRF 绕过
+  // Matching only the literal 127.0.0.1 would allow all three alternate representations; this is a common SSRF bypass.
   const variants = [
     '2130706433',        // 127.0.0.1 的十进制
     '0x7f000001',        // 十六进制
@@ -208,7 +207,7 @@ test('isBlockedHost：IP 的十进制/十六进制/八进制变体一并拦掉',
   for (const host of variants) {
     assert.equal(isBlockedHost(host), true, `${host} 必须被拦`);
   }
-  // 反向确认解析结果确实指向私网，而不是碰巧被更宽的规则拦掉
+  // Confirm that the resolved address itself is private, rather than relying on a broader rule that happens to reject the request.
   assert.equal(parseIpv4('2130706433'), '127.0.0.1');
   assert.equal(parseIpv4('0x7f000001'), '127.0.0.1');
   assert.equal(parseIpv4('0177.0.0.1'), '127.0.0.1');
@@ -224,7 +223,7 @@ test('拒绝内网地址时不发请求', async () => {
 
 test('十进制 IP 变体在完整下载链路上也被拦', async () => {
   const fetchImpl = routedFetch({});
-  // Node 的 URL 解析会把 2130706433 规范化成 127.0.0.1，两种形态都必须拦
+  // Node's URL parser normalizes 2130706433 to 127.0.0.1; both input forms must be blocked.
   const result = await makeDownloader({ fetchImpl }).download({ url: 'https://2130706433/a.png' });
   assert.equal(result.ok, false);
   assert.equal(result.code, DOWNLOAD_CODE.BLOCKED_HOST);
@@ -242,7 +241,7 @@ test('伪造 Content-Type：HTML 冒充 image/png 被拒绝', async () => {
   assert.equal(result.ok, false);
   assert.equal(result.code, DOWNLOAD_CODE.NOT_IMAGE);
   assert.match(result.reason, /魔数不匹配/);
-  // 必须点出服务器声明的类型不可信，否则排查时会被误导
+  // Assert that the server-declared type is treated as untrusted so failures remain diagnosable.
   assert.match(result.reason, /image\/png，不可信/);
 });
 
@@ -270,13 +269,13 @@ test('GIF 能识别但不在可保存格式内，给出准确的格式原因', a
 });
 
 test('超过字节上限立即中止，不返回半截 buffer', async () => {
-  // 12 KiB 的合法 PNG 头 + 大量填充，上限设 1 KiB
+  // Use a valid 12 KiB PNG header with padding and a 1 KiB response limit.
   const oversized = Buffer.concat([PNG_1x1, Buffer.alloc(12 * 1024, 0x00)]);
   const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(oversized, { chunkSize: 128 }) }) });
   const result = await makeDownloader({ fetchImpl, limits: { maxBytes: 1024 } }).download({ url: IMAGE_URL });
   assert.equal(result.ok, false);
   assert.equal(result.code, DOWNLOAD_CODE.TOO_LARGE);
-  // 关键断言：失败结果里绝不能带 buffer，否则调用方可能把它当成可用图片
+  // Critical invariant: a failed result must not expose a buffer that callers could mistake for a usable image.
   assert.equal(result.buffer, undefined);
   assert.match(result.reason, /超过上限/);
 });
@@ -341,12 +340,13 @@ test('重定向到私有 IP 的字面量变体同样被拦', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* DNS 解析型 SSRF（2026-12-08 由独立盲评发现并修复）                   */
+/* DNS-resolution SSRF: discovered and fixed by independent review on 2026-12-08. */
 /* ------------------------------------------------------------------ */
 
 test('字面正常但解析到环回的域名必须被拦（盲评实测的绕过）', async () => {
-  // 这些域名在字符串上完全看不出内网：127.0.0.1.nip.io 只是"把 IP 写进域名"的公共服务。
-  // 修复前 isBlockedHost 只看字面，全部放行，请求真的会发出去。
+  // These hostnames do not reveal their internal destination from the string alone; 127.0.0.1.nip.io is a public
+  // service that resolves a hostname containing an IP address.
+  // Before the fix, isBlockedHost checked only the hostname text and allowed every case through to the request.
   const cases = [
     ['https://127.0.0.1.nip.io/a.png', '127.0.0.1'],
     ['https://localtest.me/a.png', '127.0.0.1'],
@@ -375,7 +375,7 @@ test('云元数据地址（169.254.169.254）是首要防护目标', async () =>
 });
 
 test('NAT64 的 RFC 8215 前缀变体不能绕过', async () => {
-  // 64:ff9b:1::/48 末 32 位也嵌 IPv4；只判 /96 会漏掉它。
+  // The final 32 bits of 64:ff9b:1::/48 also embed an IPv4 address; checking only /96 would miss this range.
   const m = require('../adapters/image-download');
   for (const host of ['[64:ff9b:1::7f00:1]', '64:ff9b:1::7f00:1', '64:ff9b::7f00:1', '::ffff:127.0.0.1']) {
     assert.equal(m.isBlockedHost(host), true, `${host} 必须被拦`);
@@ -383,8 +383,8 @@ test('NAT64 的 RFC 8215 前缀变体不能绕过', async () => {
 });
 
 test('其余内嵌 IPv4 的过渡前缀同样不能绕过（第二轮盲评）', async () => {
-  // 这些曾同时穿过字面层与解析层。多数组在多数系统上不可路由，
-  // 但只要有一个栈接受就等于把内网暴露出去。
+  // These forms previously bypassed both the literal-host and resolved-address checks. Most systems do not
+  // route them, but one stack accepting them would expose an internal service.
   const m = require('../adapters/image-download');
   const mustBlock = [
     '::ffff:0:7f00:1',   // IPv4-translated（index 4 = 0xffff）
@@ -420,7 +420,7 @@ test('重定向到解析为内网的域名也要拦（每一跳都过 DNS 检查
 });
 
 test('没有 DNS 能力时拒绝非 IP 主机名，而不是放行', async () => {
-  // 放行等于把"能不能访问内网"交给一个看不见的解析器。
+  // Allowing this would delegate internal-network access to an opaque resolver.
   const fetchImpl = routedFetch({ [IMAGE_URL]: response({ body: streamBody(PNG_1x1) }) });
   const result = await createImageDownloader({ fetchImpl, dnsLookup: null }).download({ url: IMAGE_URL });
   assert.equal(result.ok, false);
@@ -491,7 +491,7 @@ test('重定向次数超过上限即中止', async () => {
   const result = await makeDownloader({ fetchImpl, limits: { maxRedirects: 3 } }).download({ url: urls[0] });
   assert.equal(result.ok, false);
   assert.equal(result.code, DOWNLOAD_CODE.TOO_MANY_REDIRECTS);
-  // 首跳 + 3 次跟随 = 最多 4 次请求，不能无限跟
+  // Initial request plus three redirects allows at most four requests; redirects must remain bounded.
   assert.ok(fetchImpl.calls.length <= 4, `实际发出 ${fetchImpl.calls.length} 次请求`);
 });
 
@@ -591,16 +591,16 @@ test('默认上限：8 MiB / 3 跳 / 15s，且允许格式与 asset-store 一致
   assert.equal(DEFAULT_LIMITS.maxBytes, 8 * 1024 * 1024);
   assert.equal(DEFAULT_LIMITS.maxRedirects, 3);
   assert.equal(DEFAULT_LIMITS.timeoutMs, 15_000);
-  // 这三个是 asset-store 的 EXT_BY_MIME 里存在的位图格式；
-  // 若这里多出 gif，下载能通过但落盘会失败，等于给用户一个假成功
+  // These are the bitmap formats supported by asset-store's EXT_BY_MIME mapping.
+  // Adding GIF here would let the download succeed but persistence fail, creating a false success for the user.
   assert.deepEqual(DEFAULT_LIMITS.allowedMime.slice(), ['image/png', 'image/jpeg', 'image/webp']);
 });
 
-/* ---------------- DNS Rebinding：连接必须使用已校验的 IP ---------------- */
+/* DNS rebinding: the connection must use the IP address that was already validated. */
 
 test('每一跳都把已校验的地址交给传输层（校验与连接用同一份 DNS 结果）', async () => {
-  // 这是本轮修复的核心断言。上一版只校验主机名，fetch() 会自己再解析一次，
-  // 攻击者靠"第一次公网、第二次内网"即可穿过全部主机检查。
+  // This is the core regression assertion. The previous version validated only the hostname, after which fetch()
+  // performed another DNS lookup. An attacker could return a public address first and a private address second.
   const a = 'https://a.example.com/1.png';
   const b = 'https://b.example.com/2.png';
   const fetchImpl = routedFetch({
@@ -617,7 +617,7 @@ test('每一跳都把已校验的地址交给传输层（校验与连接用同�
   const pinned = fetchImpl.calls.map((call) => call.options.pinned);
   assert.deepEqual(pinned, [['93.184.216.34'], ['151.101.1.69']],
     '首跳与重定向跳都必须带上各自校验过的地址');
-  // 主机名不能被换成 IP：Host / SNI / 证书校验都依赖它
+  // Preserve the hostname: Host, SNI, and certificate validation all depend on it.
   assert.equal(fetchImpl.calls[0].url, a);
   assert.equal(fetchImpl.calls[1].url, b);
 });
@@ -670,8 +670,8 @@ test('没有可钉地址时 pinnedLookup 明确报错，不静默放行', async 
 });
 
 test('未注入 fetchImpl 时默认走可钉地址的 https 传输层，而不是 globalThis.fetch', async () => {
-  // 用 fetch 作为默认实现等于放弃钉死地址：它不允许接管 DNS 解析。
-  // 这里验证默认传输层真的把 lookup 挂钩设成 pinnedLookup，而不是让运行时自己解析。
+  // Using fetch as the default transport would give up address pinning because it cannot accept the resolved lookup.
+  // Verify that the default transport actually installs pinnedLookup instead of delegating DNS to the runtime.
   const { createPinnedHttpsTransport } = require('../adapters/image-download');
   const seen = [];
   const fakeHttps = {
@@ -681,7 +681,7 @@ test('未注入 fetchImpl 时默认走可钉地址的 https 传输层，而不�
       const request = {
         on(event, handler) { handlers[event] = handler; return request; },
         end() {
-          // 立刻回一个 200，验证响应也被正确包成 fetch 形状
+          // Return an immediate 200 response to verify it is wrapped in the expected fetch response shape.
           const res = {
             statusCode: 200,
             headers: { 'content-type': 'image/png' },
@@ -707,7 +707,7 @@ test('未注入 fetchImpl 时默认走可钉地址的 https 传输层，而不�
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'image/png');
 
-  // 挂钩返回的必须是传入的那个已校验地址
+  // The injected lookup must return the exact address that was validated.
   const resolved = await new Promise((resolve, reject) => {
     options.lookup('cdn.example.com', {}, (err, address, family) => (err ? reject(err) : resolve({ address, family })));
   });
@@ -718,7 +718,7 @@ test('默认传输层不再回退到 globalThis.fetch（调用它就无法钉死
   const fs = require('node:fs');
   const path = require('node:path');
   const source = fs.readFileSync(path.join(__dirname, '..', 'adapters', 'image-download.js'), 'utf8');
-  // 只看代码行，不看注释：注释里提到 fetch 是在解释为什么不用它。
+  // Inspect executable source rather than comments; this comment explains why the default fetch transport is not used.
   const codeLines = source.split('\n').filter((line) => {
     const t = line.trim();
     return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
@@ -730,12 +730,12 @@ test('默认传输层不再回退到 globalThis.fetch（调用它就无法钉死
 });
 
 /**
- * 真实 socket 级证明：连接确实走的是"钉死的那个地址"，而不是主机名解析结果。
+ * Prove at the socket level that the connection uses the pinned address rather than resolving the hostname.
  *
- * 用 `.invalid`（RFC 6761 保证永不解析）当主机名：
- *   - 带 pinned 时连接成功 → 说明地址来自 pin，主机名没有参与解析；
- *   - 不带 pinned 时 ENOTFOUND → 说明这个主机名本身根本连不上。
- * 两条一起才排除"碰巧能连"的解释。
+ * Use a `.invalid` hostname, which RFC 6761 reserves as permanently unresolvable:
+ * - The request succeeds with a pinned address, proving that the connection used the supplied address.
+ * - The same hostname fails with ENOTFOUND when no address is pinned, proving that the hostname cannot resolve.
+ * Both assertions are required to rule out an accidental successful DNS lookup.
  */
 test('钉死地址时主机名完全不参与解析（真实 socket）', async () => {
   const http = require('node:http');
@@ -750,7 +750,7 @@ test('钉死地址时主机名完全不参与解析（真实 socket）', async (
 
   try {
     const transport = createPinnedHttpsTransport({ timeoutMs: 3000 });
-    // 主机名不可解析（RFC 6761 保证 .invalid 永不解析），端口指向本机监听端口
+    // The hostname is guaranteed to be unresolvable by RFC 6761; the port targets a local test listener.
     const url = `http://rebind-host.invalid:${port}/a.png`;
 
     const response = await transport(url, { pinned: ['127.0.0.1'], headers: { accept: 'image/*', connection: 'close' } });
@@ -759,7 +759,7 @@ test('钉死地址时主机名完全不参与解析（真实 socket）', async (
     for await (const chunk of response.body) chunks.push(chunk);
     assert.equal(Buffer.concat(chunks).length, PNG_1x1.length);
 
-    // 反证：同一个主机名不钉地址时必须失败，否则上一条证明不成立
+    // Counter-check: the same hostname must fail without a pinned address, or the preceding proof is inconclusive.
     const error = await transport(url, { headers: { connection: 'close' } })
       .then(() => null)
       .catch((err) => err);
@@ -786,7 +786,7 @@ test('HTTPS 端口与请求路径按 URL 决定，不因钉死地址而改写', 
             return request;
           },
           end() {
-            // 完整回一个空 200，让 promise 正常 settle
+            // Return an empty 200 response so the promise settles normally.
             const res = {
               statusCode: 200,
               headers: {},
@@ -810,30 +810,27 @@ test('HTTPS 端口与请求路径按 URL 决定，不因钉死地址而改写', 
 });
 
 /* ------------------------------------------------------------------ */
-/* S6-B：默认传输层必须真流式，超限立即掐断，而不是先收完再说          */
+/* S6-B: the default transport must stream and abort immediately at the size limit. */
 /* ------------------------------------------------------------------ */
 
 /**
- * 这一组的对象是**默认生产路径**（`createPinnedHttpsTransport`），
- * 不是注入的假 fetch。
+ * This group targets the default production transport (`createPinnedHttpsTransport`), not an injected fake fetch.
  *
- * 上一版的缺陷：默认传输层把 `res.on('data')` 的块全推进数组、
- * `end` 时 `Buffer.concat`，再包成只 yield 一次的生成器交给上层。
- * 于是 `readBodyLimited` 的流式累计在默认路径上从未生效——
- * 字节限制只挡住"落盘"，没挡住"整包进内存"。
+ * The previous implementation accumulated every `res.on('data')` chunk in an array, called `Buffer.concat` on
+ * `end`, and passed a generator that yielded only once to the upper layer. As a result, readBodyLimited's
+ * streaming byte limit never applied to the default transport: the limit protected persistence but not memory use.
  *
- * 用本地真实 HTTP 服务反而比 HTTPS 更适合这条测试：
- * 我们验证的是"读流的方式"，不是 TLS。TLS 只改变字节怎么到 `res`，
- * 不改变 `res` 是不是可读流。所以走 `httpImpl` 这条自测口，
- * 断言仍然落在真实 socket 与真实 `IncomingMessage` 上。
+ * A local HTTP server is more suitable than HTTPS for this test. The property under test is how the response body
+ * is read, not TLS. TLS changes how bytes reach `res`, but not whether `res` is a readable stream. The test still
+ * uses a real socket and Node's real IncomingMessage through the injected httpImpl test seam.
  */
 
-/** 起一个只发头、不发 Content-Length、持续发块的本地服务。 */
+/** Start a local server that sends headers without Content-Length and then continuously streams response chunks. */
 async function startChunkedServer({ chunk, intervalMs = 5, chunks = 1000, tls = false }) {
   const http = require('node:http');
   const state = { sent: 0, closed: false, aborted: false, headersSentAt: 0 };
   const onRequest = (req, res) => {
-    // 不设 content-length → Node 用 chunked 编码，长度在头部未知
+    // Without Content-Length, Node uses chunked encoding and the body size is unknown from the headers.
     res.writeHead(200, { 'content-type': 'image/png' });
     state.headersSentAt = Date.now();
     let timer = null;
@@ -861,7 +858,7 @@ async function startChunkedServer({ chunk, intervalMs = 5, chunks = 1000, tls = 
     res.on('close', () => {
       state.closed = true;
       stop();
-      // close 早于 end 说明对端主动断了
+      // A close event before end indicates that the peer terminated the connection.
       if (!res.writableEnded) state.aborted = true;
     });
     tick();
@@ -891,8 +888,8 @@ async function startChunkedServer({ chunk, intervalMs = 5, chunks = 1000, tls = 
 }
 
 test('默认传输层是流式：首块到达即可消费，不等响应结束（真实 socket）', async () => {
-  // 反证法的另一面：如果传输层仍然先收完整包，这个 await 会一直卡到
-  // 服务端把 1000 块全部发完（≈5s）。流式下它应当几乎立刻返回。
+  // The converse proof: if the transport still buffers the full response, this await cannot resolve until the
+  // server sends all 1000 chunks (approximately five seconds). A streaming implementation returns almost immediately.
   const { createPinnedHttpsTransport } = require('../adapters/image-download');
   const chunk = Buffer.alloc(64, 0x41);
   const server = await startChunkedServer({ chunk, intervalMs: 2, chunks: 20000 });
@@ -908,14 +905,14 @@ test('默认传输层是流式：首块到达即可消费，不等响应结束�
     assert.equal(response.status, 200);
     assert.ok(headersMs < 400, `收到响应头就该返回，实际 ${headersMs}ms（整包缓冲会等到发完）`);
 
-    // 只读第一块就退出：这是"可消费的流"，不是"已经收好的 Buffer"
+    // Consume only the first chunk to prove this is a readable stream, not a fully buffered response.
     const iterator = response.body[Symbol.asyncIterator]();
     const first = await iterator.next();
     assert.equal(Buffer.isBuffer(first.value), true);
     assert.equal(first.value.length, chunk.length, '首块应当就是服务端发的那一块');
-    // 此刻服务端远没发完，证明数据是边到边给的
+    // The server has not finished sending, proving that chunks are delivered incrementally.
     assert.ok(server.state.sent < chunk.length * 20000, '此时响应体远未发完');
-    // 主动放弃剩余部分，连接必须被掐断
+    // Abandon the remaining body; the underlying connection must be aborted.
     await response.cancel();
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(server.state.aborted, true, '取消后服务端连接必须被断开，不能继续发');
@@ -926,16 +923,14 @@ test('默认传输层是流式：首块到达即可消费，不等响应结束�
 
 
 /**
- * S6-B 的核心证明：**默认传输层**（`createPinnedHttpsTransport`，不注入任何假 fetch）
- * 把响应体当流交出，`readBodyLimited` 在超限那一刻中止并掐断连接。
+ * Core S6-B proof: the default transport (`createPinnedHttpsTransport`, with no fake fetch injected) exposes
+ * the response body as a stream. readBodyLimited aborts the request and closes the connection as soon as the
+ * byte limit is exceeded.
  *
- * 为什么这一层而不是 downloader.download()：
- *   下载器的 SSRF 防护**按设计**拒绝 localhost / 127.0.0.1 / 解析到内网的域名，
- *   所以它永远连不到一台本机测试服务。要测"读流方式"就必须落在
- *   传输层 + 读取层这一段，那里正是 S6-B 修掉的地方
- *   （上一版在这里把 res 的 data 全收进数组，end 时才 Buffer.concat）。
- *   为了跑通测试而放宽 SSRF 白名单，等于拿安全边界换覆盖率。
- *   另有一条用例钉住"本地地址确实被拒"，两条合起来才完整。
+ * Test the transport and body-reader boundary rather than downloader.download(): downloader SSRF safeguards
+ * intentionally reject localhost, 127.0.0.1, and hostnames resolving to private addresses, so it cannot call
+ * a local test server. Relaxing that security policy to test streaming would trade a real boundary for coverage.
+ * A separate case verifies that local addresses remain rejected; both tests are needed.
  */
 test('无 Content-Length 的 chunked 响应超限时立即中止（默认传输层，真实 TLS socket）', async () => {
   const fs = require('node:fs');
@@ -943,18 +938,18 @@ test('无 Content-Length 的 chunked 响应超限时立即中止（默认传输�
   const { createPinnedHttpsTransport, readBodyLimited } = require('../adapters/image-download');
 
   const chunk = Buffer.alloc(16 * 1024, 0x41);
-  // 服务端准备 4 MiB（256 × 16 KiB），上限设 64 KiB
+  // The server prepares 4 MiB (256 x 16 KiB chunks); the client limit is 64 KiB.
   const server = await startChunkedServer({ chunk, intervalMs: 1, chunks: 256, tls: true });
   try {
     const ca = fs.readFileSync(path.join(__dirname, 'fixtures', 'tls-cert.pem'));
-    // 不注入 fetchImpl 的等价形态：直接调默认传输层工厂，参数与生产一致
+    // This is equivalent to the production configuration: call the default transport factory without injecting fetchImpl.
     const transport = createPinnedHttpsTransport({ timeoutMs: 5000, tlsOptions: { ca } });
     const response = await transport(`https://rdr.invalid:${server.port}/big.png`, {
       pinned: ['127.0.0.1'],
       headers: { accept: 'image/*' },
     });
-    // 服务端没给 content-length，所以"按头部提前拒绝"这条路在本例中不存在，
-    // 只能靠实际读流累计——这正是要验证的路径。
+    // The server omits Content-Length, so header-based early rejection is unavailable.
+    // The limit must be enforced by counting bytes as the stream is consumed; that is the behavior under test.
     assert.equal(response.headers.get('content-length'), null,
       '服务端不得声明长度，否则测不到 chunked 路径');
 
@@ -964,12 +959,12 @@ test('无 Content-Length 的 chunked 响应超限时立即中止（默认传输�
 
     assert.equal(body.ok, false);
     assert.equal(body.code, DOWNLOAD_CODE.TOO_LARGE, `必须报超限，实际 ${body.code}`);
-    // 关键断言：不能等 4 MiB 发完。整包缓冲至少要接受完 256 块
+    // Critical assertion: do not wait for all 4 MiB; a fully buffered response would consume all 256 chunks.
     assert.ok(elapsed < 2000, `超限必须在读满上限时立刻返回，实际 ${elapsed}ms`);
     const sentAtAbort = server.state.sent;
     assert.ok(sentAtAbort < chunk.length * 256,
       `服务端不该被允许发完 4 MiB（实际已发 ${sentAtAbort} 字节）`);
-    // 超限后必须掐断连接，否则服务端会继续发、进程继续收，限制形同虚设
+    // Abort the connection immediately after the limit is exceeded; otherwise the server keeps sending and the process keeps receiving.
     await new Promise((resolve) => setTimeout(resolve, 250));
     assert.equal(server.state.aborted, true, '超限后必须断开连接，不能继续接收');
   } finally {
@@ -978,9 +973,9 @@ test('无 Content-Length 的 chunked 响应超限时立即中止（默认传输�
 });
 
 test('传输层交出的 body 是可增量消费的流，不是已收好的 Buffer', async () => {
-  // 上一版的形状是"end 事件后才 resolve，body 是一个只 yield 一次的生成器"。
-  // 那种形状下：拿到 response 时数据已经全部在内存里，第一块与最后一块同时到达。
-  // 这里用"首块到手时服务端远未发完"来区分两种形状。
+  // The previous implementation resolved only after the response's end event and exposed a generator that yielded once.
+  // By the time the caller received the response, the entire body was already in memory, so the first and last chunks
+  // arrived together. Here, the first chunk must arrive while the server is still far from finished.
   const fs = require('node:fs');
   const path = require('node:path');
   const { createPinnedHttpsTransport } = require('../adapters/image-download');
@@ -1003,7 +998,7 @@ test('传输层交出的 body 是可增量消费的流，不是已收好的 Buff
     assert.ok(sentAtFirstChunk < chunk.length * 2000,
       `首块到手时服务端必须还在发（已发 ${sentAtFirstChunk} / ${chunk.length * 2000}）`);
 
-    // 再读一块：确认它连续产出，而不是"一次性 yield 完就结束"
+    // Read another chunk to prove the stream continues incrementally instead of yielding all data once.
     const second = await iterator.next();
     assert.equal(second.done, false, '必须还有后续块，证明是连续流');
 
@@ -1016,8 +1011,8 @@ test('传输层交出的 body 是可增量消费的流，不是已收好的 Buff
 });
 
 test('下载器按设计拒绝本机地址（不能为了测试放宽 SSRF 边界）', async () => {
-  // 上面两条之所以落在传输层，是因为这一条：下载器根本不允许连本机。
-  // 这条用例同时钉住"这个边界没有被测试需求侵蚀"。
+  // These tests belong at the transport layer because downloader policy intentionally refuses local destinations.
+  // This case also protects that security boundary from being weakened to accommodate a test.
   const { createImageDownloader } = require('../adapters/image-download');
   const downloader = createImageDownloader({ limits: { maxBytes: 64 * 1024, timeoutMs: 1000 } });
   for (const url of [
