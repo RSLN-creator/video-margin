@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 定位：真机上 `noteNameOptions()` 到底返回什么。
+ * Inspect the actual value returned by `noteNameOptions()` on a real device.
  *
- * 已确认 bundle 里的 `noteNameFor` / `notePathFor` 都是正确实现，
- * Node 侧调用也正确，唯独真机里改 settings 后结果不变。
- * 那就把"插件自己看到的 options"打出来——如果 options 是对的，
- * 问题就在函数；如果 options 是旧的，问题在读取。
+ * The implementations of `noteNameFor` and `notePathFor` in the bundle have been verified,
+ * and calls from Node also work; only the real-device result fails to change after settings are updated.
+ * Print the options actually seen by the plugin: if they are correct,
+ * the problem is in the function; if they are stale, the problem is in settings retrieval.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -30,7 +30,7 @@ const BV = 'BV1Jc6TYoEzQ';
     return {
       optsAfterSet: opts,
       pathAfterSet: path,
-      // 同时看 settings 的真实值与 noteKey
+      // Inspect the actual settings value and `noteKey` together.
       rawGrouping: s.noteGrouping,
       noteKey: p.media.noteKey(meta),
       hasNoteNameOptions: typeof p.media.noteNameOptions,
