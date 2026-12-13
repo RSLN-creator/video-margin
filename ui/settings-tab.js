@@ -593,7 +593,7 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    /* ---- 模型与预算 ---- */
+    /* ---- Model and budget ---- */
     section('advanced', '高级', false, 'settings-2');
     groupIn('ai', '模型与预算');
 
