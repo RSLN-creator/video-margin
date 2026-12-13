@@ -1,39 +1,39 @@
 'use strict';
 
 /**
- * 重播偏差统计的可复现核算。
+ * Reproducible verification of replay-variance statistics.
  *
- * 这个脚本是什么：把 `docs/p2-replay-measurement.md` 表格里的**聚合统计量**
- * （n / min / max / 跨度 / 均值 / SD / P95）当作输入，用数学关系互相校验。
+ * This script treats the aggregate statistics in `docs/p2-replay-measurement.md`
+ * (n / min / max / range / mean / SD / P95) as inputs and checks them against one another using mathematical relationships.
  *
- * 为什么这样做，而不是录入 33 个样本值：原始逐轮日志没有进仓库
- * （测量脚本是临时探针，输出留在隔离库里）。凭空补出"33 个看起来合理的样本"
- * 就是把猜测写成数据——那比不核算更糟。而聚合量之间存在强制关系，
- * 足以证明表格不是手写的、跨度口径是什么、有没有内部矛盾：
+ * Why verify aggregates instead of entering 33 individual observations: raw per-round logs were not committed to the repository
+ * because the measurement script was a temporary probe and its output remained in an isolated vault. Inventing 33 plausible-looking observations
+ * would turn guesses into data, which is worse than not checking them. Aggregate statistics have mandatory relationships
+ * that can verify whether the table is internally consistent and what definition of range it uses:
  *
- *   n=3 组（600s/900s，每位置 3 轮）：
- *     min、max、mean 三个量**唯一确定**中间值：mid = n*mean - min - max，
- *     因而 SD 也被唯一确定。SD 能对上，说明这三个数字来自同一批真实观测。
- *     这是可验证的强约束，不是巧合。
+ * For groups with n=3 (600s/900s, three rounds per playback position):
+ *     min, max, and mean uniquely determine the middle value: mid = n*mean - min - max,
+ *     so SD is also uniquely determined. A matching SD shows that all three values came from the same observations.
+ *     This is a verifiable constraint, not a coincidence.
  *
- *   任意组：
- *     span 必须等于 max - min；
- *     总体 SD 必须 <= span/2（样本全落在 [min,max] 内时的最大可能标准差）。
+ * For every group:
+ *     span must equal max - min.
+ *     population SD must be <= span/2, the maximum possible standard deviation when all samples lie in [min, max].
  *
- *   合并口径：
- *     总均值可由各组 (n, mean) 精确重建；
- *     总 SD 可由各组 (n, mean, SD) 通过组内+组间平方和精确重建。
- *     两者都能复现，说明"n 的分布"（5/5/5/3/3/3/3/3/3 = 33）与表格一致。
+ * For the combined statistics:
+ *     reconstruct the overall mean exactly from each group's (n, mean).
+ *     reconstruct the overall SD exactly from each group's (n, mean, SD) using within-group and between-group sums of squares.
+ *     Reproducing both confirms that the sample-size distribution (5/5/5/3/3/3/3/3/3 = 33) matches the table.
  *
- * 用法：node tools/replay-stats.cjs          打印核算过程
- *       node tools/replay-stats.cjs --check  不一致时退出码 1（供 CI 使用）
+ * Usage: node tools/replay-stats.cjs          Print the verification steps.
+ *        node tools/replay-stats.cjs --check  Exit with code 1 on inconsistency (used by CI).
  */
 
 /**
- * 文档表格的原始数值（毫秒）。这是**输入数据**，不是重算结果。
+ * Original values from the documentation table (milliseconds). These are inputs, not recalculated results.
  *
- * 分组键是 (起播位置, 逻辑段序号)：同一键下的多轮值才可比，
- * 跨轮错配不同片段是这类统计最常见的错误。
+ * The grouping key is (playback start position, logical segment index); measurements are comparable only within the same key.
+ * Pairing different segments across rounds is the most common source of error in this kind of statistic.
  */
 const DOCUMENTED = Object.freeze({
   '300s+0s': { n: 5, min: 881, max: 1927, span: 1046, mean: 1412, sd: 331, p95: 1927 },
@@ -47,7 +47,7 @@ const DOCUMENTED = Object.freeze({
   '900s+60s': { n: 3, min: 608, max: 2129, span: 1521, mean: 1576, sd: 687, p95: 2129 },
 });
 
-/** 文档里"合并 33 个起点样本"那一行的数值。 */
+/** Values for the documentation row that combines the 33 playback-start samples. */
 const DOCUMENTED_POOLED = Object.freeze({
   n: 33, min: 229, max: 2382, span: 2153, mean: 1363, sd: 578, p95: 2299,
   maxGroupSpan: 1546,
@@ -56,10 +56,10 @@ const DOCUMENTED_POOLED = Object.freeze({
 const TOL = 1.5; // 文档的均值/SD 是取整值，允许 1 位取整误差
 
 /**
- * n=3 组的中间值反推与 SD 复算。
+ * Infer the middle value and recompute SD for groups with n=3.
  *
- * mid = n*mean - min - max；三个值定下来后，SD 就被唯一确定，
- * 所以"表格里的 SD"和"由 min/max/mean 推出的 SD"必须相等。
+ * mid = n*mean - min - max. Once all three values are known, SD is uniquely determined,
+ * so the SD reported in the table must equal the SD derived from min/max/mean.
  */
 function reconstructTriplet({ n, min, max, mean }) {
   if (n !== 3) return null;
@@ -71,45 +71,45 @@ function reconstructTriplet({ n, min, max, mean }) {
   };
 }
 
-/** 总体标准差（除以 n），与文档 SD 列同口径。 */
+/** Population standard deviation (divide by n), matching the SD definition used in the document. */
 function populationSd(values) {
   const m = values.reduce((a, b) => a + b, 0) / values.length;
   return Math.sqrt(values.reduce((s, v) => s + (v - m) ** 2, 0) / values.length);
 }
 
-/** 由各组 (n, mean, sd) 重建合并均值与合并 SD（组内 + 组间平方和）。 */
+/** Reconstruct combined mean and SD from group (n, mean, sd) values using within-group and between-group sums of squares. */
 function reconstructPooled(groups) {
   const n = groups.reduce((s, g) => s + g.n, 0);
   const grandMean = groups.reduce((s, g) => s + g.n * g.mean, 0) / n;
   let ss = 0;
   for (const g of groups) {
-    // 组内平方和 = n * 组方差；组间平方和 = n * (组均值 - 总均值)^2
+    // Within-group sum of squares = n * group variance; between-group sum of squares = n * (group mean - overall mean)^2.
     ss += g.n * g.sd ** 2;
     ss += g.n * (g.mean - grandMean) ** 2;
   }
   return { n, mean: grandMean, sd: Math.sqrt(ss / n) };
 }
 
-/** 逐项校验，返回问题清单。 */
+/** Validate each statistic and return a list of issues. */
 function verify() {
   const issues = [];
   const groups = [];
 
   for (const [key, g] of Object.entries(DOCUMENTED)) {
-    // 1. 跨度必须定义为极差
+    // 1. Range must be defined as max - min.
     if (g.span !== g.max - g.min) {
       issues.push(`${key} 跨度 ${g.span} != max-min ${g.max - g.min}`);
     }
-    // 2. 总体 SD 的数学上界：样本全在 [min,max] 内时 SD <= span/2
+    // 2. Population SD upper bound: when all samples lie in [min, max], SD <= span/2.
     if (g.sd > (g.max - g.min) / 2 + 1e-9) {
       issues.push(`${key} SD ${g.sd} 超过理论上界 ${(g.max - g.min) / 2}`);
     }
-    // 3. P95 不得超过 max，且 n=3 时最近秩法 P95 就是 max
+    // 3. P95 cannot exceed max; with n=3, the nearest-rank P95 equals max.
     if (g.p95 > g.max) issues.push(`${key} P95 ${g.p95} > max ${g.max}`);
     if (g.n === 3 && g.p95 !== g.max) {
       issues.push(`${key} n=3 时最近秩 P95 应等于 max=${g.max}，表格写 ${g.p95}`);
     }
-    // 4. n=3 组：由 min/max/mean 唯一确定中间值与 SD
+    // 4. For n=3 groups, min/max/mean uniquely determine the middle value and SD.
     const tri = reconstructTriplet(g);
     if (tri) {
       if (!tri.inRange) {
@@ -121,7 +121,7 @@ function verify() {
     groups.push(g);
   }
 
-  // 5. 合并口径必须能由各组精确重建
+  // 5. Combined statistics must be exactly reconstructible from the individual groups.
   const pooled = reconstructPooled(groups);
   if (pooled.n !== DOCUMENTED_POOLED.n) {
     issues.push(`合并样本数 ${pooled.n} != 文档 ${DOCUMENTED_POOLED.n}`);
