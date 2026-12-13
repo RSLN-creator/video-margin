@@ -1051,7 +1051,7 @@ class VideoMarginPlugin extends Plugin {
    * would allow two implementations to drift and silently miss views.
    */
   allMediaViews() {
-    // 装配完成前 media 可能还不存在；状态栏同步会早于装配调用到这里。
+    // The media adapter may not exist before pipeline assembly; the status bar can synchronize before assembly runs.
     return this.media?.allMediaViews?.() ?? [];
   }
 
@@ -1189,7 +1189,7 @@ class VideoMarginPlugin extends Plugin {
 
     /*
      * Icons use Lucide line artwork (24x24 viewBox, stroke width 2, currentColor) to match Obsidian's icon style and remain clear at small sizes.
-     * 与 Obsidian 自身图标体系一致，小尺寸渲染清晰。
+     * Use Lucide line icons (24x24 viewBox, stroke width 2, currentColor) to match Obsidian's icon system and remain clear at small sizes.
      */
     const svgIcon = (paths) =>
       `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
@@ -1494,11 +1494,11 @@ class VideoMarginPlugin extends Plugin {
    * This alignment is required because object-fit: contain may leave black bars inside the video element.
    * For example, a 656x680 video element displaying a 640x360 source can leave 156 px letterboxes above and below.
    * The actual image may therefore occupy a much smaller vertical region than the element.
-   *   **两者完全不重叠**。折射采样采到的是白底/黑边，
+   * The toolbar and actual image do not overlap; refraction samples only the white background or letterbox area.
    * Sampling the toolbar over a white background or black letterbox produces no visible video refraction.
    *
    * The issue is not the refraction algorithm; the toolbar has no video pixels beneath its sampling area.
-   * 是折射没东西可折。
+   * The refraction layer has no video pixels beneath its sampling region.
    *
    * Apply this adjustment only to local video elements; webview content already fills its capture area.
    // A completed drain invocation does not imply that every queued job completed successfully.
@@ -1536,11 +1536,11 @@ class VideoMarginPlugin extends Plugin {
    * Return the rectangle occupied by the actual video image, accounting for object-fit letterboxing.
    *
    * glass.js owns this logic so it can be covered by unit tests; this method only forwards the required values.
-   * 放在那边才能被单测直接覆盖。这里只做转发，避免两份实现漂移。
+   * Keep this calculation in glass.js so unit tests can cover it directly; this method only forwards values.
    *
    * Do not spread the video element: videoWidth/videoHeight are prototype getters and would be omitted.
    * Passing undefined dimensions would silently break image alignment; pass a minimal explicit object instead.
-   * 改为传一个最小的形状对象。
+   * Pass a minimal explicit shape object instead of spreading the DOM video element.
    */
   naturalPictureRect(video, rect) {
     if (!video) return null;
@@ -1615,15 +1615,15 @@ class VideoMarginPlugin extends Plugin {
   refreshGuestGlass(s) {
     if (this.settings.style !== 'liquid' || this.unloading) return;
     const guest = s.view.containerEl.querySelector('webview');
-    // 本地库内视频没有 webview：走 <video> 取像素的折射路径。
-    // 不接这条分支时，本地播放的玻璃层只剩 CSS blur——那是毛玻璃不是折射，
-    // 而用户明确要求区分二者（#22）。
+    // Local vault videos have no webview; use the video element to sample pixels for refraction.
+    // Without this path, local video would show only a CSS blur rather than real refraction.
+    // Users explicitly require real refraction to be distinguishable from ordinary blur (Issue #22).
     if (!guest) {
       const video = s.view.containerEl.querySelector('video');
       if (!video) return;
       if (video.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-      // 工具栏本身常驻显示，所以"鼠标移上去才折射"是不够的：
-      // 用户平时看到的就是一块纯 CSS 模糊。默认目标是 bar，
+      // The toolbar is always visible, so refraction cannot depend on pointer hover alone.
+      // The default target is the toolbar; switch to the panel layer only while the panel is open.
       // 面板打开时才切到面板层。
       const target = s.panel ? 'panel' : 'bar';
       const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
@@ -1642,15 +1642,15 @@ class VideoMarginPlugin extends Plugin {
       const capture = paintVideoEdges(warp, video, isCurrent)
         .then((result) => {
           /*
-           * 按**实际画面亮度**决定文字深浅。
+           * Choose text contrast from the actual sampled image luminance.
            *
-           * 之前用 `overLight`（只按 Obsidian 主题判断），于是浅色主题下
-           * 工具栏浮在深色视频画面上时仍是深色文字——真机截图里"未开启"
+           * The previous overLight flag considered only the Obsidian theme, leaving dark text over dark video in light themes.
+           * Dark text became nearly invisible over dark red video frames.
            * 压在深红渐变上几乎看不见。
            *
            * A luminance threshold of 0.55 distinguishes dark backgrounds and switches to light text.
            * This threshold favors readable text over dark video imagery while avoiding low contrast on mid-tone backgrounds.
-           * 取偏上一点保证深色画面上文字足够亮。
+           * The slightly higher threshold keeps text bright enough over dark video content.
            */
           if (target === 'bar' && result && typeof result.luminance === 'number') {
             const dark = result.luminance < 0.55;
@@ -1672,8 +1672,8 @@ class VideoMarginPlugin extends Plugin {
     }
     if (!this.playerCapture.trustedGuest(guest)) return;
     if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
-    // 与本地视频分支同理：工具栏常驻可见，默认目标就是 bar，
-    // 不能因为鼠标没悬停就退回纯 CSS 模糊。
+    // As with local video, the toolbar is always visible; the default refraction target is the bar.
+    // Do not fall back to CSS blur just because the pointer is not hovering.
     const target = s.panel ? 'panel' : 'bar';
     const warp = target === 'panel' ? s.panel.querySelector('.vm-glass-warp') : s.barWarp;
     if (!warp) return;
@@ -1708,7 +1708,7 @@ class VideoMarginPlugin extends Plugin {
     if (s.panel) s.panel.dataset.overLight = light;
   }
 
-  /** 只刷状态文字（1Hz 倒计时用，避免整块重排） */
+  /** Update only the status text (used by the 1 Hz countdown) to avoid re-rendering the whole toolbar. */
   paintStatus(s) {
     const bar = s.bar;
     if (!bar) return;
@@ -1723,11 +1723,11 @@ class VideoMarginPlugin extends Plugin {
     if (s.subEl) {
       const bits = [];
       if (Number.isFinite(s.lastWriteAt)) bits.push(`上次 ${L.formatTime(s.lastWriteAt)}`);
-      // 磁盘队列长度必须可见：它代表"这段课已经保存、只是还没写成笔记"。
-      // 用户看不到它时，会以为插件没在工作，从而重复点开始跟随。
+      // Show the persisted queue length: it means the segment is safely captured but has not yet become a note.
+      // Without this indicator, users may assume capture is not working and start follow again.
       const queued = this.lastPipelineState?.pipeline?.pending;
       if (Number.isFinite(queued) && queued > 0) bits.push(`待整理 ${queued} 段`);
-      // 采集侧背压是唯一会让画质降级的情况，必须单独说出，不能混进"待整理"。
+      // Capture-side backpressure is the only state that degrades visual sampling; report it separately from pending note generation.
       if (Number.isFinite(s.pendingSegments) && s.pendingSegments > 0) bits.push(`采集中断 ${s.pendingSegments} 段`);
       const subText = bits.join(' · ');
       s.subEl.textContent = subText;
@@ -1739,9 +1739,9 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 收起成「Fairy 小球 + 跟随状态小栏」。
-   * 只是给 bar 加 data-collapsed，CSS 负责隐藏步进、图标和副标题；
-   * 眼睛和状态灯仍在，点击状态栏即可恢复完整工具栏。
+   * Collapse into the Fairy icon and a compact follow-status strip.
+   * Set data-collapsed on the bar; CSS hides the timeline, secondary icons, and subtitle.
+   * Keep the eye and status indicator visible so clicking the status bar can restore the full toolbar.
    */
   collapseBar(s) {
     if (!s.bar || s.collapsed) return;
@@ -1789,7 +1789,7 @@ class VideoMarginPlugin extends Plugin {
     else this.start(s);
   }
 
-  /** 状态栏文案：没有会话显示入口，跟随中显示"停止跟随"。 */
+  /** Status-bar label: show the entry point when idle and 
   syncStatusBar() {
     const el = this.statusBarEl;
     if (!el) return;
@@ -1816,7 +1816,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** 状态栏点击：跟随中就停；有视频视图就开始；都没有就打开工作台。 */
+  /** Status-bar click behavior: stop when following, start when a media view is active, or open the workspace otherwise. */
   statusBarClick() {
     const active = [...this.sessions.values()].find((item) => item.enabled);
     if (active) { this.stop(active); return; }
@@ -1837,12 +1837,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async start(s) {
-    // 守卫：checking 期间不允许并发启动，避免两次 start 各自建一套 FollowSession。
+    // Prevent concurrent starts while checking so two calls cannot create separate FollowSession instances.
     //
-    // 但 checking 必须能自愈：选择器若因为任何原因没真正弹出/没 settle，
-    // 状态会永远停在 checking，而这条守卫让之后每次点击都被直接 return，
-    // 用户看到的就是"点了没反应、插件坏了"（真机复现过）。
-    // 所以超过一个上限就视为上次检查已失效，允许重新开始。
+    // The checking state must recover if a selector fails to open or never settles.
+    // Otherwise the state remains stuck and every subsequent start attempt returns immediately.
+    // Users experience this as an unresponsive plugin.
+    // Expire the previous check after a bounded interval so the user can start again.
     if (s.phase === 'checking') {
       const age = Date.now() - (s.phaseAt || 0);
       if (age < START_CHECKING_TIMEOUT_MS) return;
@@ -1891,9 +1891,9 @@ class VideoMarginPlugin extends Plugin {
       if (token !== s.runToken) return;
       if (!probe.ok) return this.rejectStart(s, probe);
       const source = identify();
-      // 绑定笔记可能要弹选择器让人挑。选择器是独立浮层，工具栏此时不该继续显示
-      // "检查中…"——那看起来就像插件卡死了（真机反馈正是如此）。
-      // 先判断"这次是否真的会问用户"，需要问就把状态说清楚。
+      // Note binding may open a separate picker. The toolbar should not continue to show 
+      checking while the picker is waiting for user input.
+      // Determine whether this invocation will actually ask the user and show the matching status.
       const willAsk = this.needsNoteChoice(view, source.meta);
       if (willAsk) {
         s.phase = 'choosing';
@@ -1902,62 +1902,62 @@ class VideoMarginPlugin extends Plugin {
       }
       const binding = source.key && await this.bindSource(view, source, true);
       if (token !== s.runToken) return;
-      // 用户关掉选择器（没选）时，状态必须回到可重试的 idle，而不是停在 choosing
+      // If the user closes the picker without selecting a note, return to retryable idle instead of leaving the session in choosing.
       if (!binding || identify().key !== source.key) {
         s.phase = 'idle';
         s.label = '已取消';
         this.paint(s);
         return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
       }
-      // 每次点开始跟随 = 一次新的观看会话。
+      // Each start action creates a new viewing session.
       //
-      // binding 是跨片段共享的对象，且可能上一轮跟随已经给它写入了 sessionId。
-      // 若不在创建前清掉，新的 FollowSession 会因为 "binding.sessionId 已存在"
+      // A binding object is shared across segments and may retain a sessionId from the previous follow run.
+      // Clear the old value before creating the new FollowSession; otherwise every new segment could inherit the previous session identity.
       // 而把旧身份继续用在所有新片段上（真机复现：重播 4 段仍用第一次的 sessionId）。
-      // 所以：先清旧值，再建会话，再显式写入新身份。
+      // Clear the stale ID, create the session, then explicitly assign the new identity.
       if (binding) delete binding.sessionId;
       const followSessionId = `sess:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const follow = new FollowSession({
         identify,
         bind: (next) => this.bindSource(view, next, true),
         snapshot: (force) => this.playerCapture.snapshot(view, {
-          // 采集侧积压时不再取新帧：背压是"少拍几张图"，不是"丢掉已拍的段"。
-          // 时钟仍照常上报，因此片段边界与时间轴不受影响。
+          // When capture backpressure is active, stop sampling new frames rather than discarding already captured segments.
+          // Keep the capture clock running so segment boundaries and the timeline remain accurate.
           frame: !follow.backpressured, force, audio: this.settings.asrFallback, scene: this.settings.adaptiveInterval,
           maxWidth: this.settings.frameMaxWidth, quality: this.settings.imageQuality,
         }, this.capture.contentsForCapture(view)),
         audio: (from, to) => this.playerCapture.audio(view, from, to),
         resetAudio: () => this.playerCapture.audio(view, 0, 0, true).catch(() => {}),
-        // 采样前刷新"真实播放分P"：B 站自动跳集时 URL 滞后约 1.5 秒，
-        // 不刷新就会把新分P的画面/字幕记到旧分P身份下。
+        // Refresh the actual playing Bilibili part before sampling; the URL may lag by about 1.5 seconds during automatic part changes.
+        // Without this refresh, new-part frames and subtitles could be attributed to the previous part.
         onBeforeSample: () => this.media.refreshPlayedPart(view),
-        // 采集只管一件事：把证据变成**已落盘任务**。
+        // Capture has one responsibility: turn evidence into a persisted job.
         //
-        // 这里曾经是 `generate`，也就是"采集 → 立刻请求模型 → 写笔记"串成一条。
-        // 那个形状有个不可接受的性质：模型慢会直接顶住采集队列，队列满了就丢段
-        // （旧实现 12 段上限，超出报"生成积压，当前片段未入队"）。
-        // 现在采集与生成解耦：落盘是不发网络请求的本地写，模型再慢也只影响
+        // The previous generate path combined capture, an immediate model request, and note writing.
+        // A slow model request blocked capture, and a full queue could drop the segment.
+        // The legacy queue had a 12-segment limit and rejected further captures as generation backlog.
+        // Capture and generation are now decoupled: persistence is local and does not require a network request.
         // "什么时候写完笔记"，不影响"这段课有没有被记下来"。
         //
-        // 唯一链路不变：落盘与生成都走同一个 coordinator，没有第二条写入口。
+        // Both persistence and generation still use the same coordinator; there is no second note-writing entry point.
         persist: (job) => this.persistSegment(job),
         report: (state) => {
           if (s.follow === follow && !this.unloading) this.reportFollow(s, state);
           if (state.generating === false && follow.stopped) this.followers.delete(follow);
         },
 
-        // 语音补充的启用条件与"由哪条链路写笔记"无关。
+        // ASR enablement is independent of which pipeline writes the note.
         //
-        // 这里曾经写成 `settings.asrFallback && !this.pipeline2`：一旦启用 2.0，
-        // 音频就完全不采集。理由当时是"2.0 没有音频字段，采了也会丢"——
+        // Do not gate audio capture on pipeline selection; the previous condition disabled audio whenever pipeline 2.0 was active.
+        // That left subtitle-free lessons with screenshots only, without notifying the user.
         // 但那等于把一个采集缺陷固化成产品行为：用户开了语音补充，界面不报错，
         // 只是无字幕的课悄悄退化成纯截图，而课堂讲解是拿不回来的。
-        // 现在音频进 EvidenceBundle（落盘 + 转写），采集侧无条件按设置执行。
+        // Audio now enters EvidenceBundle for persistence and transcription, following the user's setting.
         speechEnabled: () => this.settings.asrFallback === true,
         intervalSeconds: () => this.settings.recordIntervalSec,
         adaptive: () => this.settings.adaptiveInterval,
         sessionId: followSessionId,
-        // B 站字幕偶发取不到时，在片段结算前补一次，避免整节课永久无字幕。
+        // Retry Bilibili subtitle retrieval once before settling the segment so a transient failure does not leave the entire lesson without subtitles.
         onBeforeSettle: (binding) => this.ensureSubtitles(binding),
         onEnded: (snapshot, outcome) => { void this.handleFollowEnded(follow, snapshot, outcome); },
       });
@@ -2057,26 +2057,26 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 绑定之后才补取字幕。
+   * Retry subtitle retrieval only after a source has been bound.
    *
-   * 为什么必须补：字幕只在 bindSource 时取一次。而 B 站字幕接口偶发返回
+   * Initial subtitle retrieval runs once during bindSource(), but the Bilibili API can intermittently return no track, unrelated subtitles, or a timeout.
    * "没有轨 / 串台 / 超时"，实测同一门课 5 次里就有 2 次失败（见本轮采样）。
-   * 一次失败就把 binding.cues 永久钉成空，整节课的后续片段全部退化成纯截图，
-   * 用户看到的是"插件今天不取字幕了"——而真因只是刚开始那一秒抖了一下。
+   * Treating one failed attempt as permanent would make all later segments fall back to screenshots only.
+   * Users would see a video with no subtitles even though the initial failure was transient.
    *
-   * 补取时机只在"当前还没有字幕"时发生，且同一 binding 至少间隔一段时间，
-   * 避免每个采样 tick 都去打一次接口。
+   * Retry only while subtitles are still missing and apply a cooldown per binding.
+   * Do not issue another subtitle request on every capture tick.
    */
   async ensureSubtitles(binding) {
     if (!this.settings.useSubtitles) return;
     if (!binding || binding.cues?.length) return;
     const now = Date.now();
     const last = binding.subtitleAttemptedAt || 0;
-    // 至少 20 秒才重试一次；B 站字幕接口本身有 15 秒缓存
+    // Retry at most every 20 seconds; the Bilibili subtitle endpoint itself caches responses for 15 seconds.
     if (now - last < 20000) return;
     binding.subtitleAttemptedAt = now;
     try {
-      // 清掉取字幕缓存，强制真的重新请求（否则会命中上次失败的 15s 缓存）
+      // Clear the subtitle cache to force a new request instead of reusing the previous failed 15-second cache entry.
       this.media.subtitleRequests?.delete?.(binding.key);
       const cues = await this.media.cues(this.viewOfBinding(binding) || undefined, binding.meta);
       const list = L.dedupeCues(cues);
@@ -2091,11 +2091,11 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** 按 binding 找到当前承载它的媒体视图（补取字幕需要 view 才能拿到 webview）。 */
+  /** Find the media view associated with a binding; subtitle retrieval needs the webview instance. */
   viewOfBinding(binding) {
-    // allMediaViews() 返回的是**视图对象数组**，不是 { view } 包装。
-    // 解构错会静默拿到 undefined，补取永远找不到视图，字幕就一直是空的——
-    // 这类错不会抛异常，只会表现为"功能没生效"，所以尽量贴着 API 用。
+    // allMediaViews() returns an array of view objects, not wrappers shaped as { view }.
+    // Incorrect destructuring would silently produce undefined and prevent subtitle retrieval.
+    // This kind of mismatch may not throw; it simply makes the feature appear inactive.
     for (const view of this.media.allMediaViews?.() ?? []) {
       try {
         if (this.media.identity(this.media.meta(view)) === binding.key) return view;
@@ -2130,36 +2130,36 @@ class VideoMarginPlugin extends Plugin {
         .catch((error) => this.reportFollow(s, { error }))
         .finally(() => { s.lastSampleAttemptAt = Date.now(); });
     }
-    // 玻璃折射：跟随画面刷新，而不是画一次就停。
+    // Refresh glass refraction as the video changes rather than capturing only one frame.
     //
-    // 两个真实问题都要覆盖：
-    //   1. 视图复用不会重跑 mount()，所以不能依赖"挂载时画一次"；
-    //   2. 视频在播放，只画一次会让玻璃停留在第一帧采样——
-    //      边缘拼贴与画面错位，看起来就是"假玻璃"（真机实测：
+    // Cover two runtime cases:
+    // 1. Reused views do not rerun mount(), so do not rely on a one-time capture.
+    // 2. A one-time sample becomes stale while playback continues.
+    // Stale samples misalign the refracted edges with the current video image.
     //      视频时间从 2.5s 走到 5.0s，折射像素却一点没变）。
     //
-    // 节流：每 500ms 一拍，且只在播放中才重画。暂停时画面不动，
-    // 重画没有任何收益，白白消耗 CPU 与取像素开销。
+    // Throttle to one sample every 500 ms and redraw only during playback.
+    // A paused frame does not change; redrawing only wastes CPU and pixel-capture work.
     if (this.settings.style === 'liquid') {
       for (const s of this.sessions.values()) {
         if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
         const video = s.view?.containerEl?.querySelector?.('video');
         const guest = s.view?.containerEl?.querySelector?.('webview');
         /*
-         * 布局对齐要每拍重算，不能只在 applyLayout 里做一次。
+         * Recalculate layout alignment on each sample rather than only once in applyLayout().
          *
-         * 真机实测：视图加载视频元数据后，`object-fit: contain` 的黑边才确定，
-         * 画面顶边从容器顶部下移到 y=245；而 applyLayout 在元数据之前就执行过了，
-         * 那时 videoHeight 还是 0，对齐被跳过——之后没有任何机制重试。
-         * 结果工具栏停在 y=84（容器顶），折射采到白底，画了 canvas 也看不出效果。
+         * Letterbox geometry becomes known only after the video metadata loads.
+         * For example, the visible image top may move to y=245 after object-fit: contain is applied.
+         * If applyLayout() ran before metadata was available, videoHeight was zero and alignment was skipped with no automatic retry.
+         * The toolbar could then remain at the container top and sample the white background instead of video pixels.
          */
         if (video && video.videoHeight > 0) this.alignBarToPicture(s);
-        // 本地视频：只在播放时刷新；暂停/无视频时若已有 canvas 就保持现状。
+        // Local video: refresh only during playback; preserve the existing canvas while paused or when no video is present.
         if (video && (video.paused || video.ended)) {
           if (s.barWarp?.querySelector?.('canvas')) continue;
         }
-        // webview 场景没有可靠播放信号，按拍刷新会持续取帧，成本偏高；
-        // 这里保持"有 canvas 即视为已画"，由 hover/面板路径负责更新。
+        // Webviews do not expose a reliable playback signal; sampling on every tick would be expensive.
+        // Treat an existing canvas as already sampled and let hover/panel interactions trigger updates.
         if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
         this.refreshGuestGlass(s);
       }
@@ -2172,12 +2172,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 跟随状态 → 工具栏文案。
+   * Map follow state to toolbar labels.
    *
-   * 采集与生成是两条独立链路（P1），因此这里必须分别显示：
-   *   - 采集侧背压（内存待落盘段数）意味着"正在丢画面"，要让用户看见；
-   *   - 生成侧积压（磁盘队列长度）意味着"笔记还没写完"，但不丢内容。
-   * 把两者说成一句话会掩盖前者，而前者是唯一可能损失课堂画面的情况。
+   * Capture and generation are independent paths, so expose their states separately:
+   * Capture-side backpressure (segments waiting in memory) means frames are at risk of being dropped.
+   * Generation backlog (persisted queue length) means notes are not finished yet, but evidence is not lost.
+   * Combining them would hide the only state that can lose captured classroom evidence.
    */
   reportFollow(s, state) {
     if (state.position !== undefined) {
@@ -2201,7 +2201,7 @@ class VideoMarginPlugin extends Plugin {
     }
     if (state.error) {
       s.phase = 'error';
-      // 落盘失败与生成失败的用户动作完全不同：前者要立刻处理（否则丢证据），后者只需等。
+      // Persistence failure requires immediate action to avoid losing evidence; generation failure can usually wait for retry.
       s.label = `本段未保存 · ${this.shortCode(L.errorCode(state.error))}`;
     }
     if (state.persisted !== undefined) {
@@ -2219,23 +2219,23 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * 把一段采集结果**落盘入队**，不发模型请求。
+   * Persist and enqueue a captured segment without making a model request.
    *
-   * 为什么拆成两步（P1 一键跟随）：
-   * 采集与生成串成一条时，模型慢会顶住采集队列；队列满就丢段。
-   * 而"这段课有没有被记下来"与"什么时候写成笔记"是两件事：
-   * 前者是证据完整性，后者是生成吞吐。把前者交给后者决定，等于让网络状况
-   * 决定课堂内容是否留存。
+   * Capture and generation are separate because model latency must not block the capture queue.
+   * When the two paths were coupled, slow generation filled the queue and dropped segments.
+   * Whether evidence was captured and when it becomes a note are separate concerns.
+   * Capture guarantees evidence retention; generation controls processing throughput.
+   * Letting network conditions decide whether a lesson is retained is unacceptable.
    *
-   * 因此本方法只做：转换形状 → 证据落盘（截图/音频）→ 入队。
-   * 生成由 pumpGeneration() 从持久账本取任务执行，慢也只是晚一点写完。
+   * This method converts the segment, persists evidence (frames/audio), and enqueues the job.
+   * pumpGeneration() later processes persisted jobs; slow generation only delays the note.
    *
-   * @returns {Promise<string>} 证据来源标签，供界面显示
+   @returns {Promise<string>} Evidence-source label used by the UI
    */
   async persistSegment(job, signal) {
     if (!this.pipeline2) throw new Error(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
-    // toSegment 是 async：它要解析 job.audio 这个 Promise。
-    // 漏掉 await 会让 segment 变成 Promise，后续每一步都在拿 Promise 当对象用。
+    // toSegment() is async because it must resolve the job.audio Promise.
+    // Without await, segment would itself be a Promise and later code would treat it as an object.
     const segment = await captureBridge.toSegment(job, {
       durationMs: this.durationMsOf(job),
       nowMs: Date.now(),
@@ -2245,10 +2245,10 @@ class VideoMarginPlugin extends Plugin {
     const ingested = await this.pipeline2.coordinator.ingest(segment);
     const { bundle, job: queued } = ingested;
 
-    // 课程覆盖去重短路：这一段课程已经写过，本次不落盘、不入队、不调模型。
-    // 这是"重播"的正常结果，不是失败；但必须让用户看得出来是"已记过"，
-    // 否则界面上静默无反应会被当成插件没工作。
-    // 注意：此分支的 job 为 null（没有新任务），不能按任务状态判断。
+    // Short-circuit when the course interval has already been written; do not persist, enqueue, or request the model again.
+    // A repeated view is a normal outcome, not a failure; make the already-recorded state visible to the user.
+    // Silent no-op behavior could otherwise look like the plugin did nothing.
+    // This branch has no new job, so it cannot be interpreted through a job status.
     if (ingested.covered) {
       new Notice('这一段已经记过，本次重播不重复写入');
       return '已覆盖 · 未重复写入';
