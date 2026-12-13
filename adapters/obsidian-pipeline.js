@@ -577,17 +577,17 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
         raw: choice?.message?.content ?? '',
         finishReason: choice?.finish_reason ?? 'stop',
         /**
-         * 本次请求实际使用的生成参数，由 coordinator 写进 Job 记录。
+         * Return the generation parameters actually used by this request for the coordinator
+         * to record in the Job ledger.
          *
-         * 为什么在这里返回、而不是让 coordinator 自己去读 settings：
-         * 拼请求体与报参数必须是同一份解析结果。若两边各算一次，
-         * 一旦有人改了请求体（比如给某档 effort 换 max_tokens），
-         * 账本里记的仍是旧口径，「这条笔记为什么这样生成」就变成假证据。
+         * Resolve the request body and the ledger metadata from one shared configuration.
+         * If each layer resolves settings independently, a later request change can leave
+         * the Job describing parameters that were never sent.
          *
-         * thinking 归一成契约外的短字符串而非原始对象，便于在任务账本里对照：
-         *   'disabled'        未开启思考
-         *   `enabled:<effort>` 开启思考，附推理档位
-         *   null              两个分支都没走到（settings.effort 为空）
+         * Store thinking as a concise contract value rather than the raw provider object:
+         * - 'disabled' means reasoning is off.
+         * - `enabled:<effort>` means reasoning is enabled with the selected effort.
+         * - null means no thinking mode was selected because settings.effort is empty.
          */
         requestParams: {
           model: body.model,
@@ -627,11 +627,11 @@ function modelAdapter(getModel, readImageAsDataUrl = null) {
   };
 }
 
-/** 给错误带上契约里的错误种类，让 retry/classify 能正确分流。 */
+/** Attach the contract-defined error kind so retry/classify can route the failure correctly. */
 function errorWithKind(message, kind) {
   const error = new Error(message);
-  // 必须用契约里的枚举值（小写），不是字面量 'AUTH'：
-  // outcomeFor 用全等比较 ERROR_KIND.AUTH，大小写不一致就会掉进"不可重试失败"。
+  // Use the lowercase contract enum value, not a literal such as 'AUTH':
+  // outcomeFor compares against ERROR_KIND.AUTH exactly; case mismatches become non-retryable failures.
   error.kind = kind;
   return error;
 }
@@ -653,8 +653,8 @@ function speechAdapter(getModel, readBytes) {
   return {
     /**
      * @param {object} input
-     * @param {Buffer} input.buffer 已落盘的音频字节
-     * @param {{startMs:number,endMs:number}} input.range 音频覆盖的播放区间
+     @param {Buffer} input.buffer Persisted audio bytes
+     @param {{startMs:number,endMs:number}} input.range Playback interval covered by the audio
      * @returns {Promise<{text:string,startMs:number,endMs:number}>}
      */
     transcribe: async ({ buffer, range, signal }) => {
@@ -664,8 +664,8 @@ function speechAdapter(getModel, readBytes) {
         error.skipped = true;
         throw error;
       }
-      // 没密钥不是"转写失败"，是"还没配"。两者在界面上的提示完全不同：
-      // 前者要用户去设置里填密钥，后者要用户等网络。
+      // Missing credentials mean ASR is not configured, not that transcription failed.
+      // Direct the user to configure the key for the first case and check connectivity for the second.
       if (typeof model.key === 'function' && !model.key()) {
         const error = new Error('未配置 API Key，无法做语音转写');
         error.skipped = true;
@@ -684,7 +684,9 @@ function speechAdapter(getModel, readBytes) {
   };
 }
 
-/** Obsidian 侧按库内路径读二进制，供转写使用。 */
+/**
+ * Read binary data from a vault-relative path for transcription.
+ */
 function obsidianReadBytes(app) {
   return async (vaultPath) => {
     const file = app.vault.getAbstractFileByPath(vaultPath);
@@ -695,18 +697,19 @@ function obsidianReadBytes(app) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 平台图像能力（Obsidian canvas）                                     */
+/* Platform image capabilities (Obsidian canvas) */
 /* ------------------------------------------------------------------ */
 
 /**
- * 把一个 ImageBitmap / HTMLImageElement 画到离屏 canvas。
+ * Draw an ImageBitmap or HTMLImageElement onto an offscreen canvas.
  *
- * 为什么用 `createImageBitmap` 优先：它能在后台线程解码，不阻塞主线程——
- * 跟随流程里每次要处理 1–2 帧，用 `<img>` 解码会让 UI 卡顿可见。
- * 不支持时退回 Blob + Image，两种都能拿到可绘制源。
+ * Prefer createImageBitmap because decoding can occur off the main thread and avoid
+ * blocking the UI. Follow processes one or two frames per segment; decoding through
+ * an img element can visibly stall playback. Fall back to Blob + Image when
+ * createImageBitmap is unavailable.
  *
- * @param {Buffer} buffer 图片字节
- * @param {string|null} mime 真实 MIME（魔数嗅探得到的，不信声明）
+ * @param {Buffer} buffer Image bytes
+ * @param {string|null} mime Detected MIME type; do not trust the declared value
  */
 async function toDrawable(buffer, mime) {
   const blob = new Blob([buffer], { type: mime || 'image/png' });
@@ -736,10 +739,10 @@ function makeCanvas(width, height) {
 }
 
 /**
- * 版面分析用解码器：解成指定栅格尺寸的 RGBA。
+ * Decode an image for layout analysis into an RGBA grid with the requested dimensions.
  *
- * 缩放交给 canvas 的 `drawImage` 一次完成（自带双线性/双三次），
- * 比先解整图再在 JS 里降采样快一个量级。
+ * Let canvas drawImage perform scaling in one pass using its native interpolation.
+ * This is substantially faster than decoding the full image and downsampling in JavaScript.
  */
 function canvasFrameDecoder() {
   return async ({ buffer, mime, gridWidth, gridHeight }) => {
@@ -752,7 +755,7 @@ function canvasFrameDecoder() {
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(drawable.source, 0, 0, canvas.width, canvas.height);
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      // 必须复制：ImageData.data 是池化视图，异步使用前可能被覆盖
+      // Copy ImageData.data because it is a pooled view that may be overwritten before asynchronous use.
       return new Uint8ClampedArray(data);
     } finally {
       drawable.close();
@@ -761,11 +764,12 @@ function canvasFrameDecoder() {
 }
 
 /**
- * 解码 + 裁剪器：一次拿到原图尺寸，直接裁出子矩形。
+ * Decode and crop in one pass after reading the original frame dimensions.
  *
- * 为什么不复用 canvasFrameDecoder 再在 JS 里切：JPEG/WebP 的解码只有 canvas
- * 能做，而裁剪坐标是**原图**像素，必须先知道原始尺寸才能夹取。
- * 一次 drawImage 到目标尺寸即得到裁剪结果，也顺带做了缩放。
+ * Use the canvas crop path rather than decoding through canvasFrameDecoder and slicing
+ * in JavaScript. Canvas is required for JPEG/WebP decoding, and crop coordinates are
+ * expressed in original-image pixels. A single drawImage call produces the crop at
+ * its target dimensions and performs scaling.
  */
 function canvasCropDecoder() {
   return async ({ buffer, mime, rect }) => {
@@ -795,11 +799,11 @@ function canvasCropDecoder() {
 }
 
 /**
- * 编码器：RGBA → PNG 字节。
+ * Encode RGBA pixels as PNG bytes.
  *
- * 用 PNG 而不是 JPEG：裁剪图要保留细笔划（公式、公式下标、线稿），
- * JPEG 在文字边缘的振铃会随二次压缩放大。体积代价由 AssetStore 的
- * 配额统一管理，不在编码层做有损妥协。
+ * Use PNG to preserve fine strokes such as formulas, subscripts, and line art.
+ * JPEG ringing around text edges becomes more visible after another compression pass.
+ * AssetStore manages the storage cost; the encoder should not trade away image fidelity.
  */
 async function canvasImageEncoder({ width, height, data }) {
   const canvas = makeCanvas(width, height);
@@ -814,22 +818,22 @@ async function canvasImageEncoder({ width, height, data }) {
 }
 
 /**
- * 创建 2.0 链路。返回 null 表示未启用或当前库不允许。
+ * Create the 2.0 pipeline. Return null when disabled or disallowed for the current vault.
  *
  * @param {object} options
  * @param {object} options.app Obsidian App
- * @param {object} options.settings 插件设置（读写同一个对象）
- * @param {() => object|null} options.getModel 返回带 generate() 的模型适配器
+ @param {object} options.settings Plugin settings object, shared for reads and writes
+ @param {() => object|null} options.getModel Returns the model adapter exposing generate()
  * @param {(state:object) => void} [options.onState]
  * @param {() => string} [options.getPreferences]
- *   用户写作偏好来源。缺省等价于"用户没有设置偏好"（请求里没有偏好段落），
- *   不会退回读 settings.prompt——理由见下方注入处的注释。
+ * Missing preference provider means the user has not configured a custom preference.
+ * Do not fall back to settings.prompt; the default prompt is not a user preference.
  */
 function createPipeline2({ app, settings, getModel, onState = null, getPreferences = null }) {
-  // 这个分支是 F-06 收口的后果：设置页不再有"启用链路"的开关，所以
-  // settings.pipeline2 为假只可能来自两种情况——旧 data.json 还没走过 setupPipeline2
-  // 的迁移，或调用方漏了那一步。两种都是**配置没就绪**，不是"用户关掉了功能"。
-  // 文案必须这样说，否则用户会去设置里找那个已经被删掉的开关。
+  // The settings page no longer exposes an enable-pipeline toggle.
+  // When settings.pipeline2 is false, setup may be incomplete or the caller may have skipped setupPipeline2.
+  // Both cases mean configuration is not ready, not that the user disabled the feature.
+  // Keep the UI wording aligned with this internal state; do not refer to a removed setting.
   if (settings?.pipeline2 !== true) {
     return { enabled: false, reason: '链路配置未就绪：settings.pipeline2 未迁移完成' };
   }
@@ -848,7 +852,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
   const notes = obsidianNotes(app);
   const state = new StudySessionState({ throttleMs: 0, onListenerError: null });
 
-  /** 证据只存路径；发给模型前才按路径读成 data URL。 */
+  /** Store evidence paths only; read and convert the bytes to data URLs immediately before the model request. */
   const readImageAsDataUrl = async (vaultPath) => {
     const file = app.vault.getAbstractFileByPath(vaultPath);
     if (!file) throw new Error(`截图不存在：${vaultPath}`);
@@ -858,13 +862,13 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
   };
 
-  // 课程覆盖索引：判"这段课程是否已经写过"，与任务幂等是两件事
+  // The course coverage index records whether this content has already been written; this differs from per-job idempotency.
   const coverage = obsidianCoverageStore(app, stateDir);
   const transcriptStore = obsidianCourseTranscriptStore(app, stateDir);
   const semanticTimelineStore = obsidianCourseSemanticTimelineStore(app, stateDir);
 
-  // 联网搜图（Q3）：未启用时返回 null，桥走"只裁视频图"分支。
-  // 必须在视觉桥之前创建：桥要把它作为外部补充来源注入。
+  // External image search is optional; return null when disabled so the bridge uses video crops only.
+  // Create the coordinator before the visual bridge so it can be injected as an external source.
   const externalImages = createExternalImageRuntime({ settings, getModel, assetStore, onState: null });
 
   const coordinator = new PipelineCoordinator({
@@ -873,17 +877,17 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     coverage,
     transcriptStore,
     semanticTimelineStore,
-    // 语音转写：字幕缺失时的正式证据来源，不再是"暂不支持"。
+    // ASR is the supported evidence source when subtitles are missing.
     transcriber: speechAdapter(getModel, obsidianReadBytes(app)),
-    // 音频落盘用同一份编解码实现，避免与新契约漂移
+    // Use the same codec implementation for audio persistence to keep the storage contract consistent.
     audio: audioEvidence,
-    // 公式补全的确定性兜底：提示词挡不住时按证据核对微分元
+    // Deterministic formula guard: verify differential terms against evidence when prompt guidance is insufficient.
     guardFormula: (draft, bundle) => {
       const check = formulaGuard.checkDifferentialEvidence(draft, bundle);
       if (check.ok) return { draft, softened: false };
       return formulaGuard.softenUnsupportedDifferentials(draft, { missing: check.missing });
     },
-    // 数字兜底：提示词挡不住"两年×三套=6 道"这类推算，按证据核对年份与计数
+    // Numeric guard: verify dates and counts against evidence when prompt guidance is insufficient.
     guardNumbers: (draft, bundle) => {
       const evidenceText = (bundle?.subtitles ?? []).map((cue) => cue.text).join(' ');
       const result = numberGuard.annotateUnsupportedNumbers(draft, evidenceText);
@@ -898,32 +902,25 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     retry: retryLib,
     prompt: promptLib,
     /**
-     * 用户写作偏好来源（F-02）。
+     * Provide the user's writing preferences (F-02).
      *
-     * 为什么偏好必须由装配层取、coordinator 只收函数：
-     *   application/ 不许 require('obsidian')，也不该知道 settings 的形状。
-     *   上一版 coordinator 干脆不传，于是生产请求里的偏好段恒为空——
-     *   用户改完设置、重新跟随，输出一模一样，且没有任何提示说明为什么。
+     * Read preferences in the composition layer and inject them into the coordinator.
+     * application/ must not require Obsidian or depend on the shape of plugin settings.
+     * The provider is a function so each new generation observes saved preference changes
+     * without requiring a plugin reload.
      *
-     * 为什么是函数而不是构造时的字符串快照：
-     *   用户改完偏好保存、重新跟随，这一段就该用新偏好。
-     *   构造时取一份会让"必须重启插件才生效"变成一个没人预期的行为。
+     * Keep an empty preference distinct from the built-in default prompt. Treating the
+     * default prompt as a user preference would duplicate hundreds of characters in every
+     * request. DEFAULT_PROMPT belongs to main.js, which passes getPreferences explicitly.
      *
-     * 空偏好与"偏好等于出厂默认"必须分开：
-     *   settings.prompt 出厂时是一整段内置提示词。把出厂默认当成"用户偏好"
-     *   注入，会让每条笔记都多出几百字，而它复述的正是默认写法。
-     *   这条判断需要 DEFAULT_PROMPT 这个常量，它归 main.js 所有，
-     *   所以由 main.js 通过 getPreferences 显式传入。
-     *
-     * 缺省时返回空串，而不是把 settings.prompt 原样当偏好：
-     *   "没有偏好来源"就该等于"没有偏好"。退回读 settings.prompt 的话，
-     *   任何漏传 getPreferences 的调用方都会静默把整段出厂默认
-     *   当成用户偏好注入——又是一个"少传一个 key,行为悄悄变了"的接缝。
+     * When no preference source is supplied, return an empty string. Do not fall back to
+     * settings.prompt: a missing dependency must not silently inject the built-in prompt
+     * as a custom user preference.
      */
     getPreferences: typeof getPreferences === 'function' ? getPreferences : (() => ''),
-    // 输出语言与写作偏好分离，每段生成读取当前明确配置。
+    // Output language is independent of writing preferences and is read from the explicit setting for each segment.
     getOutputLanguage: () => settings?.outputLanguage ?? 'zh-CN',
-    // 上下文策略同样每次现读：改完设置重新跟随就生效，不需要重载插件。
+    // Read context strategy for each segment so saved changes apply without reloading the plugin.
     getContextStrategy: () => settings?.contextStrategy,
     // The same model metadata determines both the request budget and whether full-note context must be compacted.
     // Return only budget values here; context compaction remains owned by application/domain.
@@ -935,17 +932,17 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
         settings?.model || 'deepseek-flash',
       ),
     }).inputBudgetTokens,
-    // 引用白名单：模型正文里任何无法证明合法的 ![[...]] 都会被移除。
-    // 这是"AI 不得自行决定磁盘路径"（规范 §5.2）在提交路径上的执行点。
+    // Enforce the asset-reference allowlist: remove every model-authored ![[...]] path that cannot be verified.
+    // This enforces the rule that AI cannot choose filesystem paths (IMPLEMENTATION_RULES §5.2).
     embedSanitizer,
     assetPrefix: ASSET_DIR,
-    // 视觉素材（Q2/Q4）：默认停用（settings.visualAssets）。
-    // 开启后版面提取与裁剪都在这里注入的平台能力上跑：
-    //   - decodeFrame：解一帧成 RGBA 栅格（版面分析用）
-    //   - decodeCrop ：解一帧并裁出子矩形（一次完成，能解 JPEG/WebP）
-    //   - encodeImage：把裁剪结果编码成 PNG
-    // 三者都来自 Obsidian 的 canvas，缺了也能装配——那时提取器会明确报
-    // NO_DECODER，而不是让"视觉功能开着却没效果"变成无从排查的状态。
+    // Visual assets are disabled by default through settings.visualAssets.
+    // When enabled, layout extraction and cropping use the platform capabilities injected here:
+    // decodeFrame decodes a frame into an RGBA grid for layout analysis.
+    // decodeCrop decodes and crops a frame in one pass, including JPEG/WebP.
+    // encodeImage encodes the cropped result as PNG.
+    // These functions use Obsidian canvas. The pipeline can still initialize without them,
+    // and the extractor then reports NO_DECODER instead of leaving an enabled visual feature with no explanation.
     visualBridge: createVisualBridge({
       settings,
       getModel,
@@ -956,11 +953,11 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
       encodeImage: (input) => canvasImageEncoder(input),
       externalImages,
     }),
-    // 外部图片协调器本身也挂在 coordinator 上，供诊断与后续直接调用
+    // Keep the external-image coordinator on the main coordinator for diagnostics and later direct use.
     externalImages,
     onState: (snapshot) => {
-      // 状态出口只有一个：coordinator 的快照推给 StudySessionState，UI 再订阅它。
-      // update() 对未知分组会抛错，这里只写 pipeline 这一组。
+      // Use one state path: coordinator snapshots update StudySessionState, and the UI subscribes to it.
+      // update() rejects unknown groups; this callback writes only the pipeline group.
       state.update({ pipeline: snapshot.pipeline });
       if (onState) onState(snapshot);
     },
@@ -983,9 +980,9 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
       semanticTimeline: path.posix.join(stateDir, COURSE_SEMANTIC_TIMELINE_DIR),
       assets: ASSET_DIR,
     },
-    /** 插件加载时整理中断状态；不隐式发请求。 */
+    /** Recover interrupted state when the plugin loads; do not issue model requests implicitly. */
     resume: () => coordinator.resume(),
-    /** 由调用方决定何时排空，避免插件启动即烧 API。 */
+    /** Let the caller decide when to drain the queue so plugin startup does not spend API credits. */
     drain: () => coordinator.drain(),
     dispose: () => coordinator.dispose(),
   };
