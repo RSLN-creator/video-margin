@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * @role 只读对账：coverage 记录声称已覆盖的片段，正文里到底还在不在。
- * @flow coverage records + jobs + note markdown → rows{present|missing|unknown} → UI 显式清除
- * @invariant 绝不在这里删记录；missing 只表示“按草稿与正文的归一化子串找不到”，
- *   可能包含用户手改，必须由用户确认后再清除。
- * @boundary 纯模块：不依赖 Obsidian、DOM、网络。
+ * @role Read-only reconciliation: verify whether segments marked as covered by the coverage ledger still exist in the note body.
+ * @flow Coverage records + jobs + note Markdown → `rows{present|missing|unknown}` → explicit user-initiated clearing in the UI.
+ * @invariant Never delete records here. `missing` means only that the normalized draft text cannot be found as a substring of the note body.
+ *   The note may contain user edits, so clearing requires explicit user confirmation.
+ * @boundary Pure module; no dependency on Obsidian, the DOM, or the network.
  */
 
 const MIN_MATCH_CHARS = 12;
 const HIGH_CONFIDENCE_CHARS = 24;
 
 /**
- * 去掉图片嵌入/图片语法与全部空白，再做子串比较。
- * 保留公式、标点与正文用词：它们才是“这段内容是否还在”的证据。
+ * Remove image embeds, image syntax, and all whitespace before comparing substrings.
+ * Preserve formulas, punctuation, and body wording; they are the evidence used to determine whether the segment is still present.
  */
 function normalizeForCoverage(text) {
   let value = String(text || '').replace(/\r\n/g, '\n');
@@ -47,9 +47,9 @@ function rangeOf(records) {
 }
 
 /**
- * @role 对一篇笔记的 coverage 记录逐 job 对账。
- * @input jobs 必须包含 job.draft.markdown；缺草稿的任务只能标 unknown，不能猜。
- * @output rows 按 missing → unknown → present 排序；missingJobIds 供显式清除使用。
+ * @role Reconcile each coverage record against its corresponding job for one note.
+ * @input Each job must include `job.draft.markdown`. Mark jobs without a draft as `unknown`; do not guess.
+ * @output Sort rows in `missing` → `unknown` → `present` order. `missingJobIds` supports explicit user-confirmed clearing.
  */
 function auditCoverage({ records = [], jobs = [], noteMarkdown = '', targetPath = '' } = {}) {
   const jobMap = new Map((Array.isArray(jobs) ? jobs : []).map((job) => [String(job?.jobId || ''), job]));
