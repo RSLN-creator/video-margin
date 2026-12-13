@@ -170,7 +170,7 @@ class PipelineCoordinator {
    * A missing preference source is equivalent to an empty custom preference, not an implicit fallback.
    * Accept a string or { customPrompt }; settings currently store a string but the provider may later expose multiple preference dimensions.
    * Supporting both shapes avoids silent failures caused by mismatched field names.
-   *   避免又出现"字段名对不上导致静默不生效"的接缝错误。
+   Supporting both provider shapes avoids silent failures caused by mismatched field names.
    @param {() => string} [deps.getOutputLanguage] Independent output-language provider
    @param {() => string} [deps.getContextStrategy] Context strategy provider (compact / balanced / full)
    @param {(state:object) => void} [deps.onState] State snapshot callback for the UI
@@ -448,7 +448,7 @@ class PipelineCoordinator {
     }
 
     // Record the confirmation time only after coverage is fully persisted. If the Job patch fails, resume can replay appendMany by stable range jobId without duplicates.
-    // 会通过稳定 range jobId 重放 appendMany；覆盖 store 的操作幂等，不会生成副本。
+    // The coverage store operation is idempotent, so replaying appendMany cannot create duplicate entries.
     if (typeof this.jobStore.patch === 'function') {
       await this.jobStore.patch(job.jobId, {
         coverageRecordedAtMs: Date.now(),
@@ -639,7 +639,7 @@ class PipelineCoordinator {
     //
     // Derive the key once and persist it on the job; screenshots, crops, visual assets, and external images must reuse job.courseAssetKey.
     // Recomputing the key in each adapter can normalize separators differently and split one course across multiple asset directories.
-    // 原始 `courseId` 又清洗一次、外部图片更是直接传 `courseId`，
+    // Re-normalizing courseId in different modules with different separator rules can split one course's assets across directories.
     // 三处对冒号/斜杠/空格的处置不一致，同一门课的图可能落进不同目录。
     const courseKey = courseAssetKey(media.sourceKey);
     for (const frame of picked) {
@@ -758,7 +758,7 @@ class PipelineCoordinator {
         frameEvidenceIds: bundle.frames.map((f) => f.evidenceId),
         framePaths: bundle.frames.map((f) => f.path),
         // Persist the audio interval separately because ASR timestamps must describe the audio coverage, not the broader segment range.
-        // 而 bundle.range 是片段区间，两者不是一回事。
+        // Persist the audio range separately because it is narrower than the overall bundle.range.
         audioRange: audioRange ? { startMs: audioRange.startMs, endMs: audioRange.endMs } : null,
         audioSegments: copyAudioSegments(audioSegments),
         coverageRanges: copyMediaRanges(incrementalRanges),
@@ -862,7 +862,7 @@ class PipelineCoordinator {
   }
 
   /* ------------------------------------------------------------------ */
-  /* 恢复                                                                */
+  /* Recovery */
   /* ------------------------------------------------------------------ */
 
   /**
@@ -979,7 +979,7 @@ class PipelineCoordinator {
   }
 
   /* ------------------------------------------------------------------ */
-  /* 处理                                                                */
+  /* Job processing */
   /* ------------------------------------------------------------------ */
 
   /**
@@ -1112,7 +1112,7 @@ class PipelineCoordinator {
     try {
       // Persist coverage completely while the job is COMMITTING; only then transition to COMMITTED.
       // Otherwise a concurrent ingest could see neither coverage nor an in-flight job and enqueue the same course interval.
-      // 在极短窗口内重新排队同一段课程内容。
+      // This prevents another ingest from re-queuing the same course interval during the persistence window.
       await this.recordSemanticTimeline(job, job.draft);
       await this.recordCoverage(job);
       await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTED, {
@@ -1128,7 +1128,7 @@ class PipelineCoordinator {
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       // When the note digest matches, keep COMMITTING if coverage persistence failed so recovery retries only the ledger, not the model or Markdown write.
-      // 让下一次恢复只重试账本，不重新请求模型或改写 Markdown。
+      // Recovery then retries only the ledger write, without another model request or Markdown update.
       return {
         ok: false,
         status: JOB_STATUS.COMMITTING,
@@ -1157,7 +1157,7 @@ class PipelineCoordinator {
       return { ok: true, appended: 0, total: 0 };
     }
     // Legacy JobStore entries may retain part-level courseId values; normalize from stable media identity so queued jobs from earlier versions enter the same BV course archive.
-    // 确保升级前排队、升级后才执行的任务也进入同一 BV 课程档案。
+    // Normalize legacy part-level course IDs from stable media identity so older queued jobs enter the same BV course archive.
     const courseId = transcriptArchiveCourseId(job);
     const targetPath = job?.targetPath ?? job?.evidence?.targetPath ?? null;
     if (typeof courseId !== 'string' || !courseId.trim()
@@ -1323,7 +1323,7 @@ class PipelineCoordinator {
 
     // Complete transcription and add its output to the evidence bundle before requesting the model.
     // Transcribing after generation would make the transcript unavailable to the model and waste the ASR cost.
-    // 永远进不了这一段笔记，等于白花钱。
+    // A transcript produced after generation would never reach this segment's note and would waste the ASR charge.
     let effectiveBundle = bundle;
     let transcriptNote = '';
     const hasAudioEvidence = Boolean(bundle.audioPath)
@@ -1365,9 +1365,9 @@ class PipelineCoordinator {
     // Resolve the course title from the caller first, then persisted job metadata, then the media fingerprint.
     //
     // The real follow path may call process() with only a signal and no title.
-    // 只传 signal，从不传 title。若这里直接落到空串，提示词里的"课程：xxx"
+    // The real follow path calls process() with only a signal, not a title.
     // A missing title would remove the course/part identity from the prompt and force the model to guess from subtitles.
-    // 写出来的标题就只能靠字幕内容猜。
+    // Without the media-fingerprint fallback, the model would have to guess the course and part from subtitles.
     const courseTitle = title || job.title || titleFromMedia(job.media) || '';
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
     const contextSectionPath = Array.isArray(view?.currentSectionPath)
@@ -1490,7 +1490,7 @@ class PipelineCoordinator {
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       incrementalRanges: effectiveBundle.incrementalRanges ?? null,
       // Tell the model when required ASR failed; otherwise it may turn a partial formula visible in a frame into a complete conclusion.
-      // 会把画面里看到的半个公式编成本段结论。
+      // Include the failed transcription state so the model does not turn a partial formula in a frame into a complete conclusion.
       speechGap: transcriptNote,
       customPrompt: preference,
       outputLanguage,
@@ -1562,7 +1562,7 @@ class PipelineCoordinator {
       // Persist generation parameters so later reviews can explain why a note was produced this way.
       //
       // Record the values used by this request, not the plugin's current settings; later setting changes must not rewrite history.
-      // 用户在生成之后改设置，历史任务的可追溯性不能跟着变。
+      // Later setting changes must not rewrite the generation parameters recorded for this historical job.
       // The model adapter describes the same resolved parameters used to build the actual request.
       // Do not resolve the values again here, or the Job ledger may diverge from the request that was sent.
       promptVersion: this.prompt.PROMPT_VERSION,
@@ -1570,7 +1570,7 @@ class PipelineCoordinator {
       outlinePresent: Boolean(courseOutlineText),
       // Context strategy and recent-body usage are separate variables from prompt version.
       // The three strategies expose different amounts of historical note text.
-      // 标题树长度由 strategy 推导，不是 contextView 总长。
+      // The title-tree budget is derived from strategy and is not included in contextView's recent-body character count.
       contextStrategy,
       contextStrategyEffective: nearContext.budgetLimited
         ? `${contextStrategy}-input-budget-capped`
@@ -1849,7 +1849,7 @@ class PipelineCoordinator {
 
     // Markdown has been written, but keep the job COMMITTING until the coverage ledger is fully persisted.
     // Concurrent ingest can then reuse the in-flight job and cannot enqueue the same segment in the gap between note and coverage writes.
-    // “笔记已写”到“coverage 写盘”的间隙重复处理同一段课程内容。
+    // This avoids reprocessing the same course interval between the Markdown write and the coverage-store write.
     try {
       await this.recordCoverage(job);
     } catch (error) {
@@ -2106,7 +2106,7 @@ class PipelineCoordinator {
     // Network errors, timeouts, 5xx responses, and 429 responses indicate a temporarily unavailable environment.
     // Exhausting retries does not mean the captured lesson segment is invalid; the evidence remains intact.
     // The service is temporarily unreachable. Mark the job BLOCKED so it can be retried after connectivity or configuration is restored.
-    // 等于让课堂内容静默丢失。因此耗尽后进 BLOCKED，等网络/配置恢复再人工排队。
+    // Mark the exhausted job BLOCKED so it can be retried after connectivity or configuration is restored.
     if (RETRYABLE_KINDS.has(kind)) {
       return {
         ok: false,
@@ -2124,10 +2124,10 @@ class PipelineCoordinator {
     };
   }
   /* ------------------------------------------------------------------ */
-  /* 状态收敛                                                            */
+  /* State convergence */
   /* ------------------------------------------------------------------ */
 
-  /** 需要人处理：停在 BLOCKED，不自动重试。 */
+  /** Require user action; keep the job BLOCKED and do not retry automatically. */
   async block(jobId, blockReason, reason) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
@@ -2151,7 +2151,7 @@ class PipelineCoordinator {
     }
   }
 
-  /** 可重试：回到队列并设下次可执行时间；不可重试：FAILED。 */
+  /** Return retryable jobs to the queue with their next eligible time; mark non-retryable jobs FAILED. */
   async settleFailure(jobId, { retryable, reason, delayMs = null }) {
     const job = await this.jobStore.get(jobId);
     if (!job) return { ok: false, status: 'missing', reason: '任务不存在' };
@@ -2184,8 +2184,8 @@ class PipelineCoordinator {
   }
 
   /**
-   * 被中断：用户取消 → CANCELLED；插件卸载 → 回队列等下次启动。
-   * 两者不能混为一谈，否则卸载会永久丢掉课堂片段。
+   * User cancellation transitions to CANCELLED; plugin unload returns the job to the queue for the next startup.
+   * Keep these cases separate so unloading the plugin never discards captured lesson content.
    */
   async settleInterrupted(jobId) {
     const job = await this.jobStore.get(jobId);
@@ -2225,7 +2225,7 @@ class PipelineCoordinator {
     return wrapped;
   }
 
-  /** 关键路径上的状态迁移：写不进磁盘就抛，绝不返回"处理成功"。 */
+  /** Critical-path state transitions must throw on persistence failure and never report a false success. */
   async transitionOrThrow(jobId, to, patch = {}) {
     try {
       return await this.jobStore.transition(jobId, to, patch);
@@ -2234,7 +2234,7 @@ class PipelineCoordinator {
     }
   }
 
-  /** 用户明确取消一段任务。与 dispose（插件卸载）严格区分。 */
+  /** Cancel one job explicitly at the user's request; keep this distinct from dispose (plugin unload). */
   async cancel(jobId, reason = '用户取消') {
     this.cancelRequested.add(jobId);
     if (this.active && this.active.jobId === jobId) {
@@ -2266,8 +2266,8 @@ class PipelineCoordinator {
   /**
    * BLOCKED 任务由用户处理后重新排队；这是离开 BLOCKED 的显式动作。
    *
-   * 因缺目标路径被卡住时，必须先 bindTarget() 补路径，否则重新排队会立刻
-   * 再次 BLOCKED，形成"点了没用"的死循环。这里直接拒绝并说明该怎么做。
+   * A job blocked by a missing destination must be bound with bindTarget() first; otherwise requeueing immediately blocks it again.
+   * Reject the retry and explain the required binding action instead of creating a useless retry loop.
    */
   async requeue(jobId) {
     const job = await this.jobStore.get(jobId);
@@ -2299,14 +2299,14 @@ class PipelineCoordinator {
   }
 
   /* ------------------------------------------------------------------ */
-  /* 调度                                                                */
+  /* Scheduling */
   /* ------------------------------------------------------------------ */
 
   /**
-   * 单并发排空：一次只处理一个到期任务，直到没有可处理项。
+   * Drain due jobs with single concurrency, one job at a time, until no eligible job remains.
    *
-   * 不会碰 BLOCKED / CANCELLED / FAILED / COMMITTED；
-   * 会尊重 nextAttemptAtMs，所以可重试任务不会在同一轮里被反复取出。
+   * Do not process BLOCKED, CANCELLED, FAILED, or COMMITTED jobs.
+   * Respect nextAttemptAtMs so retryable jobs are not repeatedly dequeued in the same cycle.
    */
   async drain({ signal = null, maxJobs = 50 } = {}) {
     if (this.draining) return this.draining;
@@ -2367,10 +2367,10 @@ class PipelineCoordinator {
   }
 
   /* ------------------------------------------------------------------ */
-  /* 信号与状态出口                                                      */
+  /* Signals and state reporting */
   /* ------------------------------------------------------------------ */
 
-  /** 合并生命周期信号与单任务信号，任一触发都终止在途请求。 */
+  /** Combine lifecycle and per-job signals; either signal aborts the in-flight request. */
   mergeSignal(signal, extra = null) {
     const parts = [this.abort.signal];
     if (signal) parts.push(signal);
@@ -2378,7 +2378,7 @@ class PipelineCoordinator {
     return parts.length === 1 ? parts[0] : AbortSignal.any(parts);
   }
 
-  /** 中断来源：user 表示用户取消，lifecycle 表示插件卸载。 */
+  /** Interruption source: user means explicit cancellation; lifecycle means plugin unload. */
   interruptKind(jobId, signal = null) {
     if (this.cancelRequested.has(jobId)) return 'user';
     if (this.abort.signal.aborted) return 'lifecycle';
@@ -2386,7 +2386,7 @@ class PipelineCoordinator {
     return null;
   }
 
-  /** 校验已持久化的草稿；不合法返回 null，由调用方决定重新生成。 */
+  /** Validate a persisted draft; return null when invalid so the caller can regenerate it. */
   validateSavedDraft(draft, bundle) {
     try {
       validateNoteDraft(draft, { allowedEvidenceIds: evidenceIdsOf(bundle) });
@@ -2396,7 +2396,7 @@ class PipelineCoordinator {
     }
   }
 
-  /** 当前状态快照，供 UI 订阅。UI 不应直接访问 jobStore。 */
+  /** Current state snapshot for UI subscriptions; the UI must not access jobStore directly. */
   async snapshot() {
     const summary = typeof this.jobStore.summary === 'function'
       ? await this.jobStore.summary()
@@ -2421,13 +2421,13 @@ class PipelineCoordinator {
   }
 
   /**
-   * 诊断详情：内部错误的文字摘要与被移除的非法引用。
+   * Diagnostic details include bounded internal error summaries and invalid asset references removed from model output.
    *
-   * 为什么不放进 snapshot：snapshot 每处状态变化都会推给 UI，
-   * 塞完整错误串会让推送变重；而排障时需要的是"到底出了什么错"。
+   * The state snapshot is pushed after every update; including full error strings would make it unnecessarily heavy.
+   * Expose counts in the snapshot and return detailed diagnostics through this separate method.
    * 因此分成两个出口：快照给计数，这个方法给内容。
    *
-   * @param {number} [limit] 最多返回多少条
+   @param {number} [limit] Maximum number of diagnostic entries to return
    */
   diagnostics({ limit = 10 } = {}) {
     const cap = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 10;
