@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 部署对账工具（`tools/verify-deploy.cjs`）的判别逻辑。
+ * Classification logic for the deployment-reconciliation tool (`tools/verify-deploy.cjs`).
  *
- * 为什么这组测试重要：它防的是一类**看起来没问题、实际全部白干**的失效——
- * 正式库装的插件与仓库构建不是同一个东西，而两边的 `manifest.json` 版本号相同。
- * 真实案例：正式库 `main.js` 169 KB（1.x 单文件），仓库构建 710 KB（2.0），
- * 两者都自称 0.4.12。没有对账时，所有代码修复对用户零影响。
+ * Why these tests matter: they prevent a failure mode where **everything appears healthy but the work has no effect**:
+ * the plugin installed in the production vault may differ from the repository build even when both `manifest.json` files report the same version.
+ * Observed case: the production vault had a 169 KB `main.js` (1.x monolith), while the repository built a 710 KB 2.0 bundle.
+ * Both reported version 0.4.12. Without reconciliation, source fixes had no effect on what users actually ran.
  *
- * 这里只测判别逻辑（不碰真实库），因为判别错了会导致两种严重误判：
- *   - 把 2.x 判成 1.x → 谎报"没升级"，逼用户做一次不必要的覆盖安装；
- *   - 把 1.x 判成 2.x → 谎报"已一致"，用户继续用在旧版上。
+ * Test only the classification logic here without touching a real vault. Incorrect classification can cause two serious false conclusions:
+ *   - Classifying 2.x as 1.x falsely reports that the plugin was not upgraded, prompting an unnecessary overwrite installation.
+ *   - Classifying 1.x as 2.x falsely reports that the installation matches, leaving the user on the old version.
  *
- * 第二条尤其危险，所以必须有一条用例专门锁"注释里的历史写法不算 1.x 特征"。
+ * The second case is especially dangerous, so a dedicated test ensures that historical syntax mentioned in comments is not treated as an 1.x fingerprint.
  */
 
 const assert = require('node:assert/strict');
@@ -20,7 +20,7 @@ const { test } = require('node:test');
 
 const { detectGeneration, V1_MARKERS, V2_MARKERS } = require('../tools/verify-deploy.cjs');
 
-/** 造一份像 2.x 的源码：有协调器、账本、组装器，且**注释里提到旧写法**。 */
+/** Create 2.x-like source with coordinators, a ledger, and an assembler, while **mentioning legacy syntax in comments**. */
 function v2Source() {
   return [
     "'use strict';",
@@ -35,7 +35,7 @@ function v2Source() {
   ].join('\n');
 }
 
-/** 造一份像 1.x 的源码：只有旧 helper，没有 2.0 模块。 */
+/** Create 1.x-like source containing only legacy helpers and no 2.0 modules. */
 function v1Source() {
   return [
     "'use strict';",
@@ -53,8 +53,8 @@ test('2.x 源码被判成 2.x', () => {
 });
 
 test('注释里提到的旧写法不得把 2.x 判成 1.x', () => {
-  // 这条是真实踩到的：2.0 的注释刻意记录"旧写法曾经是 generateSegment"，
-  // 用原文匹配会把它当成可执行代码，于是把 2.x 误报成 1.x。
+  // This reproduces an observed case: 2.0 comments intentionally record that the old implementation used `generateSegment`.
+  // Matching raw source would treat the comment as executable code and misclassify 2.x as 1.x.
   const source = v2Source();
   assert.match(source, /generateSegment/, '前置条件：源码注释里确实出现了旧名字');
   const result = detectGeneration(source);
@@ -83,7 +83,7 @@ test('空输入不抛错', () => {
 });
 
 test('两种代际的标记集合互不重叠', () => {
-  // 若同一字符串同时是 1.x 与 2.0 特征，判别会摇摆，结论不可信。
+  // If the same string is treated as both an 1.x and 2.0 fingerprint, the classifier becomes ambiguous and its result cannot be trusted.
   const overlap = V2_MARKERS.filter((marker) => V1_MARKERS.includes(marker));
   assert.deepEqual(overlap, [], `标记集合重叠：${JSON.stringify(overlap)}`);
 });
