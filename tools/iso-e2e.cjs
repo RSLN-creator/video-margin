@@ -57,7 +57,7 @@ function check(name, ok, detail) {
 }
 
 async function run(cdp) {
-  /* ---------- 1. 插件加载，且是这一版 ---------- */
+  /* ---------- 1. Plugin loads and reports the expected build ---------- */
   const loaded = await cdp.evaluate(`(() => {
     const id = 'video-margin';
     const p = app.plugins.plugins[id];
@@ -78,7 +78,7 @@ async function run(cdp) {
     loaded?.hasTarget && loaded?.hasPersist && loaded?.hasPump,
     JSON.stringify(loaded));
 
-  /* ---------- 2. 命令真的注册到面板 ---------- */
+  /* ---------- 2. Commands are registered in the command palette ---------- */
   const cmds = await cdp.evaluate(`(() => {
     const all = app.commands.commands || {};
     const out = {};
@@ -90,7 +90,7 @@ async function run(cdp) {
   })()`);
   check('命令已注册到面板', cmds?.['make-review-cards'] && cmds?.['review-cards'], JSON.stringify(cmds));
 
-  /* ---------- 3. 新设置字段在真实设置里存在 ---------- */
+  /* ---------- 3. New settings fields exist in the live settings object ---------- */
   const settings = await cdp.evaluate(`(() => {
     const s = app.plugins.plugins['video-margin']?.settings || {};
     return {
@@ -108,7 +108,7 @@ async function run(cdp) {
     typeof settings?.noteGrouping === 'string' && typeof settings?.noteNameTemplate === 'string',
     `grouping=${settings?.noteGrouping} template=${JSON.stringify(settings?.noteNameTemplate)}`);
 
-  /* ---------- 4. 真实课程笔记可读 ---------- */
+  /* ---------- 4. Real course notes are readable ---------- */
   const note = await cdp.evaluate(`(async () => {
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     if (!f) return { exists: false };
@@ -117,11 +117,11 @@ async function run(cdp) {
   })()`);
   check('隔离库里有真实课程笔记（讲解式）', note?.exists, `bytes=${note?.bytes}`);
 
-  /* ---------- 5. 用户路径：打开课程笔记 → 生成复习卡 ---------- */
+  /* ---------- 5. User flow: open a course note → generate review cards ---------- */
   // Expected behavior: the explanatory P6 note should produce no cards, while the structured note should produce cards.
   // Verify both paths to distinguish correct abstention from a broken generator.
 
-  /* 5a. 讲解式笔记：不出卡，且清理过期卡 */
+  /* 5a. Explanatory notes produce no cards and remove stale cards. */
   const p6 = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
@@ -138,7 +138,7 @@ async function run(cdp) {
   check('讲解式笔记不出卡（无法可靠提取定义时宁可不给）', p6?.cardsFileExists === false,
     `cardsFileExists=${p6?.cardsFileExists}`);
 
-  /* 5b. 结构化笔记：出卡，格式正确，无空答案 */
+  /* 5b. Structured notes produce correctly formatted cards with no empty answers. */
   const structuredPath = await cdp.evaluate(`(async () => {
     const path = ${JSON.stringify(NOTE_REL_STRUCTURED)};
     const body = ${JSON.stringify(STRUCTURED_BODY)};
@@ -176,14 +176,14 @@ async function run(cdp) {
     `deck=${cards?.hasDeck} seps=${cards?.seps} marks=${cards?.marks}`);
   check('没有空答案卡', cards?.emptyAnswers === 0, `emptyAnswers=${cards?.emptyAnswers}`);
 
-  /* ---------- 6. 课程笔记一字未动 ---------- */
+  /* ---------- 6. The original course note remains unchanged ---------- */
   const after = await cdp.evaluate(`(async () => {
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL_STRUCTURED)});
     return { bytes: (await app.vault.read(f)).length };
   })()`);
   check('课程笔记一字未动（卡片不写进正文）', after?.bytes === structuredBytes, `${structuredBytes} → ${after?.bytes}`);
 
-  /* ---------- 7. 重复生成是覆盖（先把课程笔记切回活动文件） ---------- */
+  /* ---------- 7. Regeneration overwrites existing cards (reactivate the course note first) ---------- */
   await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const note = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
@@ -202,7 +202,7 @@ async function run(cdp) {
   check('重复生成是覆盖（卡数不变，不是翻倍）',
     again?.marks === cards?.marks, `第一次 ${cards?.marks} → 第二次 ${again?.marks}`);
 
-  /* ---------- 8. 活动文件是复习卡时，不生成"卡 · 复习卡" ---------- */
+  /* ---------- 8. Do not create a "Cards · Review Card" deck when the active file is itself a review card ---------- */
   const nested = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const cardsFile = app.vault.getAbstractFileByPath(${JSON.stringify(target)});
@@ -214,7 +214,7 @@ async function run(cdp) {
   check('看复习卡时命令仍指向源笔记（不生成卡 · 复习卡）',
     nested?.resolved === NOTE_REL_STRUCTURED, `resolved=${nested?.resolved}`);
 
-  /* ---------- 9. 打开复习卡 ---------- */
+  /* ---------- 9. Open a review card ---------- */
   await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     await p.openReviewCards(app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)}));
