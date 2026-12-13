@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * 隔离库真实 Electron 端到端验收（G1 · Issue #15/#17/#16）。
+ * Real Electron end-to-end acceptance against an isolated vault (G1, issues #15/#17/#16).
  *
- * 在**真实 Obsidian 进程**里跑完「插件加载 → 设置可读 → 打开课程笔记 →
- * 生成复习卡 → 重复生成覆盖 → 打开复习卡」，并读回真实产生的文件内容。
+ * Run the full workflow inside a real Obsidian process: plugin load -> readable settings -> open course note ->
+ * generate review cards -> regenerate and overwrite -> open the review-card file, then read back the files actually produced.
  *
- * 为什么不能只靠单测：本项目已三次出现"单测全绿、功能坏掉"的接缝
- * （allMediaViews 挂错对象、采集与生成串成一条、上下文只取术语名）。
- * 假 vault 不会拒绝非法路径，也不会暴露 TFile 引用相等这类真实约束——
- * 本轮就靠它发现了两个单测测不出的缺陷：命令在"看笔记"时消失、
- * 以及对复习卡文件再生成卡片。
+ * Why unit tests are insufficient: this project has encountered several integration seams where all unit tests passed while the feature still failed,
+ * including allMediaViews attached to the wrong object, capture coupled to generation, and context reduced to term names.
+ * A fake vault does not reject invalid paths and cannot reproduce host constraints such as TFile reference identity.
+ * This end-to-end run exposed two defects that unit tests missed: the command disappeared while reading a note,
+ * and the generator allowed review-card files to be used as input.
  *
- * 安全边界：只连隔离库（_work/vm-isolated-vault），不碰正式库；
- * 只调用插件自己的实现，不注入假数据。
+ * Safety boundary: connect only to the isolated vault (_work/vm-isolated-vault), never the production vault.
+ * Exercise the plugin's own implementation without injecting fake data.
  *
- * 用法：
- *   node tools/iso-e2e.cjs              # 启动隔离库并跑完整个流程
- *   node tools/iso-e2e.cjs --reuse      # 复用已开着的调试实例
+ * Usage:
+ *   node tools/iso-e2e.cjs              # Start the isolated vault and run the full workflow
+ *   node tools/iso-e2e.cjs --reuse      # Reuse an already running debug instance
  */
 
 const path = require('node:path');
@@ -26,12 +26,12 @@ const { launch, waitForTarget, connect, listTargets, pickMainTarget, sleep } = r
 
 const NOTE_REL = '课程/最终验证 P6.md';
 /**
- * 第二篇笔记：**结构化**的课程笔记（术语 + 定义 + 公式），用来验证"能出卡"这条路径。
+ * The second note is a structured course note (terms + definitions + formulas) used to verify the card-generation path.
  *
- * 为什么需要两篇：P6 是讲解式笔记（老师说了什么、正在讲什么），
- * 从它身上确定性地提取定义本来就不可靠——当前逻辑会正确地**不出卡**。
- * 只测 P6 就会把"正确地不出卡"误判成"生成失败"。
- * 两篇一起测，才能同时验证"该出卡时出卡"与"不该出卡时不出"。
+ * Two notes are required because P6 is an explanatory narrative (what the instructor said and what is being discussed),
+ * from which deterministic definition extraction is unreliable. The current logic correctly produces no cards from it.
+ * Testing only P6 would mistake correct abstention for a generation failure.
+ * Testing both notes verifies both that cards are generated when appropriate and that they are withheld when inappropriate.
  */
 const NOTE_REL_STRUCTURED = '课程/__e2e_结构化笔记.md';
 const STRUCTURED_BODY = [
@@ -49,7 +49,7 @@ const STRUCTURED_BODY = [
 
 const results = [];
 
-/** 记一条可核对的结果：做了什么、期望什么、实际什么。 */
+/** Record one auditable result: what was done, what was expected, and what actually happened. */
 function check(name, ok, detail) {
   results.push({ name, ok: Boolean(ok), detail });
   console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`);
@@ -118,15 +118,15 @@ async function run(cdp) {
   check('隔离库里有真实课程笔记（讲解式）', note?.exists, `bytes=${note?.bytes}`);
 
   /* ---------- 5. 用户路径：打开课程笔记 → 生成复习卡 ---------- */
-  // 分支语义：讲解式笔记（P6）应当**不出卡**；结构化笔记应当**出卡**。
-  // 两者都要验证，否则无法区分"正确地不出"与"生成坏了"。
+  // Expected behavior: the explanatory P6 note should produce no cards, while the structured note should produce cards.
+  // Verify both paths to distinguish correct abstention from a broken generator.
 
   /* 5a. 讲解式笔记：不出卡，且清理过期卡 */
   const p6 = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     const cp = p.reviewCardsPath(f);
-    // 先放一个过期卡，验证会被清理
+    // Seed a stale card file first and verify that it is removed.
     const stale = app.vault.getAbstractFileByPath(cp);
     if (!stale) await app.vault.create(cp, '#flashcards/stale\\n\\n过期的\\n?\\n旧答案\\n');
     await app.workspace.getLeaf('tab').openFile(f);
