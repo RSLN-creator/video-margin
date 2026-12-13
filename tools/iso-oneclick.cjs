@@ -13,7 +13,7 @@
  *   4. After capture, **persist first**; generation is driven by a separate pump.
  *   5. When the queue is full because the model is slow, **do not lose segments**; apply backpressure.
  *
- * Items 4 and 5 operate directly on `FollowSession` and the coordinator, without depending on a real player.
+ * Items 4 and 5 operate directly on 'FollowSession' and the coordinator, without depending on a real player.
  * Player sampling belongs to the host adapter and was already verified by the S9 real-device probe (toolbar follow mode).
  *
  * Safety boundary: operate only on the isolated vault; all generated notes and job ledgers remain inside it.
@@ -87,7 +87,7 @@ const BV = 'BV1Jc6TYoEzQ';
     const old = app.vault.getAbstractFileByPath(expected);
     if (old) await app.vault.delete(old);
 
-    // First run: no matching note exists, so create one automatically. With `choose=true`, no dialog should appear when there are no candidates and automatic creation is allowed.
+    // First run: no matching note exists, so create one automatically. With 'choose=true', no dialog should appear when there are no candidates and automatic creation is allowed.
     const first = await p.media.noteFileFor(null, { choose: true, meta });
     await new Promise((r) => setTimeout(r, 300));
     const firstPath = first?.path ?? null;
@@ -99,11 +99,11 @@ const BV = 'BV1Jc6TYoEzQ';
 
     // Different parts of the same BV must use different files under per-part grouping.
     //
-    // Note that `noteTargetPath` is a pure calculation and does not know whether the file exists.
-    // A part-number suffix is added only when a collision is detected **during file creation** (`createMediaNote` → `disambiguatePartName`).
+    // Note that 'noteTargetPath' is a pure calculation and does not know whether the file exists.
+    // A part-number suffix is added only when a collision is detected **during file creation** ('createMediaNote' → 'disambiguatePartName').
     // The test must therefore create the files and inspect the result instead of calculating paths only.
     //
-    // Use an order that creates a real collision: first create `__e2e_auto-created-note.md` with P99,
+    // Use an order that creates a real collision: first create '__e2e_auto-created-note.md' with P99,
     // then create the same title with P98. The base name is now occupied, so the part-suffix path is exercised.
     const other = { video: 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=98', title: '__e2e_自动建笔记', duration: 0 };
     const otherKey = p.media.noteKey(other);
@@ -135,7 +135,7 @@ const BV = 'BV1Jc6TYoEzQ';
     const out = {
       hasPersist: typeof p.persistSegment === 'function',
       hasPump: typeof p.pumpGeneration === 'function',
-      // No model call may occur in `persist`; this structurally guarantees that generation cannot block capture.
+      // No model call may occur in 'persist'; this structurally guarantees that generation cannot block capture.
       persistCallsModel: /model\\.generate|coordinator\\.process/.test(p.persistSegment.toString()),
       pumpUsesDrain: /\\.drain\\(/.test(p.pumpGeneration.toString()),
     };
@@ -148,11 +148,11 @@ const BV = 'BV1Jc6TYoEzQ';
   /* ---------- 4. Queue watermark: apply backpressure instead of dropping segments ---------- */
   const queue = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
-    // Use the real bundled `FollowSession` class and a `persist` operation that never resolves to simulate a slow disk.
-    const mod = p.constructor; // 只用来确认类存在；真正的 FollowSession 在 bundle 闭包里
+    // Use the real bundled 'FollowSession' class and a 'persist' operation that never resolves to simulate a slow disk.
+    const mod = p.constructor; // Only used to confirm the class exists; the real FollowSession lives in the bundle closure.
     return { sessionCtor: typeof mod };
   })()`);
-  // `FollowSession` cannot be constructed directly from the bundle closure. The `follow-persist-queue` unit tests cover this behavior;
+  // 'FollowSession' cannot be constructed directly from the bundle closure. The 'follow-persist-queue' unit tests cover this behavior;
   // this probe only confirms that the real plugin exposes the backpressure entry points.
   const backpressure = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];

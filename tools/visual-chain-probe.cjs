@@ -33,12 +33,12 @@ async function main() {
     const plugin = app.plugins.plugins['video-margin'];
     if (!plugin) return { error: '插件未加载' };
 
-    // 从插件实际持有的 coordinator 拿到视觉桥：证明"接的是真实对象"
+    // Pull the visual bridge from the coordinator the plugin actually holds: proves we are wired to the real object.
     const bridge = plugin.pipeline2?.coordinator?.visualBridge;
     out.bridgeEnabled = bridge?.enabled ?? null;
     out.hasLayoutExtractor = typeof bridge?.layoutExtractor === 'function';
 
-    // 取一张真实课程板书帧：优先 p3（电磁场课程），它必然有文字
+    // Take a real course whiteboard frame: prefer p3 (the electromagnetics course), which is guaranteed to have text.
     const files = app.vault.getFiles().filter((f) => f.path.startsWith('Video Notes/_assets')
       && /\\.(png|jpg|jpeg|webp)$/i.test(f.path));
     out.candidates = files.length;
@@ -53,7 +53,7 @@ async function main() {
     out.samplePath = chosen.path;
     out.frameBytes = buffer.length;
 
-    // ---- 1. 版面提取（走插件自身注入的提取器，含 canvas 解码）----
+    // ---- 1. Layout extraction (through the extractor the plugin itself injects, including canvas decoding) ----
     let layout = null;
     try {
       const extracted = await bridge.layoutExtractor({ buffer, mime: 'image/' + chosen.extension, evidenceId: 'probe', atMs: 0 });
@@ -77,7 +77,7 @@ async function main() {
       out.steps.push({ step: 'extractLayout', ok: false, reason: String(e) });
     }
 
-    // ---- 2. 规划（真实 planner）----
+    // ---- 2. Planning (the real planner) ----
     let planInfo = null;
     if (layout) {
       try {
@@ -104,7 +104,7 @@ async function main() {
       }
     }
 
-    // ---- 3. 裁剪（真实 cropper，含 canvas 解码/编码）----
+    // ---- 3. Cropping (the real cropper, including canvas decode/encode) ----
     if (planInfo?.frames?.[0]?.candidates?.length) {
       try {
         const coord = plugin.pipeline2.coordinator.visualBridge.visualCoordinator;

@@ -1,31 +1,23 @@
 'use strict';
 
 /**
- * Numeric safeguard: mark numbers, years, and counts in notes that are not supported by the evidence for verification.
+ * Numeric safeguard: flag numbers, years, and counts that the evidence does not support.
  *
- * This module is a **pure function**. It accepts a draft and evidence text, and reports which numeric claims have no supporting source,
- * adding them to `uncertainClaims` without changing the body or its structure.
+ * This module is a pure function. It accepts a draft and evidence text, reports which
+ * numeric claims have no supporting source, and appends them to `uncertainClaims`
+ * without changing the body or its structure.
  *
- * Why this is needed: the prompt says not to include unsupported data, but testing showed that the model still inferred
- * "six problems" from "two years × three sets" and assigned a year from one session to another. Wording alone cannot prevent this; verify whether each value appears in the evidence.
- *
- * Non-negotiable constraints:
- *   - Process only **Chinese counts with units and years**; leave bare numbers alone because most numbers in formulas are valid.
- *   - Skip inline code and `$…'use strict';
-
-/**
- * Numeric safeguard: mark numbers, years, and counts in notes that are not supported by the evidence for verification.
- *
- * This module is a **pure function**. It accepts a draft and evidence text, and reports which numeric claims have no supporting source,
- * adding them to `uncertainClaims` without changing the body or its structure.
- *
- * Why this is needed: the prompt says not to include unsupported data, but testing showed that the model still inferred
- * "six problems" from "two years × three sets" and assigned a year from one session to another. Wording alone cannot prevent this; verify whether each value appears in the evidence.
+ * Why this exists: the prompt forbids unsupported data, but testing showed the model
+ * still inferred "six problems" from "two years x three sets" and carried a year from
+ * one session into another. Wording alone cannot prevent this; verify each value
+ * against the evidence.
  *
  * Non-negotiable constraints:
- *   - Process only **Chinese counts with units and years**; leave bare numbers alone because most numbers in formulas are valid.
- *   -  formulas so mathematical content is not mistaken for factual claims.
- *   - Only append verification claims; never delete or rewrite note content. Treat values with no matching evidence as unsupported.
+ *   - Process only Chinese counts with units and years; leave bare numbers alone
+ *     because most numbers in formulas are valid.
+ *   - Skip inline code and formulas so mathematical content is not mistaken for facts.
+ *   - Only append verification claims; never delete or rewrite note content. Values
+ *     with no matching evidence are treated as unsupported.
  */
 
 const YEAR_RE = /((?:19|20)\d{2})\s*年/g;

@@ -36,7 +36,7 @@ const SNAP = `(() => {
   if (!c) return { canvas: false };
   const ctx = c.getContext('2d', { willReadFrequently: true });
   const d = ctx.getImageData(0, 0, c.width, Math.min(8, c.height));
-  // 取前 64 个像素做指纹（够区分帧变化，又不至于太大）
+  // Take the first 64 pixels as a fingerprint (enough to detect frame changes without getting too large).
   const sig = [];
   for (let i = 0; i < Math.min(64 * 4, d.data.length); i += 4) sig.push(d.data[i], d.data[i + 1], d.data[i + 2]);
   const video = bar.closest('.workspace-leaf-content')?.querySelector('video');

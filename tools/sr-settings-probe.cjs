@@ -37,18 +37,18 @@ function check(name, ok, detail) {
 
   /* 2. Render the settings page and capture the review-cards section text */
   const shown = await cdp.evaluate(`(async () => {
-    // Obsidian 的设置页类是 main.js 里的局部类，拿不到构造器；
-    // 改用插件自己的 setting tab 实例（已随 load 注册）。
+    // Obsidian's settings-page class is local to main.js, so its constructor is not reachable;
+    // use the plugin's own setting-tab instance instead (registered during load).
     const p = app.plugins.plugins['video-margin'];
     const tab = p.app.setting?.pluginTabs?.find((t) => t.plugin === p);
     if (!tab) return { error: '找不到设置页实例' };
-    // 用一个临时容器跑 display()，避免污染用户当前设置页
+    // Run display() against a temporary container so the user's current settings page is not polluted.
     const host = document.createElement('div');
     host.className = 'vertical-tab-content';
     tab.containerEl = host;
     try { tab.display(); } catch (e) { return { error: 'display 抛错：' + String(e && e.message ? e.message : e) }; }
     const text = (host.innerText || '').trim();
-    // 找到「复习卡」之后的那一段（到「多 P 课程的笔记归属」之前）
+    // Find the block after the "Review cards" label (up to, but not including, the "multi-part course note ownership" label).
     const i = text.indexOf('复习卡');
     const j = text.indexOf('多 P 课程');
     const section = i >= 0 ? text.slice(i, j > i ? j : i + 500) : '';

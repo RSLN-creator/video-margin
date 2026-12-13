@@ -40,7 +40,7 @@ const OUT_DIR = path.join(__dirname, '..', '_diag', 'sr-verify');
     for (const k of ['baseEase', 'algorithm', 'schedulingAlgorithm', 'fsrs', 'enableFsrs', 'useFsrs']) {
       if (k in settings) out['direct_' + k] = (settings[k] && typeof settings[k] === 'object') ? '[object]' : settings[k];
     }
-    // Check whether cards expose FSRS fields (`stability`, `difficulty`, or `state`).
+    // Check whether cards expose FSRS fields ('stability', 'difficulty', or 'state').
     const root = core?.fullDeckTree;
     const sample = [];
     const walk = (node, d) => {

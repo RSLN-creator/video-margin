@@ -20,10 +20,10 @@ const PROBE = `(async () => {
     } : null,
     buttonCount: buttons.length,
     buttonSize: rect(buttons[0]),
-    // 六项是否能在首屏看完：算出最后一项的 bottom 与视口高
+    // Whether all six fit on the first screen: compute the last item's bottom and the viewport height.
     lastButtonBottom: rect(buttons[buttons.length - 1])?.top ?? null,
     viewportHeight: window.innerHeight,
-    // 卡片下方的区块（最近课程等）从哪里开始
+    // Where the sections below the cards (recent courses, etc.) begin.
     sections: [...root.querySelectorAll('.vm-home-section')].map((s) => ({
       head: s.querySelector('h3')?.textContent ?? null,
       top: rect(s)?.top ?? null,

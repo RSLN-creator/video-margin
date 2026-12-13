@@ -7,14 +7,14 @@
  *
  * Measurement semantics (state these first to avoid misreading the numbers):
  *   This measures the time from invocation to synchronous return, i.e. how long the main thread is occupied.
- *   Do not wait for `requestAnimationFrame`: waiting for two frames alone has a measured median of 12.1 ms (the throttling floor),
+ *   Do not wait for 'requestAnimationFrame': waiting for two frames alone has a measured median of 12.1 ms (the throttling floor),
  *   which would make every 0.5 ms operation appear to take 12 ms. That would be a measurement artifact.
  *
  * This does **not** represent the wait perceived by the user:
  *   - Opening Home or the settings page is asynchronous; rendering completes in later frames.
- *   - The media player must wait for `<video>` metadata to load, which is I/O.
+ *   - The media player must wait for '<video>' metadata to load, which is I/O.
  * This report therefore answers only how long the main thread is occupied, not how long the user waits.
- * The latter requires `PerformanceObserver` measurements of long tasks and the first frame; that was not done in this run.
+ * The latter requires 'PerformanceObserver' measurements of long tasks and the first frame; that was not done in this run.
  */
 
 const fs = require('node:fs');
@@ -30,7 +30,7 @@ const measure = (label, body, rounds) => `(async () => {
     const t0 = performance.now();
     ${body}
     // Measure only until synchronous work completes. Deliberately **do not wait for two frames**:
-    // waiting for two frames alone has a measured median of 12.1 ms (the `requestAnimationFrame` throttling floor).
+    // waiting for two frames alone has a measured median of 12.1 ms (the 'requestAnimationFrame' throttling floor).
     // Including that floor in every result would make 12 ms look like rendering cost,
     // which is a measurement artifact, not performance data.
     times.push(performance.now() - t0);
@@ -107,8 +107,8 @@ const stats = (times) => {
     tab.display();
   `);
 
-  // 6. Switch the theme in the settings page. The settings window is a separate CDP target (`about:blank`),
-  //    so its tabs are not present in the main window's `document`; query the settings instance's own container,
+  // 6. Switch the theme in the settings page. The settings window is a separate CDP target ('about:blank'),
+  //    so its tabs are not present in the main window's 'document'; query the settings instance's own container,
   //    while invoking the same handler used by a user click.
   await run('设置页主题切换', `
     const p = app.plugins.plugins['video-margin'];

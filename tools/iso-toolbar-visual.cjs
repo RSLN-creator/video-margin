@@ -9,7 +9,7 @@
  *   - The bottom glass effect must use real refraction, not ordinary blur.
  *
  * These are all **computed-style and geometry** requirements that cannot be verified from source alone. Read the actual
- * `getBoundingClientRect` and `getComputedStyle` values and validate each requirement.
+ * 'getBoundingClientRect' and 'getComputedStyle' values and validate each requirement.
  * Safety boundary: connect only to the isolated vault.
  */
 
@@ -31,7 +31,7 @@ const VIDEO = '测试视频.mp4';
   };
 
   // Open the plugin's own player view so that the toolbar is mounted.
-  // Remove any existing player leaf first. Reusing an old leaf does not call `mount()` again,
+  // Remove any existing player leaf first. Reusing an old leaf does not call 'mount()' again,
   // so the mount-time glass refraction is not triggered. That indicates the probe did not run, not a product defect.
   const opened = await cdp.evaluate(`(async () => {
     const file = app.vault.getFiles().find((f) => f.name === ${JSON.stringify(VIDEO)});
@@ -39,7 +39,7 @@ const VIDEO = '测试视频.mp4';
     const p = app.plugins.plugins['video-margin'];
     // Remove the existing media view so it can mount again.
     for (const leaf of app.workspace.getLeavesOfType('video-margin-player')) {
-      try { leaf.detach(); } catch (e) { /* 有的不能关 */ }
+      try { leaf.detach(); } catch (e) { /* some cannot be closed */ }
     }
     await new Promise((r) => setTimeout(r, 600));
     const leaf = app.workspace.getLeaf(true);
@@ -54,7 +54,7 @@ const VIDEO = '测试视频.mp4';
   check('打开播放器视图', opened.ok, opened.ok ? '' : opened.reason);
 
   // Wait until the toolbar appears **and is measurable**. With multiple tabs, a hidden player view may appear first;
-  // its `.vm-bar` has zero dimensions, which would make a zero-geometry result look like missing styles.
+  // its '.vm-bar' has zero dimensions, which would make a zero-geometry result look like missing styles.
   for (let i = 0; i < 20; i += 1) {
     const ready = await cdp.evaluate(
       `(() => { const bs = [...document.querySelectorAll('.vm-bar')]; return bs.some((b) => b.getBoundingClientRect().width > 0); })()`,
@@ -115,7 +115,7 @@ const VIDEO = '测试视频.mp4';
       if (r.right > barRect.right + 1 || r.left < barRect.left - 1) {
         issues.push({ cls: el.className, kind: 'outside-bar', right: Math.round(r.right - barRect.right), left: Math.round(barRect.left - r.left) });
       }
-      // The content is wider than its element (`scrollWidth` exceeds `clientWidth` and no ellipsis is applied).
+      // The content is wider than its element ('scrollWidth' exceeds 'clientWidth' and no ellipsis is applied).
       if (el.scrollWidth > el.clientWidth + 2 && !/ellipsis/.test(cs.textOverflow)) {
         issues.push({ cls: el.className, kind: 'text-overflow', scroll: el.scrollWidth, client: el.clientWidth });
       }
@@ -171,7 +171,7 @@ const VIDEO = '测试视频.mp4';
   else {
     check('玻璃有独立折射层（warp）', glass.hasWarp && glass.hasLens,
       `warp=${glass.hasWarp} lens=${glass.hasLens}`);
-    // Real refraction requires a filter on the warp layer or actual canvas sampling; ordinary `backdrop-filter` blur does not count.
+    // Real refraction requires a filter on the warp layer or actual canvas sampling; ordinary 'backdrop-filter' blur does not count.
     const realRefraction = glass.hasCanvas || Boolean(glass.warpFilter && glass.warpFilter !== 'none');
     check('折射层是真实处理而非普通模糊', realRefraction,
       `canvas=${glass.hasCanvas} filter=${glass.warpFilter} warpBackdrop=${glass.warpBackdrop}`);

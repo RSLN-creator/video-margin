@@ -29,7 +29,7 @@ const has = (name) => process.argv.includes(name);
 function main() {
   const vault = arg('--vault');
   if (!vault) {
-    console.error('需要 --vault <vault-root>');
+  console.error('需要 --vault <库根>');
     process.exitCode = 2;
     return;
   }

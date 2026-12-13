@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * Inspect the actual value returned by `noteNameOptions()` on a real device.
+ * Inspect the actual value returned by 'noteNameOptions()' on a real device.
  *
- * The implementations of `noteNameFor` and `notePathFor` in the bundle have been verified,
+ * The implementations of 'noteNameFor' and 'notePathFor' in the bundle have been verified,
  * and calls from Node also work; only the real-device result fails to change after settings are updated.
  * Print the options actually seen by the plugin: if they are correct,
  * the problem is in the function; if they are stale, the problem is in settings retrieval.
@@ -30,7 +30,7 @@ const BV = 'BV1Jc6TYoEzQ';
     return {
       optsAfterSet: opts,
       pathAfterSet: path,
-      // Inspect the actual settings value and `noteKey` together.
+      // Inspect the actual settings value and 'noteKey' together.
       rawGrouping: s.noteGrouping,
       noteKey: p.media.noteKey(meta),
       hasNoteNameOptions: typeof p.media.noteNameOptions,

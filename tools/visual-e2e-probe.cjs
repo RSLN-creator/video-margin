@@ -3,13 +3,13 @@
 /**
  * End-to-end pipeline verification: real visual bridge → real frame → real crop → real persistence → real note body.
  *
- * Difference from `visual-chain-probe`:
- *   The probe calls `layoutExtractor`, `plan`, and `cropper` manually and verifies each stage separately.
- *   This script calls **`coordinator.commitDraft`** and exercises the complete `enrichVisuals` path,
+ * Difference from 'visual-chain-probe':
+ *   The probe calls 'layoutExtractor', 'plan', and 'cropper' manually and verifies each stage separately.
+ *   This script calls **'coordinator.commitDraft'** and exercises the complete 'enrichVisuals' path,
  *   then checks whether the target note's Markdown actually contains an image reference.
  *
  * Why this evidence is necessary: individual stages working does not prove that the integrated pipeline works.
- * The previous version had exactly this defect: each stage worked independently, but `layouts` never reached `plan`, so the pipeline always fell back to the full frame.
+ * The previous version had exactly this defect: each stage worked independently, but 'layouts' never reached 'plan', so the pipeline always fell back to the full frame.
  *
  * Safety boundary: operate only in the isolated vault and write to a dedicated verification note; never touch the production vault.
  */
@@ -62,7 +62,7 @@ async function main() {
     OUT.noteBefore = { bytes: (await app.vault.read(file)).length };
     OUT.steps.push({ step: 'prepareNote', ok: true, path: notePath });
 
-    // 2. Select a real course frame and register it in the visible scope of `assetStore`.
+    // 2. Select a real course frame and register it in the visible scope of 'assetStore'.
     const files = app.vault.getFiles().filter((f) => f.path.startsWith('Video Notes/_assets')
       && f.path.includes('bilibili_BV1Jc6TYoEzQ_p3') && /\\.(png|jpg|jpeg)$/i.test(f.path));
     let frameFile = null, frameBytes = null;
@@ -79,11 +79,11 @@ async function main() {
     OUT.bridgeEnabled = bridge?.enabled ?? null;
     OUT.steps.push({ step: 'bridgeReady', ok: OUT.bridgeEnabled === true });
 
-    // 3. Construct a job using the newly derived identity for `courseAssetKey` and the verification note for `targetPath`.
+    // 3. Construct a job using the newly derived identity for 'courseAssetKey' and the verification note for 'targetPath'.
     const atMs = 120000;
     const evidenceId = 'evidence-frame-' + atMs;
     const sha = require('node:crypto').createHash('sha256').update(frameBytes).digest('hex');
-    // Use a new `jobId` for each probe because `committed` is terminal (`JOB_TRANSITIONS.committed = []`).
+    // Use a new 'jobId' for each probe because 'committed' is terminal ('JOB_TRANSITIONS.committed = []').
     // Reusing an ID would make the second run stop at "cannot transition to generated".
     // This does not bypass the state machine; each probe run represents a new task.
     const probeId = String(Date.now());
@@ -115,7 +115,7 @@ async function main() {
       noteBaseDigest: null,
     };
 
-    // 4. Construct a draft in which the model requests visual evidence; match the real frame by `evidenceId`.
+    // 4. Construct a draft in which the model requests visual evidence; match the real frame by 'evidenceId'.
     const raw = await app.vault.read(file);
     const draft = {
       section: { action: 'continue', sectionId: 'sec-1' },
@@ -133,7 +133,7 @@ async function main() {
       }],
     };
 
-    // 5. Run `enrichVisuals` for real; this is the step used by the commit path.
+    // 5. Run 'enrichVisuals' for real; this is the step used by the commit path.
     const enriched = await coordinator.enrichVisuals(job, draft, { bundle: job.evidence.bundle, signal: null });
     OUT.visual = coordinator.visualBridge.last ? JSON.parse(JSON.stringify(coordinator.visualBridge.last)) : null;
     OUT.enrichedChanged = enriched.markdown !== draft.markdown;
@@ -141,14 +141,14 @@ async function main() {
     OUT.steps.push({ step: 'enrichVisuals', ok: OUT.enrichedChanged });
 
     // 6. Write the enhanced body into the note through the actual commit path.
-    //    The task must first exist in the ledger: `commitDraft` performs state transitions,
-    //    and the ledger rejects an invented `jobId`; that is its responsibility, not a defect.
-    //    Advance states strictly according to `JOB_TRANSITIONS`: `captured` → `persisted` → `queued`
-    //    → `generating` → `generated`; otherwise the transition to `committing` is rejected.
+    //    The task must first exist in the ledger: 'commitDraft' performs state transitions,
+    //    and the ledger rejects an invented 'jobId'; that is its responsibility, not a defect.
+    //    Advance states strictly according to 'JOB_TRANSITIONS': 'captured' → 'persisted' → 'queued'
+    //    → 'generating' → 'generated'; otherwise the transition to 'committing' is rejected.
     const existing = await coordinator.jobStore.get(job.jobId);
     const target = 'generated';
-    // The ledger may contain a task left by a previous run (still in `generating`).
-    // Follow `JOB_TRANSITIONS` one valid step at a time. If no valid path exists, clear and rebuild the ledger first,
+    // The ledger may contain a task left by a previous run (still in 'generating').
+    // Follow 'JOB_TRANSITIONS' one valid step at a time. If no valid path exists, clear and rebuild the ledger first,
     // rather than forcing a state change; bypassing the state machine also bypasses the invariants it protects.
     let ready = existing?.status === target;
     if (!ready) {
@@ -156,7 +156,7 @@ async function main() {
         const { canTransition } = require('./contracts');
         const path = [];
         let cursor = existing.status;
-        // Use a simple BFS to find a valid path to `generated`; the graph is small enough that depth four is sufficient.
+        // Use a simple BFS to find a valid path to 'generated'; the graph is small enough that depth four is sufficient.
         const queue = [[cursor]];
         const seen = new Set([cursor]);
         let found = null;

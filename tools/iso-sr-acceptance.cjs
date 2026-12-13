@@ -4,7 +4,7 @@
  * Validate cards in the real Spaced Repetition plugin (#38).
  *
  * Earlier checks verified only that the card file structure was correct (tags, separators, and marker count). That did not prove SR had loaded the cards into its queues.
- * This probe reads SR's deck tree directly: `fullDeckTree` exposes `deckName`, `newRepItems`, `dueRepItems`, and `subdecks`.
+ * This probe reads SR's deck tree directly: 'fullDeckTree' exposes 'deckName', 'newRepItems', 'dueRepItems', and 'subdecks'.
  *
  * Apply three increasingly strict checks:
  *   1. SR is enabled; record the algorithm it actually uses instead of assuming FSRS.
@@ -59,7 +59,7 @@ const RUN = `(async () => {
   };
 
   // 2) Trigger SR to parse the files again.
-  //    SR exposes `_syncLock` and `dataChangedHandler`; calling its parsing entry point directly is the most reliable approach.
+  //    SR exposes '_syncLock' and 'dataChangedHandler'; calling its parsing entry point directly is the most reliable approach.
   let resynced = null;
   try {
     if (typeof core?.noteFileParser?.parseFile === 'function') {
@@ -90,7 +90,7 @@ const RUN = `(async () => {
   out.deckTreeRoot = tree ? (tree.deckName ?? tree.name ?? 'root') : null;
   const flat = walk(tree);
   out.deckCount = flat.length;
-  // `SR Acceptance` is the deck name for this course; it comes from the note basename.
+  // 'SR Acceptance' is the deck name for this course; it comes from the note basename.
   out.ourDecks = flat.filter((d) => /SR验收/.test(d.name));
   out.decksWithCards = flat.filter((d) => d.hasCards).slice(0, 12);
 

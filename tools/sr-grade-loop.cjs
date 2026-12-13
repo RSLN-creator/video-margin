@@ -7,8 +7,8 @@
  * Run only in the isolated vault. Do not touch the production vault or change SR algorithm settings.
  *
  * Acceptance sequence:
- *   1. Find a card to review (in `dueRepItems` or `newRepItems`).
- *   2. Rate it through SR's own `srs-card-review-good` command (equivalent to the user clicking "Good").
+ *   1. Find a card to review (in 'dueRepItems' or 'newRepItems').
+ *   2. Rate it through SR's own 'srs-card-review-good' command (equivalent to the user clicking "Good").
  *   3. After rating, the card disappears from the new/due queue.
  *   4. Scheduling statistics appear on the card (interval, ease, and due date).
  *   5. The card's next due date is later than the current time, confirming that it was actually scheduled.
@@ -46,7 +46,7 @@ function check(name, ok, detail) {
       const fresh = node.newRepItems || [];
       const due = node.dueRepItems || [];
       if (fresh.length || due.length) out.decks.push({ name, new: fresh.length, due: due.length });
-      // Prefer cards created by this project (deck names prefixed with `__`).
+      // Prefer cards created by this project (deck names prefixed with '__').
       if (!out.picked && (fresh.length || due.length) && /^__/.test(name)) {
         const c = (fresh[0] || due[0]);
         out.picked = {
@@ -87,7 +87,7 @@ function check(name, ok, detail) {
     if (cardFile) {
       await app.workspace.getLeaf('tab').openFile(cardFile);
       await new Promise((r) => setTimeout(r, 800));
-      try { await app.commands.executeCommandById(reviewCmd); } catch (e) { /* 下面看状态 */ }
+      try { await app.commands.executeCommandById(reviewCmd); } catch (e) { /* check the state below */ }
       await new Promise((r) => setTimeout(r, 2000));
     }
 

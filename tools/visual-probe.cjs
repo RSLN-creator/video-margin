@@ -48,7 +48,7 @@ async function main() {
     const buffer = Buffer.from(await app.vault.readBinary(sample));
     out.frameBytes = buffer.length;
 
-    // 2. Decode the frame through canvas (`decodeFrame`).
+    // 2. Decode the frame through canvas ('decodeFrame').
     try {
       const blob = new Blob([buffer], { type: 'image/' + sample.extension });
       const bitmap = await createImageBitmap(blob);

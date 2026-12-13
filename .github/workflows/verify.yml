@@ -40,6 +40,9 @@ jobs:
       - name: English source comments (full repository, blocking)
         run: node tools/check-english-comments.cjs
 
+      - name: JavaScript syntax (tracked files)
+        run: node tools/check-js-syntax.cjs
+
       - name: Replay stats self-consistency
         # Measurement documentation must be internally consistent: ranges must match min/max,
         # sample SD for n=3 must be reproducible from min/max/mean, and aggregate values must

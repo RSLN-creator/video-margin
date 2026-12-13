@@ -43,7 +43,7 @@ const RUN = `(async () => {
   ), (c) => c.charCodeAt(0));
   const imgPath = ${JSON.stringify(IMG)};
   const folder = 'assets';
-  if (!app.vault.getAbstractFileByPath(folder)) { try { await app.vault.createFolder(folder); } catch (e) { /* 已存在 */ } }
+  if (!app.vault.getAbstractFileByPath(folder)) { try { await app.vault.createFolder(folder); } catch (e) { /* already exists */ } }
   const existingImg = app.vault.getAbstractFileByPath(imgPath);
   if (existingImg) await app.vault.modifyBinary(existingImg, png.buffer);
   else await app.vault.createBinary(imgPath, png.buffer);

@@ -8,9 +8,9 @@
  * that the production module graph is connected and that its host APIs actually exist in this Obsidian version.
  *
  * All criteria are **observable runtime states**, not source-code strings:
- *   - Whether the plugin loads successfully and `pipeline2` is assembled.
+ *   - Whether the plugin loads successfully and 'pipeline2' is assembled.
  *   - Whether the four extracted adapters are actual module instances with callable methods.
- *   - Whether the settings page actually renders controls through `ui/settings-tab.js`.
+ *   - Whether the settings page actually renders controls through 'ui/settings-tab.js'.
  *   - Whether the toolbar mounts on a real media view.
  */
 
@@ -62,7 +62,7 @@ const PROBE = `(async () => {
     },
   };
 
-  // 3. Whether the settings page actually renders controls through `display` in `ui/settings-tab.js`.
+  // 3. Whether the settings page actually renders controls through 'display' in 'ui/settings-tab.js'.
   let settingTab = null;
   try {
     const tabs = app.setting?.settingTabs ?? [];

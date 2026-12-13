@@ -3,21 +3,21 @@
 /**
  * Real-device Electron memory baseline (the half of Issue #18 that Node cannot measure).
  *
- * Why this must be separate: `tools/perf-baseline.cjs` measures only pure logic (queues, scanning, and encoding).
- * It explicitly lists Electron renderer RSS, V8 heap, and ArrayBuffer as `notMeasured`,
- * because Node's `process.memoryUsage()` does not represent the renderer process. Reporting it as renderer usage would fabricate a measurement.
+ * Why this must be separate: 'tools/perf-baseline.cjs' measures only pure logic (queues, scanning, and encoding).
+ * It explicitly lists Electron renderer RSS, V8 heap, and ArrayBuffer as 'notMeasured',
+ * because Node's 'process.memoryUsage()' does not represent the renderer process. Reporting it as renderer usage would fabricate a measurement.
  *
  * This probe instead uses **metrics reported by the renderer process itself**:
- *   - CDP `Performance.getMetrics`：JSHeapUsedSize / JSHeapTotalSize /
+ *   - CDP 'Performance.getMetrics'：JSHeapUsedSize / JSHeapTotalSize /
  *     Nodes, Documents, and other metrics from Chromium's actual heap.
- *   - CDP `Runtime.getHeapUsage`：usedSize / totalSize / embedderHeapUsedSize；
- *   - Electron's `process.getProcessMemoryInfo()`: private, shared, and resident memory in KB.
- *   - `process.memoryUsage()`: ArrayBuffer and external memory, which are also valid in Electron.
+ *   - CDP 'Runtime.getHeapUsage'：usedSize / totalSize / embedderHeapUsedSize；
+ *   - Electron's 'process.getProcessMemoryInfo()': private, shared, and resident memory in KB.
+ *   - 'process.memoryUsage()': ArrayBuffer and external memory, which are also valid in Electron.
  *
  * Sample deliberately after work has been performed, because the question is how much memory usage grows during actual use:
  *   Baseline → generate review cards → run the visual pipeline → collect both readings → trigger GC and collect readings again.
  *
- * Usage: `node tools/mem-probe.cjs [--cycles 3]`
+ * Usage: 'node tools/mem-probe.cjs [--cycles 3]'
  */
 
 const fs = require('node:fs');
@@ -49,7 +49,7 @@ const mb = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10
     const heap = await cdp.send('Runtime.getHeapUsage', {}).catch(() => null);
     const js = await cdp.evaluate(`(async () => {
       // Convert bytes to MB and round to one decimal place. The function must be defined **on the side where the expression is evaluated**,
-      // not injected from the host into a template string, where it would become `[object Object]`.
+      // not injected from the host into a template string, where it would become '[object Object]'.
       const toMB = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10 : null);
       const out = {};
       try {

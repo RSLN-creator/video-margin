@@ -7,7 +7,7 @@
  * coordinate plots, board/course slides, and player UI occlusion, followed by manual completeness review.
  *
  * This script performs the part that can be automated:
- *   - Run real frames in batches, using screenshots already stored under `_assets` in the isolated vault.
+ *   - Run real frames in batches, using screenshots already stored under '_assets' in the isolated vault.
  *   - For each result, record the candidate count, selected scale, crop dimensions, pixel-area ratio,
  *     whether the full-frame fallback was used, and whether UI-occlusion checks rejected the candidate.
  *   - Write crops to a diagnostic directory for individual human review; this review step cannot be automated.
@@ -15,7 +15,7 @@
  * Limitation: do not claim that the crops have passed completeness acceptance. The program can provide reviewable artifacts and objective measurements,
  * but a person must verify whether both the problem statement and its figure are present.
  *
- * Usage: `node tools/visual-batch-probe.cjs [--limit 24]`
+ * Usage: 'node tools/visual-batch-probe.cjs [--limit 24]'
  */
 
 const fs = require('node:fs');
@@ -41,10 +41,10 @@ const LIMIT = (() => {
     const bridge = plugin.pipeline2?.coordinator?.visualBridge;
     const coord = bridge?.visualCoordinator;
     const out = { bridgeEnabled: bridge?.enabled ?? null, rows: [], errors: [] };
-    // Use the real coordinator's API signatures (consistent with `visual-chain-probe`):
-    //   `bridge.layoutExtractor({ buffer, mime, evidenceId })` → layout data.
-    //   `coord.plan({}, { frames }, { layouts, evidence })` → candidates.
-    //   `coord.cropper.crop({ buffer, rect, mime })` → image pixels.
+    // Use the real coordinator's API signatures (consistent with 'visual-chain-probe'):
+    //   'bridge.layoutExtractor({ buffer, mime, evidenceId })' → layout data.
+    //   'coord.plan({}, { frames }, { layouts, evidence })' → candidates.
+    //   'coord.cropper.crop({ buffer, rect, mime })' → image pixels.
     if (typeof bridge?.layoutExtractor !== 'function') { out.errors.push('缺少 layoutExtractor'); return out; }
     if (typeof coord?.plan !== 'function') { out.errors.push('缺少 visualCoordinator.plan'); return out; }
     if (typeof coord?.cropper?.crop !== 'function') { out.errors.push('缺少 cropper.crop'); return out; }
@@ -89,7 +89,7 @@ const LIMIT = (() => {
         row.topScore = top?.score ?? null;
         if (!top?.region) { row.skipped = '无候选区域'; out.rows.push(row); continue; }
 
-        // 3) Perform the actual crop (`rect` is derived from normalized coordinates multiplied by frame dimensions).
+        // 3) Perform the actual crop ('rect' is derived from normalized coordinates multiplied by frame dimensions).
         const region = top.region;
         const rect = {
           x: Math.round(region.x * region.frameWidth),

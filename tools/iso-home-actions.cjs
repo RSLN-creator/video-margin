@@ -150,7 +150,7 @@ const EXPECTED = [
     for (const leaf of app.workspace.getLeavesOfType('video-margin-home')) leaf.detach();
     // Close the empty tabs opened by this run; close only tabs without an associated file.
     app.workspace.iterateAllLeaves((l) => {
-      if (!l.view?.file && l.view?.getViewType?.() !== 'markdown') { try { l.detach(); } catch (e) { /* 有的 leaf 不能关 */ } }
+      if (!l.view?.file && l.view?.getViewType?.() !== 'markdown') { try { l.detach(); } catch (e) { /* some leaves cannot be closed */ } }
     });
     return true;
   })()`).catch(() => false);

@@ -6,14 +6,14 @@
  * This script answers one question: **Does the real plugin recognize the card files we generate?**
  *
  * Implementation findings (documented here to avoid repeating the investigation):
- *   - SR 1.15.4 does not expose `inst.parser`, `inst.store`, or `store.deckTree`.
- *   - The actual data entry point is `inst._dataManager._osrCore`.
- *   - The deck tree is in `core.fullDeckTree`; node fields are
- *     `deckName` / `newRepItems` / `dueRepItems` / `subdecks` / `parent`；
- *   - New cards are stored in `newRepItems` (not `cards`), and due cards are in `dueRepItems`.
+ *   - SR 1.15.4 does not expose 'inst.parser', 'inst.store', or 'store.deckTree'.
+ *   - The actual data entry point is 'inst._dataManager._osrCore'.
+ *   - The deck tree is in 'core.fullDeckTree'; node fields are
+ *     'deckName' / 'newRepItems' / 'dueRepItems' / 'subdecks' / 'parent'；
+ *   - New cards are stored in 'newRepItems' (not 'cards'), and due cards are in 'dueRepItems'.
  *
  * Acceptance criteria (read only data exposed by the plugin; do not depend on internal method calls):
- *   1. Our deck appears in `fullDeckTree`.
+ *   1. Our deck appears in 'fullDeckTree'.
  *   2. The card count matches the number of separators written by our generator.
  *   3. Both the question and answer sides are non-empty, and the answer preserves LaTeX formulas.
  *
@@ -94,14 +94,14 @@ const BODY = [
     const inst = app.plugins.plugins['obsidian-spaced-repetition'];
     const core = inst?._dataManager?._osrCore;
     const out = { tried: [] };
-    // In version 1.15.4, the synchronization entry point is attached to `core`.
+    // In version 1.15.4, the synchronization entry point is attached to 'core'.
     for (const m of ['sync', 'syncVault', 'fullSync', 'rebuildDeckTree', 'updateDeckTree']) {
       if (typeof core?.[m] === 'function') {
         try { await core[m](); out.tried.push(m + ':ok'); } catch (e) { out.tried.push(m + ':' + String(e && e.message ? e.message : e)); }
         break;
       }
     }
-    // Also check the `dataManager` layer.
+    // Also check the 'dataManager' layer.
     if (!out.tried.length) {
       for (const m of ['sync', 'loadData']) {
         if (typeof inst?._dataManager?.[m] === 'function') {

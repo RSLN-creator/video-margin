@@ -202,9 +202,26 @@ function collectComments(source) {
 }
 
 function findNonEnglishComments(source, path) {
-  return collectComments(source)
+  const comments = path.endsWith('.css') ? collectCssComments(source) : collectComments(source);
+  return comments
     .filter((comment) => CJK.test(comment.text))
     .map((comment) => ({ path, line: comment.line, text: comment.text.trim() }));
+}
+
+/**
+ * CSS only has block comments. Keep the scanner deliberately small: it does not
+ * parse every CSS construct, but it must not mistake `url(...)` content for a
+ * comment, so comments are matched as complete `/* ... *\/` spans.
+ */
+function collectCssComments(source) {
+  const comments = [];
+  const pattern = /\/\*[\s\S]*?\*\//g;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const line = source.slice(0, match.index).split('\n').length;
+    comments.push({ line, text: match[0] });
+  }
+  return comments;
 }
 
 function collectAddedLines(diff) {
@@ -235,7 +252,7 @@ function collectAddedLines(diff) {
 
 function findAddedNonEnglishComments(baseRef) {
   const diff = execFileSync('git', [
-    'diff', '--no-ext-diff', '--unified=0', baseRef + '...HEAD', '--', '*.js', '*.cjs',
+    'diff', '--no-ext-diff', '--unified=0', baseRef + '...HEAD', '--', '*.js', '*.cjs', '*.css',
   ], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   const addedLines = collectAddedLines(diff);
   const findings = [];
@@ -302,10 +319,10 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    process.stdout.write('All newly added .js and .cjs source comments are English.\n');
+    process.stdout.write('All newly added source comments are English.\n');
     return;
   }
-  const files = execFileSync('git', ['ls-files', '-z', '--', '*.js', '*.cjs'], { encoding: 'utf8' })
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.js', '*.cjs', '*.css'], { encoding: 'utf8' })
     .split('\0')
     .filter(Boolean);
   const findings = [];
@@ -321,7 +338,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  process.stdout.write('All tracked .js and .cjs source comments are English.\n');
+  process.stdout.write('All tracked source comments are English.\n');
 }
 
 if (require.main === module) main();

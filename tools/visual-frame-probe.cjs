@@ -23,7 +23,7 @@ const CODE = `(async () => {
   out.readFrameBytesIsBuffer = Buffer.isBuffer(got);
   out.readFrameBytesLen = got && got.length ? got.length : null;
 
-  // 直接调 extractLayouts，看它返回的 notes
+  // Call extractLayouts directly and inspect the notes it returns.
   const res = await bridge.extractLayouts({ frames: [fake] }).catch((e) => ({ error: String(e) }));
   out.layoutKeys = res.layouts ? Object.keys(res.layouts) : null;
   out.notes = res.notes ?? null;

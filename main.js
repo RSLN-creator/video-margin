@@ -226,6 +226,9 @@ class VideoMarginPlugin extends Plugin {
     // Use the status bar to display the current follow state and stop follow.
     // Create sessions before syncing the status bar because synchronization runs before pipeline assembly.
     // Bind methods used as event/timer callbacks because Obsidian does not guarantee that callback `this` is preserved.
+    this.syncStatusBar = this.syncStatusBar.bind(this);
+    this.allMediaViews = this.allMediaViews.bind(this);
+    this.statusBarClick = this.statusBarClick.bind(this);
     this.sessions = new Map();
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass('vm-status-bar');
@@ -1498,10 +1501,8 @@ class VideoMarginPlugin extends Plugin {
    * Sampling the toolbar over a white background or black letterbox produces no visible video refraction.
    *
    * The issue is not the refraction algorithm; the toolbar has no video pixels beneath its sampling area.
-   * The refraction layer has no video pixels beneath its sampling region.
    *
    * Apply this adjustment only to local video elements; webview content already fills its capture area.
-   // A completed drain invocation does not imply that every queued job completed successfully.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
@@ -1789,7 +1790,8 @@ class VideoMarginPlugin extends Plugin {
     else this.start(s);
   }
 
-  /** Show the status-bar entry point while idle and the stop action while following. */  syncStatusBar() {
+  /** Show the status-bar entry point while idle and the stop action while following. */
+  syncStatusBar() {
     const el = this.statusBarEl;
     if (!el) return;
     const active = [...(this.sessions instanceof Map ? this.sessions : new Map()).values()].find((item) => item.enabled);
@@ -1993,7 +1995,6 @@ class VideoMarginPlugin extends Plugin {
    * this.plugin.app is the adapter-layer access pattern, not the plugin's own API.
    *
    * Using this.plugin.app throws a TypeError; the catch below would misclassify it as a failed prediction.
-   This would throw a TypeError that the catch below would misclassify as a failed prediction.
    * The picker would be required while the toolbar remained stuck on the checking label.
    */
   needsNoteChoice(view, meta) {
@@ -2059,7 +2060,7 @@ class VideoMarginPlugin extends Plugin {
    * Retry subtitle retrieval only after a source has been bound.
    *
    * Initial subtitle retrieval runs once during bindSource(), but the Bilibili API can intermittently return no track, unrelated subtitles, or a timeout.
-   The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
+   * The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
    * Treating one failed attempt as permanent would make all later segments fall back to screenshots only.
    * Users would see a video with no subtitles even though the initial failure was transient.
    *
@@ -2229,7 +2230,7 @@ class VideoMarginPlugin extends Plugin {
    * This method converts the segment, persists evidence (frames/audio), and enqueues the job.
    * pumpGeneration() later processes persisted jobs; slow generation only delays the note.
    *
-   @returns {Promise<string>} Evidence-source label used by the UI
+   * @returns {Promise<string>} Evidence-source label used by the UI
    */
   async persistSegment(job, signal) {
     if (!this.pipeline2) throw new Error(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
@@ -3164,7 +3165,7 @@ ${payload}`;
    * A guessed command would produce a button that appears to do nothing.
    * Tell the user which review plugin should handle the next step.
    *
-   @param {TFile} file Course note resolved by reviewTargetFile()
+   * @param {TFile} file Course note resolved by reviewTargetFile()
    */
   async openReviewCards(file) {
     try {

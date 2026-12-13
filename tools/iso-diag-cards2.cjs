@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Diagnosis (2): step through the internal `makeReviewCards` flow in real Obsidian
+ * Diagnosis (2): step through the internal 'makeReviewCards' flow in real Obsidian
  * to identify the exact step where it returns.
  *
- * Passing unit tests with a mock vault suggests the issue is not in pure logic, but in an assumption about the real `TFile` or note body.
+ * Passing unit tests with a mock vault suggests the issue is not in pure logic, but in an assumption about the real 'TFile' or note body.
  * Evaluating the flow step by step is faster than guessing from source code.
  */
 
@@ -19,13 +19,13 @@ const NOTE_REL = '课程/最终验证 P6.md';
   const cdp = await connect(page.webSocketDebuggerUrl);
 
   // Modules inside the plugin bundle cannot be required directly, so probe through behavior exposed by the plugin instance:
-  // Capture Notice messages and console output around the `makeReviewCards` call.
+  // Capture Notice messages and console output around the 'makeReviewCards' call.
   const probe = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     const raw = await app.vault.read(f);
 
-    // Reproduce the key `makeReviewCards` checks using the real note body.
+    // Reproduce the key 'makeReviewCards' checks using the real note body.
     const notices = [];
     const OrigNotice = window.Notice;
     let noticePatched = false;

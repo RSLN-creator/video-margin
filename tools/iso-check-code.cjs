@@ -3,13 +3,13 @@
 /**
  * Identify which plugin code is actually loaded in the current Obsidian process.
  *
- * Why this check is separate: `app.plugins.disablePlugin()` followed by `enablePlugin()` does not necessarily
- * reload `main.js` from disk because Obsidian caches the loaded bundle. Therefore,
+ * Why this check is separate: 'app.plugins.disablePlugin()' followed by 'enablePlugin()' does not necessarily
+ * reload 'main.js' from disk because Obsidian caches the loaded bundle. Therefore,
  * "the file was replaced and its hash matches" does not prove that the new code is running.
  *
  * This script checks for **symbols that exist only in the new code**:
- *   - `reviewTargetFile` (added in this round; absent from the old version).
- *   - `persistSegment` / `pumpGeneration` (introduced by the P1 extraction; absent from earlier versions).
+ *   - 'reviewTargetFile' (added in this round; absent from the old version).
+ *   - 'persistSegment' / 'pumpGeneration' (introduced by the P1 extraction; absent from earlier versions).
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');
@@ -31,7 +31,7 @@ const { listTargets, connect } = require('./cdp-real-course.cjs');
       pumpGeneration: typeof p.pumpGeneration,
       ingestIntoSegment: typeof p.ingestIntoSegment,
     };
-    // `reviewTargetFile` exists only in the new version, so its presence identifies a bundle built after this change.
+    // 'reviewTargetFile' exists only in the new version, so its presence identifies a bundle built after this change.
     return {
       loaded: true,
       marks,

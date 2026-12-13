@@ -4,7 +4,7 @@
  * Generate review cards from **real course notes** and audit their quality (#38).
  *
  * Earlier runs used synthetic test notes. This run uses a note produced from a real course session in the isolated vault.
- * (`Course/E1 First Playback.md`, containing real electromagnetic-field lesson material, formulas, and derivations).
+ * ('Course/E1 First Playback.md', containing real electromagnetic-field lesson material, formulas, and derivations).
  *
  * The goal is not to "prove that the cards are good", but to list the actual generated cards **one by one**
  * for human quality review. The script only presents them faithfully and performs structural checks that can be automated:
@@ -38,10 +38,10 @@ const RUN = `(async () => {
     if (!/^<!-- vm-card:/.test(lines[i])) continue;
     const qIdx = lines.indexOf('?', i);
     if (qIdx < 0) continue;
-    // Front: text after the marker and before `?`, excluding metadata lines.
+    // Front: text after the marker and before '?', excluding metadata lines.
     const frontLines = lines.slice(i + 1, qIdx)
       .filter((l) => l.trim() && !/^\\*\\*.*\\*\\*$/.test(l.trim()) && !/^!\\[\\[/.test(l.trim()) && !/^> \\[/.test(l.trim()));
-    // Back: text after `?`, ending at the next marker or blank-line block.
+    // Back: text after '?', ending at the next marker or blank-line block.
     let j = qIdx + 1;
     const backLines = [];
     while (j < lines.length && !/^<!-- vm-card:/.test(lines[j])) {

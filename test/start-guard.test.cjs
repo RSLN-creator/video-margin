@@ -179,7 +179,8 @@ test('FollowSession 在身份不可信时跳过采样，不写下可疑归属', 
   const followSrc = fs.readFileSync(path.join(ROOT, 'follow.js'), 'utf8');
   const idx = followSrc.indexOf('async sample(force = false)');
   assert.ok(idx > 0);
-  const fn = followSrc.slice(idx);
+  const next = followSrc.indexOf('\n  async ', idx + 10);
+  const fn = followSrc.slice(idx, next > idx ? next : followSrc.length);
   assert.ok(/partUnstable/.test(fn), '采样循环必须识别 partUnstable');
   // The identity guard must run before snapshot so the frame is never captured under an untrusted identity.
   const guardIdx = fn.indexOf('partUnstable');
@@ -187,4 +188,3 @@ test('FollowSession 在身份不可信时跳过采样，不写下可疑归属', 
   assert.ok(guardIdx > 0 && snapIdx > guardIdx,
     '身份检查必须在抓图之前，否则图已经落盘了才放弃');
 });
-

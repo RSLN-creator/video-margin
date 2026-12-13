@@ -32,7 +32,8 @@ test('FollowSession 在生成前 await 补取钩子，而不是并发丢弃', ()
   // The refetch hook must be awaited inside drain before generation begins.
   const drainIdx = src.indexOf('async drain()');
   assert.ok(drainIdx > 0);
-  const drainBody = src.slice(drainIdx);
+  const drainEnd = src.indexOf('\n  async ', drainIdx + 10);
+  const drainBody = src.slice(drainIdx, drainEnd > drainIdx ? drainEnd : src.length);
   const hookIdx = drainBody.indexOf('onBeforeSettle');
   const genIdx = drainBody.indexOf('this.generate(job');
   assert.ok(hookIdx > 0, 'drain 里要有补取钩子');
@@ -111,7 +112,8 @@ test('allMediaViews 缺失时不得抛错，但调用方必须能察觉"找不�
   // Require a stronger guarantee: media must actually implement the method.
   const adapterIdx = mediaSrc.indexOf('class MediaAdapter');
   assert.ok(adapterIdx > 0, '必须能定位 MediaAdapter 类体（adapters/obsidian-media.js）');
-  const adapterBody = mediaSrc.slice(adapterIdx);
+  const adapterEnd = mediaSrc.indexOf('\n  async ', adapterIdx + 10);
+  const adapterBody = mediaSrc.slice(adapterIdx, adapterEnd > adapterIdx ? adapterEnd : mediaSrc.length);
   assert.ok(/\ballMediaViews\s*\(/.test(adapterBody),
     'MediaAdapter 必须自己实现 allMediaViews：调用方写的是 this.media.allMediaViews()');
 });

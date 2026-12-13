@@ -3,7 +3,7 @@
 /**
  * Verify whether the replaced file matches the code loaded by the running process.
  *
- * Criterion: compare the `main.js` modification time with the Obsidian process start time.
+ * Criterion: compare the 'main.js' modification time with the Obsidian process start time.
  * If the process started before the file was modified, it must have loaded the old content, regardless of how recent the file is now.
  *
  * This is a common deployment pitfall: replacing a file does not activate it; the application must be restarted.
@@ -19,7 +19,7 @@ const MAIN = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault\\.obsidian\\plugins
   const st = fs.statSync(MAIN);
   console.log('main.js mtime:', st.mtime.toISOString(), `${st.size} 字节`);
 
-  // Use the plugin's `loadedAt` value, if available, together with process information to infer startup time.
+  // Use the plugin's 'loadedAt' value, if available, together with process information to infer startup time.
   const page = pickMainTarget(await listTargets());
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
@@ -27,7 +27,7 @@ const MAIN = 'D:\\9_Code_Workspace\\_work\\vm-isolated-vault\\.obsidian\\plugins
   const info = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     return {
-      // Obsidian does not expose its startup time directly; use `performance.timeOrigin` as the page creation time.
+      // Obsidian does not expose its startup time directly; use 'performance.timeOrigin' as the page creation time.
       pageTimeOrigin: performance.timeOrigin,
       pageAgeSec: Math.round((Date.now() - performance.timeOrigin) / 1000),
       pluginHasTarget: typeof p?.reviewTargetFile === 'function',

@@ -50,7 +50,7 @@ const RUN = `(async () => {
   out.steps.push({ step: 'generate', markers: (before.match(/<!-- vm-card:/g) || []).length, srComments: (before.match(/<!--SR:/g) || []).length });
 
   // 2) Rate the first card through SR's review entry point.
-  //    SR 1.15 rates cards through the card object and scheduler in `_osrCore`; this probe uses its public review entry point.
+  //    SR 1.15 rates cards through the card object and scheduler in '_osrCore'; this probe uses its public review entry point.
   let scored = null;
   try {
     // Find the first card in this deck.
@@ -65,7 +65,7 @@ const RUN = `(async () => {
     if (items.length) {
       const card = items[0];
       out.cardShape = Object.keys(card).slice(0, 10);
-      // SR scheduling data: `core.scheduler`, `card.scheduleInfo`, and `nextDue`.
+      // SR scheduling data: 'core.scheduler', 'card.scheduleInfo', and 'nextDue'.
       const sched = core.scheduler || core._scheduler;
       if (sched && typeof sched.schedule === 'function') {
         await sched.schedule(card, 'good');

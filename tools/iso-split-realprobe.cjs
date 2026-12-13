@@ -4,10 +4,10 @@
  * Real-device verification that the extracted toolbar mounts (Issue #19).
  *
  * Why a real-device test is necessary:
- *   `mount()`, `fitBar()`, and `applyLayout()` all manipulate the DOM; Node tests can assert only
- *   the pure function `chooseFitStep`. The most dangerous extraction regression is moving a class without reconnecting the host's call sites.
+ *   'mount()', 'fitBar()', and 'applyLayout()' all manipulate the DOM; Node tests can assert only
+ *   the pure function 'chooseFitStep'. The most dangerous extraction regression is moving a class without reconnecting the host's call sites.
  *   This integration gap appears only when mounting a real media view inside Obsidian.
- *   (A real instance of this occurred: `VIEW_TYPE is not defined`; all Node tests passed, but the toolbar could not mount.)
+ *   (A real instance of this occurred: 'VIEW_TYPE is not defined'; all Node tests passed, but the toolbar could not mount.)
  *
  * Safety boundary: operate only on the isolated vault, using an existing test video; never touch the production vault.
  */
@@ -46,7 +46,7 @@ async function waitUntil(cdp, expression, { timeoutMs = 30000, intervalMs = 800 
     const file = app.vault.getFiles().find((f) => f.name === ${JSON.stringify(VIDEO)});
     if (!file) return { ok: false, reason: '库内没有测试视频' };
     const leaf = app.workspace.getLeaf('tab');
-    // Match the non-native branch of `player.openVideo`: set this plugin's own view type.
+    // Match the non-native branch of 'player.openVideo': set this plugin's own view type.
     await leaf.setViewState({
       type: 'video-margin-player',
       active: true,
@@ -96,7 +96,7 @@ async function waitUntil(cdp, expression, { timeoutMs = 30000, intervalMs = 800 
     check('fit 档位已按真实宽度选定', Boolean(mounted.barFit), String(mounted.barFit));
   }
 
-  // 4. Zero-width path: invoke the real `fitBar` method instead of testing only the pure function (the regression covered by PR #26).
+  // 4. Zero-width path: invoke the real 'fitBar' method instead of testing only the pure function (the regression covered by PR #26).
   const zeroWidth = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const views = p.media.allMediaViews();
@@ -128,11 +128,11 @@ async function waitUntil(cdp, expression, { timeoutMs = 30000, intervalMs = 800 
   check('恢复尺寸后重新测量并选出档位', zeroWidth.ok && Boolean(zeroWidth.restored),
     String(zeroWidth.restored));
 
-  // 5. Settings page: call the real `display()` in `ui/settings-tab.js`.
+  // 5. Settings page: call the real 'display()' in 'ui/settings-tab.js'.
   const settingsResult = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     let tab = null;
-    // The settings instance is registered through `addSettingTab`; its location varies by version, so inspect both sources.
+    // The settings instance is registered through 'addSettingTab'; its location varies by version, so inspect both sources.
     const candidates = [];
     if (app.setting?.settingTabs) candidates.push(...app.setting.settingTabs);
     if (app.setting?.pluginTabs) candidates.push(...app.setting.pluginTabs);

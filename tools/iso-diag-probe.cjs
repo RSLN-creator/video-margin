@@ -5,9 +5,9 @@
  *
  * Why this step is necessary: three possibilities have already been ruled out (matching bundle hashes, a full process restart,
  * and identical note bodies), but the real-device result still differs from Node. Remaining possibilities are:
- *   - The plugin's `rebuildContextFromMarkdown` is bound to another implementation, not the one in `course-context`.
- *   - The versions of `toStudyUnits` or `renderCards` differ.
- * Comparing the functions returned by `toString()` is the fastest and most definitive way to identify the difference.
+ *   - The plugin's 'rebuildContextFromMarkdown' is bound to another implementation, not the one in 'course-context'.
+ *   - The versions of 'toStudyUnits' or 'renderCards' differ.
+ * Comparing the functions returned by 'toString()' is the fastest and most definitive way to identify the difference.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -33,7 +33,7 @@ const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs'
     const Orig = window.Notice;
     window.Notice = function (m) { notices.push(String(m)); };
     try {
-      // `makeReviewCards` accepts only a `TFile`; reuse the same internal path here:
+      // 'makeReviewCards' accepts only a 'TFile'; reuse the same internal path here:
       // Invoke it directly and inspect whether a file is created and how many cards it contains.
       await p.makeReviewCards(f);
       await new Promise((r) => setTimeout(r, 500));
