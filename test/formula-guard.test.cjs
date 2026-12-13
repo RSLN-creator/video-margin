@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 公式补全的确定性拦截。
+ * Deterministic guard against unsupported formula completion.
  *
- * 真实缺陷证据（同一批截图连跑 5 次，2 次命中）：
- *   模型输出「板书最终呈现为 ∮E·dS = ∫₀^L ∫₀^{2π} E_r r dφ dz」
- *   而画面只写到 ∫₀^L ∫₀^{2π} E_r r dφ，没有 dz。
+ * Evidence of the production defect (five runs against the same screenshots; two produced the defect):
+ * The model produced the complete expression `∮E·dS = ∫₀^L ∫₀^{2π} E_r r dφ dz`,
+ * while the screenshot showed only `∫₀^L ∫₀^{2π} E_r r dφ`, with no dz.
  *
- * 提示词规则挡不住（5 次里 3 次仍有 dz，其中 2 次写在正文断言里），
- * 所以需要这一层按证据核对。
+ * Prompt rules were insufficient: three of five runs still added dz, and two asserted it in the note body.
+ * A separate evidence-based check is therefore required.
  */
 
 const assert = require('node:assert/strict');
@@ -18,7 +18,7 @@ const {
   countOccurrences, stripEllipsisContexts, checkDifferentialEvidence, softenUnsupportedDifferentials,
 } = require('../ai/formula-guard');
 
-// 该段真实字幕（来自账本 bundle）
+// Transcript excerpt for this segment, taken from the persisted evidence bundle.
 const BUNDLE = {
   subtitles: [
     { text: '所以这个积分式就是这样的' },
@@ -41,16 +41,16 @@ const draftOf = (markdown, formulas = []) => ({
 });
 
 test('有截图证据时不判补全：公式可能来自画面而不是语音（S6-D 实机缺陷）', () => {
-  // 真实缺陷：P7 那一段字幕只讲"利用正交性确定积分常数""直角坐标系下的拉普拉斯方程"，
-  // 老师没念公式；而截图上的 PPT 明明写着
+  // Real defect: the P7 subtitles discussed orthogonality and the Laplace equation in Cartesian coordinates,
+  // but the instructor did not read out the formula, even though the slide clearly displayed it.
   //   ∂²f/∂x² + ∂²g/∂y² + ∂²h/∂z²
-  // 与三个本征方程，dx/dy/dz 一个不少。
-  // 模型照画面正确抄下来，旧逻辑却因为"字幕里没有 dx"判成补全，
-  // 全替换成 \cdots 并告诉用户"板书中的 dx、dy、dz 在证据里找不到"。
-  // 这是判据适用面错了：用语音核对画面必然误判。
+  // The slide also showed the three eigen-equations, including dx, dy, and dz.
+  // The model copied the slide correctly, but the old logic treated the symbols as inventions because dx was absent from the transcript,
+  // replaced all of them with `\cdots`, and told the user that dx, dy, and dz could not be found in the evidence.
+  // The problem was the scope of the rule: using speech evidence to validate visual content necessarily creates false positives.
   const withFrame = {
     subtitles: BUNDLE.subtitles,
-    // 只要这一段有截图证据，文字对照就不再是有效判据
+    // When screenshot evidence exists, transcript-only comparison is no longer a valid test.
     frames: [{ atMs: 46419, evidenceId: 'evidence-frame-46419', path: 'x.png' }],
   };
   const d = draftOf('分离后得 $\\frac{1}{f}\\frac{d^2 f}{dx^2}+\\frac{1}{g}\\frac{d^2 g}{dy^2}+\\frac{1}{h}\\frac{d^2 h}{dz^2}=0$。');
@@ -62,8 +62,8 @@ test('有截图证据时不判补全：公式可能来自画面而不是语音�
 });
 
 test('对照：同一段没有截图时仍然会判补全（判据没有被整体放松）', () => {
-  // 上一条只是"有截图才跳过"。若把判据整体关掉，这条会失败——
-  // 而它是真机出现过、必须继续守住的场景（板书只写到 dφ，模型补了 dz）。
+  // The previous case checks that the guard is skipped when screenshots exist. Disabling the guard entirely would make this case fail,
+  // because this real-device scenario must remain protected: the board showed dφ, but the model added dz.
   const noFrame = { subtitles: BUNDLE.subtitles, frames: [] };
   const d = draftOf('$\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$');
   const r = checkDifferentialEvidence(d, noFrame);
@@ -72,7 +72,7 @@ test('对照：同一段没有截图时仍然会判补全（判据没有被整�
 });
 
 test('命中：正文断言了证据里没有的 dz', () => {
-  // 这正是真机出现过的那句
+  // This is the exact wording observed in the real-device case.
   const d = draftOf('板书最终呈现为 $\\oint \\vec{E}\\cdot d\\vec{S}=\\int_0^L \\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$，结果写作 $\\rho_L L/\\varepsilon_0$。');
   const r = checkDifferentialEvidence(d, BUNDLE);
   assert.equal(r.ok, false, '必须判为补全');
@@ -99,7 +99,7 @@ test('放行：用 \\cdots 保留缺口是正确写法', () => {
 });
 
 test('放行：证据里出现过的 dz 不判补全（有字幕说 z 积分）', () => {
-  // 若某段字幕真的写了 dz，模型按证据写出来不算补全
+  // If the transcript actually contains dz, reproducing it is evidence-based and must not be flagged as completion.
   const b = { subtitles: [{ text: '写成积分 dz 的形式' }], frames: [] };
   const d = draftOf('$\\int E\\,dz$');
   const r = checkDifferentialEvidence(d, b);
@@ -107,7 +107,7 @@ test('放行：证据里出现过的 dz 不判补全（有字幕说 z 积分）'
 });
 
 test('不误伤：普通单词里的字母不被当成微元', () => {
-  // "adze"、"dz2" 这类不应命中
+  // Tokens such as adze and dz2 must not match the differential pattern.
   assert.equal(countOccurrences('an adze and dz2', 'dz'), 0);
   assert.equal(countOccurrences('$dz$', 'dz'), 1);
   assert.equal(countOccurrences('d z', 'dz'), 0, '带空格不算');
@@ -122,15 +122,15 @@ test('软化成 \\cdots 并写入待核实，不删除其他正文', () => {
   const { draft, softened } = softenUnsupportedDifferentials(d, { missing: check.missing });
 
   assert.equal(softened, true);
-  // 追溯注释与降级说明本身会写出被替换的符号名（dz），那是元数据、不是公式断言。
-  // 所以先去掉注释与降级说明，再对"正文里的断言"做断言。
+  // Traceability comments and downgrade explanations repeat the replaced symbol (dz) as metadata, not as a formula assertion.
+  // Strip those metadata sections before asserting against formula claims in the note body.
   const claim = stripGuardMetadata(draft.markdown);
   assert.ok(!/\bdz\b/.test(claim), '正文里的 dz 必须被替换');
   assert.ok(claim.includes('\\cdots'), '替换为省略号，保留缺口');
   assert.ok(claim.includes('老师先把高斯面选成圆柱面'), '其他正文不能动');
   assert.equal(draft.contextDelta.formulas[0].expression.includes('dz'), false, '公式字段也要处理');
-  // 契约升级（F-01）：待核实项从一句话变成结构化对象，撤销入口时程序才能判断
-  // "这条引用了哪条证据、该怎么核对"。这里同时锁住"没有可引用证据时不许编造"。
+  // Contract update (F-01): review items became structured objects so the program can determine, when resolving one, 
+  // which evidence it references and how to verify it. Also ensure that evidence references are never fabricated when none exist.
   const item = draft.uncertainClaims.find((c) => String(c.claim || '').includes('dz'));
   assert.ok(item, '必须写进待核实清单');
   assert.equal(typeof item, 'object', '待核实项必须是对象，不能再是纯字符串');
@@ -143,7 +143,7 @@ test('降级必须可追溯：Markdown 里留下标记与可读说明，而不�
   const check = checkDifferentialEvidence(d, BUNDLE);
   const { draft } = softenUnsupportedDifferentials(d, { missing: check.missing });
 
-  // 只写 uncertainClaims 是不够的：笔记是权威数据，人在编辑器里要直接读到改动。
+  // uncertainClaims alone is insufficient: the note is the authoritative artifact, so users must be able to see the change directly in the editor.
   assert.ok(/<!-- vm-guard:[^>]*dz[^>]*-->/.test(draft.markdown), '原位注释要标明被替换掉的符号');
   assert.ok(
     runsOf(draft.markdown).some((l) => l.startsWith('> **公式已降级**：')),
@@ -153,8 +153,8 @@ test('降级必须可追溯：Markdown 里留下标记与可读说明，而不�
 });
 
 /**
- * 去掉公式护栏写进 Markdown 的两类元数据：原位 HTML 注释与末尾降级说明。
- * 断言"正文里还有没有 dz"时必须先剥掉它们——它们本来就该写出符号名。
+ * Remove the two metadata forms written by the formula guard into Markdown: inline HTML comments and trailing downgrade explanations.
+ * Strip them before checking whether the body still asserts dz, because those metadata sections are expected to mention the symbol.
  */
 function stripGuardMetadata(markdown) {
   return String(markdown)
@@ -162,14 +162,14 @@ function stripGuardMetadata(markdown) {
     .replace(/^> \*\*公式已降级\*\*：.*$/gm, '');
 }
 
-/** 把正文拆成行，便于断言"某一行开头是……"，避免误命中注释内部。 */
+/** Split the body into lines so tests can assert line prefixes without accidentally matching comment contents. */
 function runsOf(markdown) {
   return String(markdown).split('\n').map((l) => l.trim());
 }
 
 test('无字幕证据时不判补全：没有可对照的文本，不等于证据里没有', () => {
-  // 纯截图段（无字幕轨 / 字幕被判串台后降级）真机后果：
-  // 模型正确抄下板书里的 dφ，却因为"字幕没出现 phi"被整段替换成省略号。
+  // Real-device behavior for screenshot-only segments (no subtitle track or subtitles rejected as unrelated):
+  // the model correctly copied dφ from the board, but the guard replaced it with ellipses because the transcript did not contain the spoken name phi.
   const d = draftOf('板书给出 $\\int_0^L\\int_0^{2\\pi} E_r r\\,d\\varphi$，结果 $\\rho_L L/\\varepsilon_0$。');
   const noSubtitles = { subtitles: [], frames: [{ evidenceId: 'evidence-frame-1021765', atMs: 1021765 }] };
   const r = checkDifferentialEvidence(d, noSubtitles);
@@ -179,8 +179,8 @@ test('无字幕证据时不判补全：没有可对照的文本，不等于证�
 });
 
 test('只替换公式区间，正文行文里的同样字母保持可读', () => {
-  // 行文里的 "dz" 是解释"老师说的 dz 指什么"，不是公式断言；
-  // 一起替换会把句子改成"老师说的 \cdots 指什么"，读不通。
+  // A prose occurrence of dz may explain what the instructor means by the symbol; it is not a formula assertion.
+  // Replacing it would produce an unreadable sentence asking what the instructor means by `\cdots`.
   const d = draftOf('老师说的 dz 就是厚度微元：$\\int E_r\\,d\\varphi\\,dz$。');
   const check = checkDifferentialEvidence(d, BUNDLE);
   const { draft } = softenUnsupportedDifferentials(d, { missing: check.missing });
@@ -190,7 +190,7 @@ test('只替换公式区间，正文行文里的同样字母保持可读', () =>
 });
 
 test('未命中的符号不因同段其他命中而被误改', () => {
-  // 只缺 dz，dφ 有证据：dφ 不能被一起换成省略号
+  // Only dz is unsupported; dφ is present in the evidence and must not be replaced with an ellipsis.
   const d = draftOf('$\\int_0^{2\\pi} E_r r\\,d\\varphi\\,dz$');
   const check = checkDifferentialEvidence(d, BUNDLE);
   assert.deepEqual(check.missing, ['dz']);
@@ -212,10 +212,10 @@ test('stripEllipsisContexts 不会把正常的 d 一并吞掉', () => {
 });
 
 test('降级后的草稿必须能过契约校验（跨文件约定，不是各写各的）', () => {
-  // 契约在 F-01 里把 uncertainClaims 元素从"一句话"升级成对象。
-  // 护栏是这条字段的第二个生产者：它若继续 push 字符串，
-  // coordinator 里"降级后重新过 validateNoteDraft"这一步会直接 BLOCKED，
-  // 表现为"模型写出了公式，反而整段知识写不进去"——比不修更糟。
+  // F-01 changed uncertainClaims entries from strings to structured objects.
+  // The guard is a second producer of this field. If it still pushes a string,
+  // the coordinator's post-downgrade validateNoteDraft check will block the job,
+  // causing a worse outcome: the model generated the formula, but the entire knowledge segment could not be written.
   const { validateNoteDraft } = require('../contracts');
   const d = draftOf('板书写作 $\\int E_r\\,d\\varphi\\,dz$。');
   const check = checkDifferentialEvidence(d, BUNDLE);
@@ -225,7 +225,7 @@ test('降级后的草稿必须能过契约校验（跨文件约定，不是各�
     () => validateNoteDraft(draft, { allowedEvidenceIds: new Set(['sub-001']) }),
     '护栏产出的草稿必须通过同一份契约校验',
   );
-  // 已有待核实项不能被覆盖，只能追加
+  // Existing review items must be preserved; append new items instead of overwriting them.
   const withExisting = { ...d, uncertainClaims: [{ claim: '先前的疑点', evidenceRefs: ['sub-001'] }] };
   const guarded = softenUnsupportedDifferentials(withExisting, { missing: check.missing });
   assert.equal(guarded.draft.uncertainClaims.length, 2, '护栏只能追加，不能丢掉模型自己写的待核实项');
