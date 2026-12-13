@@ -36,7 +36,7 @@ This directory contains current product guidance, technical contracts, validatio
 
 The following files preserve the earlier development sequence. They are useful for tracing decisions and regressions, but current status belongs in [Project Status](PROJECT_STATUS.md):
 
-- [Q0 baseline audit](q0-baseline-audit-2026-12-08.md)
+- [Q0 baseline audit](q0-baseline-audit.md)
 - [Q0–Q4 remediation](q0-q4-remediation-2026-12-08.md)
 - [Q1 teaching rewrite](q1-teaching-rewrite.md)
 - [Q2 visual extraction](q2-visual-extraction.md)
