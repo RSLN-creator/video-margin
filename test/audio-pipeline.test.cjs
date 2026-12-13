@@ -1,15 +1,18 @@
 'use strict';
 
 /**
- * 协调器的语音转写接线测试。
+ * Tests for the coordinator's speech-transcription wiring.
  *
- * 这一组守的不是"能转写"，而是三件会静默出错的事：
+ * These tests protect three failure modes that can otherwise remain silent:
  *
- *   1. 转写在**请求模型之前**完成。若在之后，模型已经写完正文，
- *      转写文本永远进不了这段笔记——钱花了、内容没进去，而且看不出来。
- *   2. 转写结果立刻落进任务账本。否则进程崩溃后重试要再付一次 ASR 费用。
- *   3. 转写失败 ≠ 任务失败。音频已经落盘，课堂证据还在，
- *      该降级成"只有截图 + 明确告知"，而不是把整段判成失败。
+ *   1. Transcription must finish **before the model request**. If it runs afterward, the
+ *      model has already written the note, so the transcript never reaches it: the ASR
+ *      cost is paid, but the content is lost without an obvious error.
+ *   2. Persist the transcript in the job ledger immediately. Otherwise a process crash
+ *      forces a retry to pay for ASR again.
+ *   3. Transcription failure does not mean task failure. The audio is already persisted,
+ *      so classroom evidence remains available. Degrade to "screenshots only, with an
+ *      explicit notice" rather than marking the entire segment as failed.
  */
 
 const assert = require('node:assert/strict');
@@ -33,10 +36,10 @@ const NOTE = '课程/音频.md';
 const media = createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1xx#p1', durationMs: 1800000 });
 const HEAD = '## 随堂笔记\n\n手写段落，必须原样保留。\n';
 
-/** 一段可被"转写"的假音频字节。 */
+/** Mock audio bytes that can be passed through the transcription path. */
 const fakeWav = () => Buffer.from(audioEvidence.encodeWavPcm16([new Float32Array(1600).fill(0.3)], 16000));
 
-/** 1x1 PNG：让截图证据真实存在（AssetStore 会解码 data URL）。 */
+/** A 1×1 PNG ensures screenshot evidence exists; `AssetStore` decodes the data URL. */
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 function makeHarness({ transcriber = null, initialNote = HEAD, modelReply = null } = {}) {
@@ -80,8 +83,8 @@ function makeHarness({ transcriber = null, initialNote = HEAD, modelReply = null
       generate: async (request) => {
         requests.push(request);
         if (modelReply) return modelReply(request);
-        // 证据引用必须真的存在：无字幕场景下证据 ID 来自转写或截图。
-        // 这里从提示词里取第一个真实证据 ID，避免构造出契约违规的假响应。
+        // Evidence references must exist. Without captions, evidence IDs come from transcription or screenshots.
+        // Read the first real ID from the prompt rather than constructing a mock response that violates the contract.
         const ref = /\b(asr-\d+-\d+|sub-\d+-\d+|evidence-frame-\d+)\b/.exec(request.message)?.[1] ?? 'evidence-frame-0';
         return {
           raw: JSON.stringify({ section: { action: 'continue', sectionId: 's' }, markdown: '正文', evidenceRefs: [ref] }),
@@ -93,14 +96,14 @@ function makeHarness({ transcriber = null, initialNote = HEAD, modelReply = null
     parser: parserLib, retry: retryLib, prompt: promptLib,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
-    // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
+    // The reference allowlist filter is a required dependency (S6-C); construction must reject assembly when it is missing.
     embedSanitizer,
   });
 
   return { coordinator, jobStore, assets, notes, requests, get note() { return notes.get(NOTE); } };
 }
 
-/** 造一段"无字幕、有音频"的采集：这是 ASR 唯一该被启用的场景。 */
+/** Create a capture with audio but no captions; this is the only scenario that should enable ASR. */
 async function ingestSpeechOnly(h, { jobId = 'job:speech', startMs = 60000, endMs = 105000, withFrame = true } = {}) {
   return h.coordinator.ingest({
     jobId,
@@ -110,13 +113,13 @@ async function ingestSpeechOnly(h, { jobId = 'job:speech', startMs = 60000, endM
     media,
     targetPath: NOTE,
     range: { startMs, endMs },
-    // 现实场景里无字幕的课一定有板书截图。留空会让这段证据为零，
-    // 那不是"转写失败"而是"什么都没采到"，本就该判失败——两件事不能混。
+    // In a real caption-free lecture, board screenshots should still exist. Leaving them out
+    // would leave the segment with no evidence at all. That means nothing was captured, not that transcription failed; keep these cases distinct.
     samples: withFrame ? [{ t: startMs + 5000, dataUrl: TINY_PNG }] : [],
     subtitles: [],
     audio: {
-      // 25 秒音频，覆盖 [75s, 100s]：故意不等于片段区间，
-      // 用来证明转写区间来自音频而非片段
+      // This 25-second recording covers [75s, 100s], deliberately differing from the segment interval,
+      // to prove that transcription timestamps come from audio rather than the segment.
       pcmBase64: Buffer.from(new Uint8Array(new Float32Array(16000 * 25).fill(0.3).buffer)).toString('base64'),
       sampleRate: 16000,
       startMs: 75000,
@@ -201,7 +204,7 @@ test('已有转写时不再重复调用转写接口', async () => {
   const ing = await ingestSpeechOnly(h);
   await h.coordinator.process(ing.job.jobId, {});
   assert.equal(calls, 1, '首次应调用一次');
-  // 再处理同一个已提交任务：不重新生成也不重新转写
+  // Process the same committed task again; neither generation nor transcription should repeat.
   await h.coordinator.process(ing.job.jobId, {});
   assert.equal(calls, 1, '幂等：已提交的任务不应再转写');
 });
@@ -235,7 +238,7 @@ test('转写失败不能让整段失败：音频还在，应降级并如实告�
   assert.equal(saved.evidence.bundle.transcripts.length, 0, '没有转写就如实记为空');
   assert.ok(saved.evidence.bundle.audioPath, '音频不能因为转写失败被丢掉');
 
-  // 提示词必须说明"这段缺语音"——否则模型会拿截图编结论
+  // The prompt must state that this segment has no speech evidence; otherwise the model may invent conclusions from screenshots.
   assert.match(h.requests[0].message, /本段语音证据状态/);
   assert.match(h.requests[0].message, /ASR 503/);
 });
@@ -245,7 +248,7 @@ test('未接入转写能力时明确跳过，不报成失败', async () => {
   const ing = await ingestSpeechOnly(h);
   const result = await h.coordinator.process(ing.job.jobId, {});
   assert.equal(result.ok, true, '没有转写能力不是错误');
-  // 跳过时不该往提示词里塞"语音缺失"——那会误导模型去标待核对
+  // A skipped transcription must not be described as missing speech; that would incorrectly prompt the model to mark the content for verification.
   assert.ok(!h.requests[0].message.includes('本段语音证据状态'), '跳过 ≠ 失败，不该报缺失');
 });
 
@@ -271,8 +274,8 @@ test('手写正文在音频证据链下仍然逐字保留', async () => {
 });
 
 test('附件目录保留中文课程名，不把所有中文课挤进同一个目录', async () => {
-  // 曾用 replace(/[^\w.-]+/g,'_')：它把中文整段清掉，
-  // 中文名课程全部落进 `vault_.mp4`，附件无法追溯到具体视频。
+  // The previous `replace(/[^\w.-]+/g, '_')` removed all CJK characters,
+  // causing every course with a Chinese title to collapse to `vault_.mp4` and making attachments impossible to trace back to a specific video.
   const h = makeHarness();
   const ing = await h.coordinator.ingest({
     jobId: 'job:cn', courseId: 'vault:课程/无字幕语音课.mp4', sessionId: 's',
