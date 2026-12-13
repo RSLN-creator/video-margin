@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * BLOCKED / FAILED 人工恢复入口的纯契约。
+ * Pure contract for the manual recovery entry point for `BLOCKED` / `FAILED` jobs.
  *
- * 约束：只映射 blocked/failed；requeue/bindTarget 成功后才 drain；
- * 不自动重试、不把失败伪装成成功。
+ * Constraints: expose only `blocked` / `failed` jobs; drain only after `requeue` / `bindTarget` succeeds.
+ * Never retry automatically or present failure as success.
  */
 
 const assert = require('node:assert/strict');
