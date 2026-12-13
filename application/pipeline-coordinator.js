@@ -273,9 +273,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * @role 读取上下文策略（compact / balanced / full），未知值回 DEFAULT_CONTEXT_STRATEGY（full）。
-   * @invariant 每次生成现读；构造时缓存会让“改完设置要重启”成为隐性行为。
-   * @failure getContextStrategy 缺失或抛错时记入 stateErrors 并回 full，不中断本段生成。
+   * @role Read the context strategy (compact / balanced / full); unknown values fall back to DEFAULT_CONTEXT_STRATEGY (full).
+   * @invariant Read the value for each generation; caching it at construction would make a plugin restart unexpectedly necessary after settings change.
+   * @failure If getContextStrategy is missing or throws, record the error in stateErrors and fall back to full without interrupting the segment.
    */
   readContextStrategy() {
     let value;
@@ -674,8 +674,8 @@ class PipelineCoordinator {
       } else {
         const audioStartMs = Math.max(0, Math.round(Number(input.audio.startMs) || 0));
         const audioEndMs = Math.max(audioStartMs, Math.round(Number(input.audio.endMs) || audioStartMs));
-        // 播放器环形缓冲的样本边界与采集时间窗通常相差几十到几百毫秒。
-        // 全量路径也必须按片段半开区间切片，否则 audioSegments 会越出 bundle.range。
+        // The sample boundary in the player's ring buffer may differ from the capture window by tens or hundreds of milliseconds.
+        // The full-capture path must also slice by the segment's half-open interval so audioSegments never exceed bundle.range.
         const slicePcm = typeof this.audio.slicePcmBase64 === 'function'
           ? this.audio.slicePcmBase64.bind(this.audio)
           : audioEvidenceLib.slicePcmBase64;
