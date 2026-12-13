@@ -257,7 +257,7 @@ function validateMediaFingerprint(media) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 一门课。身份由Media fingerprint决定，不随笔记改名而变。
+ * A course. Its identity is determined by the media fingerprint and does not change when the note is renamed.
  * A course may have multiple sessions (for example, watch halfway today, continue tomorrow, or review again).
  */
 function createCourse({ courseId, media, notePath = null, title = '' }) {
@@ -295,7 +295,7 @@ function validateSession(session) {
 }
 
 /**
- * 片段身份。segmentId 必须由Media fingerprint + 时间范围稳定推导，
+ * Segment identity. Derive segmentId deterministically from the media fingerprint and time range,
  * so retries of the same segment receive the same ID and note commits remain idempotent.
  */
 function segmentIdFor(sourceKey, startMs, endMs) {
@@ -971,7 +971,7 @@ function createVisualAsset({
   });
 }
 
-/** 单独的判定函数，避免 createVisualAsset 里的 fail 顺序影响可读性。 */
+/** Keep the validation predicate separate so createVisualAsset's failure order remains readable. */
 function ownerKindInvalid(kind) {
   return !Object.values(VISUAL_KIND).includes(kind);
 }
