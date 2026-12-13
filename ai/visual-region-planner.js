@@ -656,7 +656,7 @@ function planCandidates({
     proposed.push(candidate);
   };
 
-  // ---- 文本块：合并成题目/文本块后Multiple scales扩展 ----
+  // ---- Text blocks: merge into question/text groups, then expand at multiple scales ----
   const textGroups = mergeTextBlocks(context.textBlocks, {
     gapRatio: opts.mergeGapRatio,
     overlapRatio: opts.mergeOverlapRatio,
