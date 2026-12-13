@@ -215,7 +215,7 @@ test('待核实 callout 收拢允许移动，但不能丢疑点', () => {
 });
 
 /* ------------------------------------------------------------------------ */
-/* 章节续写：确定性拦截的盲区                                              */
+/* Section continuation: blind spots in deterministic matching                */
 /* ------------------------------------------------------------------------ */
 /*
  * Real defect documented in docs/p2-course-regression.md:
@@ -298,7 +298,7 @@ test('并入时保留既有标题，不改写历史', () => {
 });
 
 /* ------------------------------------------------------------------------ */
-/* uncertainClaims 的渲染出口（F-01）                                       */
+/* Rendering of `uncertainClaims` (F-01)                                       */
 /* ------------------------------------------------------------------------ */
 /*
  * Defect background: this field existed from version 2.0 but had neither a rendering path nor a place in the note body,
@@ -374,7 +374,7 @@ test('公式护栏的行内说明不重复进末尾区块', () => {
 });
 
 /* ------------------------------------------------------------------------ */
-/* 正文占位语回归（F-01 的验收断言）                                        */
+/* Regression coverage for body placeholders (F-01 acceptance criterion)       */
 /* ------------------------------------------------------------------------ */
 /*
  * The user-facing defect was placeholder narration inserted into knowledge sentences to say that a board expression was unclear and needed review.
