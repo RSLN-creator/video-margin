@@ -122,6 +122,27 @@ function createFsStores({ root, baseDir = 'Video Notes/_assets', quotaBytes } = 
     mkdir: async (p) => { await fsp.mkdir(resolveInside(absRoot, p), { recursive: true }); },
     writeBinary: async (p, buffer) => { await atomicWriteFile(resolveInside(absRoot, p), buffer); },
     readBinary: async (p) => fsp.readFile(resolveInside(absRoot, p)),
+    listFiles: async (dir) => {
+      const files = [];
+      const visit = async (relativeDir) => {
+        const absoluteDir = resolveInside(absRoot, relativeDir);
+        let entries;
+        try {
+          entries = await fsp.readdir(absoluteDir, { withFileTypes: true });
+        } catch (error) {
+          if (error.code === 'ENOENT') return;
+          throw error;
+        }
+        for (const entry of entries) {
+          const child = path.posix.join(relativeDir.replace(/\\/g, '/'), entry.name);
+          if (entry.isDirectory()) await visit(child);
+          else if (entry.isFile()) files.push(child);
+        }
+      };
+      await visit(dir);
+      return files;
+    },
+    deleteFile: async (p) => fsp.unlink(resolveInside(absRoot, p)),
     usedBytes: async () => dirSize(resolveInside(absRoot, baseDir)),
     baseDir,
     ...(quotaBytes ? { quotaBytes } : {}),

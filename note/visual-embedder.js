@@ -25,6 +25,7 @@
  */
 
 const { VISUAL_SOURCE } = require('../contracts');
+const { isNearDuplicate } = require('../ai/image-fingerprint');
 
 /** Allowed image extensions; keep them aligned with formats Obsidian can render directly. */
 const IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'jpeg', 'webp', 'gif']);
@@ -224,8 +225,59 @@ function insertAfterVisualAnchor(markdown, block, request) {
  * Insert verified assets into the new draft, adjacent to the paragraph they support.
  * Existing-note assets are skipped silently: they already fulfil the visual slot.
  */
-async function insertImages({ markdown, matched = [] }, { exists = null, existingAssetIds = [] } = {}) {
-  let text = String(markdown || '');
+/**
+ * Time link for a video screenshot, formatted like a Media note entry:
+ * `[00:29](https://…?t=29.311#t=00:29.31)`.
+ * Without a source video URL no link is written; omitting it beats a fake one.
+ */
+function videoTimeLink(videoUrl, atMs) {
+  const url = String(videoUrl || '').trim();
+  const ms = Number(atMs);
+  if (!url || !Number.isFinite(ms) || ms < 0) return '';
+  const total = Math.round(ms / 10) / 100;
+  const minutes = Math.floor(total / 60);
+  const seconds = (total % 60).toFixed(2).padStart(5, '0');
+  const label = `${String(minutes).padStart(2, '0')}:${seconds}`;
+  try {
+    const target = new URL(url);
+    target.searchParams.set('t', (ms / 1000).toFixed(6));
+    target.hash = `t=${label}`;
+    return `[${label}](${target.toString()})`;
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Whether two knowledge-unit titles describe the same thing. Deliberately conservative: containment,
+ * or a 2-gram similarity of at least 0.5.
+ */
+function sameVisualTopic(a, b) {
+  const clean = (value) => String(value || '').replace(/[\s\p{P}\p{S}]+/gu, '');
+  const left = clean(a);
+  const right = clean(b);
+  if (!left || !right) return false;
+  if (left.includes(right) || right.includes(left)) return true;
+  const grams = (text) => new Set(Array.from({ length: Math.max(0, text.length - 1) }, (_, i) => text.slice(i, i + 2)));
+  const ga = grams(left);
+  const gb = grams(right);
+  if (!ga.size || !gb.size) return false;
+  let common = 0;
+  for (const gram of ga) if (gb.has(gram)) common += 1;
+  return common / Math.min(ga.size, gb.size) >= 0.5;
+}
+
+async function insertImages({ markdown, matched = [] }, {
+  exists = null, existingAssetIds = [], videoUrl = '', recentVisuals = [], fingerprintPath = null, knownMarkdown = '',
+} = {}) {
+  // Seeing `[mm:ss](...t=...)` in the existing note, the model copies the pattern into the body and
+  // the program then adds the real link, leaving a broken half-link in front of the same image. Clear
+  // model-written links that sit next to an image and point at a video timestamp, keeping only the
+  // canonical generated form.
+  let text = String(markdown || '').replace(
+    /\[[0-9:.]{4,12}\]\([^)\s]*[?&]t=\d+(?:\.\d+)?[^)\s]*\)\s*/g,
+    '',
+  );
   if (!text.trim() || !matched.length) {
     return { markdown: text, inserted: [], skipped: [] };
   }
@@ -234,6 +286,22 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
   const already = new Set([...existingInNote, ...existingAssetIdsIn(text)]);
   const inserted = [];
   const skipped = [];
+  const insertedTopics = [];
+  const insertedHashes = [];
+  // Images already in the note are dedup targets too: a page inserted last time must not be re-inserted.
+  const existingHashes = [];
+  if (typeof fingerprintPath === 'function') {
+    // Images in the existing note must be compared too: scanning only this segment draft hides a page
+    // inserted last time, which makes dHash effectively a no-op (seen in real-vault acceptance).
+    const paths = [...(`${text}\n${String(knownMarkdown || '')}`).matchAll(/!\[\[([^\]|#]+)/g)]
+      .map((match) => match[1].trim())
+      .filter(Boolean)
+      .slice(0, 30);
+    for (const path of paths) {
+      const hash = await Promise.resolve(fingerprintPath(path)).catch(() => null);
+      if (hash) existingHashes.push(hash);
+    }
+  }
 
   for (const item of matched) {
     const asset = item?.asset;
@@ -246,11 +314,11 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       continue;
     }
     if (asset.assetId && existingInNote.has(asset.assetId)) {
-      skipped.push({ asset, reason: '同一图片已在已有笔记中' });
+      skipped.push({ asset, reason: '同一图片已在已有笔记中', duplicate: true });
       continue;
     }
     if (asset.assetId && already.has(asset.assetId)) {
-      skipped.push({ asset, reason: '同一图片已在本段插入过' });
+      skipped.push({ asset, reason: '同一图片已在本段插入过', duplicate: true });
       continue;
     }
     if (typeof exists === 'function') {
@@ -273,12 +341,40 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
     const alt = String(item.request?.alt || asset.alt || '').trim();
     const topic = String(item.request?.relatedTopic || '').trim();
     const shortTitle = topic.length > 28 ? topic.slice(0, 27) + '…' : topic;
+    const evidenceTime = (item.request?.sourceEvidenceRefs || [])
+      .map((reference) => /^evidence-frame-(\d+)$/.exec(String(reference || '')))
+      .find(Boolean);
+    const atMs = Number.isInteger(asset.atMs)
+      ? asset.atMs
+      : Number.isInteger(item.request?.sourceInterval?.startMs)
+        ? item.request.sourceInterval.startMs
+        : evidenceTime ? Number(evidenceTime[1]) : null;
+
+    // Cross-segment dedupe: the same slide requested in adjacent segments has a
+    // different assetId and file hash; block the second copy by time plus topic.
+    const nearSame = Number.isInteger(atMs) && (Array.isArray(recentVisuals) ? recentVisuals : [])
+      .some((prev) => Number.isInteger(prev?.atMs)
+        && Math.abs(prev.atMs - atMs) <= 180000
+        && sameVisualTopic(prev.topic, topic));
+    if (nearSame) {
+      skipped.push({ asset, reason: '同一知识点的近似截图已插入过', duplicate: true });
+      continue;
+    }
+    // Content fingerprint: two encodings of the same slide have different file
+    // hashes, but dHash still recognizes them as near duplicates.
+    const ownHash = asset.provenance?.dhash || null;
+    if (ownHash && existingHashes.concat(insertedHashes).some((hash) => isNearDuplicate(hash, ownHash))) {
+      skipped.push({ asset, reason: '同一页的近似图片已存在（dHash）', duplicate: true });
+      continue;
+    }
     const block = asset.source === VISUAL_SOURCE.EXTERNAL
       ? embed + '\n' + externalCaptionBlock(asset, shortTitle)
-      : embed;
+      : [embed, videoTimeLink(videoUrl, atMs)].filter(Boolean).join(' ');
 
     text = insertAfterVisualAnchor(text, block, item.request);
     if (asset.assetId) already.add(asset.assetId);
+    insertedTopics.push({ topic, atMs });
+    if (ownHash) insertedHashes.push(ownHash);
     inserted.push({
       visualId: asset.visualId,
       assetId: asset.assetId,
@@ -290,8 +386,11 @@ async function insertImages({ markdown, matched = [] }, { exists = null, existin
       atMs: Number.isInteger(asset.atMs) ? asset.atMs : null,
       sourceEvidenceRefs: Array.isArray(item.request?.sourceEvidenceRefs) ? item.request.sourceEvidenceRefs.slice() : [],
       relatedTopic: topic,
+      provenance: asset.provenance || null,
+      license: asset.license || null,
       fallback: asset.source === VISUAL_SOURCE.VIDEO_CROP
-        && asset.provenance?.fallback === 'full-frame' ? 'full-frame' : null,
+        && ['full-frame', 'content-band'].includes(asset.provenance?.fallback)
+        ? asset.provenance.fallback : null,
     });
   }
 
@@ -332,7 +431,7 @@ function pendingVisualNote(unmatched = []) {
  * This defect was reproduced by a self-test; it is not merely a theoretical concern.
  */
 function skippedVisualNote(skipped = []) {
-  const items = skipped.filter((s) => s?.reason && s.reason !== '同一图片已在已有笔记中');
+  const items = skipped.filter((s) => s?.reason && s.duplicate !== true && s.reason !== '同一图片已在已有笔记中');
   if (!items.length) return '';
   const lines = items.map((s) => {
     const what = String(s.asset?.alt || '图示').trim();
@@ -446,7 +545,9 @@ function externalCaptionBlock(asset, caption = '') {
  * Leave the draft's other fields unchanged: pass section, evidenceRefs, and contextDelta through as-is,
  * so section continuity and evidence validation continue to use the existing logic.
  */
-async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '' } = {}) {
+async function embedVisuals(draft, assets, {
+  exists = null, existingMarkdown = '', videoUrl = '', recentVisuals = [], fingerprintPath = null,
+} = {}) {
   const requests = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
   if (!requests.length) {
     return { draft, inserted: [], skipped: [], unmatched: [], pendingNote: '' };
@@ -461,11 +562,27 @@ async function embedVisuals(draft, assets, { exists = null, existingMarkdown = '
   const usable = (Array.isArray(assets) ? assets : [])
     .filter((a) => a && (a.source === VISUAL_SOURCE.VIDEO_CROP || a.source === VISUAL_SOURCE.EXTERNAL));
   const { matched, unmatched } = resolveRequests(requests, usable);
+  // External images inherit the classroom time anchor from the request's
+  // evidence refs. Without it the caption loses the point in the lesson that
+  // motivated the image.
+  const anchored = matched.map((entry) => {
+    if (entry.asset?.source !== VISUAL_SOURCE.EXTERNAL || Number.isInteger(entry.asset.atMs)) return entry;
+    const refs = Array.isArray(entry.request?.sourceEvidenceRefs) ? entry.request.sourceEvidenceRefs : [];
+    const frame = refs.map((ref) => /^evidence-frame-(\d+)$/.exec(String(ref || ''))).find(Boolean);
+    return frame ? { ...entry, asset: { ...entry.asset, atMs: Number(frame[1]) } } : entry;
+  });
 
   const existingIds = existingAssetIdsIn(existingMarkdown);
   const result = await insertImages(
-    { markdown: draft.markdown, matched },
-    { exists, existingAssetIds: existingIds },
+    { markdown: draft.markdown, matched: anchored },
+    {
+      exists,
+      existingAssetIds: existingIds,
+      videoUrl,
+      knownMarkdown: existingMarkdown,
+      recentVisuals,
+      fingerprintPath,
+    },
   );
 
   // Record both missing-image cases in the body; neither may be omitted:
@@ -492,6 +609,8 @@ module.exports = {
   isRenderableImage,
   resolveRequests,
   insertImages,
+  videoTimeLink,
+  sameVisualTopic,
   pendingVisualNote,
   skippedVisualNote,
   existingAssetIdsIn,

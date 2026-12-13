@@ -85,6 +85,8 @@ const BLOCK_REASON = Object.freeze({
   RETRY_EXHAUSTED: 'retry-exhausted',
   /** The separate course subtitle/ASR archive could not be persisted. */
   TRANSCRIPT_ARCHIVE: 'transcript-archive',
+  /** One note reached the configured model cost cap, so generation stopped. */
+  COST_CAP: 'cost-cap',
 });
 
 /** Allowed state transitions. Reject every transition not listed; do not allow approximate matches. */

@@ -1,35 +1,44 @@
 'use strict';
 
 /**
- * Capture-queue no-drop contract (P1, issue #15).
+ * The **no-segment-loss** contract of the capture queue (P1 · Issue #15).
  *
- * Production defect: FollowSession.enqueue() previously rejected new segments when the in-memory queue reached 12 items,
- * reporting a generation backlog and leaving the current segment out of the queue. The consequence was not slower processing but permanent loss of lesson content:
- * a student could finish a lecture and later discover that three middle segments had never been written. Model latency is an engineering constraint,
- * but losing content is a product defect; one cannot justify the other.
+ * Real defect: `FollowSession.enqueue()` used to reject outright once the
+ * in-memory queue reached 12 segments, reporting "generation backlog, current
+ * segment not enqueued". The consequence was not "slow" but **permanent loss of
+ * classroom content**: a student finishes the lecture and finds three middle
+ * segments unwritten. A slow model is an engineering reality; losing content is
+ * a product defect - the two cannot cancel each other out.
  *
- * Contract protected by this test:
- * 1. Every settled segment must enter persistence and must not be dropped because of queue length.
- * 2. After persistence succeeds, the segment leaves the in-memory queue because its content is durable and survives restart.
- * 3. When persistence fails, keep the segment in the queue for retry; never discard it silently.
- * 4. Apply backpressure near the queue watermark by stopping new frame sampling rather than dropping settled segments.
- * 5. Capture must not wait for the model. Resume capture as soon as persist completes so model latency cannot block it.
+ * The contract this file guards:
+ *   1. Every settled segment must enter the persistence path and must not be
+ *      dropped because of queue length;
+ *   2. After a successful persist the segment leaves the in-memory queue - the
+ *      content is on disk and survives a restart;
+ *   3. On persist failure the segment **stays in the queue** for retry and is
+ *      never silently dropped;
+ *   4. Near the watermark the queue applies back-pressure (stops taking new
+ *      frames) instead of dropping segments;
+ *   5. Capture does not wait on the model: it continues once persist completes,
+ *      so a slow model cannot back-pressure capture.
  *
- * Exercise FollowSession with controlled objects rather than source-text assertions; a method name in the source does not prove
- * that the path executes under real timing. This project has already encountered multiple cases where wiring existed but was never reached.
+ * These tests run FollowSession with fake objects instead of reading source
+ * text - a method name in the source does not mean it takes that path under
+ * real timing (this project has hit "wiring correct, call never reached" three times).
  */
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { FollowSession } = require('../follow');
+const { flushFollowersBeforeDispose } = require('../application/follow-shutdown');
 
 const frame = (t, color) => ({
   t, dataUrl: String(t), feature: Array(576).fill(color),
   playing: true, rate: 1, duration: 600, src: 'player',
 });
 
-/** Create a session that advances in fixed time steps; the caller supplies each snapshot frame. */
+/** Build a session that advances in fixed time steps; the caller feeds frames to snapshot. */
 function makeSession({ persist, generate, maxPending, intervalSeconds = 5 } = {}) {
   let current = null;
   const reports = [];
@@ -49,7 +58,7 @@ function makeSession({ persist, generate, maxPending, intervalSeconds = 5 } = {}
   return {
     follow,
     reports,
-    /** Feed one frame. Advance one second per tick to avoid triggering the seek detector. */
+    /** Feed one frame. Each tick advances 1 second of wall time to avoid tripping seek detection. */
     async feed(t, color = 10, overrides = {}) {
       current = { ...frame(t, color), ...overrides };
       if (follow.previous) follow.previous.wall -= 1000;
@@ -67,7 +76,7 @@ test('远超旧 12 段上限时，每个片段都进入落盘而不是被拒收'
   let release;
   const blocked = new Promise((resolve) => { release = resolve; });
   const h = makeSession({
-    // Hold the first persistence operation to simulate a slow disk; complete all subsequent writes immediately.
+    // Block the first persist to simulate a slow disk; the rest complete immediately.
     persist: async (job) => {
       if (!persisted.length) await blocked;
       persisted.push([job.from, job.to]);
@@ -75,7 +84,8 @@ test('远超旧 12 段上限时，每个片段都进入落盘而不是被拒收'
     },
   });
 
-  // A 30-second interval is too long for this test; use a five-second interval to enqueue 20 segments (the old implementation dropped them after 12).
+  // A 30-second interval is too long; push 20 segments at 5-second intervals
+  // (the old implementation lost everything at 12).
   for (let t = 0; t <= 100; t += 1) await h.feed(t, t % 2 ? 110 : 10);
   release();
   await settleAll();
@@ -113,20 +123,22 @@ test('落盘失败时片段留在队列里重试，不静默丢弃', async () =>
   await settleAll();
 
   assert.ok(attempts >= 1, '必须真的尝试过落盘');
-  // Do not busy-retry the same segment inside one drain call; that would pin the main thread to a failing disk.
-  // A later enqueue may trigger another drain that retries the queue head first; retry opportunities are therefore bounded by enqueue events.
+  // Do not spin-retry the same segment inside one drain: that would pin the main
+  // thread on the failing disk. It is acceptable to trigger one more drain when a
+  // later segment is enqueued and retry the head - the bound is the enqueue count.
   assert.ok(
     attempts <= h.follow.jobs.length + 1,
     `同一次 drain 内不得空转重试，实际尝试 ${attempts} 次、队列 ${h.follow.jobs.length} 段`,
   );
   assert.ok(h.follow.jobs.length > 0, `落盘失败的片段必须留在队列里，实际 ${h.follow.jobs.length}`);
-  // Users must be able to see that a segment was not saved; otherwise they may assume the plugin is working normally.
+  // Users must see "some segments were not saved"; otherwise they assume the plugin is working
   const errors = h.reports.filter((r) => r.error);
   assert.ok(errors.length > 0, '落盘失败必须通过 report 上报，不能被吞掉');
+  assert.ok(errors.some((state) => state.storageStalled && state.pending > 0), '失败时必须立即报告未保存数量并提示背压');
   h.follow.dispose();
 });
 
-test('队列到达水位时进入背压状态，供采集侧停止取新帧', async () => {
+test('待落盘队列与当前窗口达到硬上限时暂停采样并保留证据', async () => {
   let release;
   const blocked = new Promise((resolve) => { release = resolve; });
   const h = makeSession({
@@ -136,17 +148,20 @@ test('队列到达水位时进入背压状态，供采集侧停止取新帧', as
 
   for (let t = 0; t <= 20; t += 1) await h.feed(t, t % 2 ? 110 : 10);
 
-  assert.equal(h.follow.backpressured, true, '队列到水位后必须对外声明背压，采集侧据此停止取帧');
-  // Backpressure itself must never drop a segment; settled segments remain queued until persisted.
-  assert.ok(h.follow.jobs.length >= 3, `背压下已结算的片段必须保留，实际 ${h.follow.jobs.length}`);
+  assert.equal(h.follow.backpressured, true, '达到内存预算后必须对外声明背压');
+  assert.ok(h.follow.pendingCount <= 3, `队列与当前窗口不能突破上限，实际 ${h.follow.pendingCount}`);
+  assert.ok(h.follow.window, '队列满时保留当前未结算窗口');
+  assert.ok(h.reports.some((state) => state.storageStalled), '达到上限时必须报告存储停滞');
   release();
-  await settleAll();
-  h.follow.dispose();
+  const outcome = await h.follow.flushAndDispose({ timeoutMs: 500 });
+  assert.equal(outcome.pending, 0, '恢复写入后刷盘应排空队列和当前窗口');
+  assert.equal(outcome.stalled, false);
 });
 
 test('采集不为模型等待：persist 完成即继续，不阻塞后续采样', async () => {
-  // Simulate a generate call that never resolves. Under the legacy design, drain would remain stuck on this segment,
-  // allowing capture to continue while the queue only grows until it reaches the limit and loses segments.
+  // generate never resolves. In the legacy shape drain would hang on this
+  // segment forever, and although capture kept running, the queue only grew →
+  // it eventually hit the limit and dropped segments.
   const persisted = [];
   const h = makeSession({
     persist: async (job) => { persisted.push(job.from); return '字幕'; },
@@ -179,19 +194,23 @@ test('无 persist 时保持旧形态（纯逻辑测试与旧装配仍可用）',
 });
 
 /**
- * P1 regression: completion notification must wait for the final segment to be persisted, not merely enqueued.
+ * P1 regression: the completion notification must wait for the last segment to
+ * be **persisted**, not merely enqueued.
  *
- * Previous defect: recordTimeline() scheduled onEnded with queueMicrotask,
- * but the final settle('ended') only placed the segment in the in-memory queue while
- * onBeforeSettle and persist(job) inside drain() were still asynchronous. The host could therefore check completion
- * before the final segment appeared in JobStore and mark the session complete once enough earlier segments had been committed,
- * or exit when pending === 0 without receiving another completion signal after the final segment was persisted.
+ * Defect shape (old implementation): recordTimeline() scheduled onEnded with
+ * queueMicrotask, while settle('ended') for the last segment only placed it in
+ * the in-memory queue, and drain()'s onBeforeSettle / persist(job) were still
+ * async. The host's completion check could therefore miss the last segment in
+ * JobStore - with enough segments already committed it declared completion
+ * early, or saw pending === 0 and exited, after which this segment's persist no
+ * longer triggered completion.
  *
- * Use a controlled persist gate: before the gate is released, onEnded must not be called
- * and the segment must not appear in the ledger. After release, both must occur in the correct order.
+ * This uses a persist with a controlled release: before release, onEnded must
+ * not be called and this segment must not appear in the ledger. After release
+ * both must appear, in the correct order.
  */
 test('完成通知等到最后一段落盘之后（受控 deferred persist）', async () => {
-  // Ledger: model the committed-job set observable through JobStore.
+  // Ledger: simulates the observable committed set in JobStore.
   const ledger = [];
   let gate = null;
   const blocked = new Promise((resolve) => { gate = resolve; });
@@ -204,7 +223,7 @@ test('完成通知等到最后一段落盘之后（受控 deferred persist）', 
     persist: async (job) => {
       persistAttempts += 1;
       persistStarted = true;
-      await blocked; // the first segment stays blocked until the test releases it; the rest then proceed normally
+      await blocked; // The first segment stays blocked until the test releases; the rest proceed normally afterwards
       ledger.push([job.from, job.to]);
       return '字幕';
     },
@@ -214,16 +233,17 @@ test('完成通知等到最后一段落盘之后（受控 deferred persist）', 
     ledgerAtEnded = { entries: ledger.length, outcome };
   };
 
-  // Advance in one-second steps; larger jumps would be classified as seeks and would not exercise the natural-end path.
-  // Hold one segment's persistence so the queue contains that segment while drain is still in progress.
+  // Advance in 1-second steps (a jump would be cut off by seek detection, and
+  // the test would leave the end path). Advance until one persist blocks: that
+  // segment now sits in the queue and drain is in flight.
   for (let t = 0; t <= 10; t += 1) await h.feed(t, t % 2 ? 110 : 10);
   assert.equal(persistStarted, true, '前置条件：已经进入 persist（被 gate 卡住）');
 
-  // Send the ending frame through the real sample() -> recordTimeline() -> settle('ended') path.
+  // Feed the ending frame through the real sample() → recordTimeline → settle('ended') path.
   await h.feed(11, 130, { ended: true });
   assert.equal(h.follow.timeline.naturallyEnded, true, '前置条件：时间轴判定为自然结束');
 
-  // Allow both microtasks and macrotasks to run while persist remains blocked by the gate.
+  // Give microtasks and macrotasks plenty of chances: persist is still held by the gate.
   for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
   assert.equal(endedCalls, 0, '落盘未完成时绝不能通知完成——否则完成检查看不到最后一段');
   assert.equal(ledger.length, 0, '前置条件：账本此刻确实还是空的');
@@ -244,7 +264,8 @@ test('完成通知等到最后一段落盘之后（受控 deferred persist）', 
 });
 
 /**
- * When persistence fails, the completion barrier must report stalled instead of hanging or claiming success.
+ * On persist failure the barrier must report stalled honestly, not hang or
+ * claim completion.
  */
 test('落盘失败时完成屏障返回 stalled 并带上队列深度', async () => {
   let endedOutcome = null;
@@ -253,7 +274,8 @@ test('落盘失败时完成屏障返回 stalled 并带上队列深度', async ()
   });
   h.follow.onEnded = (_snapshot, outcome) => { endedOutcome = outcome; };
 
-  // Use the real sample() path for every step. Persistence fails on the first attempt and the queue remains blocked by that failure.
+  // Every step goes through the real sample(): persist fails on the first step
+  // and the queue rests on that failure.
   for (let t = 0; t <= 11; t += 1) {
     await h.feed(t, t % 2 ? 110 : 10, t === 11 ? { ended: true } : null);
   }
@@ -268,7 +290,8 @@ test('落盘失败时完成屏障返回 stalled 并带上队列深度', async ()
 });
 
 /**
- * Barrier contract: whenIdle() must not resolve while the queue is non-empty; it resolves only after the queue is drained.
+ * The barrier itself: whenIdle() does not resolve while the queue is non-empty;
+ * it resolves only after the queue empties.
  */
 test('whenIdle 在队列清空前不 resolve，清空后 resolve 为未卡住', async () => {
   let release;
@@ -306,4 +329,143 @@ test('dispose 会取消尚未完成的持久化等待者', async () => {
   assert.equal(outcome.cancelled, true);
   assert.equal(outcome.stalled, true);
   release();
+});
+
+test('持久化失败时队列遵守硬上限并保留未结算窗口，卸载返回未保存数', async () => {
+  const h = makeSession({
+    maxPending: 2,
+    intervalSeconds: 5,
+    persist: async () => { throw new Error('磁盘写入失败'); },
+  });
+
+  for (let t = 0; t <= 12; t += 1) {
+    await h.feed(t, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(h.follow.jobs.length <= 2, '持久化队列必须遵守 maxPending');
+    assert.ok(h.follow.pendingCount <= 3, `队列和当前窗口是有界的，实际 ${h.follow.pendingCount}`);
+  }
+
+  assert.equal(h.follow.jobs.length, 2);
+  assert.ok(h.follow.window, '采样暂停时保留尚未结算的当前窗口');
+  assert.ok(h.reports.some((state) => state.storageStalled), '达到硬上限时必须报告存储停滞');
+
+  const outcome = await h.follow.flushAndDispose({ timeoutMs: 100 });
+  assert.equal(outcome.stalled, true);
+  assert.equal(outcome.pending, 2, '卸载结果必须返回两个未落盘任务');
+  assert.equal(outcome.failed, 2);
+});
+
+test('卸载刷盘先补偿暂时失败的队首，再持久化被硬上限保留的窗口', async () => {
+  let attempts = 0;
+  const persisted = [];
+  const h = makeSession({
+    maxPending: 1,
+    intervalSeconds: 5,
+    persist: async (job) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('临时磁盘错误');
+      persisted.push(job.from);
+      return '字幕';
+    },
+  });
+
+  for (let t = 0; t <= 12; t += 1) {
+    await h.feed(t, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(h.follow.jobs.length <= 1, '持久化队列必须遵守 maxPending');
+    assert.ok(h.follow.pendingCount <= 2, '正在采集的当前窗口最多额外占一个有界槽');
+  }
+
+  const outcome = await h.follow.flushAndDispose({ timeoutMs: 500 });
+  assert.equal(outcome.stalled, false);
+  assert.equal(outcome.pending, 0);
+  assert.ok(persisted.length >= 2, '队列头和保留窗口都必须入账');
+});
+
+test('存储背压期间发生视频身份切换时，旧窗口仍归属原课程', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const savedBindings = [];
+  let current = frame(0, 10);
+  let sourceKey = 'vault:课程/旧课.mp4';
+  const follow = new FollowSession({
+    identify: () => ({ key: sourceKey }),
+    snapshot: async () => current,
+    bind: async (source) => ({ key: source.key, file: { path: `${source.key}.md` }, cues: [] }),
+    audio: async () => null,
+    resetAudio: async () => {},
+    persist: async (job) => {
+      savedBindings.push(job.binding.key);
+      if (savedBindings.length === 1) await gate;
+      return 'saved';
+    },
+    report: () => {},
+    speechEnabled: () => false,
+    intervalSeconds: () => 5,
+    maxPending: 1,
+  });
+
+  for (let t = 0; t <= 5; t += 1) {
+    current = { ...frame(t, 10), playing: true };
+    if (follow.previous) follow.previous.wall -= 1000;
+    await follow.sample();
+  }
+  assert.equal(follow.jobs.length, 1);
+  sourceKey = 'vault:课程/新课.mp4';
+  current = { ...frame(6, 20), playing: true };
+  await follow.sample();
+  assert.equal(follow.binding.key, 'vault:课程/旧课.mp4', '未能结算旧窗口前不能绑定新课程');
+
+  release();
+  for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  const outcome = await follow.flushAndDispose({ timeoutMs: 500 });
+  assert.equal(outcome.stalled, false);
+  assert.ok(savedBindings.every((key) => key === 'vault:课程/旧课.mp4'));
+});
+
+test('卸载刷盘等待 FollowSession 后才释放共享 pipeline', async () => {
+  const events = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const shutdown = flushFollowersBeforeDispose({
+    followers: [{
+      async flushAndDispose() {
+        events.push('flush-start');
+        await gate;
+        events.push('flush-complete');
+        return { pending: 0, stalled: false };
+      },
+    }],
+    pipeline: { dispose: () => events.push('pipeline-dispose') },
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['flush-start']);
+  release();
+  const result = await shutdown;
+  assert.deepEqual(events, ['flush-start', 'flush-complete', 'pipeline-dispose']);
+  assert.equal(result.pending, 0);
+});
+
+test('卸载限时结束时将取消信号传给仍在执行的持久化回调', async () => {
+  let releasePersist;
+  let persistSignal;
+  const blocked = new Promise((resolve) => { releasePersist = resolve; });
+  const h = makeSession({
+    persist: async (_job, signal) => {
+      persistSignal = signal;
+      await blocked;
+      return 'saved';
+    },
+  });
+
+  for (let t = 0; t <= 5; t += 1) await h.feed(t, 10);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(persistSignal instanceof AbortSignal);
+  assert.equal(persistSignal.aborted, false);
+
+  const outcome = await h.follow.flushAndDispose({ timeoutMs: 1 });
+  assert.equal(outcome.timedOut, true);
+  assert.equal(persistSignal.aborted, true);
+  releasePersist();
 });

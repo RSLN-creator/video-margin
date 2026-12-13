@@ -155,6 +155,7 @@ test('自然结束后自动写完成状态', async () => {
   const plugin = Object.create(PluginClass.prototype);
   Object.assign(plugin, {
     unloading: false,
+    settings: { courseAssetRetention: 'cleanup' },
     followers: new Set([follow]),
     pipeline2: { jobStore: { all: async () => [job(JOB_STATUS.COMMITTED)] } },
     app: {

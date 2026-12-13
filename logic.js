@@ -222,28 +222,6 @@ function spliceEntry(lines, start, end, entry) {
  * @param {string} markdown Entry body
  * @param {{head:string}} opts Complete entry header line
  */
-function legacyNoteMarkers(raw, heading) {
-  const lines = raw.split(/(?<=\n)/);
-  const fenced = fenceMask(lines);
-  const segments = [];
-  const heads = [];
-  let inside = false;
-  const depth = /^#+/.exec(heading)?.[0].length || 2;
-  const text = lines.map((line, index) => {
-    if (fenced[index]) return line;
-    const value = line.replace(/\r?\n$/, '');
-    const title = /^(#{1,6})\s/.exec(value);
-    if (title && title[1].length <= depth) inside = value.trimEnd() === heading;
-    if (!inside || !RE_HEAD_BOLD.test(value)) return line;
-    const mark = VM_MARK_SUFFIX.exec(value);
-    if (!mark) return line;
-    if (mark[1]) segments.push(mark[1]);
-    heads.push(index);
-    return value.slice(0, mark.index) + line.slice(value.length);
-  }).join('');
-  return { text, segments, heads };
-}
-
 function upsertEntry(body, atSec, markdown, opts = {}) {
   const src = String(body == null ? '' : body).replace(/\r\n/g, '\n');
   const head = opts.head != null ? opts.head : `- **${formatTime(atSec)}**`;
@@ -544,6 +522,24 @@ function noteFolderPath(value) {
     throw new Error('笔记目录必须是库内相对路径');
   }
   return parts.join('/');
+}
+
+/**
+ * Note-folder template: supports `{{course}}`, for example `Video Notes/{{course}}`.
+ * Course names use the same sanitizer as file names; unknown placeholders reject
+ * the whole template instead of being silently removed.
+ */
+function resolveNoteFolderPath(template, courseTitle = '') {
+  const raw = String(template ?? '').trim();
+  if (!raw) return '';
+  if (!raw.includes('{{')) return noteFolderPath(raw.replace(/\\/g, '/'));
+  const course = safeFileName(courseTitle, { max: 60 }) || '未命名课程';
+  const filled = raw.replace(/\{\{\s*([^}]*)\s*\}\}/g, (whole, name) => {
+    if (String(name).trim() !== 'course') throw new Error(`笔记目录不支持的占位符：{{${name}}}`);
+    return course;
+  });
+  if (/\{\{/.test(filled)) throw new Error('笔记目录包含未闭合的占位符');
+  return noteFolderPath(filled);
 }
 
 /* ============================ Course note naming ============================ */
@@ -923,6 +919,7 @@ module.exports = {
   timestampUrl,
   timestampHead,
   noteFolderPath,
+  resolveNoteFolderPath,
   NOTE_GROUPING,
   NOTE_NAME_PLACEHOLDERS,
   safeFileName,
@@ -935,7 +932,6 @@ module.exports = {
   upsertFullTranscript,
   DEFAULT_TIMESTAMP_TEMPLATE,
   VM_MARK,
-  legacyNoteMarkers,
   NOTE_HEADING,
   RE_HEAD_BOLD,
   RE_HEAD_MX,

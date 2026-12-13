@@ -6,7 +6,7 @@
 与 `git cherry` 在这种历史下不可信——前者会把所有已合并分支判成"未合并"，
 后者因为提交被压扁而拿不到 patch-id。于是"修过、但主干没有"的问题一直看不出。
 
-对账方式改为**行级内容比对**（脚本：`_work/reconcile/scan-branches.cjs`）：
+对账方式改为**行级内容比对**（脚本：`_diag/archive/branch-audit/scan-branches.cjs`）：
 
 1. 取每个分支与 `main` 的 merge-base，只取分支侧新增/删除的行；
 2. 对 main 未大改的文件（改动行数 < 35%）做严格比对：

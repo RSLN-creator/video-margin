@@ -1,18 +1,20 @@
 'use strict';
 
 /**
- * Asset storage: persist screenshots and audio before Markdown is allowed to reference them.
+ * Asset store: screenshots and audio land on disk first so Markdown can reference them.
  *
- * This module writes evidence bytes to the vault's attachment directory and returns the path and SHA-256 hash;
- * it also enforces storage quotas.
+ * What this module is: writes evidence binaries into the vault attachment
+ * directory and returns paths and SHA256; it also checks the storage quota.
  *
- * Data flow: EvidenceBundle frame.dataUrl -> save() -> { path, sha256 }
- * -> Markdown link ![[path]]. Do not insert an image link when persistence fails.
+ * Key data flow: EvidenceBundle frame.dataUrl → save() → { path, sha256 }
+ * → Markdown reference ![[path]]. If persistence fails, no image link may be inserted.
  *
- * Invariants:
- * - Return only after a successful write; throw on failure and never let callers use a path that was not persisted.
- * - Deduplicate same-name content by hash; repeated saves must not create copies.
- * - Warn at 80% quota and reject new large files at the hard limit. Report the condition instead of pretending storage is reliable.
+ * Inviolable constraints:
+ *   - Return only after a successful write; on failure throw, and callers must
+ *     not use an unpersisted path.
+ *   - Deduplicate same-name files by content hash; repeated saves produce no copies.
+ *   - Warn at 80% of quota and stop adding large files at the limit; say so
+ *     plainly instead of pretending reliability.
  */
 
 const { createHash } = require('node:crypto');
@@ -39,10 +41,11 @@ const EXT_BY_MIME = Object.freeze({
 });
 
 /**
- * Detect the actual image format from its byte signature.
+ * Determine the real image format from the byte header.
  *
- * Content-Type for external images is supplied by the server and may be arbitrary (for example, image/png may accompany an HTML body),
- * so format validation must inspect magic bytes rather than trust the header. Return null for an unsupported bitmap format.
+ * A remote image's Content-Type comes from the server and can be anything
+ * (including HTML served as image/png), so format validation must inspect magic
+ * bytes and not trust the header. Null means "not a bitmap format we recognize".
  */
 function sniffImageMime(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
@@ -57,8 +60,9 @@ function sniffImageMime(buffer) {
   if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
     return 'image/webp';
   }
-  // GIF87a/GIF89a signatures are recognized, but GIF is not persisted because EXT_BY_MIME has no mapping;
-  // return the format so callers can report "unsupported format" rather than incorrectly reporting file corruption.
+  // GIF: GIF87a / GIF89a - recognized but not persistable (absent from
+  // EXT_BY_MIME); return it so the caller can say "unsupported format" rather
+  // than the inaccurate "corrupt file".
   if (buffer.toString('latin1', 0, 6) === 'GIF87a' || buffer.toString('latin1', 0, 6) === 'GIF89a') {
     return 'image/gif';
   }
@@ -71,17 +75,23 @@ class AssetStore {
    * @param {(dir:string) => Promise<boolean>} deps.exists
    * @param {(dir:string) => Promise<void>} deps.mkdir
    * @param {(path:string, buffer:Buffer) => Promise<void>} deps.writeBinary
-   * @param {() => Promise<number>} deps.usedBytes Callback returning the current number of occupied bytes.
-   * @param {string} deps.baseDir Vault-relative attachment root directory.
+   * @param {() => Promise<number>} deps.usedBytes current used bytes
+   * @param {string} deps.baseDir attachment root (vault-relative path)
    * @param {number} [deps.quotaBytes]
    */
-  constructor({ exists, mkdir, writeBinary, readBinary = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES }) {
+  constructor({
+    exists, mkdir, writeBinary, readBinary = null, listFiles = null, deleteFile = null,
+    listDir = null, removePath = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES,
+  }) {
     this.exists = exists;
     this.mkdir = mkdir;
     this.writeBinary = writeBinary;
-    // Binary reads support transcription: persisted audio must be readable again before it can be sent to ASR.
-    // The read function is optional; without it, transcription must report that audio is unavailable rather than pretending it ran.
+    // Binary reads serve transcription: persisted audio must be readable again
+    // for ASR. Optional - without it transcription reports "audio unreadable"
+    // instead of pretending it was transcribed.
     this.readBinary = readBinary;
+    this.listFiles = listFiles || listDir;
+    this.deleteFile = deleteFile || removePath;
     this.usedBytes = usedBytes;
     this.baseDir = String(baseDir || 'Video Notes/_assets').replace(/\/+$/, '');
     this.quotaBytes = quotaBytes;
@@ -90,10 +100,11 @@ class AssetStore {
   }
 
   /**
-   * Read persisted bytes back using a vault-relative path.
+   * Read binary content back by vault-relative path.
    *
-   * Use only for persisted evidence (audio transcription or re-reading a frame during retry); do not synthesize a fallback:
-   * return null when the file is absent so the caller can distinguish missing evidence from evidence that has not been generated.
+   * Only for already-persisted evidence (audio transcription, frame re-reads on
+   * retry); it does not paper over existence: a missing file returns null,
+   * leaving the caller to decide between "evidence missing" and "not generated yet".
    */
   async readBytes(path) {
     if (typeof this.readBinary !== 'function') return null;
@@ -101,9 +112,52 @@ class AssetStore {
     return this.readBinary(path);
   }
 
-  /** Check whether an evidence file still exists on disk; recovery uses this to confirm that the bundle remains valid. */
+  /** Whether the evidence file is still on disk. Recovery uses this to confirm a bundle is still valid. */
   async has(path) {
     return Boolean(await this.exists(path));
+  }
+
+  async listCourseAssets(courseKey) {
+    const courseDir = this.courseDirectory(courseKey);
+    if (typeof this.listFiles !== 'function') return [];
+    const files = await this.listFiles(courseDir);
+    const list = Array.isArray(files) ? files : (Array.isArray(files?.files) ? files.files : []);
+    return list.map((file) => String(file || '').replace(/\\/g, '/'))
+      .filter((file) => file.startsWith(`${courseDir}/`));
+  }
+
+  async removeAssets(paths, courseKey) {
+    const courseDir = this.courseDirectory(courseKey);
+    if (typeof this.deleteFile !== 'function') throw new Error('附件存储不支持删除课程文件');
+    const removed = [];
+    const failed = [];
+    for (const candidate of [...new Set(Array.isArray(paths) ? paths : [])]) {
+      const normalized = String(candidate || '').replace(/\\/g, '/');
+      const relative = normalized.startsWith(`${courseDir}/`) ? normalized.slice(courseDir.length + 1) : '';
+      if (!relative || relative.split('/').some((part) => !part || part === '.' || part === '..')) {
+        failed.push({ path: candidate, reason: '路径不属于当前课程附件目录' });
+        continue;
+      }
+      try {
+        if (await this.exists(normalized)) await this.deleteFile(normalized);
+        this.savedAssets.delete(normalized);
+        for (const [memoKey, asset] of this.written) {
+          if (asset?.path === normalized) this.written.delete(memoKey);
+        }
+        removed.push(normalized);
+      } catch (error) {
+        failed.push({ path: normalized, reason: error?.message || String(error) });
+      }
+    }
+    return { removed, failed };
+  }
+
+  courseDirectory(courseKey) {
+    const key = String(courseKey || '');
+    if (!key || key === '.' || key === '..' || /[\\/]/.test(key)) {
+      throw new Error('课程附件身份必须是单层目录名');
+    }
+    return `${this.baseDir}/${key}`;
   }
 
   async ensureDir(dir) {
@@ -116,12 +170,14 @@ class AssetStore {
   }
 
   /**
-   * Persist one frame and return its vault-relative path, asset ID, and evidence-event ID.
+   * Write one frame. Returns the vault-relative path, asset ID, and evidence event ID.
    *
-   * Keep the two identities separate; they must not be merged:
-   * - assetId is content-hash based, so the same image reuses one file.
-   * - evidenceId is timestamp based; the same image at 02:00 and 02:30 represents two different classroom observations.
-   * Merging them would make review links jump to the wrong time and desynchronize timestamps from the images shown to the model.
+   * The two identities must stay separate (never merged):
+   *   - assetId comes from the content hash, so the same frame reuses one file;
+   *   - evidenceId comes from the timestamp, so the same frame at 02:00 and
+   *     02:30 is two distinct pieces of classroom evidence.
+   * Merging them makes review jump to the wrong timestamp and shows the model a
+   * time that does not match the image.
    */
   async saveFrame({ courseKey, atMs, dataUrl }) {
     const { mime, buffer } = decodeDataUrl(dataUrl);
@@ -132,7 +188,7 @@ class AssetStore {
     const assetId = `sha256-${digest.slice(0, 16)}`;
     const evidenceId = `evidence-frame-${atMs}`;
     const assetKey = `${courseKey}:${digest}`;
-    // Reuse an existing file when course, content, and timestamp are all identical.
+    // Same course + same content + same timestamp: a repeat save reuses the result directly
     const memoKey = `${assetKey}:${atMs}`;
     if (this.written.has(memoKey)) return this.written.get(memoKey);
 
@@ -145,7 +201,7 @@ class AssetStore {
 
     const dir = `${this.baseDir}/${courseKey}`;
     await this.ensureDir(dir);
-    // Name files by content hash so the same image at different timestamps reuses one file without creating duplicates.
+    // Name files by content hash: the same frame at different timestamps reuses one file, with no copies
     const path = `${dir}/${assetId}.${ext}`;
     if (!this.savedAssets.has(path)) {
       await this.writeBinary(path, buffer);
@@ -158,20 +214,32 @@ class AssetStore {
   }
 
   /**
-   * Persist one audio segment.
+   * Write one audio segment.
    *
-   * Use the time interval rather than the content hash in the filename. Replaying the same segment produces nearly identical audio with slightly different sample boundaries,
-   * so hash-based names would accumulate near-duplicate files. Interval-based names preserve the playback location,
-   * and let users see which part of the video an attachment belongs to.
+   * The name carries the time range instead of a content hash: replaying the
+   * same segment yields nearly identical audio with different milliseconds, so
+   * hash-based names would pile up near-duplicates; range-based names line up
+   * with "which playback position this segment is", and let users see at a
+   * glance which minute of the video an attachment corresponds to.
    *
-   * Skip a repeated write to the same path; retrying after a crash must not create a second audio file for the same interval.
+   * The path includes the content hash: a retry of the same capture reuses the
+   * file, and different captures of the same range do not overwrite each other.
    */
   async saveAudio({ courseKey, startMs, endMs, buffer, mime = 'audio/wav' }) {
     const ext = EXT_BY_MIME[mime] || 'wav';
     const digest = sha256(buffer);
     const dir = `${this.baseDir}/${courseKey}`;
-    const path = `${dir}/audio-${startMs}-${endMs}.${ext}`;
-    if (this.savedAssets.has(path)) return { path, sha256: digest, bytes: buffer.length, reused: true };
+    const path = `${dir}/audio-${startMs}-${endMs}-${digest}.${ext}`;
+    if (await this.exists(path)) {
+      const existing = typeof this.readBinary === 'function' ? await this.readBinary(path) : null;
+      if (existing && sha256(existing) === digest) {
+        this.savedAssets.add(path);
+        return { path, sha256: digest, bytes: existing.length, reused: true };
+      }
+      await this.writeBinary(path, buffer);
+      this.savedAssets.add(path);
+      return { path, sha256: digest, bytes: buffer.length, reused: true };
+    }
 
     const used = await this.usedBytes();
     if (used + buffer.length > this.quotaBytes) {
@@ -186,20 +254,23 @@ class AssetStore {
   }
 
   /**
-   * Persist an already-cropped image (Q2 video crop or Q3 external image).
+   * Write one "already cropped image" (Q2 video crop / Q3 external image).
    *
-   * The difference from saveFrame is the identity model:
-   * - saveFrame derives evidenceId from the timestamp, so only one full-frame image exists at a given time.
-   * - Multiple crops may exist at the same timestamp, so this method requires visualId,
-   *   and filenames cannot use only the timestamp or the crops would overwrite one another.
+   * The only difference from saveFrame is identity:
+   *   - saveFrame derives evidenceId from the timestamp, and one timestamp can
+   *     hold only one image (the full frame);
+   *   - here one timestamp can hold several images (different crops of the same
+   *     frame), so visualId is required and the asset name cannot be time-only,
+   *     or the images overwrite each other.
    *
-   * Files are still named by content hash. Identical crop results (for example, the same board region cropped twice) are stored once,
-   * but their visualIds and note positions remain distinct, so their asset identities must not be merged.
+   * Files are still named by content hash: two crops that happen to be identical
+   * (for example the same board captured twice) are stored once, but their
+   * visualIds and note positions differ, so their identities must not be merged.
    *
    * @param {object} input
-   * @param {string} input.courseKey Vault-relative subdirectory, using the same scheme as full-frame captures.
-   * @param {string} input.visualId Stable identity for the crop or image source.
-   * @param {Buffer} input.buffer Cropped image bytes.
+   * @param {string} input.courseKey vault subdirectory, same scheme as full-frame screenshots
+   * @param {string} input.visualId stable identity of the crop/image source
+   * @param {Buffer} input.buffer bytes of the already cropped image
    * @param {string} input.mime image/png | image/jpeg | image/webp
    * @returns {Promise<{assetId:string,path:string,sha256:string,bytes:number,reused:boolean}>}
    */
@@ -214,7 +285,8 @@ class AssetStore {
     const assetId = `sha256-${digest.slice(0, 16)}`;
     const dir = `${this.baseDir}/${courseKey}`;
     const path = `${dir}/${assetId}.${ext}`;
-    // Include visualId in the memo key so two candidates referencing identical bytes still receive distinct results.
+    // The memo key must include visualId: when two candidates reference the same
+    // bytes, each must get its own result
     const memoKey = `visual:${courseKey}:${visualId}:${digest}`;
     if (this.written.has(memoKey)) return this.written.get(memoKey);
 
@@ -238,7 +310,7 @@ class AssetStore {
     return result;
   }
 
-  /** Quota status for the UI: warn at ratio >= 0.8 and reject new writes at ratio >= 1. */
+  /** Quota status for the UI. Warn when ratio >= 0.8; reject new writes when ratio >= 1. */
   async quotaStatus() {
     const used = await this.usedBytes();
     const ratio = this.quotaBytes > 0 ? used / this.quotaBytes : 0;

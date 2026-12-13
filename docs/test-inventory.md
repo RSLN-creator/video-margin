@@ -24,7 +24,8 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `job-store.test.cjs` | 任务状态机与恢复；summary 同读队列计数和最新已提交目标/时间，UI 不暴露任务正文 |
 | `coverage-integration` / `coverage-dedupe` | 重播同一段不重复写入 |
 | `follow.test.cjs` | 播放区间、暂停/跳播、换页边界 |
-| `follow-persist-queue.test.cjs` | **采集不丢段**：超旧 12 段上限仍全部落盘、失败留队、水位只背压 |
+| `follow-persist-queue.test.cjs` | **采集不丢段**：持久化失败保留队列、硬上限暂停采样、卸载先刷盘再释放 pipeline |
+| `course-asset-retention.test.cjs` | 课程完成后只清理未引用资产，保留模式生成可重复更新的图片索引 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
 | `review-cards-entry.test.cjs` | 生成/打开复习卡真实入口；重新生成时逐卡保留 SR 到期注释，不重复累加 |
 | `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程提供生成/打开复习入口；本地视频恢复点经版本/路径校验，暂停保存、结束清除，缺失文件不显示假入口 |

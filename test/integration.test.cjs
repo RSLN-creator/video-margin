@@ -171,6 +171,39 @@ test('完整链路：采集 → 落盘 → 入队 → 生成 → 组装 → 提�
   assert.ok(h.note.includes('手写内容要保留。'), '手写内容不变');
 });
 
+test('课程完成后可从已提交草稿恢复视觉来源与许可元数据', async () => {
+  const h = makeHarness();
+  const { bundle } = await h.coordinator.ingest(ingestInput());
+  const visual = {
+    path: bundle.frames[0].path,
+    assetId: bundle.frames[0].assetId,
+    visualId: 'crop:segment-1',
+    source: 'external',
+    kind: 'diagram',
+    atMs: bundle.frames[0].atMs,
+    relatedTopic: '与运算结构图',
+    provenance: { pageUrl: 'https://example.org/diagram', author: 'A' },
+    license: { status: 'open', licenseUrl: 'https://example.org/license' },
+  };
+  let visualCalls = 0;
+  h.coordinator.visualBridge = {
+    async enrich(_job, draft) {
+      visualCalls += 1;
+      return {
+        draft: { ...draft, markdown: `${draft.markdown}\n\n![[${visual.path}]]`, visualAssets: [visual] },
+        visual: { outcome: 'succeeded' },
+      };
+    },
+  };
+
+  const result = await h.coordinator.process('job-1', { bundle, title: '数字逻辑' });
+  assert.equal(result.status, JOB_STATUS.COMMITTED);
+  const committed = await h.jobStore.get('job-1');
+  assert.equal(visualCalls, 1);
+  assert.equal(committed.draft.visualAssets[0].provenance.pageUrl, 'https://example.org/diagram');
+  assert.equal(committed.draft.visualAssets[0].license.licenseUrl, 'https://example.org/license');
+});
+
 test('证据顺序：字幕与截图按媒体时间交错', async () => {
   const h = makeHarness();
   const { bundle } = await h.coordinator.ingest(ingestInput());

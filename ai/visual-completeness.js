@@ -512,7 +512,11 @@ function evaluateCandidate(candidate, evidence, options = {}) {
   const checks = [
     checkTruncatedText(region, normalized, opts),
     checkClippedFigure(region, normalized, opts),
-    checkAdjacentQuestion(region, normalized, opts),
+    // A table is by definition one region holding several groups of cell text, so treating several
+    // groups as a leaked neighbouring problem rejected every table (a measured 5x3 table had 3 text rows).
+    candidate.kind === 'table'
+      ? { id: 'adjacent-question', ok: true, skipped: true, reason: '表格候选不适用相邻题判定' }
+      : checkAdjacentQuestion(region, normalized, opts),
     checkResolution(region, normalized, opts),
     checkIrrelevantContent(region, normalized, opts),
     checkContentBand(region, normalized, opts),

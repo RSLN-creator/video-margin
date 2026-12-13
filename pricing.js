@@ -12,10 +12,19 @@ function price(quantity, rates, unit) {
 function modelCost(model, usage) {
   if (!Object.hasOwn(MODEL_RATES, model) || !usage) return null;
   const [hit, miss, output] = MODEL_RATES[model];
+  // The provider adapter stores camelCase keys; the raw API uses snake_case.
+  // Accept both, and treat uncached prompt tokens as misses so a legacy/partial
+  // usage record cannot silently price the request at zero.
+  const hitTokens = number(usage.prompt_cache_hit_tokens ?? usage.promptCacheHitTokens ?? 0);
+  const explicitMiss = number(usage.prompt_cache_miss_tokens ?? usage.promptCacheMissTokens);
+  const promptTokens = number(usage.prompt_tokens ?? usage.promptTokens);
+  const missTokens = explicitMiss ?? (promptTokens !== null && hitTokens !== null
+    ? Math.max(0, promptTokens - hitTokens)
+    : null);
   return {
-    hit: price(usage.prompt_cache_hit_tokens, hit, 1e6),
-    miss: price(usage.prompt_cache_miss_tokens, miss, 1e6),
-    output: price(usage.completion_tokens, output, 1e6),
+    hit: price(hitTokens, hit, 1e6),
+    miss: price(missTokens, miss, 1e6),
+    output: price(usage.completion_tokens ?? usage.completionTokens, output, 1e6),
   };
 }
 function speechCost(kind, quantity) {

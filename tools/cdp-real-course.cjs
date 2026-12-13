@@ -81,8 +81,9 @@ async function connect(wsUrl) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const { resolve, reject, timer } = pending.get(msg.id);
       pending.delete(msg.id);
+      clearTimeout(timer);
       if (msg.error) reject(new Error(JSON.stringify(msg.error)));
       else resolve(msg.result);
     }
@@ -90,11 +91,12 @@ async function connect(wsUrl) {
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     id += 1;
     const myId = id;
-    pending.set(myId, { resolve, reject });
-    ws.send(JSON.stringify({ id: myId, method, params }));
-    setTimeout(() => {
+    const call = { resolve, reject, timer: null };
+    pending.set(myId, call);
+    call.timer = setTimeout(() => {
       if (pending.has(myId)) { pending.delete(myId); reject(new Error(`timeout: ${method}`)); }
     }, 30000);
+    ws.send(JSON.stringify({ id: myId, method, params }));
   });
   /** Evaluate an expression and return its structured value. */
   const evaluate = async (expression) => {

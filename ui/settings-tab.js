@@ -17,6 +17,7 @@
  */
 
 const { PluginSettingTab, Setting, Notice, setIcon } = require('obsidian');
+const { modelCost } = require('../pricing');
 const promptLib = require('../ai/prompts/follow-note');
 const { findModelMetadata, resolveReasoningEffort } = require('../ai/model-capabilities');
 const { resolveModelRequestConfig } = require('../ai/model-request-config');
@@ -357,6 +358,85 @@ class VMSettingTab extends PluginSettingTab {
     };
     this.plugin.usageChanged = renderUsage;
     renderUsage();
+    // Context cache hit rate: read the real usage recorded in the Job ledger instead of estimating it.
+    const cacheLine = usage.descEl.createDiv({ text: '上下文缓存命中率：读取中…' });
+    void (async () => {
+      try {
+        const jobs = await this.plugin.pipeline2?.jobStore?.all?.() || [];
+        let hit = 0;
+        let total = 0;
+        let segments = 0;
+        for (const job of jobs) {
+          const row = job?.actualUsage;
+          const prompt = Number(row?.promptTokens);
+          if (!Number.isFinite(prompt) || prompt <= 0) continue;
+          const cached = Number(row?.promptCacheHitTokens) || 0;
+          hit += cached;
+          total += prompt;
+          segments += 1;
+        }
+        cacheLine.setText(total > 0
+          ? `上下文缓存命中率：${((hit / total) * 100).toFixed(1)}%（${segments} 段，命中 ${hit} / 输入 ${total} tokens）`
+          : '上下文缓存命中率：暂无数据（跑过一次跟随后再看）');
+      } catch (error) {
+        cacheLine.setText(`上下文缓存命中率：读取失败（${error?.message ?? error}）`);
+      }
+    })();
+    // Per-course stats: segment count, input tokens, cache hit rate, and estimated cost.
+    // This is a view over the ledger, not a second ledger: every value comes from jobStore actualUsage.
+    const statsBox = usage.descEl.createDiv();
+    const statsBar = statsBox.createDiv({ cls: 'vm-usage-sort' });
+    let statsSort = 'cost';
+    let renderStats = () => {};
+    const statsTable = statsBox.createDiv();
+    const sortButton = (label, value) => {
+      const button = statsBar.createEl('button', { text: label });
+      button.onclick = () => { statsSort = value; renderStats(); };
+    };
+    sortButton('按费用', 'cost');
+    sortButton('按课程 ID', 'course');
+    renderStats = async () => {
+      try {
+        const jobs = await this.plugin.pipeline2?.jobStore?.all?.() || [];
+        const byCourse = new Map();
+        for (const job of jobs) {
+          const usageRow = job?.actualUsage;
+          const prompt = Number(usageRow?.promptTokens);
+          if (!Number.isFinite(prompt) || prompt <= 0) continue;
+          const course = String(job.courseId || job.targetPath || 'unknown').replace(/#p\d+$/i, '');
+          const row = byCourse.get(course) || { course, segments: 0, prompt: 0, hit: 0, low: 0, high: 0 };
+          const cost = modelCost(job.model || 'deepseek-flash', usageRow);
+          row.segments += 1;
+          row.prompt += prompt;
+          row.hit += Number(usageRow.promptCacheHitTokens) || 0;
+          if (cost) {
+            row.low += (cost.hit?.[0] || 0) + (cost.miss?.[0] || 0) + (cost.output?.[0] || 0);
+            row.high += (cost.hit?.[1] || 0) + (cost.miss?.[1] || 0) + (cost.output?.[1] || 0);
+          }
+          byCourse.set(course, row);
+        }
+        const rows = [...byCourse.values()];
+        if (statsSort === 'course') rows.sort((a, b) => a.course.localeCompare(b.course));
+        else rows.sort((a, b) => b.high - a.high || b.prompt - a.prompt);
+        statsTable.empty();
+        if (!rows.length) { statsTable.createDiv({ text: '暂无账本数据' }); return; }
+        const table = statsTable.createEl('table');
+        const head = table.createEl('thead').createEl('tr');
+        for (const label of ['课程', '段数', '输入 tokens', '缓存命中', '费用估算（¥）']) head.createEl('th', { text: label });
+        const body = table.createEl('tbody');
+        for (const row of rows) {
+          const tr = body.createEl('tr');
+          tr.createEl('td', { text: row.course });
+          tr.createEl('td', { text: String(row.segments) });
+          tr.createEl('td', { text: row.prompt.toLocaleString('zh-CN') });
+          tr.createEl('td', { text: `${((row.hit / row.prompt) * 100).toFixed(1)}%` });
+          tr.createEl('td', { text: `${(row.low * 7.1).toFixed(3)} – ${(row.high * 7.1).toFixed(3)}` });
+        }
+      } catch (error) {
+        statsTable.setText(`账本读取失败：${error?.message ?? error}`);
+      }
+    };
+    void renderStats();
     const basis = usage.descEl.createDiv({ text: '按官方峰谷价或限时价至标价估算，实际扣费以 DeepSeek 账单为准。' });
     basis.createEl('a', { href: PRICING_URL, text: '官方价目表（2026-12-01 核对）' });
 
@@ -381,11 +461,12 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.followScroll = value;
         await this.plugin.saveData(this.plugin.settings);
       }));
-    const folder = new Setting(sectionContainer).setName('笔记目录').setDesc('使用库内相对路径。留空会在库根目录创建。');
+    const folder = new Setting(sectionContainer).setName('笔记目录')
+      .setDesc('库内相对路径。可用 {{course}} 按课程建子目录，例如 Video Notes/{{course}}。留空会在库根目录创建。');
     folder.addText((input) => {
       input.setValue(this.plugin.settings.noteFolder);
       folder.addButton((button) => button.setButtonText('保存目录').onClick(async () => {
-        try { this.plugin.settings.noteFolder = L.noteFolderPath(input.getValue()); }
+        try { L.resolveNoteFolderPath(input.getValue(), '示例课程'); this.plugin.settings.noteFolder = String(input.getValue() || '').trim(); }
         catch (error) { new Notice(error.message); return; }
         input.setValue(this.plugin.settings.noteFolder);
         await this.plugin.saveData(this.plugin.settings);
@@ -405,8 +486,9 @@ class VMSettingTab extends PluginSettingTab {
     const namePreview = sectionContainer.createDiv({ cls: 'setting-item-description' });
     const renderNamePreview = () => {
       const options = { template: this.plugin.settings.noteNameTemplate || '', grouping: this.plugin.settings.noteGrouping };
-      const sample = { key: 'bilibili:BV1xx411c7mD#p3', title: '3. 高斯定理与电通量' };
-      const samplePath = L.notePathFor({ folder: this.plugin.settings.noteFolder, ...sample }, options);
+      const sample = { key: 'bilibili:BV1xx411c7mD#p3', title: '3. 高斯定理与电通量', courseTitle: '模电' };
+      const folderPath = L.resolveNoteFolderPath(this.plugin.settings.noteFolder, sample.courseTitle);
+      const samplePath = L.notePathFor({ folder: folderPath, ...sample }, options);
       namePreview.setText(`示例：${samplePath}.md`);
     };
 
@@ -573,6 +655,19 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
     renderVisualStatus();
+
+    subSection('课后附件');
+    new Setting(sectionContainer)
+      .setName('课程完成后的附件')
+      .setDesc('默认清理未引用素材，保留模式会生成最终图片索引。')
+      .addDropdown((dropdown) => dropdown
+        .addOption('cleanup', '清理未引用素材（默认）')
+        .addOption('retain-index', '保留附件并生成索引')
+        .setValue(this.plugin.settings.courseAssetRetention === 'retain-index' ? 'retain-index' : 'cleanup')
+        .onChange(async (value) => {
+          this.plugin.settings.courseAssetRetention = value === 'retain-index' ? 'retain-index' : 'cleanup';
+          await this.plugin.saveData(this.plugin.settings);
+        }));
 
     groupIn('general', '采集行为');
 

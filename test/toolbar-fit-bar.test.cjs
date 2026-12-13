@@ -42,7 +42,7 @@ test('zero-width host selects micro without caching hidden measurements', () => 
 });
 
 
-test('paintStatus keeps full dynamic status and queue details available when CSS ellipsizes them', () => {
+test('paintStatus 只显示时间与状态，不向用户暴露待整理队列', () => {
   const { PluginClass } = loadSettingTab();
   const makeNode = () => ({
     textContent: '',
@@ -68,9 +68,9 @@ test('paintStatus keeps full dynamic status and queue details available when CSS
   assert.equal(statusEl.textContent, session.label);
   assert.equal(statusEl.title, session.label);
   assert.equal(statusEl.attributes['aria-label'], session.label);
-  assert.equal(subEl.textContent, '待整理 128 段 · 采集中断 17 段');
-  assert.equal(subEl.title, subEl.textContent);
-  assert.equal(subEl.attributes['aria-label'], subEl.textContent);
+  assert.equal(subEl.textContent, '', '队列长度属于内部记账，不进悬浮窗');
+  assert.equal(subEl.title, '');
+  assert.equal(Object.hasOwn(subEl.attributes, 'aria-label'), false);
 
   pluginState.lastPipelineState = { pipeline: { pending: 0 } };
   session.pendingSegments = 0;

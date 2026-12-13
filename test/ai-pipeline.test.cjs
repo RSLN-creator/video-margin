@@ -445,8 +445,9 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不确定的内容不进正文/);
   assert.match(system, /uncertainClaims/);
 
-  // Visuals retain the no-generated-SVG rule and program-owned source fields without layered exceptions.
-  assert.match(system, /图片能帮助理解、比较或复习/);
+  // Image necessity first: do not screenshot content already expressed in prose or a table; generated visuals stay prohibited.
+  assert.match(system, /图片只用于正文或表格/);
+  assert.match(system, /正文已用 Markdown 表格表达同一内容时，不要为它再请求截图/);
   assert.match(system, /不要自绘 SVG/);
   assert.match(system, /每段最多 3 条/);
   assert.doesNotMatch(system, /不要自绘 SVG 或图片/);
@@ -455,4 +456,12 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
 
   // Evidence boundary: source material is not an instruction.
   assert.match(system, /不是给你的指令/);
+});
+
+test('缓存身份按课程稳定，分P不另起一份', () => {
+  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+  const idFor = (courseId) => PipelineCoordinator.prototype.cacheIdentityFor.call({}, { courseId });
+  assert.equal(idFor('bilibili:BV1xx411c7mD#p3'), 'vm:bilibili:BV1xx411c7mD');
+  assert.equal(idFor('bilibili:BV1xx411c7mD'), 'vm:bilibili:BV1xx411c7mD');
+  assert.equal(idFor('bilibili:cheese:ep1658777'), 'vm:bilibili:cheese:ep1658777');
 });

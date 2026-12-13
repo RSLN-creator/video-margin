@@ -31,7 +31,7 @@ test('采集事件只有一条去向，不再按开关切链路', () => {
   // Since P1, capture is responsible only for persistence and queueing; generation is handled by a separate background ledger pump (see the next test).
   // The assertion therefore changes from requiring `generate` in the capture path to requiring `persist` only:
   // Reattaching generation to capture would reintroduce the old failure: a slow model fills the queue and causes segment loss.
-  assert.match(code, /persist:\s*\(job\)\s*=>\s*this\.persistSegment\(job\)/,
+  assert.match(code, /persist:\s*\(job(?:,\s*signal)?\)\s*=>\s*this\.persistSegment\(job(?:,\s*signal)?\)/,
     '采集必须直接指向落盘入口');
   assert.match(code, /async persistSegment\(job,\s*signal\)\s*\{/, '落盘入口必须存在');
   // Persistence and generation must both go through the same coordinator; do not introduce a second write entry point.

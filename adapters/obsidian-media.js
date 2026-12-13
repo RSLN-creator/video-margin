@@ -22,6 +22,13 @@ const subtitleVerify = require('../domain/subtitle-verify');
 
 const { PLAYER_VIEW_TYPE: VIEW_TYPE } = require('../contracts');
 
+function sponsorRanges(chapters) {
+  return (Array.isArray(chapters) ? chapters : [])
+    .filter((chapter) => /^(?:广告(?:时间)?|赞助(?:片段)?|商业推广|本期赞助|sponsored segment)$/iu.test(String(chapter?.content || '').trim()))
+    .map((chapter) => [Number(chapter.from), Number(chapter.to)])
+    .filter(([from, to]) => Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to > from);
+}
+
 /**
  * Resolve the Obsidian picker base from the host module. FuzzySuggestModal is not
  * a global; lazy loading keeps this adapter testable outside Obsidian.
@@ -274,6 +281,23 @@ class MediaAdapter {
 
     if (info) this.biliPlayedCidCache.set(webview, info);
     else this.biliPlayedCidCache.delete(webview);
+    const bvid = /^bilibili:(BV[0-9A-Za-z]{10})(?:#p\d+)?$/.exec(sourceKey)?.[1];
+    const ranges = bvid && info && !info.stale && this.biliSponsorChapters?.get(`${bvid}+${info.cid}`);
+    if (ranges?.length) {
+      const skipped = await webview.executeJavaScript(`(() => {
+        const video = document.querySelector('video');
+        const page = window.__INITIAL_STATE__;
+        if (!video || video.paused || video.seeking || location.hostname !== 'www.bilibili.com'
+          || !location.pathname.split('/').includes(${JSON.stringify(bvid)})
+          || Number(page?.cid) !== ${JSON.stringify(info.cid)}) return null;
+        const range = ${JSON.stringify(ranges)}.find(([from, to]) =>
+          from <= video.currentTime && video.currentTime < to && to < video.duration);
+        if (!range) return null;
+        video.currentTime = range[1];
+        return range;
+      })()`);
+      if (skipped) return { ...info, sponsorSkipped: true };
+    }
     return info;
   }
 
@@ -548,8 +572,13 @@ class MediaAdapter {
 
   // Resolve the canonical path for a note under current naming rules, without collision suffixes.
   noteTargetPath(meta) {
-    const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
-    // Use media identity for naming so the #pN suffix remains available.
+    // The folder template supports {{course}}: paid courses use the season title,
+    // BV multi-part courses use the video title.
+    const folder = L.resolveNoteFolderPath(
+      this.plugin.settings.noteFolder,
+      meta?.courseTitle || '',
+    );
+    // Name from the media identity so the #pN suffix remains available, not from noteKey.
     //
     // noteKey() removes the part suffix in per-course mode for binding,
     // but noteNameFor() needs the part identity to recognize multi-part courses.
@@ -776,7 +805,8 @@ class MediaAdapter {
         partition: params.partition || '',
         uploader: params.uploader || '',
         description: params.description || '',
-        partTitle: params.partTitle || '',
+        // Paid-course fallback: use the single episode title as the lesson title instead of an empty value.
+        partTitle: params.partTitle || params.cheese?.title || '',
         comments: copyComments(),
         hotComments: copyComments(),
       };
@@ -794,6 +824,19 @@ class MediaAdapter {
    */
   async noteTitleFor(view, meta = this.meta(view)) {
     const fallback = String(meta?.title || '').trim();
+    // Paid courses are named per episode: a whole-course title collides in this vault and gains a (2)
+    // suffix, and users cannot tell which lecture a note covers. The episode title is the lesson title.
+    const cheeseKey = this.identity(meta);
+    if (cheeseKey.startsWith('bilibili:cheese:')) {
+      try {
+        const params = await this.cheeseParams(view, meta, cheeseKey);
+        const episodeTitle = String(params?.cheese?.title || params?.title || '').trim();
+        if (episodeTitle) return episodeTitle;
+      } catch (error) {
+        this.recordDiagnostic('metaWarnings', { field: 'cheese-note-title', error });
+      }
+      return fallback;
+    }
     const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
     if (!bvid) return fallback;
     this.titleCache ||= new Map();
@@ -808,6 +851,37 @@ class MediaAdapter {
       this.recordDiagnostic('metaWarnings', { field: 'note-title', error });
       return fallback;
     }
+  }
+
+  /**
+   * Course name, used for the `Video Notes/{{course}}/…` folder.
+   *
+   * Paid courses use the season title; a multi-part BV video uses the video title.
+   * When neither is available this falls back to the page title, so notes never land in an unnamed
+   * course.
+   */
+  async courseTitleFor(view, meta = this.meta(view)) {
+    const fallback = String(meta?.title || '').trim();
+    const key = this.identity(meta);
+    if (!key) return fallback;
+    this.courseTitleCache ||= new Map();
+    const cached = this.courseTitleCache.get(key);
+    if (cached && Date.now() < cached.until) return cached.title || fallback;
+    let title = '';
+    try {
+      if (key.startsWith('bilibili:cheese:')) {
+        const params = await this.cheeseParams(view, meta, key);
+        title = String(params?.cheese?.seasonTitle || '').trim();
+      } else if (key.startsWith('bilibili:')) {
+        const params = await this.biliParams(view, meta);
+        title = String(params?.title || '').trim();
+      }
+    } catch (error) {
+      this.recordDiagnostic('metaWarnings', { field: 'course-title', error });
+    }
+    const resolved = title || fallback;
+    this.courseTitleCache.set(key, { title: resolved, until: Date.now() + 10 * 60 * 1000 });
+    return resolved;
   }
 
   async biliParams(view, meta = this.meta(view)) {
@@ -953,6 +1027,12 @@ class MediaAdapter {
       aid,
       cid,
       part: Number(episode.page) || 1,
+      // Paid courses have no part title; the episode title is the lesson title (typically a numbered
+      // lecture name). Previously this returned only cheese.title, so params.partTitle and
+      // params.title were both empty upstream and the note fell back to the course name, colliding
+      // across episodes of one course and adding a (2) suffix.
+      title: String(episode.title || '').trim(),
+      partTitle: String(episode.title || '').trim(),
       cheese: {
         seasonId: seasonId ? Number(seasonId) : null,
         epId: Number(episode.id) || (epId ? Number(epId) : null),
@@ -1031,21 +1111,30 @@ class MediaAdapter {
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
       const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
       if (result?.code !== 0) return status('error');
+      if (bvid && !info.cheese) {
+        this.biliSponsorChapters ||= new Map();
+        this.biliSponsorChapters.set(`${bvid}+${cid}`, sponsorRanges(result.data?.view_points));
+        if (this.biliSponsorChapters.size > 32) this.biliSponsorChapters.delete(this.biliSponsorChapters.keys().next().value);
+      }
       const tracks = result.data?.subtitle?.subtitles || [];
       const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
       if (!track?.subtitle_url) {
         if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
         return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       }
-      const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
-      // Prevent cross-part contamination: when the URL contains a cid, it must match the selected part.
-      // Bilibili AI subtitle URLs do not include cid in their path or query.
-      // Treat this as unverifiable rather than mismatched; rejecting these URLs would disable AI subtitles.
-      // This would silently turn those courses into subtitle-free videos and reduce note quality.
-      const trackCid = Number(url.searchParams.get('cid'));
-      if (trackCid && trackCid !== cid) return status('error');
-      if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
-      const body = await this.fetchJson(wc, url.href, webview, { preferWebview: true });
+      // Prevent cross-part contamination. If the URL carries a cid it must match the
+      // selected part. Bilibili AI subtitles (aisubtitle.hdslb.com) carry no cid in
+      // path or query; that is unverifiable, not mismatched. Treating it as a mismatch
+      // would disable every AI subtitle and silently reduce note quality.
+      const verifiedTrackUrl = (value) => {
+        const url = new URL(value, 'https://www.bilibili.com');
+        if (url.searchParams.has('cid') && Number(url.searchParams.get('cid')) !== cid) return null;
+        return url.protocol === 'https:' && /(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)
+          ? url.href : null;
+      };
+      const url = verifiedTrackUrl(track.subtitle_url);
+      if (!url) return status('error');
+      const body = await this.fetchJson(wc, url, webview, { preferWebview: true });
       if (!Array.isArray(body?.body)) return status('error');
       const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
         .filter((cue) => Number.isFinite(cue.start) && cue.text);
@@ -1062,7 +1151,6 @@ class MediaAdapter {
         info.cheese?.title,
         info.title,
         info.cheese?.seasonTitle,
-        meta?.title,
       ].filter((value) => typeof value === 'string' && value.trim());
       const durationSeconds = Number(info.cheese?.duration || info.durationSeconds)
         || await this.videoDurationSeconds(view, meta);
@@ -1086,7 +1174,9 @@ class MediaAdapter {
           const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
             || (again?.data?.subtitle?.subtitles || [])[0];
           if (!trackAgain?.subtitle_url) continue;
-          const retryBody = await this.fetchJson(wc, new URL(trackAgain.subtitle_url, 'https://www.bilibili.com').href, webview, { preferWebview: true });
+          const retryUrl = verifiedTrackUrl(trackAgain.subtitle_url);
+          if (!retryUrl) continue;
+          const retryBody = await this.fetchJson(wc, retryUrl, webview, { preferWebview: true });
           const retryCues = (retryBody?.body || [])
             .map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
             .filter((cue) => Number.isFinite(cue.start) && cue.text);

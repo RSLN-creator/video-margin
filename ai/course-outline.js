@@ -15,7 +15,7 @@
  * - Treat the outline as a **suggested structure**. The model may adapt it to the actual evidence; exact alignment is not required.
  */
 
-const OUTLINE_SYSTEM = '你是课程笔记的结构编辑。把课程字幕整理成一份知识点大纲，供后续分段写作参考。';
+const OUTLINE_SYSTEM = '你是课程笔记的结构编辑。先把整门课字幕整理成一份知识框架：按主题/题型/模块分类，标题简洁、可用于记忆，覆盖全部知识点且不遗漏；这份框架的标题就是后续笔记的章节名，后续写作必须逐字沿用，不得改名或另起同义标题。';
 const MAX_OUTLINE_TRANSCRIPT_CHARS = 60000;
 
 /** Do not make a separate outline request when the transcript contains fewer than this many cues. */
@@ -75,15 +75,16 @@ ${transcript}
     "visualFocus": ["真正需要图解释的知识单元"]
   },
   "outline": [
-    { "title": "知识点标题", "points": ["这句要讲的要点，最多3条"], "startSec": 0, "endSec": 0 }
+    { "category": "所属模块/题型/主题", "title": "知识点标题", "points": ["这句要讲的要点，最多3条"], "startSec": 0, "endSec": 0 }
   ]
 }
 要求：
 - 只写字幕里真正讲到的东西；噪声听不懂就跳过，不要按学科常识补。
-- 每条一个知识点，最多 20 条；同一主题合并，不要按时间机械切。
-- title 用能直接当笔记小标题的短语。
+- 先分类再列点：category 是模块/题型/主题（如“基本组态”“功率放大”“例题”），同一类放一起；不要按时间机械切。分类要便于记忆，控制在 3–8 个。
+- 覆盖全部知识点，不遗漏；同一主题合并，但不要为了凑条数丢掉小节。最多 24 条。
+- title 用能直接当笔记小标题的短语，全篇唯一、不含时间、不加序号；这些标题是后续笔记的硬结构，后续必须逐字沿用。
 - 先看标题、分区、UP 主、简介、分集标题和评论判断课程目的，再决定 knowledge / record / mixed；不要只凭几个孤立词判定。
-- plan 是整门课的建议，不是固定模板；后续分段可以根据实际证据调整。
+- plan 描述整门课的组织方式；outline 的标题不是建议，而是后续分段写作必须沿用的章节名。
 - 图片用于课堂结构、空间关系、对比、题图、界面、实物参考，以及能明显帮助记忆的内容；纯公式、语言技巧或装饰内容不必强行配图。`;
 }
 
@@ -161,11 +162,12 @@ function parseOutlineLoose(raw) {
 function formatOutline(raw, context = {}) {
   const parsed = parseOutlineLoose(raw);
   if (!parsed) return '';
-  const items = Array.isArray(parsed?.outline) ? parsed.outline.slice(0, 20) : [];
-  const lines = [];
+  const items = Array.isArray(parsed?.outline) ? parsed.outline.slice(0, 24) : [];
+  const groups = new Map();
   for (const item of items) {
     const title = String(item?.title || '').trim();
     if (!title) continue;
+    const category = String(item?.category || '知识框架').trim().slice(0, 40) || '知识框架';
     const points = (Array.isArray(item.points) ? item.points : [])
       .map((point) => String(point || '').trim())
       .filter(Boolean)
@@ -176,7 +178,12 @@ function formatOutline(raw, context = {}) {
     const time = Number.isFinite(start) && start > 0
       ? `（${Math.round(start)}–${Number.isFinite(end) && end > start ? Math.round(end) : Math.round(start)}s）`
       : '';
-    lines.push(points ? `- ${title}${time}：${points}` : `- ${title}${time}`);
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(points ? `- **${title}**${time}：${points}` : `- **${title}**${time}`);
+  }
+  const lines = [];
+  for (const [category, entries] of groups) {
+    lines.push(`### ${category}`, ...entries);
   }
   const plan = formatCoursePlan(reconcileCoursePlan(parsed?.plan, context), context);
   if (!lines.length) return plan;
@@ -203,7 +210,7 @@ function formatCoursePlan(plan, context = {}) {
   if (visualFocus.length) lines.push(`- 可能需要图的知识单元：${visualFocus.join('；')}`);
   if (!lines.length) return '';
   void context;
-  return ['课程笔记计划（模型建议，可按实际证据调整）：', ...lines].join('\n');
+  return ['课程笔记结构基线（标题必须逐字沿用，不得改名或另起同义标题）：', ...lines].join('\n');
 }
 
 /**
@@ -246,5 +253,3 @@ module.exports = {
   parseOutlineLoose,
   reconcileCoursePlan,
 };
-
-

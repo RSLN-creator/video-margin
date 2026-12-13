@@ -9,7 +9,7 @@
 - 没有出现"暂无学科知识"这类旁白，也没有把测评写成课堂知识点；
 - 表格由模型按内容判断（前面测试已整理成表）。
 
-产物：`_work/e2e/BV1FWCvzdE7p-108667-outline.md`
+产物：`_diag/archive/quality-fixtures/e2e/BV1FWCvzdE7p-108667-outline.md`
 
 结论：知识型（模电/四级）与记录型（评测）在同一套规则下都能给出对应形态，
 这正是"不预先定死模板"要的结果。

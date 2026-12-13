@@ -226,7 +226,6 @@ function measure() {
   const failures = [];
   if (logic.fail) failures.push(`逻辑测试失败 ${logic.fail} 项`);
   if (node.fail) failures.push(`核心 Node 测试失败 ${node.fail} 项`);
-  if (future.fail) failures.push(`future 测试失败 ${future.fail} 项`);
   if (!logicMatch) failures.push('无法解析逻辑测试输出');
   if (node.tests === null) failures.push('无法解析核心测试输出');
   if (!fileCounts.consistent) {

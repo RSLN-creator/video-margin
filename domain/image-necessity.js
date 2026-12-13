@@ -19,6 +19,18 @@ const FRAME_HINTS = [
   'diagram', 'schematic', 'arrow', 'label', 'symbol', 'circuit', 'chart',
 ];
 
+const ROLE = Object.freeze({
+  NONE: 'NONE',
+  SOURCE_EVIDENCE: 'SOURCE_EVIDENCE',
+  LICENSED_REFERENCE: 'LICENSED_REFERENCE',
+});
+
+/** Whether the note body already contains a Markdown table; another table screenshot would repeat it. */
+function hasMarkdownTable(markdown) {
+  return /^\s*\|.+\|\s*$/m.test(String(markdown || ''))
+    && /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/m.test(String(markdown || ''));
+}
+
 function area(box) {
   const w = Number(box?.w);
   const h = Number(box?.h);
@@ -56,12 +68,33 @@ function hasAny(text, words) {
  * @param {string} [input.externalPolicy]
  * @returns {{source:'none'|'internal_crop'|'external', reason:string, evidenceIds:string[], wholePage:boolean}}
  */
-function decideImageUse({ request = null, layouts = {}, partition = '', externalPolicy = 'whitelist' } = {}) {
+function decideImageUse({
+  request = null, layouts = {}, partition = '', externalPolicy = 'whitelist', draftMarkdown = '',
+} = {}) {
   if (!request || typeof request !== 'object') {
-    return { source: 'none', reason: '本段没有图片需求', evidenceIds: [], wholePage: false };
+    return {
+      source: 'none', role: ROLE.NONE, reason: '本段没有图片需求', evidenceIds: [], wholePage: false, tableLike: false,
+    };
   }
   const text = requestText(request);
   const requestedExternal = request.kind === EXTERNAL_KIND;
+
+  // IMG-002: when the body already states the same content in a table, do not crop another screenshot.
+  // This is the sharpest item in user feedback: the table was already written as Markdown, yet the image
+  // was still a whole-page crop of the same table, so the note carried the information twice.
+  // Comparison or difference requests are equally redundant once a Markdown table lays them out; a real
+  // note bypassed the old gate that matched only table wording by writing a three-mode side-by-side.
+  const tableLike = /表格|table|汇总表|对照表|判据表|对比|对照|比较|横向|异同|区别/.test(text);
+  if (tableLike && hasMarkdownTable(draftMarkdown)) {
+    return {
+      source: 'none',
+      role: ROLE.NONE,
+      reason: '正文已用 Markdown 表格表达同一内容，截图属于重复',
+      evidenceIds: [],
+      wholePage: false,
+      tableLike: true,
+    };
+  }
   const requestedIds = Array.isArray(request.sourceEvidenceRefs)
     ? request.sourceEvidenceRefs.map(String).filter((id) => id.startsWith('evidence-frame-'))
     : [];
@@ -78,11 +111,13 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
     const wholePage = best.figureCount > 1 || ratio >= 0.35 || /整页|full.?page/i.test(text);
     return {
       source: 'internal_crop',
+      role: ROLE.SOURCE_EVIDENCE,
       reason: requestedExternal
         ? `课堂帧已包含与主题相关的图形区域，优先使用现场证据（图块占比 ${(ratio * 100).toFixed(0)}%）`
         : `课堂帧包含可解释图形（图块占比 ${(ratio * 100).toFixed(0)}%）`,
       evidenceIds: [best.id],
       wholePage,
+      tableLike,
     };
   }
 
@@ -97,9 +132,11 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
   if (!requestedExternal && requestedIds.length > 0 && hasAny(text, FRAME_HINTS)) {
     return {
       source: 'internal_crop',
+      role: ROLE.SOURCE_EVIDENCE,
       reason: '模型基于直接帧证据明确请求具体视觉内容；版面结果缺失时保留整页',
       evidenceIds: [requestedIds[0]],
       wholePage: true,
+      tableLike,
     };
   }
 
@@ -113,9 +150,11 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
     if (textFrame?.textCount >= 3) {
       return {
         source: 'internal_crop',
+        role: ROLE.SOURCE_EVIDENCE,
         reason: '本段是公式/推导类内容，完整保留文字板书比装饰图更有价值',
         evidenceIds: [textFrame.id],
         wholePage: true,
+        tableLike,
       };
     }
   }
@@ -124,9 +163,11 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
     if (frameId) {
       return {
         source: 'internal_crop',
+        role: ROLE.SOURCE_EVIDENCE,
         reason: '记录型内容需要保留实际对象、界面或对比条件',
         evidenceIds: [frameId],
         wholePage: true,
+        tableLike,
       };
     }
   }
@@ -135,30 +176,37 @@ function decideImageUse({ request = null, layouts = {}, partition = '', external
     if (String(externalPolicy) === 'off') {
       return {
         source: 'none',
+        role: ROLE.NONE,
         reason: '模型请求了外部图片，但外网图片策略已关闭',
         evidenceIds: [],
         wholePage: false,
+        tableLike,
       };
     }
     return {
       source: 'external',
+      role: ROLE.LICENSED_REFERENCE,
       reason: '内部证据没有可用的相关图块，保留外部参考图需求',
       evidenceIds: [],
       wholePage: false,
+      tableLike,
     };
   }
 
   return {
     source: 'none',
+    role: ROLE.NONE,
     reason: '请求的课堂帧没有图块，也不属于需要保留整页的推导/记录内容',
     evidenceIds: [],
     wholePage: false,
+    tableLike,
   };
 }
 
 module.exports = {
   INTERNAL_KIND,
   EXTERNAL_KIND,
+  ROLE,
   decideImageUse,
   frameSummary,
 };

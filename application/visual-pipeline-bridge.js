@@ -32,6 +32,18 @@ const { VisualAttemptBudget, ATTEMPT_OUTCOME, buildTextFallbackNote } = require(
 const imageNecessityLib = require('../domain/image-necessity');
 
 /**
+ * Detects the image type from magic bytes. The fingerprint uses it to pick a decoder, so a misdetection
+ * costs only the fingerprint and never the write.
+ */
+function mimeOfBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return '';
+  if (buffer[0] === 0x89 && buffer[1] === 0x50) return 'image/png';
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) return 'image/jpeg';
+  if (buffer.toString('latin1', 0, 4) === 'RIFF') return 'image/webp';
+  return '';
+}
+
+/**
  * Maximum number of images to process per segment.
  *
  * Why the limit is one: a real-course test produced one image per segment, many of which repeated information already explained in the body
@@ -66,7 +78,7 @@ class VisualPipelineBridge {
     visualCoordinator = null, embedder, assetStore = null, onState = null, onError = null,
     budget = null, maxAttemptsPerTopic = 3, layoutExtractor = null, externalImages = null,
     semanticSelectionEnabled = false, imageNeedPlanner = null, imageNecessity = null,
-    externalImagePolicy = 'whitelist',
+    externalImagePolicy = 'whitelist', imageFingerprint = null,
   } = {}) {
     if (!embedder || typeof embedder.embedVisuals !== 'function') {
       throw new Error('VisualPipelineBridge 需要 embedder.embedVisuals');
@@ -112,6 +124,14 @@ class VisualPipelineBridge {
       ? imageNecessity
       : null;
     this.externalImagePolicy = String(externalImagePolicy || 'whitelist');
+    this.imageFingerprint = typeof imageFingerprint === 'function' ? imageFingerprint : null;
+    this.hashCache = new Map();
+    /**
+     * Cross-segment near-duplicate screenshot dedup: the same slide requested by two adjacent segments
+     * hashes differently because it was encoded twice, so only topic plus a close timestamp can match it.
+     * In-memory only and empty after a plugin reload; an extra block beats dropping a distinct page.
+     */
+    this.recentVisuals = new Map();
     /**
      * Image-attempt limit. The product requires stopping after N unsuccessful attempts for one topic,
      * then switching to a concise text explanation instead of retrying indefinitely or leaving an empty placeholder.
@@ -120,6 +140,28 @@ class VisualPipelineBridge {
     this.budget = budget || new VisualAttemptBudget({ maxAttempts: maxAttemptsPerTopic });
     /** Most recent processing result for the UI and diagnostics. */
     this.last = null;
+  }
+
+  /**
+   * Read the dHash of a persisted image; return null when unreadable or when
+   * decoding is unavailable. Cache by path so each existing image is decoded once.
+   */
+  async fingerprintPath(path) {
+    const key = String(path || '');
+    if (!key || !this.imageFingerprint || !this.assetStore) return null;
+    if (this.hashCache.has(key)) return this.hashCache.get(key);
+    let hash = null;
+    try {
+      if (typeof this.assetStore.readBytes === 'function') {
+        const bytes = await this.assetStore.readBytes(key);
+        const mime = mimeOfBuffer(bytes);
+        if (bytes && mime) hash = await this.imageFingerprint({ buffer: bytes, mime });
+      }
+    } catch (_) {
+      hash = null;
+    }
+    this.hashCache.set(key, hash);
+    return hash;
   }
 
   /** Whether visual processing is available. Skip the layer when no coordinator is configured; never fail a note commit for this reason. */
@@ -187,6 +229,12 @@ class VisualPipelineBridge {
           layouts: analyzed.layouts,
           partition: job?.media?.videoMeta?.partition || '',
           externalPolicy: this.externalImagePolicy,
+          // The necessity gate must see the note body: otherwise a duplicate such as a table already
+          // written as Markdown is invisible and every model request still becomes a screenshot.
+          // Only this segment's draft is safe to use for the table gate. The full
+          // note may contain an unrelated table, and suppressing a needed image is
+          // worse than occasionally repeating a cross-segment table.
+          draftMarkdown: draft?.markdown || '',
         });
         if (necessity.source === 'none') {
           return this.record(draft, {
@@ -278,6 +326,23 @@ class VisualPipelineBridge {
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
       if (external.ok && external.assets.length) assets = external.assets;
     } else {
+      // New image order: clean external images first, then classroom frames.
+      // Requests that must preserve a worked problem, the board, or handwriting need the classroom frame:
+      // an external image cannot carry this lecture's problem numbers, red-pen marks, or derivation order.
+      if (requestKind === VISUAL_SOURCE.VIDEO_CROP
+        && this.externalImages
+        && this.shouldTryExternalFirst(requests[0])
+        && !signal?.aborted) {
+        try {
+          external = await this.resolveExternal(draft, requests, { courseKey, signal });
+          if (external.ok && external.assets.length) assets = external.assets;
+        } catch (error) {
+          // An external search failure falls through to cropping the classroom frame,
+          // so the external service never blocks this segment.
+          this.report(error);
+        }
+      }
+      if (!assets.length) {
       try {
         // video_crop requests and legacy requests without kind are planned from lesson frames; legacy requests retain the historical web-search fallback.
         const analyzed = preAnalyzedLayouts
@@ -310,11 +375,17 @@ class VisualPipelineBridge {
         planInfo.layoutNotes = notes;
         const materialized = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
         assets = materialized.assets;
+        // One image per knowledge unit: when a segment accepts several candidates keep only the
+        // highest score, otherwise the reader sees two or three near-identical board crops for one point.
+        if (assets.length > 1) {
+          assets = [...assets].sort((a, b) => (b?.provenance?.score ?? 0) - (a?.provenance?.score ?? 0)).slice(0, 1);
+        }
         materializeFailures = materialized.failures;
       } catch (error) {
         this.report(error);
         this.lastError = error?.message ?? String(error);
         planInfo = null;
+      }
       }
     }
 
@@ -371,12 +442,32 @@ class VisualPipelineBridge {
 
     let embedded;
     try {
-      embedded = await this.embedder.embedVisuals(draft, assets, {
+      const recentKey = String(job?.targetPath || '');
+      const recentVisuals = this.recentVisuals.get(recentKey) || [];
+      // The quota applies to the embedder as well. Passing the original draft
+      // would let it mark dropped requests as "pending illustration" and attach
+      // an asset to a request that was never planned.
+      // Always pass the planned requests: necessity/planning may rewrite
+      // sourceEvidenceRefs without changing the array length.
+      const embedDraft = { ...draft, visualRequests: requests };
+      embedded = await this.embedder.embedVisuals(embedDraft, assets, {
         exists: this.assetStore && typeof this.assetStore.has === 'function'
           ? (path) => this.assetStore.has(path)
           : null,
         existingMarkdown,
+        // Time links use the source video URL; a legacy job without the field simply gets no link.
+        // job.media always survives JobStore persistence while bundles lose fields on some rebuild paths.
+        videoUrl: job?.media?.url || bundle?.media?.url || '',
+        recentVisuals,
+        fingerprintPath: (path) => this.fingerprintPath(path),
       });
+      if (embedded.inserted.length) {
+        const merged = recentVisuals.concat(embedded.inserted.map((item) => ({
+          topic: item.relatedTopic || '',
+          atMs: item.atMs,
+        }))).slice(-50);
+        this.recentVisuals.set(recentKey, merged);
+      }
     } catch (error) {
       this.report(error);
       return this.recordFailureOrFallback(draft, topicKey, {
@@ -396,7 +487,7 @@ class VisualPipelineBridge {
       unmatchedReasons: (embedded.unmatched || []).map((item) => item?.reason).filter(Boolean).slice(0, 12),
     };
     const onlyExistingAssets = skippedCount > 0
-      && skippedItems.every((item) => item?.reason === '同一图片已在已有笔记中');
+      && skippedItems.every((item) => item?.duplicate === true || item?.reason === '同一图片已在已有笔记中');
     if (!insertedCount && onlyExistingAssets) {
       // The requested visual slot is already fulfilled by the existing note.
       // This is idempotent success, not a failed attempt and not a missing-image warning.
@@ -406,7 +497,9 @@ class VisualPipelineBridge {
         requests: requests.length,
         inserted: 0,
         skipped: skippedCount,
-        reason: '同一图片已在现有笔记中',
+        reason: skippedItems.some((item) => String(item?.reason || '').includes('dHash'))
+          ? '同一页的近似图片已在现有笔记中'
+          : '同一图片已在现有笔记中',
         ...embedReasons,
       });
     }
@@ -434,6 +527,8 @@ class VisualPipelineBridge {
       sourceEvidenceRefs: item.sourceEvidenceRefs,
       relatedTopic: item.relatedTopic,
       alt: item.alt,
+      provenance: item.provenance,
+      license: item.license,
       fallback: item.fallback ?? null,
     }));
     return this.record({ ...embedded.draft, visualAssets }, {
@@ -652,7 +747,12 @@ class VisualPipelineBridge {
 
   async resolveExternal(draft, requests, { courseKey, signal, existingVisuals = null, coverage = null } = {}) {
     const first = (requests || []).find((request) => request && typeof request === 'object');
-    let query = String(first?.relatedTopic || first?.purpose || first?.alt || '').trim();
+    // Prefer the query term that contains Latin letters: Commons finds almost nothing for Chinese topics.
+    // The model is told to put an English term in alt (3.22.2); older data falls back to the topic.
+    const candidates = [first?.relatedTopic, first?.alt, first?.purpose]
+      .map((value) => String(value || '').trim())
+      .filter(Boolean);
+    let query = candidates.find((value) => /[A-Za-z]{3,}/.test(value)) || candidates[0] || '';
     if (!query) {
       return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词' };
     }
@@ -698,7 +798,9 @@ class VisualPipelineBridge {
         signal,
       });
       if (!result || result.ok !== true) {
-        return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产', planner };
+        const firstReject = Array.isArray(result?.rejected) ? result.rejected[0] : null;
+        const detail = firstReject?.reason ? `（${String(firstReject.reason).slice(0, 200)}）` : '';
+        return { ok: false, assets: [], reason: `${result?.reason || '外部图片解析未产出可用资产'}${detail}`, planner };
       }
       // Preserve the exact request topic on this processing copy. External image titles may be in English
       // and may not contain the original search terms; the embedder must match deterministically by the requested topic rather than guessing from title similarity.
@@ -713,6 +815,26 @@ class VisualPipelineBridge {
       this.report(error);
       return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}`, planner };
     }
+  }
+
+  /**
+   * Whether to try an external image first.
+   *
+   * Only generic visual objects (device symbols, typical circuits, waveforms)
+   * search externally first. Requests tied to an example, problem number,
+   * handwriting, derivation, or signal-path drawing keep the classroom frame,
+   * because an external image cannot contain this lesson's numbering, red-pen
+   * corrections, or derivation order.
+   */
+  shouldTryExternalFirst(request) {
+    const text = [request?.relatedTopic, request?.alt, request?.purpose]
+      .map((value) => String(value || '').trim())
+      .filter(Boolean)
+      .join(' ');
+    if (!text) return false;
+    const classroomSpecific = /板书|手写|例题|原题|题目|题号|第\s*\d+\s*页|推导|公式|解法|练习|画法|原图|通路|课件|PPT/i;
+    const genericVisual = /电路|符号|器件|波形|结构|原理|示意|schematic|circuit|symbol|diagram|waveform/i;
+    return genericVisual.test(text) && !classroomSpecific.test(text);
   }
 
   /**

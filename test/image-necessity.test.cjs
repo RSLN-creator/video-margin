@@ -93,3 +93,34 @@ test('内部没有可用图且外网策略关闭时返回 none', () => {
   assert.equal(result.source, 'none');
   assert.match(result.reason, /策略已关闭/);
 });
+
+test('正文已有 Markdown 表格时，表格请求被判为重复', () => {
+  const result = decideImageUse({
+    request: { kind: 'video_crop', relatedTopic: '三种组态对照表', purpose: '截一张表格', sourceEvidenceRefs: ['evidence-frame-1'] },
+    layouts: { 'evidence-frame-1': layout({}) },
+    draftMarkdown: '| 基本接法 | 共射 | 共集 |\n| --- | --- | --- |\n| Au | 大 | 小于1 |\n',
+  });
+  assert.equal(result.source, 'none');
+  assert.equal(result.tableLike, true);
+  assert.match(result.reason, /重复/);
+});
+
+test('正文没有表格时，表格请求仍可保留课堂帧', () => {
+  const result = decideImageUse({
+    request: { kind: 'video_crop', relatedTopic: '三区判据表', purpose: '保留板书表格', sourceEvidenceRefs: ['evidence-frame-1'] },
+    layouts: { 'evidence-frame-1': layout({ figures: [{ x: 0.1, y: 0.2, w: 0.7, h: 0.5 }] }) },
+    draftMarkdown: '正文只有文字，没有表格。',
+  });
+  assert.equal(result.source, 'internal_crop');
+  assert.equal(result.tableLike, true);
+});
+
+test('正文已有表格时，"横向对比"类请求同样判重复', () => {
+  const result = decideImageUse({
+    request: { kind: 'video_crop', relatedTopic: '三种组态横向对比', purpose: '对比增益与输入输出电阻', sourceEvidenceRefs: ['evidence-frame-1'] },
+    layouts: { 'evidence-frame-1': layout({ figures: [{ x: 0.1, y: 0.2, w: 0.7, h: 0.5 }] }) },
+    draftMarkdown: '| 基本接法 | 共射 | 共集 |\n| --- | --- | --- |\n| 用途 | 一般放大 | 缓冲级 |\n',
+  });
+  assert.equal(result.source, 'none');
+  assert.equal(result.tableLike, true);
+});

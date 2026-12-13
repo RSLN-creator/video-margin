@@ -480,3 +480,17 @@ test('decide：不修改传入的候选数组', () => {
   decide(list, { evidence: cleanEvidence() });
   assert.equal(JSON.stringify(list), snapshot);
 });
+
+test('表格候选不做相邻题判定：多组单元格文字是正常形态', () => {
+  const lines = [
+    { bbox: { x: 0.13, y: 0.23, w: 0.1, h: 0.04 }, groupId: 'g1' },
+    { bbox: { x: 0.25, y: 0.23, w: 0.1, h: 0.04 }, groupId: 'g2' },
+    { bbox: { x: 0.37, y: 0.23, w: 0.1, h: 0.04 }, groupId: 'g3' },
+  ];
+  const result = evaluateCandidate(
+    candidate(REGION, { kind: VISUAL_KIND.TABLE }),
+    cleanEvidence({ textLines: lines }),
+  );
+  assert.equal(result.ok, true, result.violations.map((v) => v.reason).join('；'));
+  assert.ok(result.checks.some((check) => check.id === 'adjacent-question' && check.skipped === true));
+});
