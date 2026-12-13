@@ -1,63 +1,57 @@
 'use strict';
 
 /**
- * DeepSeek 文字搜图：搜网页 → 抓正文 → 从 Markdown 里取图片。
+ * DeepSeek text-to-image-search adapter: search web pages, fetch their Markdown,
+ * and extract candidate image URLs.
  *
- * 这个模块是什么：用 DeepSeek 官方的 **Search + Fetch 两个 JSON 接口**，
- * 实现真正的"按关键词找图"。这是官方唯一支持关键词检索的路径——
- * 联网工具里的 image_search 是"以图搜图"，没有查询词（见 deepseek-image-search.js）。
+ * This module uses DeepSeek's official Search and Fetch JSON APIs to implement
+ * keyword-based image search. It is the supported text-query path; the hosted
+ * `image_search` tool in deepseek-image-search.js performs reverse image search and
+ * does not accept a text query.
  *
- * 关键数据流：
- *   query（知识点）
- *     → POST /v1/tools/search        拿到候选网页（带 authority / rerank_score 可排序）
- *     → POST /v1/tools/fetch         把每个网页抓成 Markdown
- *     → extractImagesFromMarkdown    从 `![alt](url)` 里取图片地址
- *     → 统一成 ImageSearchResult 形状
- *     → external-image-coordinator 做许可筛查与安全下载
+ * Data flow:
+ *   query (topic or concept)
+ *     -> POST /v1/tools/search to retrieve ranked candidate pages
+ *     -> POST /v1/tools/fetch to retrieve each page as Markdown
+ *     -> extractImagesFromMarkdown to parse image URLs
+ *     -> normalize to ImageSearchResult
+ *     -> external-image-coordinator performs license screening and safe download
  *
- * 不可违反的约束：
- *
- *   1. **这是有计费的接口，必须如实标注。** 官方文档写明：
- *      "Search API 和 Fetch API 按成功请求次数计费……每 1,000 次成功请求 5 元"，
- *      且"独立请求只有返回 HTTP 200 且产生结果时才会计费"。
- *      这与联网工具里的服务端搜索（不计费、只算 token）是**两套计费口径**，
- *      不能混着说。UI 上不能写"完全免费"。
- *
- *   2. **页面里的图不等于可用素材。** Markdown 里的 `![](url)` 只说明"这里有一张图"，
- *      完全不说明它的许可。因此本模块一律把 licenseText 留空，
- *      由 domain/image-license.js 落到 unknown → 人工确认。
- *      绝不为"让流程走通"而给它们编一个 open。
- *
- *   3. **取到的地址仍不可信。** 与 image_search 同理，必须经
- *      adapters/image-download.js 实际拉取嗅探后才可落盘。
- *
- *   4. **必须过滤明显非内容图**：图标、表情、统计像素、base64 内联图。
- *      它们数量多、体积小、几乎全是版权未明的装饰，
- *      不滤会让"筛许可"阶段被垃圾结果淹没。
- *
- *   5. 不硬编码 endpoint 与密钥；失败一律结构化，不抛到 UI。
+ * Invariants:
+ * 1. Search and Fetch are billed per successful request. This differs from the hosted
+ *    search tool, which is not billed separately from model-token usage. Do not describe
+ *    this API path as free.
+ * 2. An image embed in page Markdown does not establish its license. Leave licenseText
+ *    empty so domain/image-license.js treats the license as unknown and requires review.
+ *    Never invent an open license to make the workflow appear successful.
+ * 3. Extracted URLs remain untrusted and must be fetched and inspected by
+ *    adapters/image-download.js before they can be persisted.
+ * 4. Filter obvious non-content assets such as icons, emojis, tracking pixels, and
+ *    base64 inline images before license screening; otherwise low-value results drown
+ *    out useful candidates.
+ * 5. Do not hard-code endpoints or credentials. Return structured failures to callers.
  */
 
 const { SEARCH_CODE, normalizeResults } = require('./image-search-provider');
 
-/** 官方文档给出的两个 endpoint。这里是**协议常量**，不是可替换的服务地址。 */
+/** Endpoints defined by the provider protocol; these are protocol constants, not configurable service URLs. */
 const DEEPSEEK_SEARCH_PATH = '/v1/tools/search';
 const DEEPSEEK_FETCH_PATH = '/v1/tools/fetch';
 
-/** 官方计费口径，写进结果供 UI 如实展示。 */
+/** Provider billing terms included in results for accurate UI disclosure. */
 const BILLING_NOTE = 'Search 与 Fetch 按成功请求次数计费（每 1000 次成功请求 5 元）；'
   + '失败、无结果、超时不计费。';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-/** 一次查询最多抓几个页面。抓取是逐页计费的，不能放开。 */
+/** Maximum number of pages fetched per query; each successful fetch is billable. */
 const DEFAULT_MAX_PAGES = 3;
-/** 论文/教程类页面质量差得多，优先取权威度高的。 */
+/** Prefer higher-authority sources because low-quality tutorial and paper aggregators are less useful. */
 const MIN_AUTHORITY = 1;
 
-/** 明显不是教学素材的图片路径特征。命中即丢弃。 */
+/** URL patterns for obvious non-learning assets; matching candidates are discarded. */
 const JUNK_PATTERNS = [
-  // 名字里就带"装饰性"含义的文件。扩展名要含 ico：
-  // favicon.ico 是最常见的页面杂质，早期漏了 ico 把它放进候选，自测跑出来才补上。
+  // Reject filenames that usually identify decorative assets. Include ico because
+  // favicon.ico is a common page artifact and should never become a learning image.
   /(?:^|\/)(?:favicon|logo|icon|sprite|avatar|badge|button|banner)[^/]*\.(?:png|jpe?g|gif|svg|webp|ico|bmp)/i,
   /(?:^|\/)(?:spacer|blank|pixel|1x1|transparent)\.(?:png|gif|jpg|jpeg)/i,
   /[?&](?:w|h|width|height)=\d{1,2}(?:&|$)/i,
@@ -65,7 +59,7 @@ const JUNK_PATTERNS = [
   /^data:/i,
 ];
 
-/** 命中即认为图片地址可疑（统计、追踪像素）。 */
+/** Return true when an image URL appears to be a tracking or analytics pixel. */
 function looksLikeJunkImage(url) {
   const text = String(url || '');
   if (!text) return true;
@@ -73,19 +67,19 @@ function looksLikeJunkImage(url) {
 }
 
 /**
- * 从 Markdown 正文里提取图片。
+ * Extract image links from Markdown.
  *
- * 只认两种形态：
- *   ![alt](url)     标准 Markdown
- *   ![alt][ref]     引用式（配合 [ref]: url 定义）
- * 刻意不解析 HTML 的 <img>：Fetch 返回的是 Markdown，
- * 页面里若残留 HTML 说明该站抓取质量差，不值得为它加一套解析器。
+ * Support standard inline images:
+ *   ![alt](url)
+ * and reference-style images:
+ *   ![alt][ref] with a matching [ref]: url definition.
  *
- * **提取阶段就只接受 http(s)**，其余协议一律丢弃。
- * 为什么不能留给下游的下载器去拦：下游确实会拒 http/file/data/javascript，
- * 但它们一旦进了候选列表，就会出现在"搜到 N 条、全部不可用"的统计里，
- * 让真正的失败原因（许可未知 / 下载失败）被垃圾协议噪声淹没。
- * 自测发现过这一点：`![x](javascript:alert(1))` 被原样提取出来。
+ * Do not parse HTML img tags. Fetch returns Markdown, and residual HTML indicates
+ * poor extraction quality that does not justify a second parser.
+ *
+ * Accept only HTTP(S) and safe relative URL forms at extraction time. Reject other
+ * protocols before they enter the candidate list; otherwise invalid URLs inflate
+ * the "found but unusable" count and obscure real license or download failures.
  *
  * @param {string} markdown
  * @returns {Array<{alt:string, url:string}>}
@@ -95,7 +89,7 @@ function extractImagesFromMarkdown(markdown) {
   const found = [];
   const seen = new Set();
 
-  // 先收集引用式定义：[ref]: https://...
+  // Collect reference-style definitions before resolving reference-style image uses.
   const refs = new Map();
   const refRe = /^[ \t]*\[([^\]]+)\]:\s*(\S+)/gm;
   let refMatch;
@@ -106,9 +100,9 @@ function extractImagesFromMarkdown(markdown) {
   const accept = (url) => {
     const value = String(url || '').trim();
     if (!value || seen.has(value)) return false;
-    // 只收 http(s) 与协议相对地址（后者由 absolutize 补成 https）
+    // Accept HTTP(S) and protocol-relative URLs; absolutize adds HTTPS to the latter.
     if (!/^https?:\/\//i.test(value) && !value.startsWith('//') && !value.startsWith('/') && !/^[^:/?#]+\./.test(value)) {
-      // 既不是绝对 URL，也不像相对路径（含协议冒号或 data:）→ 丢弃
+      // Reject values that are neither absolute URLs nor relative paths.
       if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false;
     }
     return true;
@@ -135,7 +129,7 @@ function extractImagesFromMarkdown(markdown) {
   return found;
 }
 
-/** 相对地址补全到页面 URL。站内相对图很常见，丢了就少一半候选。 */
+/** Resolve relative image URLs against the source page; many sites use page-relative assets. */
 function absolutize(url, pageUrl) {
   const text = String(url || '').trim();
   if (!text) return '';
@@ -152,13 +146,13 @@ function cancelledResult() {
 }
 
 /**
- * 创建 DeepSeek 文字搜图提供方。
+ * Create a DeepSeek text-to-image search provider.
  *
  * @param {object} deps
- * @param {object} deps.model 需具备 post(path, body, timeoutMs, signal) 与 key()
+ * @param {object} deps.model Model adapter exposing post(path, body, timeoutMs, signal) and key()
  * @param {number} [deps.timeoutMs]
- * @param {number} [deps.maxPages] 一次查询最多抓几页
- * @param {(error:Error)=>void} [deps.onError]
+ * @param {number} [deps.maxPages] Maximum number of pages to fetch per query
+ * @param {(error:Error)=>void} [deps.onError] Callback for non-fatal errors
  */
 function createDeepSeekTextImageSearch({
   model, timeoutMs = DEFAULT_TIMEOUT_MS, maxPages = DEFAULT_MAX_PAGES, onError = null,
@@ -172,11 +166,11 @@ function createDeepSeekTextImageSearch({
   }
 
   /**
-   * 按关键词找图。
+   * Search for images by keyword.
    *
    * @param {object} args
-   * @param {string} args.query 检索词（这就是"文字搜图"的入口）
-   * @param {number} [args.limit] 期望图片条数
+   * @param {string} args.query Search query; this is the text-to-image entry point
+   * @param {number} [args.limit] Desired maximum number of images
    * @param {AbortSignal} [args.signal]
    */
   async function search({ query, limit = 10, signal = null } = {}) {
@@ -188,12 +182,12 @@ function createDeepSeekTextImageSearch({
     if (!text) return { ok: false, code: SEARCH_CODE.INVALID_QUERY, reason: '检索词为空，不发请求' };
     if (signal?.aborted) return cancelledResult();
 
-    // ---- 1. 搜网页 ----
+    // ---- 1. Search for candidate web pages ----
     let searchData;
     try {
       searchData = await model.post(DEEPSEEK_SEARCH_PATH, {
         query: text,
-        // 多要几条：页面里不一定有图，且抓取数量另有限制
+        // Request extra pages because some pages contain no images; fetching is capped separately.
         count: Math.max(3, Math.min(20, Math.trunc(Number(limit) || 10))),
         need_content: false,
       }, timeoutMs, signal);
@@ -206,7 +200,7 @@ function createDeepSeekTextImageSearch({
       return { ok: false, code: SEARCH_CODE.EMPTY, reason: `没有搜到与「${text}」相关的网页` };
     }
 
-    // 优先权威、相关的页面：低质聚合站点的图基本不可用
+    // Prefer authoritative and relevant pages; low-quality aggregators rarely provide usable images.
     const ranked = pages
       .filter((p) => p && typeof p.url === 'string' && p.url)
       .map((p) => ({
@@ -227,7 +221,7 @@ function createDeepSeekTextImageSearch({
       };
     }
 
-    // ---- 2. 逐页抓正文 ----
+    // ---- 2. Fetch each candidate page ----
     const cap = Math.max(1, Math.min(DEFAULT_MAX_PAGES * 2, Math.trunc(Number(maxPages) || DEFAULT_MAX_PAGES)));
     const targets = ranked.slice(0, cap);
     const results = [];
@@ -240,7 +234,7 @@ function createDeepSeekTextImageSearch({
       try {
         pageData = await model.post(DEEPSEEK_FETCH_PATH, { url: page.url }, timeoutMs, signal);
       } catch (error) {
-        // 单页抓取失败不该让整次搜索失败：其余页面可能有好图
+        // A single page-fetch failure must not fail the entire search; other pages may contain useful images.
         if (signal?.aborted) break;
         fetchFailures.push({ url: page.url, reason: String(error?.message || error) });
         if (onError) onError(error);
@@ -257,15 +251,15 @@ function createDeepSeekTextImageSearch({
         if (looksLikeJunkImage(abs)) continue;
         results.push({
           title: image.alt || page.title || page.siteName || '页面插图',
-          // 来源页就是图所在页：许可判定要靠它去人工核对
+          // Preserve the source page URL so reviewers can verify the image license.
           pageUrl: page.url,
           imageUrl: abs,
-          // Fetch 只给 Markdown，没有尺寸信息；置 0 让下游按"未知"处理
+          // Fetch returns Markdown without image dimensions; use zero to represent unknown values.
           width: 0,
           height: 0,
           mime: '',
           author: page.siteName || '',
-          // 关键：页面里有图 ≠ 图可自由使用。许可一律留空 → unknown → 人工确认。
+          // An image in a page is not necessarily reusable. Keep license data unknown and require manual review.
           licenseText: '',
           licenseUrl: '',
           provider: providerName,
@@ -305,7 +299,7 @@ function createDeepSeekTextImageSearch({
   });
 }
 
-/** 网络类失败的统一翻译：超时与断网对用户意味着不同的处理。 */
+/** Normalize network failures while distinguishing timeouts from connectivity errors. */
 function networkFailure(error, signal, label, onError) {
   if (signal?.aborted) return cancelledResult();
   const text = String(error?.message || error);
