@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 视觉区域规划：从一帧的版面线索得到可裁剪的候选区域。
+ * Visual-region planning: derive crop candidates from layout cues in a frame.
  *
- * 这一层最容易出的两种错都不是"崩"，而是**静默给出看起来合理的错区域**：
- *   - 像素坐标被当成归一化比例 → 所有候选挤在右下角；
- *   - 越界被夹取 → 候选全部贴在边缘，看起来"有结果"。
- * 所以下面既断言"能产出候选"，也断言"输入不合法时明确报错"。
+ * The two most likely failures at this layer are not crashes, but **silently returning incorrect regions that look plausible**:
+ *   - Pixel coordinates interpreted as normalized ratios cause all candidates to cluster in the bottom-right corner.
+ *   - Out-of-bounds coordinates clamped to the frame can make every candidate hug an edge, creating the appearance of a valid result.
+ * The tests therefore verify both that valid inputs produce candidates and invalid inputs fail explicitly.
  */
 
 const assert = require('node:assert/strict');
@@ -30,7 +30,7 @@ const {
 } = require('../contracts');
 
 /* ------------------------------------------------------------------ */
-/* 归一化坐标                                                          */
+/* Normalized coordinates                                                   */
 /* ------------------------------------------------------------------ */
 
 test('归一化坐标：像素 bbox 按帧尺寸换算为 0..1', () => {
@@ -96,7 +96,7 @@ test('normalizeLayout 保留排除区类别，供后续按类别处理', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 文本块合并                                                          */
+/* Merge text blocks                                                        */
 /* ------------------------------------------------------------------ */
 
 const block = (id, x, y, w, h, text = '文本') => ({ id, bbox: { x, y, w, h }, text, kind: null });
@@ -152,7 +152,7 @@ test('文本类别：显式 kind 优先于文本推断', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 图形块                                                              */
+/* Figure blocks                                                            */
 /* ------------------------------------------------------------------ */
 
 test('图形块：大面积低文字密度产出图/电路候选', () => {
@@ -210,7 +210,7 @@ test('图形块：hint 决定类别，无 kind 无 hint 时按示意图处理', 
 });
 
 /* ------------------------------------------------------------------ */
-/* 多尺度                                                              */
+/* Multiple scales                                                          */
 /* ------------------------------------------------------------------ */
 
 test('多尺度：同一文本块产出原始框、加边距、整行、内容带四档', () => {
@@ -220,10 +220,10 @@ test('多尺度：同一文本块产出原始框、加边距、整行、内容�
     frameWidth: 1280,
     frameHeight: 720,
     layout: {
-      // 内容带不是整帧（真实视频有黑边）：整带尺度才有别于"整帧"、才是有效裁剪
+      // The content band is smaller than the full frame because real videos have letterboxing; the band-scale candidate is therefore a meaningful crop rather than another full-frame candidate.
       contentBox: { x: 0, y: 0.08, w: 1, h: 0.84 },
       textBlocks: [{ bbox: { x: 0.1, y: 0.2, w: 0.4, h: 0.06 }, text: '1、求电流' }],
-      // 同行右侧还有一段说明文字，构成 row 尺度
+      // A description to the right on the same row creates a row-scale candidate.
       figureBlocks: [{ bbox: { x: 0.55, y: 0.19, w: 0.3, h: 0.09 }, textDensity: 0.01, kind: VISUAL_KIND.CIRCUIT }],
     },
     options: { nmsIou: 1.01 },
@@ -259,13 +259,13 @@ test('多尺度：padding 比原始框大且仍落在画面内', () => {
   assert.ok(base && padded);
   assert.ok(padded.region.x < base.region.x, 'padding 应向左扩');
   assert.ok(padded.region.w > base.region.w, 'padding 应更宽');
-  // 贴左边时左扩会被裁到 0，而不是负坐标
+  // Expansion past the left edge must clamp to zero, not produce negative coordinates.
   assert.ok(padded.region.x >= 0);
   validateVisualRegion(padded.region);
 });
 
 /* ------------------------------------------------------------------ */
-/* 排除区                                                              */
+/* Exclusion regions                                                         */
 /* ------------------------------------------------------------------ */
 
 test('排除区：底部播放器 UI 条被削掉，候选不压住控制条', () => {
@@ -334,7 +334,7 @@ test('排除区：削不掉的居中水印只扣分不丢弃', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* NMS 与 id 稳定性                                                    */
+/* NMS and ID stability                                                      */
 /* ------------------------------------------------------------------ */
 
 function makeCandidate(id, kind, region, score) {
@@ -381,7 +381,7 @@ test('候选 id 稳定：同输入同 id，评分变化不改 id', () => {
   assert.deepEqual(first.map((c) => c.id), second.map((c) => c.id));
   assert.deepEqual(first.map((c) => c.score), second.map((c) => c.score));
 
-  // 换评分权重（分数变了）后 id 必须逐字相同
+  // Changing scoring weights may change the score, but the ID must remain exactly the same.
   const rescored = planCandidates({
     frameEvidenceId: 'evidence-frame-1000',
     atMs: 1000,
@@ -405,7 +405,7 @@ test('候选 id 只由帧身份与区域决定：不同帧得到不同前缀', (
 });
 
 /* ------------------------------------------------------------------ */
-/* 评分可解释性                                                        */
+/* Score explainability                                                      */
 /* ------------------------------------------------------------------ */
 
 test('评分：分项加权与总分一致，reasons 写明每项贡献', () => {
@@ -438,7 +438,7 @@ test('评分：内容被切掉的区域分数低于完整包含它的区域', ()
 });
 
 /* ------------------------------------------------------------------ */
-/* 契约与整帧回退                                                      */
+/* Contract and full-frame fallback                                         */
 /* ------------------------------------------------------------------ */
 
 test('全部输出通过 createCropCandidate 与 validateVisualRegion 校验', () => {
