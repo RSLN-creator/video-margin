@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 真机 vs Node 差异的最终定位：把真机 plugin 的产物与 Node 的产物**逐项对照**。
+ * Final diagnosis of real-device versus Node differences: compare the real plugin output with the Node output **item by item**.
  *
- * 双方输入已确认完全一致（同文件、同字节、同 bundle 哈希、进程已重启）。
- * 那差异只能来自"真机实际调用的中间函数"。这里让真机直接回传它算出的
- * 概念名清单，与 Node 侧同一份逻辑的结果做集合比较——谁多出哪些词，一眼可见。
+ * Inputs on both sides have been confirmed identical (same file, same bytes, same bundle hash, and a restarted process).
+ * Any remaining difference must come from an intermediate function actually called on the device. Ask the live plugin to return its
+ * concept-name list, then compare it as a set with the result of the same logic in Node.
  */
 
 const fs = require('node:fs');
@@ -19,9 +19,9 @@ const NOTE_REL = '课程/最终验证 P6.md';
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 真机：让插件把它自己算出的概念名/单元名回传。
-  // 插件没有暴露这些内部函数，因此用 makeReviewCards 的**可观察产物**推断：
-  // 卡片问题里出现的术语就是它算出的单元名。
+  // Live plugin: ask the plugin to return its own concept and study-unit names.
+  // The plugin does not expose these internal functions, so infer their output from the **observable result** of `makeReviewCards`:
+  // Terms appearing in card questions are the study-unit names it derived.
   const real = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
@@ -40,7 +40,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
     return { cards: (raw.match(/<!-- vm-card:/g) || []).length, names, formulaAsks: formulas };
   })()`);
 
-  // Node：同一份 dist 逻辑
+  // Node: run the same logic from `dist`.
   const distPath = path.join(__dirname, '..', 'dist.main.js');
   const raw = fs.readFileSync(path.join('D:\\9_Code_Workspace\\_work\\vm-isolated-vault', NOTE_REL), 'utf8');
   const { rebuildFromMarkdown } = require('../domain/course-context');
