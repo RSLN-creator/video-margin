@@ -117,7 +117,7 @@ function linkParentConceptNames(context) {
     const sameLength = candidates.filter((c) => String(c.name).length === String(longest.name).length);
     if (sameLength.length !== 1) continue;
     // Identical names in different sections make resolveParentConceptIds ambiguous; leave the parent unset and let it enforce uniqueness.
-    // 交给它按"必须唯一"的规则处理。
+    // Pass duplicate parent IDs through to the resolver, which enforces uniqueness.
     child.parentConceptName = String(longest.name);
   }
 }
@@ -381,7 +381,7 @@ function newTreeNode(title, depth, path) {
  * @role Build the heading tree and attach concepts/formulas/examples to their section.
  * @input context with sectionPath-bearing items; sections from note/markdown-assembler (h3/h4).
  * @invariant Match the exact section path first, then the last title. With no sections, nodes are
- *   created from sectionPath; unmatched items go to “（未归入现有章节）”, never a guessed parent.
+ created from sectionPath; unmatched items go to "Unassigned" rather than a guessed parent.
  */
 function buildTitleTree(context, sections) {
   const source = Array.isArray(sections) ? sections.filter((item) => item && item.title) : [];
@@ -623,7 +623,7 @@ function formatTitleTree(roots, options = {}) {
  * @role Build the token-bounded prompt context.
  @budget Default (titleTree=false): concepts/formulas/examples plus up to 12 section titles.
  * titleTree=true: the title tree replaces the section list; maxChars is not applied, and treeBudget/recentBudget constrain the tree and recent body independently.
- *   长度由 treeBudget（标题树）与 recentBudget（最近正文）分别约束。
+ * Length is constrained independently by treeBudget (title tree) and recentBudget (recent body).
  * @invariant Recent body text belongs to the caller; section titles prevent duplicate headings.
  @option titleTree defaults to false to preserve the output shape expected by existing callers and evaluations.
  */
@@ -693,7 +693,7 @@ function buildContextView(context, options = {}) {
 
   // Recent body excerpt shows what was written most recently so the model can avoid repeating completed explanations.
   // A structured concept/formula index is not enough: the model may see an example is present without knowing its solution steps were already written.
-  // 却不知道上一段已经把"选高斯面→算通量"写完了，于是又讲一遍。
+  // The model otherwise may not see that the previous segment already explained the complete Gauss-surface flux calculation.
   const recent = String(options.recentBody || '').trim();
   if (recent) {
     const budget = Number.isInteger(options.recentBudget) ? options.recentBudget : DEFAULT_LIMITS.recentBodyChars;
@@ -707,7 +707,7 @@ function buildContextView(context, options = {}) {
   }
 
   // In titleTree mode, the tree and recent body have independent budgets; do not truncate from the start and discard the current section first.
-  // 否则会先丢掉"当前章节/标题树"——那正是续写判断最需要的部分。
+  // Never truncate the current section/title tree first; it is the context most needed to continue an explanation.
   if (!options.titleTree && text.length > maxChars) {
     // When over budget, remove the oldest concepts/formulas first; preserve the current section and unfinished examples.
     text = text.slice(text.length - maxChars);
@@ -775,7 +775,7 @@ function isConceptName(name) {
 
   /*
    * These four filters come from real course-note evaluation: one 7,257-character note produced 18 cards, six of which were unusable.
-   * 7257 字符生成 18 张卡，其中 6 张不可用）。
+   * A real 7,257-character course note produced 18 cards, six of which were unusable.
    *
    * The shared rule is: prefer fewer cards over a card whose answer does not address the question.
    */
@@ -784,7 +784,7 @@ function isConceptName(name) {
   // Bold formatting in course notes is also used for conclusions and is not sufficient evidence of a term.
   if (/就是|意味着|等于|称为|叫做|表明|说明|可见|换言之/.test(raw)) return false;
   // Reject relationship statements such as proportionality or one quantity depending on another; these are conclusions, not concepts.
-  // 这类是被强调的结论，不是可命名的概念。
+  // These are emphasized conclusions, not named concepts suitable for flashcards.
   if (/只与|仅与|均与|都与|成正比|成反比|与.+有关|与.+无关/.test(raw)) return false;
 
   // 2. Reject section headings mistakenly extracted as terms.
@@ -827,7 +827,7 @@ function looksLikeDefinition(text) {
    * 
    * - A problem prompt, such as a given value followed by a request to calculate a field.
    * - A definition clause that contains a result/definition verb such as "therefore", "equals", or "is".
-   *     是「高斯定律」正文，含"得到/可知/就是/则"这类结论词。
+   * A valid example is a Gauss-law definition containing a conclusion verb such as "therefore", "we obtain", or "is".
    * Earlier versions rejected both forms and dropped a core Gauss-law card.
    */
   if (/^已知/.test(s)) {
@@ -855,27 +855,27 @@ function looksLikeDefinition(text) {
    * Lecture narration describes how the teacher explains something, not what the knowledge is.
    *
    * Real-note evaluation confirmed that such narration should not become a review answer.
-   *   `在讲这两个概念之前，老师先提出**静电场的保守性**，说这是大家很熟悉的概念，
-   *    于是直接给结论：**保守性就意味着旋度为零**`
-   * 这条被当成了「标量电位和电偶极子」的定义——它连主语都不是那个概念。
+   * Example of rejected lecture narration: a sentence describing the order in which the instructor introduces concepts.
+   * The following conclusion may be valid knowledge, but it does not define the heading term.
+   * Treating the sentence as a definition for another term would create an invalid review card.
    *
-   * 判据：以"在讲/讲到/回到/说到/前面提到"开头，或以"老师先/老师又/老师接着"起句。
+   * Reject narration beginning with phrases such as "before discussing" or "returning to", and sentences led by "the instructor first/then".
    */
   if (/^(?:在讲|讲到|回到|说到|前面提到|前面说过|上节课|这节|本节)/.test(s)) return false;
   if (/^老师(?:先|又|接着|再|还|继续|强调|指出|提醒|说)/.test(s)) return false;
 
   /*
-   * 以下两条来自真实课程笔记的实测（18 张卡里的两张坏答案）。
+   * The following examples come from real course notes and represent two invalid cards in an 18-card sample.
    */
 
   // Reject dangling clauses that begin after a sentence boundary.
-  // 开头是"下，"说明它是上一句被截断的后半截；这种答案背了毫无意义。
+  // A fragment beginning with a connective is the continuation of a previous sentence and is not meaningful as a standalone answer.
   if (/^[，,、；;）)]/.test(s)) return false;
   // A sentence ending in "what/how much" is a question, not a definition.
   if (/(?:什么|多少|怎样|如何|是否)[？?]?$/.test(s)) return false;
 
   // Transcription correction notes are for editors, not review material.
-  // 这是给校对者看的，不能当复习材料。
+  // Transcription/editorial notes are for reviewers, not study material.
   if (/^[（(]\s*(?:字幕|听写|转写|原文|疑为|应为|备注)/.test(s)) return false;
   if (/字幕作|听写作|转写作/.test(s)) return false;
 
@@ -943,21 +943,21 @@ function definitionAfter(text, fromIndex) {
     picked = restored;
     break;
   }
-  // 全是引导句 → 退回第一句，交给 looksLikeDefinition 判断
+  // If every candidate is an introductory phrase, fall back to the first sentence and let looksLikeDefinition() decide.
   if (!picked) {
     cursor = 0;
     picked = restore(sentences[0]);
   } else if (skippedFiller) {
-    // 跳过引导句后，剥掉"它说明的事情是："这类引出从句的尾巴
+    // After skipping introductory phrasing, remove tails such as "what it means is:" that only introduce a subordinate clause.
     picked = picked.replace(/^它?(?:说明|描述|表示|指出)的?(?:事情|内容)?是\s*[：:]\s*/, '');
   }
 
   picked = picked.trim();
-  // 以并列连接词开头说明这是别人的后半句，不是它的定义
+  // A sentence beginning with a coordinating conjunction is likely the second half of another sentence, not a definition.
   if (/^(?:和|与|及|或|、)/.test(picked)) return '';
-  // 以**另一个加粗术语**开头，说明这段解释的是那个词而非当前术语
+  // A sentence beginning with another bold term explains that term, not the current one.
   if (/^\*\*/.test(picked)) return '';
-  // 太短的残句不是定义
+  // A fragment that is too short is not a usable definition.
   if (picked.replace(/\s+/g, '').length < 8) return '';
   return picked
     .replace(/^[：:，,\s]+/, '')
@@ -998,7 +998,7 @@ function sectionPathAt(text, position) {
       // Container headings such as "Lesson Notes" and "Course Info" are not section nodes.
       //
       // A previous implementation ignored H2 headings outside the managed lesson-notes section.
-      // 直接分章的课程笔记，章节路径恒为空——概念/公式/例题全部失去章节归属，
+      // Notes that use H2 directly for chapters previously produced an empty section path, leaving concepts, formulas, and examples unassigned.
       // Identically named terms across chapters could then be merged incorrectly.
       stack.length = 0;
       if (title !== '随堂笔记') {
@@ -1269,7 +1269,7 @@ function rebuildFromMarkdown(markdown, options = {}) {
 
   // Find terms in the copy with formulas and inline code masked; formula markers can split the term name.
   // Replace masked spans with equal-length spaces so source offsets remain aligned.
-  // 名字带 `$` 的怪东西）。剥离只替换为等长空格，索引位置保持一致。
+  // Replace masked spans with equal-length spaces so term offsets remain aligned, including terms containing dollar signs.
   const masked = text
     .replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length))
     .replace(/\$\$[\s\S]*?\$\$/g, (m) => ' '.repeat(m.length))
@@ -1280,11 +1280,11 @@ function rebuildFromMarkdown(markdown, options = {}) {
   let match;
   const seen = new Set();
   // A term may appear multiple times; only the first occurrence may provide a usable definition.
-  // 并列句里取不到定义，之后才有 `- **自由电荷**：…` 的正式定义）。
+  // A parallel clause may not contain the definition; a later list item may provide the formal definition for the same term.
   // Collect all occurrences first, then choose the first one with a definition or applicable condition.
   //
   // Include sectionPath in the grouping key; the same term taught in different chapters is two distinct knowledge units.
-  // 是两处独立的知识点，合成一条会让后一章的内容丢失、卡片也失去章节归属。
+  // These are separate knowledge units; merging them would lose the later chapter's content and section attribution.
   // This matches the formula key (expression + sectionPath) and applyDelta key (name + sectionPath).
   // Merge repeated definitions only within the same section.
   const occurrences = new Map();
@@ -1295,8 +1295,8 @@ function rebuildFromMarkdown(markdown, options = {}) {
     if (!nameKey) continue;
     const from = match.index + match[0].length;
     // Use the normalized deduplication key rather than the raw heading.
-    // `2.3 标量电位和电偶极子` 与 `2.3 标量电位和电偶极子：…` 两个变体，
-    // 用原文分组会让同一个概念在"两个章节"下各出一张卡。
+    // Punctuation variants of the same heading can normalize to the same display title.
+    // Group by normalized title and section path so these variants do not create duplicate cards under separate sections.
     // Keep the original heading for display (see sectionPathAt()).
     const sectionKey = sectionPathAt(text, from).map(sectionDedupeKey).map(keyOf).join('/');
     const key = `${nameKey}\u0000${sectionKey}`;
