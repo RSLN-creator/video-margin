@@ -163,7 +163,7 @@ test('待核实项的 evidenceRefs 必须是数组且走证据白名单', () => 
     () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: 'sub-001' }]), { allowedEvidenceIds: allowed }),
     /必须是数组/,
   );
-  // 引用了不存在的证据
+  // References to nonexistent evidence.
   assert.throws(
     () => C.validateNoteDraft(claimDraft([{ claim: 'x', evidenceRefs: ['sub-999'] }]), { allowedEvidenceIds: allowed }),
     /引用了不存在的证据/,
