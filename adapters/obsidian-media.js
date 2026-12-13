@@ -303,10 +303,10 @@ class MediaAdapter {
         var v = document.querySelector('video');
 
         Cross-check the reported part against video.duration; a mismatch means page state has not caught up.
-        During this part-switch window, the reported identity is untrusted.
+        // During this part-switch window, the reported identity is untrusted.
         //
         This check uses only page-provided pages[].duration and video.duration.
-        It requires neither an external request nor a guessed identity.
+        // It requires neither an external request nor a guessed identity.
         if (st.p !== undefined && st.videoData && st.videoData.pages && v && v.duration > 0) {
           var cur = null;
           for (var i = 0; i < st.videoData.pages.length; i++) {
@@ -314,15 +314,15 @@ class MediaAdapter {
           }
           if (cur && cur.duration > 0) {
             var gap = Math.abs(Math.round(v.duration) - cur.duration);
-            Allow a two-second tolerance for minor duration differences between quality levels.
-            Different parts normally differ by much more.
+            // Allow a two-second tolerance for minor duration differences between quality levels.
+            // Different parts normally differ by much more.
             if (gap > 2) { out.stale = true; out.why = 'duration-mismatch:' + Math.round(v.duration) + 'vs' + cur.duration; }
           }
         }
 
-        1) Player-owned state
+        // 1) Player-owned state
         if (st.cid) { out.cid = Number(st.cid); if (st.p !== undefined) out.part = Number(st.p); return JSON.stringify(out); }
-        2) Player global object (available in some versions)
+        // 2) Player global object (available in some versions)
         var idx = NaN;
         try {
           if (window.player && typeof window.player.getCurrentPlayIndex === 'function') {
@@ -330,7 +330,7 @@ class MediaAdapter {
             if (Number.isFinite(idx)) out.part = idx + 1;
           }
         } catch (e) { out.playerError = String((e && e.message) || e); }
-        3) data-cid on the currently highlighted part-list item
+        // 3) data-cid on the currently highlighted part-list item
         var act = document.querySelector('[class*="video-pod__item"].active[data-cid], [class*="active"][data-cid]');
         if (act) { var c = Number(act.getAttribute('data-cid')); if (c) { out.cid = c; return JSON.stringify(out); } }
         return JSON.stringify(out);
@@ -353,9 +353,9 @@ class MediaAdapter {
   }
 
   meta(view) {
-    Without a media view, return empty metadata rather than throwing.
+    // Without a media view, return empty metadata rather than throwing.
     Commands and scripts may run outside a media pane and can handle { title: '', video: '' } explicitly.
-    This avoids throwing and does not interrupt the broader workflow.
+    // This avoids throwing and does not interrupt the broader workflow.
     if (!view) return { title: '', video: '', duration: 0 };
     const type = typeof view.getViewType === 'function' ? view.getViewType() : '';
     const isWebviewer = type === 'webviewer' || type === VIEW_TYPE;
@@ -363,8 +363,8 @@ class MediaAdapter {
     if (mediaFile?.extension && mediaFile.extension !== 'md') {
       return { title: mediaFile.basename, video: `vault:${mediaFile.path}`, duration: 0 };
     }
-    A webviewer view.file may refer to an open Markdown note, not the video source.
-    Trust view.file for mx-url and mx-file views only.
+    // A webviewer view.file may refer to an open Markdown note, not the video source.
+    // Trust view.file for mx-url and mx-file views only.
     const file = !isWebviewer && ['mx-file', 'mx-url'].includes(type) ? view.file || null : null;
     const fm = file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
     const wv = view.containerEl && view.containerEl.querySelector('webview');
@@ -372,31 +372,31 @@ class MediaAdapter {
     Source URL precedence: frontmatter -> current webview URL -> legacy src attribute.
     let src = isWebviewer ? '' : fm.video || fm.media || fm.src || '';
     if (wv) {
-      Bilibili navigation is an SPA transition. The webview src attribute may remain stale after selecting another part.
+      // Bilibili navigation is an SPA transition. The webview src attribute may remain stale after selecting another part.
       getURL() reflects the current page and prevents a new video from being bound to the previous part's note.
       try {
         if (typeof wv.getURL === 'function') src = wv.getURL() || src;
       } catch (error) {
         getURL() may throw during navigation. Fall back to src but retain the diagnostic reason.
-        This helps distinguish an identity mismatch from an unexpected title change.
+        // This helps distinguish an identity mismatch from an unexpected title change.
         this.recordDiagnostic('metaWarnings', { field: 'url', error });
       }
       if (!src) src = wv.getAttribute('src') || wv.src || '';
     }
     if (!src && typeof view.url === 'string') src = view.url;
 
-    Bilibili's URL may lag behind playback by about 1.5 seconds during part changes.
-    Correct the part number with the currently playing cid to avoid misattribution.
+    // Bilibili's URL may lag behind playback by about 1.5 seconds during part changes.
+    // Correct the part number with the currently playing cid to avoid misattribution.
     //
-    Rewrite the URL-derived part only when it conflicts with the verified cid.
-    Leave the identity untouched when both values agree.
+    // Rewrite the URL-derived part only when it conflicts with the verified cid.
+    // Leave the identity untouched when both values agree.
     let playedCid = null;
     let partUnstable = false;
     if (wv && /bilibili\.com/.test(src)) {
       playedCid = this.biliPlayedCidCache?.get(wv) ?? null;
       This synchronous path cannot await; refreshPlayedPart() performs the asynchronous read.
-      Follow refreshes the value before each sample through FollowSession.onBeforeSample.
-      Use the cache here and never guess when no cached value is available.
+      // Follow refreshes the value before each sample through FollowSession.onBeforeSample.
+      // Use the cache here and never guess when no cached value is available.
       if (playedCid?.part && playedCid.hrefP && playedCid.part !== playedCid.hrefP) {
         try {
           const u = new URL(src);
@@ -408,8 +408,8 @@ class MediaAdapter {
           this.recordDiagnostic('metaWarnings', { field: 'part-rewrite', error });
         }
       }
-      Mark unstable identity for the caller to handle explicitly.
-      Do not silently persist evidence with a questionable identity.
+      // Mark unstable identity for the caller to handle explicitly.
+      // Do not silently persist evidence with a questionable identity.
       partUnstable = Boolean(playedCid?.stale);
     }
 
@@ -439,7 +439,7 @@ class MediaAdapter {
       video: L.cleanSourceUrl(src),
       uid: fm['mx-uid'] || '',
       duration: Number(fm.duration) || 0,
-      Lets callers determine whether the current part identity is trusted. Undefined means the check does not apply.
+      // Lets callers determine whether the current part identity is trusted. Undefined means the check does not apply.
       partUnstable: partUnstable || undefined,
     };
   }
@@ -494,7 +494,7 @@ class MediaAdapter {
   async noteFileFor(view, { choose = false, meta = null, force = false } = {}) {
     const resolved = meta || (view ? this.meta(view) : null);
     if (!resolved) return null;
-    Keep media identity (identification/deduplication) separate from note identity (binding/naming).
+    // Keep media identity (identification/deduplication) separate from note identity (binding/naming).
     They differ in per-course mode; see noteKey().
     const videoKey = this.identity(resolved);
     if (!videoKey) return null;
@@ -510,16 +510,16 @@ class MediaAdapter {
     const bound = this.noteBindings.get(key);
     if (!force && !hasExplicit && bound && app.vault.getFileByPath(bound.path) === bound) return bound;
     const files = app.vault.getMarkdownFiles();
-    Match candidates by note identity so later parts can claim a course-level note created while viewing an earlier part.
-    This allows a note created on P3 to be reused by P4.
+    // Match candidates by note identity so later parts can claim a course-level note created while viewing an earlier part.
+    // This allows a note created on P3 to be reused by P4.
     const sameAsNote = (raw) => this.noteKey({ video: raw }) === key;
     const exact = files.filter((file) => {
       const fm = app.metadataCache.getFileCache(file)?.frontmatter;
       return sameAsNote(fm?.video || fm?.media || fm?.src);
     });
     let file = !force && !hasExplicit && exact.length === 1 ? exact[0] : null;
-    Ask about naming collisions as well as multiple candidates.
-    Silently appending (2) can split one course across indistinguishable note files.
+    // Ask about naming collisions as well as multiple candidates.
+    // Silently appending (2) can split one course across indistinguishable note files.
     const wouldCollide = !file && !exact.length && this.notePathCollision(meta);
     const select = choose && (force || hasExplicit
       || (!file && (exact.length || !this.plugin.settings.autoCreateNotes || wouldCollide)));
@@ -546,14 +546,14 @@ class MediaAdapter {
     return file;
   }
 
-  Resolve the canonical path for a note under current naming rules, without collision suffixes.
+  // Resolve the canonical path for a note under current naming rules, without collision suffixes.
   noteTargetPath(meta) {
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
-    Use media identity for naming so the #pN suffix remains available.
+    // Use media identity for naming so the #pN suffix remains available.
     //
     noteKey() removes the part suffix in per-course mode for binding,
     but noteNameFor() needs the part identity to recognize multi-part courses.
-    Passing noteKey would prevent the per-course naming branch from recognizing the part.
+    // Passing noteKey would prevent the per-course naming branch from recognizing the part.
     Keep binding on noteKey and naming on media identity; the two have different responsibilities.
     return L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
   }
@@ -578,7 +578,7 @@ class MediaAdapter {
       return L.courseGroupKey(this.identity({ video: occupiedVideo }))
         !== L.courseGroupKey(this.identity(meta));
     } catch (_) {
-      Directory configuration errors are reported by createMediaNote(), which owns path creation.
+      // Directory configuration errors are reported by createMediaNote(), which owns path creation.
       return false;
     }
   }
@@ -603,15 +603,15 @@ class MediaAdapter {
   async createMediaNote(meta, key) {
     const { vault } = this.plugin.app;
     const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
-    Use logic.notePathFor as the single naming implementation shared by defaults and the settings preview.
-    Do not duplicate filename normalization here or the preview and created filename may diverge.
+    // Use logic.notePathFor as the single naming implementation shared by defaults and the settings preview.
+    // Do not duplicate filename normalization here or the preview and created filename may diverge.
     //
     key is the note identity stored in frontmatter; in per-course mode it has no part suffix.
-    Use media identity for naming so per-course mode can still recognize a part of a multi-part course.
+    // Use media identity for naming so per-course mode can still recognize a part of a multi-part course.
     const base = L.notePathFor({ folder, key: this.identity(meta), title: meta.title }, this.noteNameOptions());
     const prefix = folder ? `${folder}/` : '';
-    Different parts of one course may share a title.
-    On a real collision, append the part number instead of a generic (2) suffix.
+    // Different parts of one course may share a title.
+    // On a real collision, append the part number instead of a generic (2) suffix.
     Add the suffix only on collision; existing note paths remain unchanged.
     const resolvedBase = L.disambiguatePartName(
       base,
@@ -629,7 +629,7 @@ class MediaAdapter {
       try { await vault.createFolder(directory); }
       catch (error) { if (!vault.getFolderByPath(directory)) throw error; }
     }
-    Store both media identity (the exact part) and note identity (the destination note) in frontmatter.
+    // Store both media identity (the exact part) and note identity (the destination note) in frontmatter.
     Media identity identifies the part that produced the segment; note identity selects the destination note.
     return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(this.identity(meta))}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
   }
@@ -829,8 +829,8 @@ class MediaAdapter {
       title: String(info.data.title || ''),
       partTitle: String(page?.part || ''),
       durationSeconds: Number(page?.duration || info.data.duration) || 0,
-      Category, uploader, and description help distinguish explanatory notes from record-style notes.
-      A music video should not be treated as lacking subject knowledge merely because its subtitles contain no formulas.
+      // Category, uploader, and description help distinguish explanatory notes from record-style notes.
+      // A music video should not be treated as lacking subject knowledge merely because its subtitles contain no formulas.
       partition: String(info.data.tname || ''),
       uploader: String(info.data.owner?.name || ''),
       description: String(info.data.desc || '').slice(0, 400),
@@ -855,27 +855,27 @@ class MediaAdapter {
         seasonId = String(byEp.data.season_id || seasonId || '');
         episode = (byEp.data.episodes || []).find((item) => String(item.id) === String(epId)) || null;
       }
-      Do not silently fall back to episode one when an explicit episode ID is absent from the season list.
-      Returning another episode's subtitles is worse than returning no result.
+      // Do not silently fall back to episode one when an explicit episode ID is absent from the season list.
+      // Returning another episode's subtitles is worse than returning no result.
       if (!episode) return null;
     }
     if (!episode && seasonId) {
       const bySeason = await this.fetchJson(wc, `https://api.bilibili.com/pugv/view/web/season?season_id=${seasonId}`, webview, { preferWebview: true });
       if (bySeason?.code === 0 && bySeason.data) {
         seasonData = bySeason.data;
-        A season URL does not identify the currently playing episode.
+        // A season URL does not identify the currently playing episode.
         //
-        Prefer the server-side resume value user_status.progress.last_ep_id.
-        The Bilibili frontend also uses this value when calling setCurrentEp().
-        If unavailable, a fallback to episode one must be marked degraded so callers know
+        // Prefer the server-side resume value user_status.progress.last_ep_id.
+        // The Bilibili frontend also uses this value when calling setCurrentEp().
+        // If unavailable, a fallback to episode one must be marked degraded so callers know
         the episode identity is guessed and must not be used to write notes.
-        Mismatched episode content is more damaging than missing subtitles.
+        // Mismatched episode content is more damaging than missing subtitles.
         const episodes = seasonData.episodes || [];
         Prefer the cid reported by the actual player; it identifies the current episode without guessing.
-        This avoids rejecting follow when the player can identify an episode but the season URL cannot.
+        // This avoids rejecting follow when the player can identify an episode but the season URL cannot.
         The season URL contains no episode number; the previous fallback relied on duration and resume state.
-        A cid maps directly to an episode in the list, so no guess is needed when it is available.
-        If cid is unavailable, retain the existing duration/resume fallback.
+        // A cid maps directly to an episode in the list, so no guess is needed when it is available.
+        // If cid is unavailable, retain the existing duration/resume fallback.
         try {
           const played = await this.biliPlayedCid(view);
           const byCid = played?.cid
@@ -884,18 +884,18 @@ class MediaAdapter {
           if (byCid) episode = byCid;
         } catch (error) {
           Missing player state is not necessarily an error; Cheese pages often expose no data-cid.
-          Continue with duration and resume-position fallbacks, and distinguish an absent cid from
+          // Continue with duration and resume-position fallbacks, and distinguish an absent cid from
           // Distinguish an absent player field from a failed read, which may indicate a host-version compatibility issue.
           this.recordDiagnostic('metaWarnings', { field: 'cheese-cid', error });
         }
         let playingDuration = 0;
         if (!episode) {
-          A season page may rewrite its URL to a concrete episode after playback starts.
-          This page-provided episode identity is authoritative rather than inferred.
-          The start guard must allow the player to complete this navigation before deciding identity.
+          // A season page may rewrite its URL to a concrete episode after playback starts.
+          // This page-provided episode identity is authoritative rather than inferred.
+          // The start guard must allow the player to complete this navigation before deciding identity.
           //
-          Wait at most once and apply a cooldown because cheeseParams runs for every subtitle request.
-          During the cooldown, continue with duration and resume-position fallbacks.
+          // Wait at most once and apply a cooldown because cheeseParams runs for every subtitle request.
+          // During the cooldown, continue with duration and resume-position fallbacks.
           const readPlayedEp = () => {
             const current = String(webview?.getURL?.() || '');
             const playedEpId = /\/cheese\/play\/ep(\d+)/.exec(current)?.[1];
@@ -961,14 +961,14 @@ class MediaAdapter {
         duration: Number(episode.duration) || 0,
         index: Number(episode.index) || null,
         Determine purchase state from season.user_status.payed; do not rely on playable or episode_can_view.
-        Both flags may be true for an unpurchased preview, where only the preview segment is available.
-        Use label and preview_toast only as secondary indicators.
-        They may contain text indicating a preview or purchase requirement.
+        // Both flags may be true for an unpurchased preview, where only the preview segment is available.
+        // Use label and preview_toast only as secondary indicators.
+        // They may contain text indicating a preview or purchase requirement.
         purchase: cheesePurchaseState(seasonData, episode),
         previewToast: episode.preview_toast || '',
-        Report whether the episode identity is verified or guessed when a season URL has no resume position.
-        A fallback to episode one may expose a cid, subtitle track, and duration from another episode.
-        Callers must reject note persistence rather than write episode-one content into another episode's note.
+        // Report whether the episode identity is verified or guessed when a season URL has no resume position.
+        // A fallback to episode one may expose a cid, subtitle track, and duration from another episode.
+        // Callers must reject note persistence rather than write episode-one content into another episode's note.
         guessed: episode.__guessed === true,
       },
       wc,
@@ -989,8 +989,8 @@ class MediaAdapter {
       const local = Number(el?.duration);
       if (Number.isFinite(local) && local > 0) return local;
     } catch (error) {
-      The local video element may be absent or its metadata may not be ready.
-      Record the reason and continue with the API fallback rather than aborting.
+      // The local video element may be absent or its metadata may not be ready.
+      // Record the reason and continue with the API fallback rather than aborting.
       this.recordDiagnostic('durationFallbacks', { error });
     }
     try {
@@ -1038,10 +1038,10 @@ class MediaAdapter {
         return status(result.data?.need_login_subtitle ? 'login' : 'empty');
       }
       const url = new URL(track.subtitle_url, 'https://www.bilibili.com');
-      Prevent cross-part contamination: when the URL contains a cid, it must match the selected part.
-      Bilibili AI subtitle URLs do not include cid in their path or query.
+      // Prevent cross-part contamination: when the URL contains a cid, it must match the selected part.
+      // Bilibili AI subtitle URLs do not include cid in their path or query.
       Treat this as unverifiable rather than mismatched; rejecting these URLs would disable AI subtitles.
-      This would silently turn those courses into subtitle-free videos and reduce note quality.
+      // This would silently turn those courses into subtitle-free videos and reduce note quality.
       const trackCid = Number(url.searchParams.get('cid'));
       if (trackCid && trackCid !== cid) return status('error');
       if (url.protocol !== 'https:' || !/(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)) return status('error');
@@ -1051,12 +1051,12 @@ class MediaAdapter {
         .filter((cue) => Number.isFinite(cue.start) && cue.text);
       if (!cues.length) return status('empty');
       Validate subtitle ownership; real CDN responses have sometimes belonged to other videos.
-      Some sampled responses contained unrelated content rather than the requested course subtitles.
+      // Some sampled responses contained unrelated content rather than the requested course subtitles.
       // The other samples contained unrelated news and award-description text.
-      The URL may not expose a cid, and a shared auth_key can still return unrelated content.
+      // The URL may not expose a cid, and a shared auth_key can still return unrelated content.
       Use duration and title overlap to detect mismatches; prefer no subtitles
       over writing another video's speech into the user's course notes.
-      If title or duration metadata is unavailable, treat ownership as unverifiable rather than falsely rejecting the candidate.
+      // If title or duration metadata is unavailable, treat ownership as unverifiable rather than falsely rejecting the candidate.
       const titleCandidates = [
         info.partTitle,
         info.cheese?.title,
@@ -1078,9 +1078,9 @@ class MediaAdapter {
       if (!verdict.ok) {
         Retry missing or rejected subtitle URLs; a single attempt is not reliable enough.
         // Some attempts returned another video's content or no URL at all.
-        Each retry must refetch player/v2 to obtain a fresh auth_key.
-        Abandoning immediately would turn a transient mismatch into a permanent subtitle failure.
-        Cap retries at four, then return an explicit error so the caller can degrade safely.
+        // Each retry must refetch player/v2 to obtain a fresh auth_key.
+        // Abandoning immediately would turn a transient mismatch into a permanent subtitle failure.
+        // Cap retries at four, then return an explicit error so the caller can degrade safely.
         for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
           const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
           const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
@@ -1145,8 +1145,8 @@ class MediaAdapter {
             if (cs[i] && cs[i].text) out.push({ start: cs[i].startTime, end: cs[i].endTime, text: String(cs[i].text).replace(/<[^>]+>/g, '') });
           }
         } catch (error) {
-          A subtitle-track read failure is recoverable and should not crash the segment.
-          Record the reason and try the next source rather than silently degrading to screenshots only.
+          // A subtitle-track read failure is recoverable and should not crash the segment.
+          // Record the reason and try the next source rather than silently degrading to screenshots only.
           this.recordDiagnostic('cueErrors', { source: 'track', error });
         }
         if (out.length) return out.length ? out : bili;
@@ -1175,8 +1175,8 @@ class MediaAdapter {
             });
           }
         } catch (error) {
-          Record guest-injection failures, such as navigation or a destroyed webContents.
-          Do not misreport a retrieval failure as a video with no subtitles.
+          // Record guest-injection failures, such as navigation or a destroyed webContents.
+          // Do not misreport a retrieval failure as a video with no subtitles.
           this.recordDiagnostic('cueErrors', { source: 'guest', error });
         }
       }
