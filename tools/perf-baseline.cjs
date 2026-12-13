@@ -102,7 +102,7 @@ function makeJob(index, status = JOB_STATUS.COMMITTED) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 1. Job 账本随历史规模增长                                            */
+/* 1. Job ledger scaling with history size                               */
 /* ------------------------------------------------------------------ */
 
 async function measureJobScaling() {
@@ -167,7 +167,7 @@ async function measureJobScaling() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. Vault 笔记扫描                                                    */
+/* 2. Vault note scanning                                                 */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -205,7 +205,7 @@ async function measureVaultScan() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 3. 证据组装与帧选择                                                  */
+/* 3. Evidence assembly and frame selection                               */
 /* ------------------------------------------------------------------ */
 
 async function measureEvidenceAssembly() {
@@ -233,7 +233,7 @@ async function measureEvidenceAssembly() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 4. 音频编码                                                          */
+/* 4. Audio encoding                                                       */
 /* ------------------------------------------------------------------ */
 
 async function measureAudio() {
@@ -262,7 +262,7 @@ async function measureAudio() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 5. dataURL 解码的副本成本                                            */
+/* 5. Copy overhead from data URL decoding                                */
 /* ------------------------------------------------------------------ */
 
 async function measureDataUrl() {
