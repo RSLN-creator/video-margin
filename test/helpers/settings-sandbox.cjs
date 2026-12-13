@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * 设置页沙箱：真实加载 `ui/settings-tab.js` 与 `main.js`，取出设置页与插件类。
+ * Settings-view sandbox: load ui/settings-tab.js and main.js through the real module system and expose the settings view and plugin classes.
  *
- * 为什么需要它（不是"为了复用而抽"）：
- *   断言"设置页里有某个开关"不能用 grep 源码。字符串在、控件没挂上，是这个项目
- *   已经踩过的坑（`allMediaViews()` 被错挂、正则测试一直绿）。唯一可信的判据是
- *   **真跑 `display()`，再看渲染出来的控件表**。
+ * Why this helper exists (not merely to share code):
+ * A source grep cannot prove that a settings toggle is present in the rendered UI. A label can exist in source while the control is never attached,
+ * as happened when allMediaViews() was attached to the wrong object while regex-based tests stayed green. The reliable criterion is to
+ * execute display() and inspect the controls that were actually rendered.
  *
- * 加载方式（Issue #19 后）：模块按职责拆开后，把整份 main.js 丢进 vm 已经不可行——
- *   设置页在 `ui/settings-tab.js`，插件壳在 `main.js`，两者各自 require 自己的依赖。
- *   这里改为真实 `require` 并安装 `obsidian` 替身（test/helpers/obsidian-stub.cjs），
- *   于是测试加载的就是生产加载路径本身。
+ * Loading strategy after issue #19: after the responsibility-based module split, running the entire main.js in a VM is no longer valid;
+ * the settings view lives in ui/settings-tab.js and the plugin shell in main.js, and each requires its own dependencies.
+ * Use real require and install the Obsidian stub from test/helpers/obsidian-stub.cjs,
+ * so the test follows the same module-loading path as production.
  *
- * 假 DOM 只实现 Obsidian 设置页真正用到的 API；漏方法会立刻抛错，不会静默放过。
+ * The fake DOM implements only the APIs used by the Obsidian settings view; missing methods throw immediately instead of being silently ignored.
  */
 
 const fs = require('node:fs');
@@ -23,7 +23,7 @@ const { installObsidianStub, purgeRepoModules } = require('./obsidian-stub.cjs')
 const ROOT = path.join(__dirname, '..', '..');
 const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 
-/** 一个够用的元素：记录子节点、class、文本，支持 Obsidian 的创建/查询习惯。 */
+/** Minimal element implementation that records children, classes, and text while supporting Obsidian's creation and query patterns. */
 class FakeEl {
   constructor(tag = 'div') {
     this.tagName = String(tag).toUpperCase();
@@ -47,11 +47,11 @@ class FakeEl {
   set cls(value) { this.classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
 
   /**
-   * 与真实 DOM 一致：自身文本 + 所有后代文本。
+   * Match real DOM behavior: combine the element's own text with text from all descendants.
    *
-   * 为什么必须有：加图标后标签按钮的直接文本为空，文字跑进了子 span。
-   * 只实现 `text` 的替身会让 `button.textContent` 恒为 undefined，
-   * 于是"主题名"这类断言全部拿到空串——那是替身的缺口，不是产品的缺陷。
+   * This is required because tab buttons have no direct text after icons are added; the label is rendered inside a child span.
+   * A stub that implements only text would make button.textContent remain undefined,
+   * causing assertions about topic names to receive empty strings. That would be a stub defect, not a product defect.
    */
   get textContent() {
     const self = this.text || '';
@@ -90,7 +90,7 @@ class FakeEl {
   click() { this.onclick?.({ preventDefault() {} }); }
   appendChild(child) { this.children.push(child); return child; }
 
-  /** 深度优先收集所有后代里满足条件的元素。 */
+  /** Collect all matching descendants using depth-first traversal. */
   findAll(predicate) {
     const out = [];
     const walk = (node) => {
@@ -105,15 +105,15 @@ class FakeEl {
 }
 
 /**
- * 假 Setting。记录每一条设置项的名字、描述与挂了什么控件。
+ * Fake Setting implementation that records each setting's name, description, and attached control.
  *
- * `control.field` 的来历：设置页写的是 `toggle.setValue(this.plugin.settings.visualAssets)`，
- * 录制器看不到"这是哪个字段"。做法是把 settings 包成 Proxy 记录属性读取，
- * 在 `cb` 执行期间抓到的那个字段名就是这条设置项绑定的字段。
- * 这比在测试里按中文标题猜字段可靠——标题可以改，绑定关系不能。
+ * The source of control.field: the settings view calls toggle.setValue(this.plugin.settings.visualAssets),
+ * which does not identify the setting field to this recorder. Wrap settings in a Proxy to record property reads
+ * and use the property read during the callback as the field bound to that control.
+ * This is more reliable than inferring fields from localized setting titles: titles may change, but bindings must not.
  */
 function makeSettingRecorder(records, state) {
-  /** 跑一次 cb，返回它在 settings 上读到的字段名。 */
+  /** Run a setting callback and return the field name it reads from settings. */
   const track = (cb) => {
     state.lastRead = null;
     if (typeof cb === 'function') cb(state.pendingControl);
@@ -124,8 +124,8 @@ function makeSettingRecorder(records, state) {
       this.settingEl = new FakeEl('div');
       this.settingEl.addClass('setting-item');
       containerEl.children.push(this.settingEl);
-      // Obsidian 真实结构里 descEl / controlEl 是 Setting 自带的容器，
-      // 设置页会往 descEl 里塞动态内容（费用估算、视觉状态）。缺了它 display() 就崩。
+      // In Obsidian, descEl and controlEl are containers provided by Setting itself.
+      // The settings view inserts dynamic content (cost estimates and visual status) into descEl; display() fails if it is missing.
       this.descEl = this.settingEl.createDiv({ cls: 'setting-item-description' });
       this.controlEl = this.settingEl.createDiv({ cls: 'setting-item-control' });
       this.record = { name: '', desc: '', controls: [], containerEl };
@@ -141,7 +141,7 @@ function makeSettingRecorder(records, state) {
       return this;
     }
 
-    /** 统一的控件装配：先建控件、登记、再跑 cb 并记录字段绑定。 */
+    /** Shared control setup: create the control, register it, run its callback, and record the field binding. */
     bind(kind, control, cb) {
       this.current.controls.push(control);
       state.pendingControl = control;
@@ -226,18 +226,18 @@ function makeSettingRecorder(records, state) {
 }
 
 /**
- * 加载设置页类与插件类。
+ * Load the settings-view class and plugin class.
  *
- * 为什么两个类一起返回：设置页的 `display()` 会读 `plugin.settings`、
- * 会调 `plugin.saveData`，而这些成员的定义在插件壳里。分开加载会让测试
- * 自己再造一份"看起来一样"的替身，那正是假绿的来源。
+ * Return both classes together because settings-view display() reads plugin.settings
+ * and calls plugin.saveData, both of which are defined by the plugin shell. Loading the classes separately would force the test
+ * to create another look-alike stub, which is a common source of false-green tests.
  */
 function loadSettingTab() {
   const records = [];
   const notices = [];
   /**
-   * 录制器状态：`pendingControl` 是当前正在装配的控件，`lastRead` 是
-   * cb 执行期间从 `settings` 上读到的字段名。两者一起决定了"这条设置项绑哪个字段"。
+   * Recorder state: pendingControl is the control currently being assembled, and lastRead is
+   * the settings field read while its callback runs. Together they identify the field bound to the setting.
    */
   const state = { lastRead: null, pendingControl: null };
 
@@ -256,7 +256,7 @@ function loadSettingTab() {
   return { SettingTab, PluginClass, records, notices, state, uninstall, obsidian: null, sandbox: null };
 }
 
-/** 造一个够 display() 跑完的插件替身。 */
+/** Create a plugin stub with the members required for display() to complete. */
 function makePlugin(overrides = {}, state = null) {
   const saved = [];
   const baseSettings = {
@@ -289,8 +289,8 @@ function makePlugin(overrides = {}, state = null) {
     imageSearchPersonalStudy: false,
     ...(overrides.settings || {}),
   };
-  // settings 包一层 Proxy：只为记录"控件装配时读了哪个字段"，
-  // 读写行为与普通对象完全一致（get 返回原值，set 落回原对象）。
+  // Wrap settings in a Proxy only to record which field is read while a control is assembled;
+  // preserve ordinary object semantics: get returns the original value and set writes through to the original object.
   const settings = state
     ? new Proxy(baseSettings, {
       get(target, key) {
@@ -318,12 +318,12 @@ function makePlugin(overrides = {}, state = null) {
   return { plugin, saved };
 }
 
-/** 真跑一遍 display()，返回设置项表与容器。 */
+/** Execute display() and return the rendered setting rows and containers. */
 function render(overrides) {
   const { SettingTab, records, notices, obsidian, state, uninstall } = loadSettingTab();
   const { plugin, saved } = makePlugin(overrides, state);
-  // VMSettingTab 的构造签名是 constructor(plugin)（它自己从 plugin 取 app，
-  // 多传一个 app 会让 this.plugin 绑成 app —— 那正是第一次跑出来的真实崩溃。
+  // VMSettingTab takes constructor(plugin) and reads app from the plugin instance itself;
+  // passing app as a second argument would make this.plugin refer to app, reproducing the real constructor crash found earlier.
   const tab = new SettingTab(plugin);
   tab.display();
   return { tab, plugin, records, notices, saved, obsidian, container: tab.containerEl, uninstall };
