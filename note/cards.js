@@ -1,24 +1,24 @@
 'use strict';
 
 /**
- * 复习卡：两类卡（记忆卡 / 输出卡），数量由可考单元决定，不乘固定系数。
+ * Review cards: two card types (recall / output). The count is determined by examinable units, not by a fixed multiplier.
  *
- * 这个模块是什么：单元清单 → 卡片渲染 → Spaced Repetition 格式校验 → 独立文件内容。
+ * This module turns a study-unit list into rendered cards, validates the Spaced Repetition format, and produces a standalone file.
  *
- * 关键数据流：笔记正文 + 课程上下文 → 单元清单 → renderCards → validateCards
- * → 独立 <课程>-复习卡.md。
+ * Data flow: note body + course context -> study units -> renderCards -> validateCards
+ * -> standalone `<course>-review-cards.md` file.
  *
- * 不可违反的约束：
- *   - 不写死张数。一个可考单元最多两张：记忆卡 + 输出卡。
- *   - 输出卡只在有推导/条件/例题时才出——不是每个概念都值得要求推导。
- *   - 卡片写独立文件，绝不进入主笔记 —— SR 全文扫描会把孤立 `?` 行当分隔符。
- *   - 卡片正文中的 `?` 必须替换为全角，空行必须折叠。
+ * Invariants:
+ *   - Never hard-code a card count. Each examinable unit produces at most two cards: one recall card and one output card.
+ *   - Generate an output card only when the unit has a derivation, conditions, or an example; not every concept requires a derivation.
+ *   - Write cards to a separate file, never into the main note; SR scans the whole file and treats standalone `?` lines as delimiters.
+ *   - Replace `?` characters in card text with their full-width form and collapse blank lines.
  */
 
 const { requireNonEmptyString } = require('../contracts');
 const { createHash } = require('node:crypto');
 
-/** 硬上限，防止一节课产出上百张卡。超出按权重截断并记入待补卡。 */
+/** Hard limit to prevent a single lesson from producing hundreds of cards. Truncate by priority and record omitted units for later review. */
 const MAX_CARDS_PER_COURSE = 60;
 
 const UNIT_KIND = Object.freeze({
@@ -28,7 +28,7 @@ const UNIT_KIND = Object.freeze({
   CONTRAST: 'contrast',
 });
 
-/** 该单元是否值得出输出卡（要求独立推导/解释/应用）。 */
+/** Whether a unit warrants an output card (requires independent derivation, explanation, or application). */
 function deservesOutputCard(unit) {
   if (!unit) return false;
   if (unit.kind === UNIT_KIND.FORMULA) return Boolean(unit.conditions || unit.derivation);
@@ -37,7 +37,7 @@ function deservesOutputCard(unit) {
   return false;
 }
 
-/** 单元权重：决定截断时先保谁。有推导与例题的优先。 */
+/** Unit priority used during truncation. Units with derivations and examples take precedence. */
 function unitWeight(unit) {
   let weight = 1;
   if (unit.kind === UNIT_KIND.EXAMPLE) weight += 3;
@@ -47,7 +47,7 @@ function unitWeight(unit) {
   return weight;
 }
 
-/** 清洗卡片文本：折叠空行、替换孤立问号、去代码围栏。 */
+/** Clean card text by collapsing blank lines, replacing standalone question marks, and removing code fences. */
 function sanitizeCardText(text) {
   return String(text == null ? '' : text)
     .replace(/\r\n/g, '\n')
@@ -62,14 +62,14 @@ function sanitizeCardText(text) {
 }
 
 /**
- * 渲染卡片。
+ * Render cards.
  *
- * 多行 `?` 语法：问题多行，单独一行 `?`，答案多行。
- * 问题与答案都必须非空；任一为空则丢弃该卡。
+ * Multiline `?` syntax: the question may span multiple lines, followed by a standalone `?` line and a multiline answer.
+ * Both question and answer must be non-empty; discard a card if either is empty.
  *
- * @param {Array<object>} units 单元清单
+ * @param {Array<object>} units Study-unit list
  * @param {object} [options]
- * @param {string} [options.deck] 牌组名（写入 #flashcards/<deck>）
+ * @param {string} [options.deck] Deck name written to #flashcards/<deck>
  * @returns {{ cards:Array, skipped:Array, truncated:boolean }}
  */
 function renderCards(units, options = {}) {
@@ -77,7 +77,7 @@ function renderCards(units, options = {}) {
   const maxCards = Number.isInteger(options.maxCards) ? options.maxCards : MAX_CARDS_PER_COURSE;
   const list = Array.isArray(units) ? units : [];
 
-  // 截断：按权重排序后取前 N 个单元，保持原顺序输出
+  // Truncation: select the first N units by priority, then preserve their original order in the output.
   let kept = list;
   let truncated = false;
   const projected = list.reduce((sum, unit) => sum + 1 + (deservesOutputCard(unit) ? 1 : 0), 0);
@@ -119,7 +119,7 @@ function renderCards(units, options = {}) {
       sourceUnitId: String(unit.unitId || '').trim(),
     };
 
-    // 记忆卡：每个单元一张
+    // Recall card: one per unit.
     const recallFront = sanitizeCardText(unit.recallQuestion || questionFor(unit));
     const recallBack = sanitizeCardText(unit.answer || answerFor(unit));
     if (recallFront && recallBack) {
