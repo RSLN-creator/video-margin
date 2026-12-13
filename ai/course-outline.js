@@ -1,24 +1,24 @@
 'use strict';
 
 /**
- * 课程大纲：先让模型看整门课的字幕，产出一份知识点清单，后续每段按它组织。
+ * Course outline: inspect the full course transcript once and produce a topic list to guide later segments.
  *
- * 这个模块是什么：**纯函数**——把课程字幕压成一次请求、把返回 JSON 压成
- * 可注入提示词的短大纲。不调模型、不读盘。
+ * This module contains **pure functions** that compress course subtitles into one request and convert the returned JSON into
+ * a compact outline that can be injected into later prompts. It does not call the model or access disk.
  *
- * 为什么需要（真实问题）：分段生成时每段只看得到自己那几分钟，
- * 于是同一门课的框架被反复介绍、章节名各写各的。给一份全局大纲，
- * 模型知道"这门课一共讲什么、这段是第几块"，比在提示词里加十条禁令有效。
+ * Why this is needed: during segmented generation, each request sees only its own few minutes of the course,
+ * so the course structure is repeatedly reintroduced and section names drift between segments. A global outline lets
+ * the model understand the course as a whole and where the current segment belongs, which is more effective than adding many prompt prohibitions.
  *
- * 不可违反的约束：
- *   - 只写字幕里真实出现的内容；解析失败或没有足够字幕时返回空，不阻塞生成。
- *   - 大纲是**建议结构**，允许模型按实际内容调整，不强制对齐。
+ * Invariants:
+ * - Include only content present in the transcript. Return an empty result when parsing fails or there is insufficient subtitle evidence; do not block note generation.
+ * - Treat the outline as a **suggested structure**. The model may adapt it to the actual evidence; exact alignment is not required.
  */
 
 const OUTLINE_SYSTEM = '你是课程笔记的结构编辑。把课程字幕整理成一份知识点大纲，供后续分段写作参考。';
 const MAX_OUTLINE_TRANSCRIPT_CHARS = 60000;
 
-/** 字幕少于这个条数时不值得单独跑一次大纲（信息量太少）。 */
+/** Do not make a separate outline request when the transcript contains fewer than this many cues. */
 const MIN_CUES = 20;
 
 function shouldBuildOutline(rows) {
@@ -26,10 +26,10 @@ function shouldBuildOutline(rows) {
 }
 
 /**
- * @param {Array<{startMs?:number,start?:number,text?:string}>} rows 按时间排序的字幕
+ * @param {Array<{startMs?:number,start?:number,text?:string}>} rows Subtitle cues sorted by time
  * @param {string} [title]
  * @param {object} [videoMeta] Media metadata such as category, uploader, description, part title, and comments
- * @returns {string} 发模型的 user 消息
+ * @returns {string} User message sent to the model
  */
 function buildOutlineMessage(rows, title = '', videoMeta = null) {
   const list = (Array.isArray(rows) ? rows : [])
@@ -120,13 +120,8 @@ function sampleTranscript(lines, maxChars = MAX_OUTLINE_TRANSCRIPT_CHARS) {
 }
 
 /**
- * 把模型返回的大纲整理成可注入的短文本；结构不对就返回空串。
- * @param {string} raw
- * @returns {string}
- */
-/**
- * 容错解析模型输出：max_tokens 截断时 JSON.parse 会失败，整份大纲被丢掉（实测常见）。
- * 这里先补齐最后一个完整对象的括号，再退回正则抽取标题。
+ * Parse model output defensively: max_tokens truncation makes JSON.parse fail and can discard the entire outline, which occurs in practice.
+ * First try to close the last complete object, then fall back to extracting titles with a regular expression.
  */
 function parseOutlineLoose(raw) {
   const failures = [];
@@ -155,6 +150,14 @@ function parseOutlineLoose(raw) {
   return items.length ? { outline: items } : null;
 }
 
+/**
+ * Format the model outline as compact text that can be injected into later prompts.
+ * Return an empty string when the parsed structure contains no usable outline or plan.
+ *
+ * @param {string} raw Raw model response
+ * @param {object} [context] Course identity metadata used when reconciling the suggested plan
+ * @returns {string} Compact outline text, or an empty string when no usable content exists
+ */
 function formatOutline(raw, context = {}) {
   const parsed = parseOutlineLoose(raw);
   if (!parsed) return '';
