@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * 成对盲评运行器。
+ * Paired blind-evaluation runner.
  *
- * 真实模型 API 调用只在用户本地显式运行；CI 只测试纯函数/格式。
- * 默认使用冻结的 3.5.1 baseline 与当前候选 prompt 模块。
+ * Live model API calls run only when explicitly invoked on the user's local machine; CI tests pure functions and output formats only.
+ * By default, use the frozen 3.5.1 baseline and the current candidate prompt module.
  *
- * 示例：
+ * Example:
  *   DEEPSEEK_API_KEY=... node tools/golden-set-paired-live.cjs --limit 2 --runs 2
  *   node tools/golden-set-paired-live.cjs --samples /private/eval/samples.json --runs 3
  *
- * --samples JSON 可以是数组或 { "samples": [...] }。
- * 每个样本至少包含 key 与 subtitles/frames，并且必须显式标注 provenance。
- * real-course / real-media 样本应仅在你有权发送给 DeepSeek 并授权给评审者阅读时使用。
+ * The `--samples` JSON can be an array or an object shaped as `{ "samples": [...] }`.
+ * Each sample must include at least a `key` and `subtitles`/`frames`, and must explicitly declare its provenance.
+ * Use `real-course` / `real-media` samples only when you have permission to send them to DeepSeek and authorize reviewers to read them.
  *
- * 输出写到操作系统临时目录（或 --out-dir），避免把真实课堂材料误提交进仓库：
- *   *.reviewer-*.json：匿名评审包，可单独交给不同评审者
- *   *.blind-key.json：私有映射，全部评审完成前不得分享
- *   *.raw.json：包含 baseline/candidate 标签及模型元数据，只有协调者可读
+ * Write output to the operating system's temporary directory (or `--out-dir`) to avoid accidentally committing real classroom material:
+ *   `*.reviewer-*.json`: anonymized review packages that can be shared with individual reviewers.
+ *   `*.blind-key.json`: private mapping; do not share until all reviews are complete.
+ *   `*.raw.json`: contains baseline/candidate labels and model metadata; only the coordinator may read it.
  */
 
 const fs = require('node:fs');
