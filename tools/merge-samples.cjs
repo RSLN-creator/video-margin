@@ -41,7 +41,7 @@ const formulaGuard = r('ai/formula-guard');
 const { createMediaFingerprint, JOB_STATUS } = r('contracts');
 
 /* ------------------------------------------------------------------ */
-/* 模型调用                                                            */
+/* Model invocation. */
 /* ------------------------------------------------------------------ */
 
 function postJson(url, body, headers, timeoutMs = 120000) {
@@ -108,7 +108,7 @@ function makeModel(apiKey) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 协调器 harness                                                      */
+/* Coordinator harness. */
 /* ------------------------------------------------------------------ */
 
 const NOTE = '课程/合并样本.md';
@@ -229,7 +229,7 @@ function ingestInput(range, subtitles, { jobId } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 6 类样本（证据为真实课堂字幕风格的内容）                             */
+/* Six test scenarios using classroom-style source evidence. */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -342,7 +342,7 @@ const SAMPLES = [
 ];
 
 /* ------------------------------------------------------------------ */
-/* 判定                                                                */
+/* Evaluation. */
 /* ------------------------------------------------------------------ */
 
 /** Create a clean starting note with only frontmatter, the lesson-note heading, and one handwritten line. */
