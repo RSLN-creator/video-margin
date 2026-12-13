@@ -205,13 +205,13 @@ function questionFor(unit) {
    * Choose a concept-card question based on the information actually available, rather than always asking "What is X?".
    *
    * The user explicitly requires questions to go beyond "What is this concept?" and identify sub-concepts and their conditions.
-   * 但"具体"不能靠编——只有在课堂记录真的给了条件/关系时才能问条件/关系，
-   * 否则答案会是空的，那正是"没有学习价值的卡"。
+   * Specificity must not be invented: ask about conditions or relationships only when the classroom record actually provides them,
+   * or the answer will be empty, producing a card with no learning value.
    *
-   * 三种情况：
-   *   - 有条件：问"成立条件是什么"（答案=条件句，问答不同向）；
-   *   - 有关系：问"与哪些概念相关、怎么相关"；
-   *   - 都只有定义：退化为定义题，但仍点明所属章节，让卡片带着上下文。
+   * Three cases:
+   * - If conditions exist, ask for the conditions; the answer is the actual condition statement, not a restatement of the question.
+   * - If relationships exist, ask which concepts are related and how.
+   * - If only a definition exists, use a definition question but still identify the chapter so the card retains context.
    */
   const hasConditions = Boolean(String(unit.conditions || '').trim());
   const hasRelations = Boolean(String(unit.relations || '').trim());
@@ -248,7 +248,7 @@ function outputQuestionFor(unit) {
     const statement = String(unit.question || '').trim();
     // StudyUnit.name is often just the first 60 chars of questionSummary.
     // Use the full statement once instead of printing its prefix a second time.
-    // 与 recall 卡同一原则：题干只出现一次，问句直接指向"不看答案重做"。
+    // Follow the same rule as recall cards: show the problem once and ask the learner to solve it again without viewing the answer.
     const material = statement || title;
     return `${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
   }
@@ -262,8 +262,8 @@ function outputAnswerFor(unit) {
 }
 
 /**
- * 生成独立复习卡文件内容。
- * 首行牌组标签必须在 `#flashcards` 命名空间下，SR 才认。
+ * Generate the content of a standalone review-card file.
+ * The first-line deck tag must use the #flashcards namespace for Spaced Repetition to recognize it.
  */
 function formatTimestamp(ms) {
   if (!Number.isInteger(ms) || ms < 0) return '';
@@ -307,10 +307,10 @@ function safeCardImagePaths(card) {
 }
 
 /**
- * 只输出课程根标签（不带章节）。
+ * Emit only the course-level deck tag, without a chapter.
  *
- * 用在文件第一行：Spaced Repetition 要求标签出现在文件开头，
- * 否则整份文件不会被解析成卡片（真机实测，见 buildCardsFile 注释）。
+ * This tag is written on the first line because Spaced Repetition requires it at the start of the file;
+ * otherwise the plugin will not parse the file as cards (verified on a real device; see the buildCardsFile comment).
  */
 function deckTagForCourse(deck) {
   const root = String(deck || '').trim()
@@ -546,15 +546,15 @@ function preserveExistingCardState(cards, existingMarkdown) {
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
   const lines = [];
   /*
-   * 牌组标签必须是**文件第一行**。
+   * The deck tag must be the first line of the file.
    *
-   * 这是真机实测出来的硬约束（#38）：先前把标签放在标题、来源、说明之后
-   * （第 7 行左右），Spaced Repetition 完全没解析出任何卡片——
-   * 它的 `fullDeckTree` 里根本没有本课程的牌组，卡片一张都不进复习队列。
-   * 同一个 Vault 里能被识别的旧卡片文件，标签都在第 1 行。
+   * This is a real-device constraint verified in #38. Previously, the tag appeared after the title, source, and description
+   * (around line 7), and Spaced Repetition failed to parse any cards.
+   * The course deck was absent from fullDeckTree, so none of the cards entered the review queue.
+   * Existing card files recognized in the same vault all place the tag on line 1.
    *
-   * 为什么先前没人发现：单测只检查"文件里有没有 #flashcards 标签"，
-   * 那对位置毫无要求；而"SR 会不会认"必须在真实插件里才测得出。
+   * Why this went unnoticed: unit tests checked only whether the file contained a #flashcards tag,
+   * without checking its position. Whether Spaced Repetition recognizes the file can be established only in the real plugin.
    */
   lines.push(deckTagForCourse(deck), '');
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
@@ -568,12 +568,12 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     const sectionKey = sectionPath.join('/');
     if (sectionKey !== previousSection) {
       /*
-       * 换章节时必须重新声明标签。
+       * Re-declare the deck tag whenever the chapter changes.
        *
-       * SR 的标签作用域是"从这里开始往下，直到下一个标签"。
-       * 只在文件开头写一次课程根标签，后面章节的卡片就会全部落进课程牌组、
-       * 章节子牌组永远是空的；反过来只在章节处写，前面已写好的卡片会归错。
-       * 每换一次章节就补一行标签，作用域才对得上。
+       * Spaced Repetition tag scope applies from the tag line downward until the next tag.
+       * If only the course-level tag appears at the top of the file, cards in later chapters all remain in the course deck
+       * and chapter subdecks stay empty. Conversely, declaring tags only at chapter boundaries misassigns earlier cards.
+       * Add one tag line at each chapter boundary so tag scope matches the intended deck hierarchy.
        */
       lines.push(deckTagForSection(deck, sectionPath), '');
       lines.push('## ' + sectionLabel, '');
@@ -611,7 +611,7 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
 }
 
 /**
- * 校验：张数一致、无空答案、无孤立分隔符导致的额外卡。
+ * Validate that the card count matches, answers are non-empty, and stray separators do not create extra cards.
  * @returns {{ok:boolean, reasons:string[], detectedCount:number}}
  */
 function validateCards(content, expectedCount) {
@@ -627,7 +627,7 @@ function validateCards(content, expectedCount) {
     reasons.push(`分隔符数量 ${detected} 与预期卡数 ${expectedCount} 不一致`);
   }
 
-  // 每个 `?` 前后必须都有非空内容
+  // Require non-empty content on both sides of every question separator.
   for (let i = 0; i < lines.length; i += 1) {
     if (lines[i].trim() !== '?') continue;
     let before = i - 1;
@@ -639,13 +639,13 @@ function validateCards(content, expectedCount) {
   }
 
   if (/^\s*\?\s*$/m.test(text.replace(/^.*\?.*$/gm, (m) => (m.trim() === '?' ? m : ''))) === false && expectedCount > 0) {
-    // 兜底提示，不重复报错
+    // Fallback hint; avoid reporting the same error twice.
   }
 
   return { ok: reasons.length === 0, reasons, detectedCount: detected };
 }
 
-/** 待补卡清单：被截断掉的单元，用户可手动展开。 */
+/** List study units omitted by truncation; users can expand this list manually. */
 function pendingUnits(units, cards) {
   const covered = new Set(cards.map((c) => c.unitKind + ':' + c.front));
   return units.filter((unit) => {
