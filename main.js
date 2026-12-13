@@ -223,7 +223,7 @@ class VideoMarginPlugin extends Plugin {
     //
     // The toolbar collapses after follow starts, so users need a persistent way to reopen it without searching the command palette.
     // The status bar is the always-visible Obsidian entry point; use it to show follow state and stop follow.
-    // 这里让它同时承担"看当前状态"和"停止跟随"两个职责。
+    // Use the status bar to display the current follow state and stop follow.
     // Create sessions before syncing the status bar because synchronization runs before pipeline assembly.
     // Bind methods used as event/timer callbacks because Obsidian does not guarantee that callback `this` is preserved.
     this.sessions = new Map();
@@ -346,18 +346,18 @@ class VideoMarginPlugin extends Plugin {
         getModel: () => this.model,
         // User writing preferences (F-02) were previously missing from production requests.
         // The settings text affected only the retired pipeline and Golden Set evaluation.
-        // "用户是否真的写过偏好"，管道侧只按原文注入。
+        // This layer decides whether the user supplied a custom preference; the pipeline receives only the original preference text.
         //
         // Match the legacy behavior: a value equal to the built-in default is not a custom preference.
         // Injecting the built-in prompt again after the system constraints would waste tokens and change the request tone.
-        // 再复述一遍默认规则，既占预算也改变语气。
+        // Injecting the built-in prompt again after system constraints wastes tokens and changes the request tone.
         getPreferences: () => this.customPrompt(),
         onState: (snapshot) => { this.lastPipelineState = snapshot; },
       });
       if (!created.enabled) {
         // At this point, the only remaining disallowed case is a real user vault without explicit authorization.
         // This is a security boundary, not an assembly error; tell the user that follow will not write notes.
-        // 而不是让他点开始跟随之后看到一串无从解释的失败。
+        // Explain the authorization boundary before the user starts follow rather than showing an unexplained failure afterward.
         this.pipelineLink = { kind: LINK_KIND.UNAUTHORIZED, detail: created.reason };
         new Notice(`Video Margin：${created.reason}。跟随不会写入笔记，请在设置里确认库授权。`);
         return;
@@ -398,7 +398,7 @@ class VideoMarginPlugin extends Plugin {
       this.pipelineLink = { kind: LINK_KIND.FAILED, detail: error.message };
       console.error('[video-margin] 2.0 装配失败', error);
       // Report failure to assemble the only supported pipeline immediately so users do not assume notes are being written.
-      // 直到发现一整节课都没写进笔记。
+      // Otherwise users may assume the plugin is working until an entire lesson has gone unwritten.
       this.notifyError('插件启动', error, '检查授权与设置', 9000);
     }
   }
@@ -412,7 +412,7 @@ class VideoMarginPlugin extends Plugin {
   async drainPipeline2() {
     if (!this.pipeline2) {
       // Do not refer to the removed pipeline-enable setting; report the actual reason for the unavailable action.
-      // 那句话会把用户引到一个不存在的设置项上。只说真实原因。
+      // Do not direct users to a settings control that no longer exists; report the actual reason.
       new Notice(describePipelineLink(this.pipelineLink, { vaultName: this.app?.vault?.getName?.() }).title);
       return;
     }
@@ -578,7 +578,7 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  /** 正在跟随的视频路数。设置页用它决定"停止跟随"是否可用。 */
+  /** Return the number of videos currently being followed; settings uses it to decide whether Stop Follow is available. */
   activeFollowCount() {
     let count = 0;
     for (const s of this.sessions.values()) if (s.enabled && s.follow) count += 1;
@@ -1044,11 +1044,11 @@ class VideoMarginPlugin extends Plugin {
 
   /* ---------------- UI synchronization ---------------- */
   /**
-   * 扫描工作区里所有媒体视图（不只活动 leaf）。
+   * Find every media view in the workspace, not only the active leaf.
    *
-   * 唯一实现在 MediaAdapter 上（`viewOfBinding` 直接调它）。
-   * 这里只做转发，不复制一份逻辑——两套实现迟早会漂移，
-   * 而漂移的后果是"某个调用方永远找不到视图"这种静默失败。
+   * MediaAdapter owns the authoritative implementation used by viewOfBinding().
+   * Keep this plugin method as a forwarding facade; duplicating the scan here
+   * would allow two implementations to drift and silently miss views.
    */
   allMediaViews() {
     // 装配完成前 media 可能还不存在；状态栏同步会早于装配调用到这里。
@@ -1290,12 +1290,12 @@ class VideoMarginPlugin extends Plugin {
     bar.addEventListener('pointerleave', () => {
       s.hoverBar = false;
       /*
-       * 不要把折射层整个删掉。
+       * Keep the refraction layer mounted rather than removing it.
        *
-       * 工具栏平时是常驻可见的：鼠标移开就删 canvas，等于用户看到的绝大多数时间
-       * 都只是 CSS backdrop-blur——那正是"普通半透明模糊冒充 Liquid Glass"。
-       * 视频画面在播放中会变，所以移开后要**重画**一次新采样，而不是留着旧帧
-       * 或直接清空；面板打开时同样保持 bar 层可用。
+       * The toolbar is normally visible. Removing the canvas when the pointer leaves would leave it as a CSS backdrop blur most of the time.
+       * That would present an ordinary translucent blur instead of the requested Liquid Glass refraction.
+       * Refresh the sample after pointer exit because the video keeps changing; do not retain a stale frame or clear the canvas.
+       * Keep the bar layer available while the panel is open as well.
        */
       s.lastInteractAt = Date.now();
       if (!s.panel) this.refreshGuestGlass(s);
@@ -1303,7 +1303,7 @@ class VideoMarginPlugin extends Plugin {
     bar.addEventListener('pointerdown', (event) => { if (event.pointerType !== 'touch' || !s.collapsed) touched(); });
     bar.addEventListener('focusin', touched);
 
-    // 收起态点状态栏展开；点眼睛仍然只管跟随开关
+    // In collapsed mode, the status bar expands the toolbar; the eye icon continues to control follow only.
     status.setAttribute('aria-label', '展开跟随工具栏');
     status.addEventListener('click', (e) => {
       if (!s.collapsed) return;
@@ -1315,8 +1315,8 @@ class VideoMarginPlugin extends Plugin {
     this.bindFairy(s);
 
     /*
-     * 关键：标题栏是纯色（浅色主题为白），玻璃叠在纯色上等于看不见。
-     * 所以把工具栏「浮」到视频上方并居中——折射才有内容可折。
+     * The title bar is a solid color (white in light themes), so a glass layer over it has no background detail to refract.
+     * Float and center the toolbar over the video so the refraction samples meaningful pixels.
      */
     this.applyLayout(s);
     /*
@@ -1324,9 +1324,9 @@ class VideoMarginPlugin extends Plugin {
      *
      * The DOM may be rebuilt after mount(), detaching the captured video element before loadeddata fires.
      * A one-shot timeout may run while readyState is still zero, leaving no later opportunity to capture a frame.
-     * 落在 readyState=0 的时刻，之后再也没有第二次机会。
+     * A one-shot timeout may run while readyState is still zero, leaving no later opportunity to capture a frame.
      * Without a later retry, the toolbar would remain a CSS backdrop blur rather than sampling the live video for refraction.
-     * 而用户明确区分过"真实折射"与"普通模糊"（#22）。
+     * Users explicitly distinguish real refraction from ordinary blur (Issue #22).
      * Let tick() retry whenever the toolbar is visible but the warp canvas is missing.
      */
     let hold;
@@ -1648,8 +1648,8 @@ class VideoMarginPlugin extends Plugin {
            * 工具栏浮在深色视频画面上时仍是深色文字——真机截图里"未开启"
            * 压在深红渐变上几乎看不见。
            *
-           * 阈值 0.55：低于它视为深背景，切浅色文字。这个值不是拍脑袋——
-           * WCAG 对比度 4.5:1 在中等灰（约 0.18 亮度）附近对黑白两色都最吃紧，
+           * A luminance threshold of 0.55 distinguishes dark backgrounds and switches to light text.
+           * This threshold favors readable text over dark video imagery while avoiding low contrast on mid-tone backgrounds.
            * 取偏上一点保证深色画面上文字足够亮。
            */
           if (target === 'bar' && result && typeof result.luminance === 'number') {
