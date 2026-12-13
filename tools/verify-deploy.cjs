@@ -1,25 +1,25 @@
 'use strict';
 
 /**
- * 部署对账：比对"仓库源码/构建产物"与"实际安装到库里的插件"。
+ * Deployment reconciliation: compare repository source/build artifacts with the plugin actually installed in a vault.
  *
- * 为什么需要它（真实踩坑）：
- * 正式库 `.obsidian/plugins/video-margin/manifest.json` 与仓库的版本号都是
- * 0.4.12，但 `main.js` 一个是 169 KB 的 1.x 单文件、一个是 710 KB 的 2.0 构建。
- * 光看版本号完全分辨不出差别，于是"修好的源码"和"用户实际在用的插件"
- * 可以长期分叉而无人发现。
+ * Why this is needed (a real regression):
+ * The production vault's `.obsidian/plugins/video-margin/manifest.json` and the repository both reported version
+ * 0.4.12, but one `main.js` was a 169 KB 1.x monolith while the other was a 710 KB 2.0 build.
+ * Version numbers alone could not distinguish them, allowing the fixed source and the plugin users actually ran
+ * to drift apart indefinitely without detection.
  *
- * 这个脚本做三件事：
- *   1. 比对 main.js / styles.css / manifest.json 的 SHA256；
- *   2. 用架构特征判断安装版属于哪一代（2.0 有持久账本/协调器，1.x 有旧 helper）；
- *   3. 给出明确结论与下一步，而不是只打印一堆哈希。
+ * This script performs three checks:
+ *   1. Compare SHA-256 hashes for `main.js`, `styles.css`, and `manifest.json`.
+ *   2. Identify the installed architecture generation from its features (2.0 has a persistent ledger/coordinator; 1.x has legacy helpers).
+ *   3. Give a clear conclusion and next step instead of only printing hashes.
  *
- * 用法：
- *   node tools/verify-deploy.cjs                      # 自动找默认正式库
+ * Usage:
+ *   node tools/verify-deploy.cjs                      # auto-detect the default production vault
  *   node tools/verify-deploy.cjs --vault "D:\path\to\vault"
  *   node tools/verify-deploy.cjs --plugin-id video-margin
  *
- * 只读：不写、不复制、不替换任何文件。
+ * Read-only: it does not write, copy, or replace any files.
  */
 
 const crypto = require('node:crypto');
@@ -28,7 +28,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 
-/** 2.0 架构的判别特征：这些模块只在 2.0 构建里存在。 */
+/** Architecture fingerprints for 2.0; these modules exist only in 2.0 builds. */
 const V2_MARKERS = [
   'pipeline-coordinator',
   'job-store',
@@ -38,7 +38,7 @@ const V2_MARKERS = [
   'model-request-config',
 ];
 
-/** 1.x 旧链路的判别特征：这些 helper 在 2.0 里已删除。 */
+/** Legacy 1.x fingerprints; these helpers were removed in 2.0. */
 const V1_MARKERS = ['collectEvidence', 'noteInput', 'generateSegment'];
 
 function sha256(file) {
@@ -50,11 +50,11 @@ function readText(file) {
 }
 
 /**
- * 按特征判断一份 main.js 属于哪一代。
+ * Identify the architecture generation of a `main.js` file by its feature fingerprints.
  *
- * 只在**去掉注释后**的代码里找标记：2.0 的注释会刻意记录"旧写法曾经是
+ * Search for markers only in code **after comments have been removed**. The 2.0 source intentionally documents historical forms such as
  * `generate: pipeline2 ? ingestIntoSegment : generateSegment`"这类历史，
- * 用原文匹配会把注释当成可执行代码，把 2.x 误判成 1.x。
+ * Matching raw source would treat those comments as executable code and misclassify 2.x as 1.x.
  */
 function detectGeneration(source) {
   const code = String(source || '')
@@ -69,7 +69,7 @@ function detectGeneration(source) {
   return { generation: 'unknown', v2, v1 };
 }
 
-/** 找默认正式库：用户已知的库位置优先，其次扫描常见盘符下的 .obsidian。 */
+/** Find the default production vault, preferring known vault locations before scanning common drives for `.obsidian`. */
 function findDefaultVault() {
   const known = ['D:\\10_Study\\0-Obsidian'];
   for (const candidate of known) {
@@ -102,7 +102,7 @@ function main() {
   const lines = [];
   const say = (text = '') => { lines.push(text); console.log(text); };
 
-  /** 从产物文件头读构建标识（build.cjs 会写一行）。 */
+  /** Read the build identifier from the artifact header; `build.cjs` writes this marker. */
   const readBuildTag = (file) => {
     try {
       const head = fs.readFileSync(file, 'utf8').slice(0, 400);
@@ -175,7 +175,7 @@ function main() {
     return;
   }
 
-  // 有构建标识时优先按标识说事：它比"哈希不同"更具体，能直接给出落后多少。
+  // Prefer the build identifier when available. It is more specific than a hash mismatch and can report how far the installed build is behind.
   if (installedTag && buildTag) {
     if (installedTag.commit !== buildTag.commit) {
       say(`❌ 安装的构建来自 commit ${installedTag.commit}，仓库当前是 ${buildTag.commit}。`);
