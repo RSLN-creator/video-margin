@@ -752,7 +752,7 @@ function isRedirect(status) {
 }
 
 /**
-/** Create the image downloader. */
+ * Create the image downloader.
  *
  * @param {object} options
  * @param {Function} [options.fetchImpl] Injected fetch implementation; tests must provide a fake implementation.
