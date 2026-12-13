@@ -29,7 +29,7 @@ const STYLES_SOURCE = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
 const { loadSettingTab, makePlugin, render, FakeEl } = require('./helpers/settings-sandbox.cjs');
 
 /* ------------------------------------------------------------------ */
-/* 判据                                                                */
+/* Acceptance criteria. */
 /* ------------------------------------------------------------------ */
 
 /** Treat settings whose description mentions the pipeline or architecture as pipeline-related controls. */
@@ -39,7 +39,7 @@ function mentionsPipeline(record) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 用例                                                                */
+/* Test cases. */
 /* ------------------------------------------------------------------ */
 
 test('设置页不再渲染「可关闭链路」的开关', () => {
@@ -132,7 +132,7 @@ test('停止跟随按钮按真实路数显示，没有跟随时禁用', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 旧配置升级：pipeline2:false 不弹提示，且链路真的装配起来            */
+/* Legacy settings migration: assemble the pipeline without prompting the user. */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -220,7 +220,7 @@ test('迁移是独立的幂等步骤，不再混在装配流程里', async () =>
 });
 
 /* ------------------------------------------------------------------ */
-/* 小工具                                                              */
+/* Test helpers. */
 /* ------------------------------------------------------------------ */
 
 /** Collect all user-visible text from setting rows, including names and descriptions. */
@@ -299,7 +299,7 @@ test('设置主题是真正的独立面板：切换后只显示所选主题', ()
 });
 
 /* ------------------------------------------------------------------ */
-/* 信息架构：主题合并后不能退化成碎片分区（#21）                        */
+/* Information architecture: topic consolidation must not recreate fragmented sections (#21). */
 /* ------------------------------------------------------------------ */
 
 /*
