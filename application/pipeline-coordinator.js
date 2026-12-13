@@ -406,13 +406,15 @@ class PipelineCoordinator {
   }
 
   /**
-   * 把已经成功写入 Markdown 的任务区间写进课程覆盖索引。
+   * Persist the time ranges successfully written to Markdown in the course coverage index.
    *
-   * 调用时任务仍处于 COMMITTING：必须先原子持久化全部新增区间，再转为 COMMITTED。
-   * 这样并发 ingest 始终能从 in-flight 任务或 committed coverage 至少看到一个，
-   * 不会在两者之间出现可重复排队的竞态窗口。写入失败时保留 COMMITTING，恢复只补账本。
-   * 未成功写入 Markdown 的任务（失败 / BLOCKED / 未提交）一律不记覆盖，
-   * 否则用户会永久丢掉那一段内容。
+   * The job is still COMMITTING when this method runs. Persist all new coverage ranges
+   * atomically before changing the job to COMMITTED. This ensures concurrent ingest
+   * always sees either the in-flight job or committed coverage, avoiding a race window
+   * in which the same course interval could be queued twice.
+   *
+   * Failed, BLOCKED, or uncommitted jobs must never enter coverage. Recording unwritten
+   * content would permanently prevent the user from processing that segment again.
    */
   async recordCoverage(job) {
     if (!this.coverage
@@ -426,14 +428,14 @@ class PipelineCoordinator {
       media: job.media,
       targetPath,
       range,
-      // 一个任务可能生成多个不连续新增时间片；用稳定子 ID 保证恢复时逐条幂等认账。
+      // A job may contain multiple disjoint new ranges; stable child IDs make each range idempotent across recovery.
       jobId: ranges.length === 1
         ? job.jobId
         : `${job.jobId}:coverage:${range.startMs}-${range.endMs}`,
       parentJobId: ranges.length > 1 ? job.jobId : null,
       committedAtMs: Date.now(),
     }));
-    // 多区间必须使用 coverageStore 的单次原子写入，避免崩溃留下半份覆盖索引。
+    // Persist multiple ranges in one atomic coverageStore operation to avoid a partial index after a crash.
     let result;
     if (typeof this.coverage.appendMany === 'function') {
       result = await this.coverage.appendMany(entries);
@@ -441,11 +443,11 @@ class PipelineCoordinator {
       if (entries.length > 1) {
         throw new Error('覆盖索引不支持 appendMany，拒绝非原子记录多个新增时间片');
       }
-      // 单区间兼容旧的轻量测试/适配器；生产 store 提供 appendMany。
+      // Keep the single-range path for legacy lightweight tests and adapters; production stores expose appendMany.
       result = await this.coverage.append(entries[0]);
     }
 
-    // 覆盖数据完全持久化之后再记录确认时间。若 Job patch 失败，下一次 resume
+    // Record the confirmation time only after coverage is fully persisted. If the Job patch fails, resume can replay appendMany by stable range jobId without duplicates.
     // 会通过稳定 range jobId 重放 appendMany；覆盖 store 的操作幂等，不会生成副本。
     if (typeof this.jobStore.patch === 'function') {
       await this.jobStore.patch(job.jobId, {
@@ -456,9 +458,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * @role 只读对账某篇笔记的 coverage 记录与当前正文。
-   * @invariant 不删除任何记录；missing 可能包含用户手改，必须由 UI 显式确认后清除。
-   * @failure 笔记不存在/覆盖索引未装配时返回 ok:false，不把空结果当成“全部正常”。
+   * @role Reconcile a note's coverage records against its current Markdown body without modifying either.
+   * @invariant Never delete records here. Missing entries may represent user edits and require explicit UI confirmation.
+   * @failure Return ok:false when the note or coverage store is unavailable; never interpret an empty result as success.
    */
   async auditCoverage(targetPath) {
     if (!targetPath || typeof targetPath !== 'string') {
@@ -488,9 +490,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * @role 用户显式确认后清除 stale coverage；清除前按当前正文重新对账。
-   * @invariant 只删当前仍被判定 missing 的 jobId；present/unknown 一律不动。
-   * @failure 没有仍 stale 的记录时返回 ok:false，不误删。
+   * @role Clear stale coverage only after explicit user confirmation and a fresh reconciliation against the current note.
+   * @invariant Delete only job IDs still classified as missing; leave present and unknown entries untouched.
+   * @failure Return ok:false when no stale entries remain, avoiding accidental deletion.
    */
   async clearStaleCoverage(targetPath, jobIds) {
     if (!this.coverage || typeof this.coverage.removeByJobIds !== 'function') {
@@ -536,15 +538,15 @@ class PipelineCoordinator {
     const { jobId, courseId, sessionId, segmentId, media, range, samples, subtitles, nowMs = 0 } = input;
     const targetPath = input.targetPath ?? null;
 
-    // 只拒绝"给了但不是字符串"这种明确错误；null/缺省是合法的"未绑定"，不是缺参。
+    // Reject an explicitly supplied non-string target, but allow null/undefined to represent an unbound job.
     if (targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) {
       throw new Error('ingest 的 targetPath 必须是非空字符串或省略：空字符串无法区分"未绑定"与"绑定错"');
     }
 
-    // 幂等短路：同一段（jobId 由 sourceKey + 时间范围稳定推导）重复投递时，
-    // 直接返回既有任务，不再落盘截图、不再推进状态机。
-    // 不做这一步的话，已提交的段会撞上 "committed → persisted" 被状态机拒绝，
-    // 用户看到的是报错，虽然数据没坏，但把"正常重复"说成了"异常"。
+    // Idempotency short-circuit: duplicate delivery of the same sourceKey and time range returns the existing job.
+    // Return the existing job without persisting screenshots again or advancing the state machine.
+    // Without this check, an already committed job would attempt an invalid committed -> persisted transition.
+    // That would report a normal duplicate delivery as an error even though the data remains intact.
     const existing = await this.jobStore.get(jobId);
     if (existing) {
       return {
@@ -562,8 +564,8 @@ class PipelineCoordinator {
       };
     }
 
-    // 课程覆盖去重：partial 不再只是诊断状态，而是据此切出真正的新内容区间。
-    // job.range/jobId 仍保留采集到的原始片段身份；coverageRanges 独立记录本任务实际新增的内容。
+    // Course-level coverage deduplication converts partial overlap into the actual new content ranges.
+    // Keep job.range/jobId as the original captured segment identity; coverageRanges records only the content newly added by this job.
     let coverageDecision = null;
     if (targetPath && this.coverage && typeof this.coverage.find === 'function') {
       coverageDecision = await this.coverage.find({
@@ -571,8 +573,8 @@ class PipelineCoordinator {
       });
       const decision = coverageDecision;
       if (decision && decision.status === 'covered') {
-        // 已覆盖：不落盘、不入队，如实告诉调用方这是重复观看。
-        // 这不是错误，也不该写入任何东西。
+        // Already-covered content is neither persisted nor queued; report it as a repeated view, not an error.
+        // This is not a failure and must not produce new writes.
         return {
           job: existing ?? null,
           bundle: null,
@@ -619,8 +621,8 @@ class PipelineCoordinator {
     const incrementalTranscripts = partialOverlap
       ? timedEvidenceInRanges(input.transcripts, incrementalRanges)
       : (Array.isArray(input.transcripts) ? input.transcripts : []);
-    // 部分重叠时只对没有字幕/已有转写覆盖的新增时间片保留原始 PCM。
-    // 不把不连续区间拼接，也不对已有文字证据重复付 ASR 费用。
+    // For partial overlap, retain PCM only for new ranges not already covered by subtitles or transcripts.
+    // Never concatenate disjoint ranges or pay ASR again for text evidence that already exists.
     const existingTextRanges = [
       ...incrementalSubtitles,
       ...incrementalTranscripts,
@@ -633,16 +635,16 @@ class PipelineCoordinator {
       : incrementalRanges;
     const picked = this.evidence.selectFrames(incrementalSamples);
     const frames = [];
-    // 附件目录名：**全链路唯一来源**是 domain/asset-key。
+    // Use domain/asset-key as the single source of truth for attachment directory names.
     //
-    // 在这里生成一次，写进任务对象（job.courseAssetKey），后续截图裁剪、
-    // 视觉资产、外部图片全部用它。上一版在这里清洗一次、在视觉桥里用
+    // Derive the key once and persist it on the job; screenshots, crops, visual assets, and external images must reuse job.courseAssetKey.
+    // Recomputing the key in each adapter can normalize separators differently and split one course across multiple asset directories.
     // 原始 `courseId` 又清洗一次、外部图片更是直接传 `courseId`，
     // 三处对冒号/斜杠/空格的处置不一致，同一门课的图可能落进不同目录。
     const courseKey = courseAssetKey(media.sourceKey);
     for (const frame of picked) {
       if (!frame.dataUrl) continue;
-      // 先落盘，再进任务。资产哈希与证据 ID 由 AssetStore 分开返回。
+      // Persist the asset first, then add the job reference. AssetStore returns the asset hash and evidence ID separately.
       const saved = await this.assetStore.saveFrame({
         courseKey,
         atMs: frame.t,
@@ -658,7 +660,7 @@ class PipelineCoordinator {
       });
     }
 
-    // 音频落盘：部分重叠时按每个新增时间片分别切 PCM，绝不把不连续语音拼成一条假时间轴。
+    // For partial overlap, split PCM by each new time range; never concatenate disjoint speech into a false continuous timeline.
     let audioPath = null;
     let audioRange = null;
     const audioSegments = [];
@@ -666,7 +668,7 @@ class PipelineCoordinator {
       if (!this.audio || typeof this.audio.wavFromPcmBase64 !== 'function') {
         const error = new Error('未注入音频编解码模块，本段音频无法落盘');
         if (partialOverlap) {
-          // partial capture 必须拒绝静默丢弃不可重采的语音；调用方可以明确提示并重新采集。
+          // Partial capture must not silently discard audio that cannot be recaptured; the caller can ask the user to capture it again.
           throw error;
         }
         this.stateErrors.push(error);
@@ -707,9 +709,9 @@ class PipelineCoordinator {
       }
     }
 
-    // 完整证据包入账：字幕正文与起止时间、帧路径与哈希、源指纹都要在，
-    // 否则重启后没有依据重建 bundle，只能报"缺少证据包"。
-    // 仍然不存 Base64 —— 图片与音频只保留路径引用。
+    // Persist the complete evidence bundle, including subtitle text and times, frame paths and hashes, and the source fingerprint.
+    // These fields are required to reconstruct the bundle after restart.
+    // Store file paths rather than embedding image/audio Base64 data in the job ledger.
     const normalized = normalizeTranscripts(incrementalTranscripts);
     const bundle = {
       segmentId,
@@ -747,15 +749,15 @@ class PipelineCoordinator {
       media,
       range,
       targetPath,
-      // 资产身份在这里定一次、随任务持久化：后续所有落盘（截图/裁剪/外部图）
-      // 都用它做目录名。不放在各模块各自推导，是因为那正是上一版目录分裂的成因。
+      // Derive and persist the asset identity once; every later write (capture, crop, or external image) uses this directory key.
+      // Do not derive it independently in each module, which can split one course across directories.
       courseAssetKey: courseKey,
       evidence: {
         bundle,
         subtitleIds: bundle.subtitles.map((c) => c.id),
         frameEvidenceIds: bundle.frames.map((f) => f.evidenceId),
         framePaths: bundle.frames.map((f) => f.path),
-        // 音频区间必须单独入账：转写要用它标注覆盖范围，
+        // Persist the audio interval separately because ASR timestamps must describe the audio coverage, not the broader segment range.
         // 而 bundle.range 是片段区间，两者不是一回事。
         audioRange: audioRange ? { startMs: audioRange.startMs, endMs: audioRange.endMs } : null,
         audioSegments: copyAudioSegments(audioSegments),
@@ -776,22 +778,20 @@ class PipelineCoordinator {
     if (targetPath) {
       await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, { updatedAtMs: nowMs });
     } else {
-      // 未绑定目标：停在 persisted。既没进队列，也没丢证据，等 bindTarget() 补路径。
+      // Keep an unbound job in persisted: its evidence is safe, but it is not queued until bindTarget() supplies a destination.
       this.emit();
     }
-    // 返回完整证据，供同一次流程直接使用（不必从磁盘回读）
+    // Return the complete evidence for this run so the caller does not need to read it back from disk.
     return { job: await this.jobStore.get(jobId), bundle, frames };
   }
 
   /**
-   * 给"已采集但未绑定笔记"的任务补上目标路径并入队。
+   * Bind a destination note to a captured job and enqueue it.
    *
-   * 这是 persisted 唯一的前进方式，也是唯一允许写入 targetPath 的地方——
-   * 适配器不得自行猜测默认目录或复用上一门课的路径。
-   * 已绑定过的任务不允许改绑：改绑会让同一段证据写到两份笔记里。
-   *
-   * @param {string} jobId
-   * @param {string} targetPath
+   * This is the only valid transition out of persisted and the only method allowed
+   * to assign targetPath. Adapters must not guess a default folder or reuse a path
+   * from another course. Once a job is bound, it cannot be rebound because that
+   * would allow the same evidence to be written into two notes.
    */
   async bindTarget(jobId, targetPath) {
     if (typeof targetPath !== 'string' || !targetPath.trim()) {
@@ -823,11 +823,11 @@ class PipelineCoordinator {
       }
     }
     if (job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.GENERATED) {
-      // 已经在队列里但缺路径（旧账本）：补上路径即可，状态不动
+      // For a legacy queued job missing its target path, add the path without changing its state.
       if (job.targetPath) return { ok: true, status: job.status, job };
       return this.attachPath(jobId, targetPath, nowMs);
     }
-    // 因缺路径被卡住的任务：补路径并直接回队列，用户不必再点一次"重新排队"
+    // Rebind jobs blocked only by a missing destination and return them to the queue without requiring a separate retry action.
     if (job.status === JOB_STATUS.BLOCKED && job.blockReason === BLOCK_REASON.TARGET_MISSING) {
       try {
         const next = await this.jobStore.transition(jobId, JOB_STATUS.QUEUED, {
@@ -850,7 +850,7 @@ class PipelineCoordinator {
     };
   }
 
-  /** 就地补写 targetPath，不改状态。会写盘并返回最新任务。 */
+  /** Update targetPath in place without changing the job state; persist and return the latest job. */
   async attachPath(jobId, targetPath, nowMs = Date.now()) {
     try {
       const next = await this.jobStore.patch(jobId, { targetPath, updatedAtMs: nowMs });
@@ -866,10 +866,12 @@ class PipelineCoordinator {
   /* ------------------------------------------------------------------ */
 
   /**
-   * 从磁盘记录重建 EvidenceBundle，并确认所有截图仍在。
+   * Rebuild an EvidenceBundle from persisted records and verify that all referenced
+   * screenshots still exist.
    *
-   * 不猜、不回填、不跳过：任何一项对不上都抛 EvidenceUnavailable，
-   * 由调用方把任务置为 BLOCKED 并保留原记录。
+   * Do not guess, backfill, or silently skip missing evidence. Throw EvidenceUnavailable
+   * when any reference cannot be verified so the caller can mark the job BLOCKED while
+   * preserving its original record.
    */
   async bundleFromJob(job) {
     const stored = job?.evidence?.bundle;
@@ -893,21 +895,21 @@ class PipelineCoordinator {
   }
 
   /**
-   * 恢复：整理中断任务的状态，**不**发起任何模型请求。
+   * Recover interrupted jobs and reconcile their states without issuing model requests.
    *
-   * 返回值区分 resumable（可继续处理）与 blocked（需人工处理），
-   * 并且不把状态写入失败算成恢复成功。
+   * The result distinguishes resumable jobs from BLOCKED jobs that require user action.
+   * A failed state write must never be reported as successful recovery.
    */
   async resume() {
     const jobs = await this.jobStore.all();
     const counts = { resumable: 0, blocked: 0, unbound: 0, committed: 0, failed: 0, cancelled: 0, errors: [] };
     const nowMs = Date.now();
 
-    // 中断态回到队列必须走合法迁移：captured 只能经 persisted 再入队。
+    // Recover interrupted jobs through valid transitions; captured jobs must pass through persisted before re-entering the queue.
     //
-    // COMMITTING 刻意不在这里回滚：它可能已经写成功、只是没确认，
-    // 回滚成 queued 会让调度器重新生成并再次追加正文。
-    // 让它保持 committing 交给 process() 认账——认得上就直接确认，认不上才重来。
+    // Do not roll COMMITTING back here: the Markdown write may have succeeded even though its confirmation did not.
+    // Rolling it back to queued could trigger a second model request and append the same content again.
+    // Keep COMMITTING for process() to reconcile; confirm it when the digest matches and retry only when it does not.
     const pathToQueued = {
       [JOB_STATUS.CAPTURED]: [JOB_STATUS.PERSISTED, JOB_STATUS.QUEUED],
       [JOB_STATUS.PERSISTED]: [JOB_STATUS.QUEUED],
@@ -933,8 +935,8 @@ class PipelineCoordinator {
       if (job.status === JOB_STATUS.FAILED) { counts.failed += 1; continue; }
       if (job.status === JOB_STATUS.BLOCKED) { counts.blocked += 1; continue; }
 
-      // 缺目标路径的任务不计入 resumable：它进不了队列，进队列也只会在
-      // 第一行就 BLOCKED。如实算作"等待绑定"，让 UI 能提示用户去选笔记。
+      // Jobs without a destination are not resumable because they cannot enter the processing queue.
+      // Report them as waiting for note binding so the UI can ask the user to select a destination.
       const hasTarget = Boolean(job.targetPath);
       const steps = pathToQueued[job.status];
 
@@ -944,7 +946,7 @@ class PipelineCoordinator {
         continue;
       }
 
-      // COMMITTING 原样保留，交给 process() 认账（可能只是没来得及写 COMMITTED）
+      // Preserve COMMITTING for process() to reconcile; the write may already have completed.
       if (job.status === JOB_STATUS.COMMITTING) {
         if (hasTarget) counts.resumable += 1;
         else counts.unbound += 1;
@@ -956,7 +958,7 @@ class PipelineCoordinator {
         continue;
       }
 
-      // captured/persisted 且没有目标：只恢复到 persisted 为止，不推进到 queued
+      // Recover captured/persisted jobs without destinations only as far as persisted; do not enqueue them.
       const target = hasTarget ? steps : steps.filter((to) => to !== JOB_STATUS.QUEUED);
       if (!target.length) { counts.unbound += 1; continue; }
 
@@ -967,7 +969,7 @@ class PipelineCoordinator {
         if (hasTarget) counts.resumable += 1;
         else counts.unbound += 1;
       } catch (error) {
-        // 存储异常必须被记录并如实上报，不能算成恢复成功
+        // Record and report storage failures; never count them as successful recovery.
         counts.errors.push({ jobId: job.jobId, message: error.message });
       }
     }
@@ -1038,18 +1040,18 @@ class PipelineCoordinator {
       return this.block(jobId, blockReason, error.message);
     }
 
-    // COMMITTING：上一次已经进入写入阶段，但没来得及确认完成。
-    // 先看磁盘正文是否恰好等于当时的"期望摘要"——相等就说明写成功了，
-    // 只是账本没跟上；此时必须直接认账，绝不能重新生成再合并一遍（那会重复追加正文）。
+    // COMMITTING means the previous attempt entered the write phase but did not confirm completion.
+    // Compare the current note digest with the expected digest captured before commit.
+    // If they match, the Markdown write succeeded and only the ledger update was missed; acknowledge it without regenerating or re-appending the draft.
     if (job.status === JOB_STATUS.COMMITTING) {
       const acknowledged = await this.acknowledgeCommitted(job);
       if (acknowledged) return acknowledged;
-      // 认不了账：正文不等于期望摘要，说明写入没完成或被改过。
-      // 此时若已有草稿，走 GENERATED 分支直接重新组装提交；
-      // 没有草稿就只能重新生成——两种情况都用同一套幂等合并，不会重复追加。
+      // Reconciliation failed because the note does not match the expected post-write digest.
+      // Reassemble and commit an existing valid draft through the GENERATED path.
+      // Regenerate only when no valid draft exists; both paths use the same idempotent merge.
     }
 
-    // GENERATED（含认账失败的 COMMITTING）：有合法草稿就直接提交，不重复请求模型
+    // GENERATED jobs, including COMMITTING jobs that could not be reconciled, reuse a valid draft instead of calling the model again.
     if (job.status === JOB_STATUS.GENERATED || job.status === JOB_STATUS.COMMITTING) {
       const draft = job.draft ? this.validateSavedDraft(job.draft, resolvedBundle) : null;
       if (draft) {
@@ -1080,13 +1082,15 @@ class PipelineCoordinator {
   }
 
   /**
-   * 认账：判断"上次写入其实成功了，只是账本没确认"。
+   * Reconcile whether the previous note write succeeded even though the Job ledger
+   * was not advanced to COMMITTED.
    *
-   * 判据只有一个——磁盘正文的摘要等于提交前记下的 expectedNoteDigest。
-   * 相等说明 Markdown 已经落笔且没被别人改过，那就不该再写一次。
+   * The only success criterion is that the current Markdown digest equals the
+   * expectedNoteDigest captured before commit. If it matches, the write already
+   * landed and must not be repeated.
    *
-   * 返回 null 表示无法认账（没有期望摘要、笔记不存在、内容对不上），
-   * 由调用方按正常流程重新处理。
+   * Return null when reconciliation is impossible (missing digest, missing note, or
+   * mismatched contents) so the caller can follow the normal recovery path.
    */
   async acknowledgeCommitted(job) {
     const jobId = job.jobId;
@@ -1099,15 +1103,15 @@ class PipelineCoordinator {
     try {
       raw = await this.notes.read(targetPath);
     } catch (error) {
-      // 读不到就不是"已写成功"，交给正常流程判断
+      // If the note cannot be read, do not assume the write succeeded; let normal recovery decide.
       return null;
     }
     if (raw === null || raw === undefined) return null;
     if (digest(raw) !== expected) return null;
 
     try {
-      // 覆盖必须在 COMMITTING 期间完整持久化，之后才允许转 COMMITTED。
-      // 否则另一个 ingest 可能同时看不到覆盖记录、也看不到 in-flight 任务，
+      // Persist coverage completely while the job is COMMITTING; only then transition to COMMITTED.
+      // Otherwise a concurrent ingest could see neither coverage nor an in-flight job and enqueue the same course interval.
       // 在极短窗口内重新排队同一段课程内容。
       await this.recordSemanticTimeline(job, job.draft);
       await this.recordCoverage(job);
@@ -1123,7 +1127,7 @@ class PipelineCoordinator {
     } catch (error) {
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
-      // 笔记摘要已匹配，说明正文确实写入；覆盖失败时保留 COMMITTING，
+      // When the note digest matches, keep COMMITTING if coverage persistence failed so recovery retries only the ledger, not the model or Markdown write.
       // 让下一次恢复只重试账本，不重新请求模型或改写 Markdown。
       return {
         ok: false,
@@ -1136,9 +1140,12 @@ class PipelineCoordinator {
   }
 
   /**
-   * 将本段已经获得的字幕与 ASR 结果写入独立课程档案。
-   * 档案记录来源证据，不是 Markdown 提交成功标记；写入具备内容幂等性，
-   * 因此任务重试不会重复追加，也不依赖 JobStore 保留期。
+   * Persist subtitles and ASR results collected for this segment in the independent
+   * course transcript archive.
+   *
+   * The archive stores source evidence; it is not a marker that Markdown committed.
+   * Writes are content-idempotent, so retries do not append duplicates and do not
+   * depend on JobStore retention.
    */
   async persistCourseTranscriptArchive(job, bundle) {
     if (!this.transcriptStore || typeof this.transcriptStore.appendMany !== 'function') {
@@ -1149,7 +1156,7 @@ class PipelineCoordinator {
     if (!subtitles.length && !transcripts.length) {
       return { ok: true, appended: 0, total: 0 };
     }
-    // 旧 JobStore 任务可能仍保留分P级 courseId；优先从稳定媒体身份归一化，
+    // Legacy JobStore entries may retain part-level courseId values; normalize from stable media identity so queued jobs from earlier versions enter the same BV course archive.
     // 确保升级前排队、升级后才执行的任务也进入同一 BV 课程档案。
     const courseId = transcriptArchiveCourseId(job);
     const targetPath = job?.targetPath ?? job?.evidence?.targetPath ?? null;
@@ -1198,7 +1205,7 @@ class PipelineCoordinator {
         : { ok: false, skipped: true, reason: '未接入语音转写' };
     }
 
-    // 新格式支持多个不连续音频片段；旧任务继续从 audioPath/audioRange 迁移读取。
+    // The new schema supports multiple disjoint audio segments; migrate legacy jobs from audioPath/audioRange.
     const segments = Array.isArray(bundle?.audioSegments) && bundle.audioSegments.length
       ? bundle.audioSegments
       : (bundle?.audioPath
@@ -1216,8 +1223,8 @@ class PipelineCoordinator {
         && item.endMs >= segment.range.endMs));
     if (!candidates.length) return { ok: true, transcripts: already, cached: true };
 
-    // 保持字幕优先：某段音频只要已有字幕与其时间相交，就不再为该段追加 ASR，
-    // 避免同一时间同时出现两份不同来源的文本；但不让一段字幕跳过其他无字幕的增量音频。
+    // Prefer subtitles: do not add ASR for an audio range already covered by subtitle text.
+    // Avoid overlapping transcript sources while still transcribing new audio ranges that have no subtitles.
     const pending = candidates.filter((segment) => !(bundle.subtitles || []).some((cue) =>
       Number(cue.startMs) < segment.range.endMs
       && Number(cue.endMs) > segment.range.startMs));
@@ -1237,7 +1244,7 @@ class PipelineCoordinator {
         failures.push('音频缺少覆盖区间，无法标注转写时间范围');
         continue;
       }
-      // 音频已经落盘，转写只读不写；失败不改变任务状态，由调用方决定提示方式。
+      // Audio is already persisted; transcription is read-only and does not change job state on failure.
       const buffer = await this.assetStore.readBytes?.(audioPath);
       if (!buffer) {
         failures.push(`音频文件读不到：${audioPath}`);
@@ -1252,7 +1259,7 @@ class PipelineCoordinator {
           failures.push(`语音转写返回空文本：${range.startMs}–${range.endMs}ms`);
           continue;
         }
-        // ASR 只提供区间级文本；把供应商区间限制在真实音频片段内，不推造词级时间戳。
+        // ASR provides interval-level text; clamp provider ranges to the actual audio segment and never invent word-level timestamps.
         const reportedStart = Number(result?.startMs ?? range.startMs);
         const reportedEnd = Number(result?.endMs ?? range.endMs);
         const startMs = Math.max(range.startMs, Math.min(range.endMs, Math.round(reportedStart)));
@@ -1269,7 +1276,7 @@ class PipelineCoordinator {
           source: 'asr',
         });
       } catch (error) {
-        // 用户取消必须原样抛给上层，否则可能继续烧额度。
+        // Re-throw user cancellation so the caller can stop further work and avoid additional model charges.
         if (signal?.aborted) throw error;
         failures.push(`语音转写失败（${range.startMs}–${range.endMs}ms）：${error?.message ?? error}`);
       }
@@ -1297,11 +1304,12 @@ class PipelineCoordinator {
   }
 
   /**
-   * 生成阶段：快照正文 → 转写（若需要）→ 请求模型 → 校验 → 持久化草稿 → 提交。
+   * Process a generation segment: snapshot the note, transcribe audio when needed,
+   * call the model, validate the draft, persist it, and commit it to Markdown.
    */
   async generateAndCommit(job, bundle, { title = '', courseContext = null, signal = null } = {}) {
     const jobId = job.jobId;
-    // 不退回空字符串：'' 会被 notes.read 当成"读空路径"，错误会推迟到写盘时才暴露。
+    // Do not replace a missing path with an empty string; notes.read would treat it as a real path and defer the error until commit.
     const targetPath = job.targetPath ?? job.evidence?.targetPath ?? null;
     if (!targetPath) {
       return this.block(jobId, BLOCK_REASON.TARGET_MISSING, '任务缺少目标笔记路径，无法生成与提交');
@@ -1313,8 +1321,8 @@ class PipelineCoordinator {
     }
     const noteBaseDigest = digest(rawSnapshot);
 
-    // 语音转写必须在请求模型前完成，并把结果写进证据包——
-    // 转写发生在生成之后的话，模型已经写完正文，转写文本就只是"额外信息"，
+    // Complete transcription and add its output to the evidence bundle before requesting the model.
+    // Transcribing after generation would make the transcript unavailable to the model and waste the ASR cost.
     // 永远进不了这一段笔记，等于白花钱。
     let effectiveBundle = bundle;
     let transcriptNote = '';
@@ -1329,8 +1337,8 @@ class PipelineCoordinator {
             || [...(bundle.transcripts ?? []), ...(speech.transcript ? [speech.transcript] : [])]),
         };
         if (speech.reason) transcriptNote = speech.reason;
-        // 转写结果必须立刻落进任务账本：否则进程崩溃后重来一遍要再付一次 ASR 费用，
-        // 而且用户会看到同一段音频被转了两次（内容相同、ID 相同，但费用是真的）。
+        // Persist ASR output in the job ledger immediately so recovery does not pay to transcribe the same audio again.
+        // A repeated ASR request may return identical content and IDs, but the provider charge still applies.
         await this.jobStore.patch(jobId, {
           evidence: {
             ...job.evidence,
@@ -1338,27 +1346,27 @@ class PipelineCoordinator {
           },
           updatedAtMs: Date.now(),
         }).catch((error) => {
-          // 只写不进去不算致命：本次仍用内存里的转写继续，
-          // 但必须留痕，否则用户会遇到"重试后又付一次钱"却查不到原因。
+          // If the ledger patch fails, continue this run with the in-memory transcript but record the failure for recovery and cost diagnostics.
+          // Preserve the reason so a retry cannot incur another ASR charge without an explanation.
           this.stateErrors.push(error);
           if (this.stateErrors.length > 20) this.stateErrors.shift();
         });
       } else if (!speech.skipped) {
-        // 该转却转不了：如实记录，让提示词与界面都能说明"这段缺语音文本"。
+        // Record an ASR failure when audio required transcription so the prompt and UI can explain that speech evidence is missing.
         transcriptNote = speech.reason;
       }
     }
 
-    // 独立于 JobStore 生命周期持久化字幕/ASR 历史证据，再调用模型。
-    // 写入失败时阻止生成；重试依靠档案内容幂等，不会重复追加。
+    // Persist subtitle/ASR evidence to the independent course archive before calling the model.
+    // Stop generation when archive persistence fails; content-idempotent writes make retries safe.
     const archived = await this.persistCourseTranscriptArchive(job, effectiveBundle);
     if (!archived.ok) return archived;
 
-    // 课程标题：优先用调用方给的，其次用任务上已入账的，最后从媒体指纹兜底。
+    // Resolve the course title from the caller first, then persisted job metadata, then the media fingerprint.
     //
-    // 为什么要兜底：真实跟随链路（main.js:ingestIntoSegment）调 process() 时
+    // The real follow path may call process() with only a signal and no title.
     // 只传 signal，从不传 title。若这里直接落到空串，提示词里的"课程：xxx"
-    // 整行消失——模型失去"这是哪门课、哪个分P"的唯一线索，
+    // A missing title would remove the course/part identity from the prompt and force the model to guess from subtitles.
     // 写出来的标题就只能靠字幕内容猜。
     const courseTitle = title || job.title || titleFromMedia(job.media) || '';
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
@@ -1378,12 +1386,12 @@ class PipelineCoordinator {
     this.emit();
 
     const allowed = evidenceIdsOf(effectiveBundle);
-    // 章节清单必须来自磁盘正文；索引是缓存，正文才是权威。
+    // Build the section list from the current Markdown body; the index is a cache, while the note body is authoritative.
     const sections = this.assembler.existingSections(rawSnapshot);
-    // courseContext 可选：缺省时从 rawSnapshot 确定性重建（标题 + 加粗术语，不调模型）；
-    // 传入时直接使用，不与磁盘正文对账。sections / recentBody 始终来自磁盘正文。
-    // contextView = 当前章节 + 标题树（始终）+ 最近原文（按 contextStrategy 与字符预算）。
-    // 本次 strategy 与实际段数/字符数写进 Job，保证“设置改了但请求没变”可回溯。
+    // courseContext is optional. When absent, rebuild it deterministically from rawSnapshot without a model request.
+    // When supplied, use it directly; sections and recentBody always come from the current note body.
+    // contextView combines the current section, the title tree, and recent source text under the configured strategy and character budget.
+    // Record the strategy and actual segment/character counts in the Job so context selection is auditable.
     const contextStrategy = this.readContextStrategy();
     let nearContext = followContext.selectNearContext(rawSnapshot, contextStrategy, {
       maxChars: Number.MAX_SAFE_INTEGER,
@@ -1438,7 +1446,7 @@ class PipelineCoordinator {
           };
           this.lastTranscriptRetrieval = { jobId, ...retrievalSummary };
         } catch (error) {
-          // 历史检索失败不能伪装成成功，也不应吞掉当前片段直接证据。
+          // Do not report failed historical retrieval as successful or discard direct evidence from the current segment.
           retrievalSummary = {
             source: 'course-transcript-archive',
             courseId: archiveCourseId,
@@ -1452,8 +1460,8 @@ class PipelineCoordinator {
         }
       }
     }
-    // 持久化仅含数量/预算的检索诊断，便于复盘模型实际拿到多少历史上下文；
-    // 不复制历史字幕正文，避免把原始档案在 JobStore 里再存一份。
+    // Persist only counts and budget diagnostics for historical retrieval;
+    // do not duplicate transcript bodies in JobStore when they already live in the course archive.
     if (retrievalSummary && typeof this.jobStore?.patch === 'function') {
       try {
         await this.jobStore.patch(jobId, { transcriptRetrieval: retrievalSummary });
@@ -1462,11 +1470,11 @@ class PipelineCoordinator {
         if (this.stateErrors.length > 20) this.stateErrors.shift();
       }
     }
-    // 用户写作偏好：每次生成现读一次，改完设置重新跟随就生效。
+    // Read the user's writing preferences once per generation so saved changes apply to the next segment.
     //
-    // 这一段曾经是空的（F-02）：这里调的是 buildSystemPrompt({})，
-    // 偏好只在 Golden Set 评测链路里被传进去，于是"设置页改了偏好、
-    // 生产输出完全不变"成为默认行为。现在偏好走用户消息，system 保持恒定。
+    // The production path previously built the system prompt without user preferences.
+    // Preferences were only injected in Golden Set evaluation, so production output ignored settings-page changes.
+    // Preferences now travel in the user message while the system prompt remains stable.
     const preference = this.readPreferences();
     const outputLanguage = this.readOutputLanguage();
     const notePlanMode = /笔记类型：(knowledge|record|mixed)/.exec(courseOutlineText || '')?.[1] || null;
@@ -1474,14 +1482,14 @@ class PipelineCoordinator {
       sequence: this.evidence.buildSequence(effectiveBundle),
       contextView: candidateView,
       historicalEvidence,
-      // rawSnapshot 仅作为提交 CAS 基线与 Markdown 组装输入；不再把整篇笔记默认注入模型。
+      // Use rawSnapshot only as the compare-and-swap baseline and Markdown assembly input; do not inject the entire note into the model by default.
       title: courseTitle,
-      // 分区/UP/简介：决定这篇按知识笔记还是记录笔记组织。
+      // Category, uploader, and description help the model choose between explanatory and record-style note organization.
       videoMeta: job.media?.videoMeta ?? null,
       outline: courseOutlineText || null,
       rangeText: `${Math.round(effectiveBundle.range.startMs / 1000)}s – ${Math.round(effectiveBundle.range.endMs / 1000)}s`,
       incrementalRanges: effectiveBundle.incrementalRanges ?? null,
-      // 该转写却没转成功时必须进提示词：否则模型不知道自己只有截图，
+      // Tell the model when required ASR failed; otherwise it may turn a partial formula visible in a frame into a complete conclusion.
       // 会把画面里看到的半个公式编成本段结论。
       speechGap: transcriptNote,
       customPrompt: preference,
@@ -1544,24 +1552,24 @@ class PipelineCoordinator {
       });
     }
 
-    // 取消之后不得继续写入：草稿可以丢，笔记不能被改
+    // After cancellation, do not continue writing; a draft may be discarded, but the note must remain untouched.
     const interrupted = this.interruptKind(jobId);
     if (interrupted) return this.settleInterrupted(jobId);
 
-    // 先落盘草稿，再进 GENERATED —— 两者在同一次原子写里完成
+    // Persist the draft and transition to GENERATED in the same atomic job-store write.
     const saved = await this.transitionOrThrow(jobId, JOB_STATUS.GENERATED, {
       draft: generated.draft,
-      // 生成参数一并入账：以后能回答"这条笔记为什么这样生成"。
+      // Persist generation parameters so later reviews can explain why a note was produced this way.
       //
-      // 这里记的是**本次实际使用的值**，不是插件的当前设置——
+      // Record the values used by this request, not the plugin's current settings; later setting changes must not rewrite history.
       // 用户在生成之后改设置，历史任务的可追溯性不能跟着变。
-      // 取值由模型适配器描述（它和真正拼请求体的是同一份参数解析），
-      // 本模块不自己算，否则又会出现"账本写的和实际发的不一致"。
+      // The model adapter describes the same resolved parameters used to build the actual request.
+      // Do not resolve the values again here, or the Job ledger may diverge from the request that was sent.
       promptVersion: this.prompt.PROMPT_VERSION,
       notePlanMode,
       outlinePresent: Boolean(courseOutlineText),
-      // 上下文策略与最近原文用量是另一维变量：同一 Prompt 版本下，
-      // 三档策略会让模型看到不同长度的历史正文；chars 只是最近正文长度，
+      // Context strategy and recent-body usage are separate variables from prompt version.
+      // The three strategies expose different amounts of historical note text.
       // 标题树长度由 strategy 推导，不是 contextView 总长。
       contextStrategy,
       contextStrategyEffective: nearContext.budgetLimited
@@ -1640,7 +1648,7 @@ class PipelineCoordinator {
           : null,
       });
       if (result.removed.length) {
-        // 被移除的引用必须可查：这是"模型试图越界"的证据
+        // Keep removed references inspectable as evidence of a model attempt to escape the asset allowlist.
         this.embedViolations.push(...result.removed);
         if (this.embedViolations.length > 50) this.embedViolations.splice(0, this.embedViolations.length - 50);
       }
@@ -1696,8 +1704,10 @@ class PipelineCoordinator {
   }
 
   /**
-   * 补写视觉诊断的后续阶段快照。诊断是 best-effort 元数据，
-   * 不得改变笔记提交结果，也不得覆盖原始 note body。
+   * Append later-stage visual diagnostics to the job.
+   *
+   * Diagnostics are best-effort metadata. They must not change the note commit result
+   * or overwrite the original note body.
    */
   async patchVisualDiagnosticStages(jobId, additions) {
     if (!jobId || typeof this.jobStore?.get !== 'function' || typeof this.jobStore?.patch !== 'function') return;
@@ -1751,7 +1761,7 @@ class PipelineCoordinator {
       if (raw === null || raw === undefined) {
         return this.block(jobId, BLOCK_REASON.TARGET_MISSING, `目标笔记不存在：${targetPath}`);
       }
-      // 恢复提交：生成可能发生在很久以前，用户很可能改过正文
+      // During recovery, assume the user may have edited the note since the original generation.
       if (job.noteBaseDigest && digest(raw) !== job.noteBaseDigest) {
         return this.block(
           jobId,
@@ -1773,8 +1783,8 @@ class PipelineCoordinator {
 
     // Revalidate every new embed at commit time; prompt instructions are not a security boundary.
     const sanitized = await this.sanitizeDraftEmbeds(enriched, { bundle: job.evidence?.bundle ?? null });
-    // 安全校验之后再按"笔记已有"去重：模型会照抄历史正文里的 ![[...]]，
-    // 它们路径合法、能过白名单，但会让同一张图在笔记里出现两三次。
+    // After path validation, deduplicate embeds already present in the note; the model may repeat valid historical embeds.
+    // A valid allowlisted path can still create duplicate image embeds if written more than once.
     const dedupedEmbeds = dropExistingEmbeds(sanitized.markdown, raw);
     if (dedupedEmbeds.removed.length) {
       this.embedViolations.push(...dedupedEmbeds.removed.map((item) => ({ ...item, reason: item.reason })));
@@ -1799,12 +1809,12 @@ class PipelineCoordinator {
 
     if (this.interruptKind(jobId, signal)) return this.settleInterrupted(jobId);
 
-    // 提交前把"写完之后正文应有的摘要"一并入账。
+    // Persist the expected post-commit note digest before writing Markdown.
     //
-    // 为什么必须这样做：写入 Markdown 与写 COMMITTED 是两次独立的磁盘操作，
-    // 中间崩溃就会出现"正文已改、账本不知道"的状态。若不记录期望摘要，
-    // 恢复时只能重新生成再合并一次，正文就会重复追加（标题去重掩盖不了这一点）。
-    // 有了 expectedDigest，恢复时只要磁盘正文恰好等于它，就能确认"上次其实写成功了"。
+    // Markdown commit and the COMMITTED ledger transition are separate disk writes.
+    // A crash between them leaves the note changed while the ledger still shows COMMITTING.
+    // Without the expected digest, recovery could regenerate and append the same content twice.
+    // If the disk digest matches expectedDigest, recovery can acknowledge the successful prior write.
     const expectedDigest = digest(merged);
     await this.transitionOrThrow(jobId, JOB_STATUS.COMMITTING, {
       expectedNoteDigest: expectedDigest,
@@ -1814,14 +1824,14 @@ class PipelineCoordinator {
     try {
       await this.notes.commit(job, raw, merged);
     } catch (error) {
-      // 写入失败：任务留在待恢复，不标记完成
+      // On write failure, leave the job recoverable and do not mark it completed.
       return this.settleFailure(jobId, { retryable: true, reason: `写入失败：${error.message}` });
     }
-    // notes.commit 已成功返回；与视觉桥草稿、sanitizer 后草稿分开记录。
+    // notes.commit succeeded; keep this result distinct from the visual-bridge draft and sanitized draft.
     await this.recordCommittedNoteVisualDiagnostics(jobId, merged);
 
-    // 时间轴只记录真实提交的语义单元；写入失败时任务仍留在 COMMITTING，
-    // 恢复会从已持久化 draft 重建同一组确定性 ID，不会重跑模型。
+    // Record semantic timeline entries only for content actually committed to Markdown.
+    // Recovery rebuilds the same deterministic IDs from the persisted draft without rerunning the model.
     try {
       await this.recordSemanticTimeline(job, normalized);
     } catch (error) {
@@ -1837,8 +1847,8 @@ class PipelineCoordinator {
       };
     }
 
-    // Markdown 已成功写入，但任务仍保持 COMMITTING，直到覆盖账本完整持久化。
-    // 这样其它并发 ingest 始终能通过 in-flight 索引复用这个任务，不会从
+    // Markdown has been written, but keep the job COMMITTING until the coverage ledger is fully persisted.
+    // Concurrent ingest can then reuse the in-flight job and cannot enqueue the same segment in the gap between note and coverage writes.
     // “笔记已写”到“coverage 写盘”的间隙重复处理同一段课程内容。
     try {
       await this.recordCoverage(job);
@@ -1855,7 +1865,7 @@ class PipelineCoordinator {
       };
     }
 
-    // 只记录不阻塞：密度异常留给真实分布决定阈值；计算失败不能拖垮已写入的笔记。
+    // Record density diagnostics without blocking commit; threshold decisions should follow real distributions.
     let writingMetrics = null;
     try {
       writingMetrics = writingDensity.metricsForCommit({ job, draft: job.draft ?? normalized });
@@ -1873,7 +1883,7 @@ class PipelineCoordinator {
     });
     this.emit();
 
-    // 提交成功后才更新课程上下文（索引用的是已提交内容）
+    // Update course context only after commit so the index reflects content that was actually written.
     if (courseContext && normalized.contextDelta) {
       const bundle = job.evidence?.bundle ?? {};
       const evidenceAtMs = {};
@@ -1896,11 +1906,12 @@ class PipelineCoordinator {
   }
 
   /**
-   * 把异常翻译成 retry.classifyError 认识的输入。
+   * Normalize an exception into the shape expected by retry.classifyError.
    *
-   * 旧链路的 ModelAdapter 抛的是 `HTTP 401 {...}` 这种字符串，
-   * 不解析状态码就会把 401（该去改配置）和 500（该等一等）统统判成 bad-request，
-   * 结果用户看到"请求参数被拒绝"却找不到真正原因。
+   * The legacy ModelAdapter may throw messages such as HTTP 401 with a response body.
+   * Parse status codes so authentication/configuration errors remain distinct from
+   * transient server errors; otherwise 401 and 500 could both be misclassified as
+   * bad-request and the user would receive an incorrect message.
    */
   errorFacts(error, signal) {
     const message = String(error?.message ?? '');
@@ -1913,29 +1924,34 @@ class PipelineCoordinator {
     }
     if (error?.code) facts.code = error.code;
     if (error?.timeout) facts.timeout = true;
-    // fetch 在断网/被中断时抛的就是 TypeError: Failed to fetch
+    // Native fetch may throw TypeError: Failed to fetch when offline or interrupted.
     if (/failed to fetch|networkerror|network error|load failed/i.test(message)) facts.code = 'ECONNRESET';
     return facts;
   }
 
   /**
+   * Treat truncated model output as BLOCKED. Do not automatically split the segment,
+   * submit a partial draft, or mark the parent job successful.
    *
-   * 截断一律 BLOCKED：不做自动二分，不提交半段，不把父任务标记为成功。
-   * 父子任务模型留给后续阶段，本轮只保证"不丢、不假成功"。
+   * Parent/child job orchestration is out of scope here; this stage guarantees only
+   * that incomplete content is neither lost nor reported as successfully committed.
    */
   /**
-   * 课程大纲：一门课只规划一次，之后每段都带着它写。
+   * Build one course outline and reuse it for subsequent segments.
    *
-   * 为什么需要：分段生成时每段只看到自己那几分钟，同一门课的框架会被反复介绍、
-   * 章节名各写各的。给一份全局大纲，模型知道"这门课一共讲什么、这段是第几块"。
-   * 失败或字幕不足时返回空串，不影响生成本身。
+   * Segment-level generation sees only a few minutes of a course at a time, which can
+   * cause the model to repeat introductions or invent inconsistent section names.
+   * A global outline gives it the course-wide structure and identifies the current part.
+   * Return an empty string when planning fails or the transcript is insufficient; note
+   * generation must continue without the outline.
    */
   /**
-   * 用整门课的字幕提前规划大纲（宿主在绑定笔记、拿到全部字幕时调用）。
+   * Prime the course outline from the complete course transcript before segment generation.
    *
-   * 为什么要在生成前做：大纲的输入是"整门课字幕"，而生成时能读到的转写档案
-   * 只有已处理过的段。不提前规划，第一段永远没有大纲，要等跑完几段才生效。
-   * 失败不影响生成（内部已兜底），这里也不等待结果。
+   * The host calls this when a note is bound and the full subtitle set is available.
+   * Waiting until segment processing begins would mean the first segment has no outline,
+   * because the transcript archive initially contains only previously processed ranges.
+   * Failure is non-blocking and is handled internally; this method does not wait for the result.
    */
   primeCourseOutline({ courseId = '', rows = [], title = '', videoMeta = null } = {}) {
     const key = String(courseId || '').split('#')[0];
@@ -1967,7 +1983,7 @@ class PipelineCoordinator {
       });
       text = outlineLib.formatOutline(response?.raw, { title, videoMeta, rows });
     } catch (error) {
-      // 大纲只是增益：失败就按没有大纲继续，但留痕便于排查。
+      // The outline is an enhancement only; continue without it after failure and retain diagnostics for troubleshooting.
       this.stateErrors.push(error);
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       text = '';
@@ -1990,17 +2006,17 @@ class PipelineCoordinator {
       let response;
       try {
         response = await this.model.generate({
-          // system 恒定：用户偏好走 message，不在这里拼，否则一改偏好就整段缓存失效
+          // Keep the system prompt stable; user preferences belong in the message so changing them does not invalidate the shared system cache.
           system: this.prompt.buildSystemPrompt({}),
           message,
           images: (bundle?.frames ?? []).map((f) => f.path),
           signal,
         });
       } catch (error) {
-        // 适配器可以在错误上标 kind（例如"没配密钥"属于 AUTH 而不是网络问题），
-        // 有 kind 就尊重它，否则按 HTTP 状态码/网络码/消息分类。
-        // 状态码优先从 error.httpStatus 取；没有就从 "HTTP 401 ..." 这种消息里解析——
-        // 旧链路的 ModelAdapter 正是这样抛的，不解析会把 401/500 全判成 bad-request。
+        // Respect an explicit error kind from the adapter (for example, missing credentials are AUTH rather than a network failure).
+        // When no kind is supplied, classify by HTTP status, network code, and message.
+        // Prefer error.httpStatus; otherwise parse messages such as HTTP 401 emitted by the legacy ModelAdapter.
+        // Without parsing these messages, both 401 and 500 could be misclassified as bad-request.
         const kind = error.kind
           ? { kind: error.kind }
           : this.retry.classifyError(this.errorFacts(error, signal));
@@ -2017,15 +2033,15 @@ class PipelineCoordinator {
         allowedEvidenceIds: allowedIds,
       });
       if (parsed.ok) {
-        // 确定性兜底：提示词是软约束，实测同一批证据连跑 5 次仍有 2 次
-        // 把板书写成 ∫∫E_r r dφ dz（画面没有 dz）。这里按"证据里出现过没有"
-        // 做最后一次拦截，命中的公式降级为 \cdots 并写进待核对清单。
-        // 只动被判定为补全的符号，其余正文原样保留。
+        // Deterministic formula guard: prompt instructions are soft constraints and real runs have still produced unsupported formula terms.
+        // Check whether every formula term appears in source evidence; downgrade unsupported completions to \cdots and add a review claim.
+        // This is a final evidence check, not a formula reconstruction step.
+        // Change only symbols classified as model-added; preserve the rest of the generated body.
         const guarded = this.guardFormula
           ? this.guardFormula(parsed.draft, bundle)
           : { draft: parsed.draft, softened: false };
         if (guarded?.softened) {
-          // 降级后必须重新过契约校验：替换可能让公式变空，不能带病提交
+          // Revalidate the draft after downgrading a formula because the replacement may leave an empty expression.
           try {
             validateNoteDraft(guarded.draft, { allowedEvidenceIds: allowedIds });
           } catch (error) {
@@ -2036,9 +2052,9 @@ class PipelineCoordinator {
           ok: true,
           draft: guarded.draft,
           softened: Boolean(guarded?.softened),
-          // 把"这一段实际用了什么偏好、什么生成参数"原样带回提交阶段入账。
-          // 偏好不能在这里重新读：读第二次可能拿到用户刚改的新值，
-          // 账本就会记成"用新偏好生成的"，而正文其实是旧偏好写的。
+          // Carry the exact preferences and generation parameters used by this segment into the commit stage.
+          // Do not read preferences a second time; the user may have changed settings while generation was in progress.
+          // A second read would make the ledger claim that the draft used a preference version that did not produce it.
           preference,
           outputLanguage: this.prompt.normalizeOutputLanguage
             ? this.prompt.normalizeOutputLanguage(outputLanguage)
@@ -2059,8 +2075,9 @@ class PipelineCoordinator {
   }
 
   /**
-   * 把「错误种类 + 重试动作」翻译成对任务的实际后果。
-   * 这里只决定"重试 / 阻塞 / 失败 / 取消"，不产生任何写入。
+   * Map an error kind and retry decision to the job's concrete outcome.
+   *
+   * This method selects retry, BLOCKED, FAILED, or CANCELLED. It does not perform writes.
    */
   outcomeFor(kind, action, attempt, detail = '') {
     if (kind === ERROR_KIND.CANCELLED || action.action === 'stop') {
@@ -2086,9 +2103,9 @@ class PipelineCoordinator {
     if (action.action === 'retry') {
       return { ok: false, retry: true, delayMs: action.delayMs };
     }
-    // 网络/超时/5xx/429 这一类是"环境暂时不可用"，任务本身没坏。
-    // 同一轮里重试耗尽不等于这段内容失败：课堂已录下、证据完整，
-    // 只是此刻连不上。判成 FAILED 会让第二天网络恢复后也没人继续处理，
+    // Network errors, timeouts, 5xx responses, and 429 responses indicate a temporarily unavailable environment.
+    // Exhausting retries does not mean the captured lesson segment is invalid; the evidence remains intact.
+    // The service is temporarily unreachable. Mark the job BLOCKED so it can be retried after connectivity or configuration is restored.
     // 等于让课堂内容静默丢失。因此耗尽后进 BLOCKED，等网络/配置恢复再人工排队。
     if (RETRYABLE_KINDS.has(kind)) {
       return {
@@ -2129,7 +2146,7 @@ class PipelineCoordinator {
       this.emit();
       return { ok: false, status: next.status, reason, blockReason };
     } catch (error) {
-      // 连"卡住"都写不进磁盘，必须让调用方知道，不能装作已处理
+      // If even the BLOCKED state cannot be persisted, propagate the failure; do not pretend the job was handled.
       throw this.storageError(jobId, error);
     }
   }
@@ -2222,7 +2239,7 @@ class PipelineCoordinator {
     this.cancelRequested.add(jobId);
     if (this.active && this.active.jobId === jobId) {
       this.active.controller.abort();
-      // 由正在运行的 process 收敛为 CANCELLED，避免两个写入者
+      // Let the active process() call perform the transition to CANCELLED so two writers do not race.
       return { ok: true, status: JOB_STATUS.GENERATING, deferred: true, reason };
     }
     const job = await this.jobStore.get(jobId);
@@ -2316,7 +2333,7 @@ class PipelineCoordinator {
         const result = await this.process(job.jobId, { signal: merged });
         results.push({ jobId: job.jobId, ...result });
       } catch (error) {
-        // 状态写入失败等存储层异常：记录并停止本轮，绝不假装处理成功
+        // Stop this drain cycle after a state-store failure; record the error and never report success.
         this.stateErrors.push(error);
         results.push({ jobId: job.jobId, ok: false, status: 'storage-error', reason: error.message });
         break;
@@ -2394,9 +2411,9 @@ class PipelineCoordinator {
         failed: counts.failed,
         committed: counts.committed,
         latestCommitted: summary.latestCommitted || null,
-        // 诊断计数必须暴露出去，否则"留痕"只是代码里 push 了几下、没人看得见。
-        // 第二轮盲评指出：8 处 push 无一处读取，等于静默吞错（规范 §6.2 第 8 条）。
-        // 这里只给**数量**，不给内容：状态快照进 UI，不能塞完整 Error 对象。
+        // Expose diagnostic counts; otherwise recorded errors would remain unread internal data.
+        // Keep only counts in the UI snapshot; do not expose full Error objects or private details.
+        // Expose counts only because snapshots are pushed to the UI.
         stateErrorCount: this.stateErrors.length,
         embedViolationCount: this.embedViolations.length,
       },
@@ -2432,7 +2449,7 @@ class PipelineCoordinator {
     void this.snapshot()
       .then((state) => this.onState(state))
       .catch((error) => {
-        // 状态出口失败不影响任务本身，但必须留痕，不能静默吞掉
+        // A state-notification failure does not change the job result, but it must be recorded rather than swallowed.
         this.stateErrors.push(error);
         if (this.stateErrors.length > 20) this.stateErrors.shift();
         if (this.onStateError) this.onStateError(error);
