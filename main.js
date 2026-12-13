@@ -1890,8 +1890,8 @@ class VideoMarginPlugin extends Plugin {
       if (token !== s.runToken) return;
       if (!probe.ok) return this.rejectStart(s, probe);
       const source = identify();
-      // Note binding may open a separate picker. The toolbar should not continue to show 
-      checking while the picker is waiting for user input.
+      // Note binding may open a separate picker. The toolbar should not keep showing
+      // the checking state while the picker waits for user input.
       // Determine whether this invocation will actually ask the user and show the matching status.
       const willAsk = this.needsNoteChoice(view, source.meta);
       if (willAsk) {
