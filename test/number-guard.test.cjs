@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * 数字兜底：正文里的年份/计数必须在证据里出现过，否则**正文内联标记**并追加待核实。
- * 为什么不是只贴文末标签：GPT 评审指出"只标记不纠错"接近形式主义，
- * 读者仍会把原句的确定性结论当事实。
+ * Numeric safeguards: years and counts in the body must appear in the evidence; otherwise add an **inline body marker** and append a verification item.
+ * Why not append a note only at the end: a GPT review pointed out that marking an unsupported claim without correcting it is largely formalistic,
+ * because readers may still interpret the original definitive statement as fact.
  */
 
 const assert = require('node:assert/strict');
