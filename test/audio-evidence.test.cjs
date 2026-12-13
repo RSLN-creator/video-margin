@@ -1,18 +1,19 @@
 'use strict';
 
 /**
- * 音频证据链的契约测试。
+ * Contract tests for the audio-evidence pipeline.
  *
- * 背景：P2 早期把 ASR 当作"2.0 暂不支持"的能力直接关掉——
- * `speechEnabled` 返回 `asrFallback && !pipeline2`，音频根本不采集；
- * 采集桥再挂一个 asrDropped: true 表示"采了也会丢"。
- * 结果是：用户开了语音补充、界面不报错，但无字幕的课悄悄退化成纯截图，
- * 而课堂讲解是拿不回来的。这一组测试守的是"这条链再也不许断"。
+ * Background: early P2 disabled ASR as a capability that "2.0 did not support yet".
+ * `speechEnabled` returned `asrFallback && !pipeline2`, so audio was never captured.
+ * The capture bridge then set `asrDropped: true` to indicate that captured audio would be discarded.
+ * As a result, users could enable speech input without seeing an error, while caption-free
+ * lessons silently degraded to screenshots only, permanently losing the spoken explanation.
+ * These tests ensure that this pipeline cannot be disconnected again.
  *
- * 测试重心是三个易错点，不是"跑通一次转写"：
- *   1. 音频必须真的进证据包（而不是被标记为丢弃）
- *   2. 转写的覆盖区间必须来自音频样本，不能拿片段区间顶替
- *   3. 转写失败/未配置必须如实区分，不能都报成"失败"也不能都报成"成功"
+ * The tests focus on three common failure modes, not merely on getting one transcription to run:
+ *   1. Audio must actually enter the evidence bundle instead of being marked as discarded.
+ *   2. A transcript's coverage interval must come from captured audio samples, not the segment interval.
+ *   3. Transcription failure and missing configuration must remain distinct; neither may be reported indiscriminately as success or failure.
  */
 
 const assert = require('node:assert/strict');
@@ -25,7 +26,7 @@ const { buildSequence, frameOrderInSequence, selectFrames } = require('../ai/evi
 const { buildUserMessage } = require('../ai/prompts/follow-note');
 
 /* ------------------------------------------------------------------ */
-/* 编解码：全局只有一份实现                                             */
+/* Codec: keep one authoritative implementation                         */
 /* ------------------------------------------------------------------ */
 
 test('WAV 编码在新旧两个入口产出完全相同的字节', () => {
@@ -53,7 +54,7 @@ test('base64 往返不丢样本，且容忍非 4 倍数长度的脏数据', () =
   const back = audioEvidence.decodePcmBase64(base64);
   assert.deepEqual(Array.from(back), Array.from(pcm));
 
-  // 截断到 5 字节：只能还原 1 个完整样本，不能抛错
+  // Truncating to 5 bytes leaves one complete sample; decoding must not throw.
   const ragged = Buffer.from([1, 2, 3, 4, 5]).toString('base64');
   assert.equal(audioEvidence.decodePcmBase64(ragged).length, 1);
   assert.equal(audioEvidence.decodePcmBase64('').length, 0);
@@ -95,7 +96,7 @@ test('静音判定：全零不算可转写音频', () => {
 });
 
 test('音频区间按样本数收缩，不相信上游报的时长', () => {
-  // 上游说覆盖 8 秒，实际只有 1 秒样本 → 以样本为准
+  // The upstream claims 8 seconds of coverage, but only 1 second of samples exists; trust the samples.
   const range = audioEvidence.audioRange({ startMs: 1000, endMs: 9000, sampleRate: 16000, sampleCount: 16000 });
   assert.equal(range.startMs, 1000);
   assert.equal(range.endMs, 2000, '实际样本只有 1 秒，覆盖区间不得撑到 9000');
@@ -103,7 +104,7 @@ test('音频区间按样本数收缩，不相信上游报的时长', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 采集桥：音频不能在路上被丢掉                                         */
+/* Capture bridge: audio must not be dropped along the way                */
 /* ------------------------------------------------------------------ */
 
 function makeJob(overrides = {}) {
@@ -142,7 +143,7 @@ test('新采集路径的 base64 音频必须原样进 segment', async () => {
 });
 
 test('只有 base64、没有 chunks 时不得判成"没有音频"', async () => {
-  // 这正是真实回归：先要求 chunks 非空，导致新采集路径的每一段音频都被丢掉
+  // This reproduces the real regression: requiring non-empty `chunks` discarded every segment from the new capture path.
   const out = await audioFromJob({ pcmBase64: base64Pcm(1600), sampleRate: 16000, startMs: 1000, endMs: 1100 });
   assert.ok(out, 'pcmBase64 分支必须先于 chunks 检查');
   assert.equal(out.startMs, 1000);
@@ -155,7 +156,7 @@ test('音频区间缺失时退回 0，不编造结束时间', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 证据包：转写是合法证据，且必须有区间                                  */
+/* Evidence bundle: transcripts are valid evidence and require intervals  */
 /* ------------------------------------------------------------------ */
 
 test('转写进证据包后，evidenceIds 必须包含它', () => {
@@ -178,7 +179,7 @@ test('转写缺区间或区间接反了必须拒绝，不能悄悄放过', () =>
   assert.throws(() => normalizeTranscripts([{ startMs: 0, endMs: 100, text: '' }]), /text/);
   assert.throws(() => normalizeTranscripts([{ startMs: 500, endMs: 100, text: 'x' }]), /不得早于/);
   assert.throws(() => normalizeTranscripts([{ startMs: 0.5, endMs: 100, text: 'x' }]), /整数毫秒/);
-  // 缺 id 可以按区间自动生成，但区间必须合法
+  // An ID may be generated from the interval when missing, but the interval itself must be valid.
   assert.equal(normalizeTranscripts([{ startMs: 0, endMs: 100, text: 'x' }])[0].id, 'asr-0-100');
 });
 
@@ -204,7 +205,7 @@ test('旧账本没有 transcripts 字段时仍然合法（不把已采集内容�
 });
 
 /* ------------------------------------------------------------------ */
-/* 证据渲染：转写不能被写成"逐句字幕"                                   */
+/* Evidence rendering: transcripts must not be formatted as line-by-line captions */
 /* ------------------------------------------------------------------ */
 
 test('转写渲染成"覆盖区间"，字幕渲染成逐句时间', () => {
@@ -216,7 +217,7 @@ test('转写渲染成"覆盖区间"，字幕渲染成逐句时间', () => {
   });
   assert.match(text, /\[00:00\.0\] 字幕（sub-001）：字幕内容/);
   assert.match(text, /语音转写（asr-30000-45000，覆盖 00:30\.0 – 00:45\.0）：转写内容/);
-  // 关键：转写不得伪装成"某一秒说的那句话"
+  // Key invariant: a transcript must not masquerade as a sentence spoken at one exact second.
   assert.ok(!/\[00:30\.0\] 字幕/.test(text), '转写不能套用逐句字幕的标注形式');
 });
 
@@ -295,9 +296,9 @@ test('语音缺失原因必须进提示词，否则模型会拿截图编结论',
   const withGap = buildUserMessage({ sequence: '证据', speechGap: '语音转写失败：网络错误' });
   assert.match(withGap, /本段语音证据状态/);
   assert.match(withGap, /网络错误/);
-  // 缺语音时的正确交代方式（F-01 改口径）：正文对认不全的符号留 \cdots 缺口，
-  // 需要人回看的疑点进 uncertainClaims。旧断言要求正文写"待核对"，
-  // 那正是本次要消灭的占位语，因此改判新行为，而不是删掉这条保护。
+  // When speech evidence is missing (the F-01 policy change), leave a `\cdots` gap in the body for symbols that cannot be identified,
+  // and put questions requiring human review in `uncertainClaims`. The old assertion required a "verify later" placeholder in the body,
+  // which is exactly the placeholder this change removes. Update the assertion to the new behavior rather than deleting the safeguard.
   assert.match(withGap, /uncertainClaims/, '缺语音时必须指明待核实项的落点');
   assert.match(withGap, /\\cdots/, '缺语音时必须要求用省略号原地留缺口');
   assert.match(withGap, /不要按学科常识补全/, '缺语音时的防补造约束不能丢');
@@ -324,10 +325,10 @@ test('partial ASR failure does not tell the model to discard successful transcri
 });
 
 test('音频以 Promise 形式交来时必须被解析（真机曾整段丢失语音）', async () => {
-  // 真实故障：FollowSession.segmentAudio() 返回 Promise，直接塞进 job.audio。
-  // 桥接层若不 await，typeof 仍是 'object'，但没有 chunks/pcmBase64 →
-  // 判成"没有音频"→ 每一段都静默丢失语音证据。
-  // 真机表现：无字幕本地视频 2 段 committed、0 段有音频、0 字转写。
+  // Real failure: `FollowSession.segmentAudio()` returns a Promise that was assigned directly to `job.audio`.
+  // Without `await` in the bridge, `typeof` is still `'object'`, but the value has no `chunks` or `pcmBase64`.
+  // It is therefore classified as "no audio", silently discarding speech evidence from every segment.
+  // Observed on a real device: two committed segments from a caption-free local video, zero with audio, and zero transcript characters.
   const pcmBase64 = base64Pcm(1600);
   const audioPromise = Promise.resolve({
     pcmBase64, sampleRate: 16000, startMs: 1000, endMs: 1100, seconds: 0.1,
