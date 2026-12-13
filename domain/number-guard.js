@@ -57,7 +57,7 @@ function findNumbers(markdown) {
     found.push({ raw: raw.replace(/\s+/g, ''), kind, context });
   };
   for (const match of prose.matchAll(YEAR_RE)) push(match[1], 'year', match.index || 0);
-  // A four-digit year such as `2024 年` would also match the count rule; skip it because it has already been processed as a year.
+  // A four-digit year such as `2024` would also match the count rule; skip it because it has already been processed as a year.
   const isYearCount = (numeral, unit) => unit === '年' && /^(?:19|20)\d{2}$/.test(numeral);
   for (const match of prose.matchAll(COUNT_RE)) {
     if (isYearCount(match[1], match[2])) continue;
