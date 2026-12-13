@@ -1994,7 +1994,7 @@ class VideoMarginPlugin extends Plugin {
    * this.plugin.app is the adapter-layer access pattern, not the plugin's own API.
    *
    * Using this.plugin.app throws a TypeError; the catch below would misclassify it as a failed prediction.
-   * TypeError，被下面那个 `catch` 当成"预判失败"返回 false，
+   This would throw a TypeError that the catch below would misclassify as a failed prediction.
    * The picker would be required while the toolbar remained stuck on the checking label.
    */
   needsNoteChoice(view, meta) {
@@ -2060,7 +2060,7 @@ class VideoMarginPlugin extends Plugin {
    * Retry subtitle retrieval only after a source has been bound.
    *
    * Initial subtitle retrieval runs once during bindSource(), but the Bilibili API can intermittently return no track, unrelated subtitles, or a timeout.
-   * "没有轨 / 串台 / 超时"，实测同一门课 5 次里就有 2 次失败（见本轮采样）。
+   The Bilibili API may return no subtitle track, unrelated subtitles, or a timeout; a recent sample failed two of five times.
    * Treating one failed attempt as permanent would make all later segments fall back to screenshots only.
    * Users would see a video with no subtitles even though the initial failure was transient.
    *
@@ -2298,7 +2298,7 @@ class VideoMarginPlugin extends Plugin {
     if (this.generationPump) return this.generationPump;
     const run = (async () => {
       try {
-        // drain 会按 createdAtMs 取最早的可执行任务，REQUEUE 的等待时间也受尊重。
+        // drain() selects the oldest eligible job by createdAtMs and respects REQUEUE backoff.
         const summary = await this.pipeline2.drain({ signal: signal || undefined });
         for (const result of summary.results || []) {
           if (result.ok) this.afterSegmentCommitted(result.jobId, signal);
@@ -2308,7 +2308,7 @@ class VideoMarginPlugin extends Plugin {
         }
         return summary;
       } catch (error) {
-        // 泵自身的异常必须留痕：它不再挂在采集链上，静默失败就等于"永远不写笔记"。
+        // Record pump-level failures. The pump is no longer attached to capture, so a silent failure would leave notes unwritten forever.
         console.warn('[video-margin] 生成泵异常', error);
         if (!this.unloading) new Notice(`生成队列处理失败：${this.short(error)}`, 8000);
         return null;
@@ -2320,7 +2320,7 @@ class VideoMarginPlugin extends Plugin {
     return run;
   }
 
-  /** 兼容旧调用的整段处理入口：落盘后等这一轮泵跑完。 */
+  /** Compatibility entry point for legacy callers: persist the segment, then await this pump cycle. */
   async ingestIntoSegment(job, signal) {
     const label = await this.persistSegment(job, signal);
     await this.pumpGeneration(signal);
@@ -2370,8 +2370,8 @@ class VideoMarginPlugin extends Plugin {
   afterSegmentCommitted(jobId, signal) {
     if (signal?.aborted || this.unloading) return;
     if (!jobId) return;
-    // 三项收尾都依赖目标笔记路径，从任务账本读；读不到就静默跳过
-    // （只完成了一半的收尾不该制造"某段失败"的错觉——任务本身已 committed）。
+    // All three post-commit actions require a destination note path; read it from the job ledger and skip when unavailable.
+    // A partially completed side effect must not make a committed job look failed.
     const wantsFollowScrolled = this.settings.followScroll !== false;
     const wantsRollup = Number(this.settings.autoRollupEverySegments) > 0;
     if (!this.settings.linkDailyNotes && !this.settings.ttsEnabled && !wantsFollowScrolled && !wantsRollup) return;
@@ -2401,7 +2401,7 @@ class VideoMarginPlugin extends Plugin {
           });
       }
     }).catch((error) => {
-      // 读任务账本失败是副作用问题，不改任务状态，但必须留痕
+      // A ledger-read failure affects only post-commit side effects; keep the committed job state and record the error.
       if (!this.unloading) this.notifyError('收尾处理', error, '检查任务状态');
     });
   }
@@ -2435,7 +2435,7 @@ class VideoMarginPlugin extends Plugin {
     const leaf = this.app.workspace.getLeavesOfType('markdown')
       .find((item) => item.view?.file?.path === file.path);
     if (!leaf) return;
-    // 用户没在这个叶子工作：不激活它，也就无从"滚给他看"。
+    // The user is not working in this leaf; do not activate it just to scroll.
     if (this.app.workspace.activeLeaf !== leaf) return;
     const editor = leaf.view?.editor;
     if (!editor) return;
@@ -2444,7 +2444,7 @@ class VideoMarginPlugin extends Plugin {
       const cursorLine = Number(editor.getCursor?.()?.line);
       const cursorNearEnd = !Number.isFinite(cursorLine) || lastLine - cursorLine <= 20;
 
-      // 判据以**视口**为准：用户在往上翻（视口不在底部）就不打扰。
+      // Use the viewport as the source of truth: do not interrupt the user while they are reading above the bottom.
       const info = editor.getScrollInfo?.();
       const totalHeight = editor.getDoc?.()?.height;
       const hasScrollInfo = info && Number.isFinite(info.top) && Number.isFinite(info.height) && Number.isFinite(totalHeight);
@@ -2452,19 +2452,19 @@ class VideoMarginPlugin extends Plugin {
         const atBottom = info.top + info.height >= totalHeight - 24;
         if (!atBottom) return;
       } else if (!cursorNearEnd) {
-        // 拿不到滚动信息时退回光标判断（较弱的判据，但好过不判）
+        // Fall back to cursor position when scroll metrics are unavailable; this is weaker but better than no protection.
         return;
       }
-      // 第二个参数是 center：传 false 只滚到"可见"，传 true 会把末行居中、
-      // 末尾多出半屏空白。它不移动光标；不影响用户焦点，是因为本方法
+      // Pass center=false to scroll only far enough to reveal the line; center=true would leave half a screen of blank space.
+      // Scrolling does not move the cursor; this method never changes activeLeaf or explicitly focuses the editor.
       // 从头到尾没有切换活动叶子、也没有主动聚焦。
       editor.scrollIntoView({ from: { line: lastLine, ch: 0 }, to: { line: lastLine, ch: 0 } }, false);
     } catch (_) {
-      // 滚动失败不影响写入结果，也不值得打扰用户
+      // Scroll failures do not affect note persistence and should not interrupt the user.
     }
   }
 
-  /** 视频总时长（毫秒）。取不到就给 0——media 指纹允许 0，不编造。 */
+  /** Return total video duration in milliseconds. Use zero when unavailable; the media fingerprint accepts zero and must not invent a duration. */
   durationMsOf(job) {
     const d = Number(job?.page?.last?.duration ?? job?.page?.first?.duration);
     return Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : 0;
@@ -2491,7 +2491,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
 
-  /** 错误码 → 界面短语（不含任何密钥字样） */
+  /** Map error codes to concise UI messages without exposing credential material. */
   shortCode(code) {
     return (
       {
@@ -2620,7 +2620,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
 
-  /** 整段字幕落盘 */
+  /** Persist the complete subtitle set. */
   noSubtitleReason(status) {
     if (status === 'locked') return '这集还没购买，只能看到试看内容；购买后才能获取完整字幕与笔记';
     if (status === 'login') return 'B 站字幕接口需要登录态，请确认当前 Web Viewer 已登录';
@@ -2750,7 +2750,7 @@ ${payload}`;
     }
   }
 
-  /** 原文备份到插件目录，整理出问题时能捞回来 */
+  /** Back up the original note in the plugin directory so a failed reorganization can be rolled back. */
   async backupNote(file, raw, required = false) {
     try {
       const dir = `${this.app.vault.configDir}/plugins/video-margin/_backup`;
@@ -2771,10 +2771,10 @@ ${payload}`;
    * their original positions.
    */
   applyTidy(raw, managed, cleaned) {
-    // 摘掉受管块（只删这些块自己的行）
+    // Remove only the lines belonging to plugin-owned blocks.
     let text = L.removeBlocks(raw, managed.map((b) => ({ start: b.start, bodyEnd: b.bodyEnd })));
 
-    // 把模型输出拆成条，逐条按时间插入
+    // Split model output into entries and reinsert each item in timestamp order.
     const pieces = [];
     const lines = cleaned.replace(/\r\n/g, '\n').split('\n');
     let cur = null;
@@ -2811,7 +2811,7 @@ ${payload}`;
     return this.settings.model === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
   }
 
-  /* ---------------- 复习卡（Issue #16） ---------------- */
+  /* ---------------- Review cards (Issue #16) ---------------- */
 
   /**
    * Store review cards in a separate file beside the course note, using a filename suffix.
@@ -2854,14 +2854,14 @@ ${payload}`;
   reviewTargetFile() {
     const active = this.app.workspace.getActiveFile?.();
     if (active?.extension === 'md') {
-      // 活动文件本身是复习卡时不能拿它当来源：那会生成「卡 · 复习卡.md」，
-      // 而且卡里的 `?` 分隔符会被当成正文继续放大。
+      // Do not use an active review-card file as its own source; that would create a doubled suffix and reprocess its '?' separators.
+      // The card file's question separators would be treated as course-note content and expand into malformed cards.
       if (this.isReviewCardsFile(active)) return this.reviewCardsSourceOf(active);
       return active;
     }
     const view = this.activeView();
     if (!view) return null;
-    // 媒体视图已绑笔记就直接用；未绑定则给它一次绑定机会（choose=false 不弹窗）。
+    // Use the note bound to the active media view; offer binding once when no note is attached (choose=false avoids a picker).
     const meta = this.media.meta(view);
     const key = this.media.identity(meta);
     if (!key) return null;
@@ -2887,7 +2887,7 @@ ${payload}`;
     return null;
   }
 
-  /** 只判定，不写文件。供命令、自动结束和测试共用。 */
+  /** Validate the completion conditions without writing files; shared by commands, natural playback end, and tests. */
   async evaluateCourseCompletion(file, { manual = false, timeline = null } = {}) {
     if (!file || file.extension !== 'md') return null;
     const follow = this.followForFile(file);
@@ -2931,10 +2931,10 @@ ${payload}`;
     const due = reviewDueFrom();
     await fileManager.processFrontMatter(file, (frontmatter) => {
       Object.assign(frontmatter, fields);
-      // 完成日期/复习计划只补空：重复执行不能把第一次完成日或用户/复习流程
-      // 已经改过的下次复习日期覆盖掉。
-      // started_at 取首个真实播放采样的日期；没有采样时才退回今天，
-      // 不能用完成日冒充开课日（跨日学习会失真）。
+      // Fill completion and review fields only when absent; repeated execution must not overwrite the original completion date or a user-edited next-review date.
+      // Preserve a next-review date already changed by the user or the review workflow.
+      // Use the date of the first real playback sample for started_at; fall back to today only when no sample exists.
+      // Do not substitute the completion date for the course start date; cross-day learning would become inaccurate.
       const startedAt = Number.isFinite(result.startedAtMs) ? localDateString(result.startedAtMs) : today;
       frontmatter.started_at = frontmatter.started_at || startedAt;
       frontmatter.completed_at = frontmatter.completed_at || today;
@@ -2983,9 +2983,9 @@ ${payload}`;
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
         }
-        // 没有待处理片段时，继续等不会等来完成：覆盖率不足/拖到结尾/有取消段
+        // When no jobs remain, waiting longer cannot change the outcome: insufficient coverage, reaching the end, or cancelled segments are deterministic results.
         // 都是确定性结论，必须立刻把真实原因告诉用户，不能空转 60 秒后说“仍在处理”。
-        // 采集侧已落盘完毕（屏障已过），这里看到的 pending 只可能是生成泵的进度。
+        // Capture persistence has settled; any remaining pending work belongs to the generation pump.
         if (!(result.jobs?.pending > 0)) {
           new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
           return;
@@ -3047,26 +3047,26 @@ ${payload}`;
        * Images often live in subfolders such as assets/.
        * getAbstractFileByPath('figure.png') may return null because the link path must be resolved relative to the source note.
        * A real run reproduced this: the note contained an image embed, but the generated card file had no image links.
-       * 生成的卡片文件里一条嵌入都没有，而 `imagePaths` 在重建阶段是好的。
+       * The original note contained valid image embeds, but the generated card file had none even though imagePaths was populated during context rebuilding.
        *
        * Resolve embeds with getFirstLinkpathDest(linkpath, sourcePath), which follows Obsidian's own link-resolution rules.
        * This checks the source folder first and then resolves matching files across the Vault.
-       * 解析成功后把路径换成**真实相对路径**，卡片里写的嵌入才点得开。
+       * Resolve the link to a real Vault-relative path before writing the embed so the card remains clickable.
        */
       const resolveImage = (candidate) => {
         const raw = String(candidate || '').trim().replace(/\\/g, '/');
         if (!raw) return null;
         const isImage = (p) => /\.(?:png|jpe?g|webp)$/i.test(String(p || ''));
-        // 1) 先当完整路径试（`![](attachments/x.png)` 这种写法拿到的就是路径）
+        // 1. Try it as a complete path first (for example, ![](attachments/x.png)).
         const direct = this.app.vault.getAbstractFileByPath(raw);
         if (direct && isImage(direct.path || raw)) return direct.path || raw;
-        // 2) 再按短链接解析（`![[x.png]]`）：相对来源笔记所在目录查找
+        // 2. Resolve an Obsidian wikilink (for example, ![[x.png]]) relative to the source note.
         const linkpath = raw.replace(/^\.\//, '');
         const resolved = this.app.metadataCache?.getFirstLinkpathDest?.(linkpath, file.path)
           || this.app.vault.getFirstLinkpathDest?.(linkpath, file.path)
           || null;
         if (resolved && isImage(resolved.path)) return resolved.path;
-        // 3) 都不行就丢弃：卡片里留一个打不开的链接比没有图更糟
+        // 3. Discard unresolved links; a broken embed is worse than omitting the image.
         return null;
       };
       for (const collection of [context.concepts, context.formulas, context.examples]) {
@@ -3082,13 +3082,13 @@ ${payload}`;
         sourceUrl,
       });
       if (!units.length) {
-        // 空上下文不代表出错：可能是手写笔记、或还没有任何概念/公式/例题段落。
-        // 如实说"没找到可考内容"，而不是生成一个空文件让用户以为插件坏了。
+        // Empty context is valid for handwritten notes or notes without concept/formula/example sections.
+        // Report that no reviewable content was found instead of creating an empty file that looks like a plugin failure.
         //
-        // 但**必须处理已有的卡片文件**：笔记内容可能被整理/删改到不再有可考单元，
-        // 而旧卡片还在。真机验证时正是这样——删掉旧卡重新生成才发现
+        // Still reconcile an existing card file: the course note may have been reorganized or edited so that none of the previous review units remain.
+        // Remove stale cards rather than letting the user study material that no longer exists in the current note.
         // 那 10 张是过期文件、当前逻辑其实一张都不该出。
-        // 留着过期卡等于让用户背错内容，比没有卡更糟。
+        // Outdated cards can teach incorrect content and are worse than having no cards.
         const stale = this.app.vault.getAbstractFileByPath(this.reviewCardsPath(file));
         if (stale) {
           await this.app.vault.delete(stale);
@@ -3129,8 +3129,8 @@ ${payload}`;
         });
         const check = cards.validateCards(nextContent, preservedState.cards.length);
         if (!check.ok) {
-          // 校验失败说明卡片格式会让复习插件解析错（多出的 `?` 行会变成空卡）。
-          // 宁可写不出来，也不产出一个"看着有卡、实际错位"的文件。
+          // A validation failure means the Spaced Repetition plugin may parse the card file incorrectly (for example, an extra '?' could create an empty card).
+          // Prefer not writing the file to producing cards that appear valid but are misaligned.
           throw new Error(`卡片格式校验未通过：${check.reasons.join('；')}`);
         }
         return nextContent;
@@ -3159,13 +3159,13 @@ ${payload}`;
   }
 
   /**
-   * 打开这门课的复习卡。
+   * Open the review-card file associated with this course.
    *
-   * 不做"猜用户的复习插件叫什么"：Spaced Repetition / FSRS 的命令 id 各家不同，
-   * 猜错就是"点了没反应"。这里只做能确定的事——把卡片文件打开，
+   * Do not guess the user's review plugin or command ID; Spaced Repetition/FSRS integrations may expose different commands.
+   * A guessed command would produce a button that appears to do nothing.
    * 并在提示里说清楚下一步交给哪个插件。
    *
-   * @param {TFile} file 课程笔记（由 reviewTargetFile 解析）
+   @param {TFile} file Course note resolved by reviewTargetFile()
    */
   async openReviewCards(file) {
     try {
@@ -3201,18 +3201,18 @@ ${payload}`;
     await this.audio.play().catch(() => {});
   }
 
-  /* ---------------- 密钥 ---------------- */
-  /** 保存密钥：成功才回读校验；任何失败都如实返回原因 */
+  /* ---------------- API credentials ---------------- */
+  /** Save the API key and verify it by reading it back; return the actual reason for any failure. */
   async saveKey(value) {
     const r = await this.secrets.set(value);
     if (!r.ok) return r;
 
     if (r.storage === 'settings') {
-      // 旧版 Obsidian 没有 SecretStorage：兼容使用 data.json，设置页会明确警告。
+      // Older Obsidian versions do not expose SecretStorage; preserve compatibility through data.json and show the plaintext warning in settings.
       this.settings.apiKey = String(value || '').trim();
       await this.saveData(this.settings);
     } else if (this.settings.apiKey) {
-      // SecretStorage 写入并回读成功后，才删除旧版明文副本。
+      // Remove the legacy plaintext copy only after SecretStorage write and read-back verification both succeed.
       this.settings.apiKey = '';
       await this.saveData(this.settings);
     }
@@ -3223,7 +3223,7 @@ ${payload}`;
     const result = await this.secrets.clear();
     if (!result.ok) return result;
 
-    // 仅在 SecretStorage 已成功删除，或旧版 data.json 回退已清空后，
+    // Clear the plaintext copy only after SecretStorage deletion or the legacy data.json fallback has succeeded.
     // 才删除明文副本并持久化。
     if (this.settings.apiKey || result.storage === 'settings') {
       this.settings.apiKey = '';
@@ -3232,14 +3232,14 @@ ${payload}`;
     return result;
   }
 
-  /* ---------------- 测试 ---------------- */
+  /* ---------------- Diagnostics and tests ---------------- */
   async debugDump() {
     const view = this.activeView();
     const out = { active: Boolean(view), at: new Date().toISOString() };
-    // 诊断导出是给用户文件，不是内部日志：原始 URL 带 bvid/cid/auth_key，
-    // 字幕与 cookie 名属于私有内容，都不能原样交出去。
-    // 排查需要的是"是不是登录问题、哪个域名失败、字幕有没有取到"，
-    // 这些用主机名、计数、长度就能回答。
+    // The diagnostic export is a user-shareable file, not an internal log. Raw URLs may contain bvid/cid/auth_key.
+    // Subtitle URLs and cookie names are private and must not be exported verbatim.
+    // Troubleshooting needs to answer whether login failed, which host failed, and whether subtitles were retrieved.
+    // Hostnames, counts, and sizes provide that information without exposing private data.
     const safeHost = (value) => {
       try {
         const url = new URL(String(value || ''));
@@ -3380,7 +3380,7 @@ ${payload}`;
     }
   }
 
-  /* ---------------- 展开面板 ---------------- */
+  /* ---------------- Expandable panel ---------------- */
   togglePanel(s) {
     if (s.settingsModal) { s.settingsModal.close(); return; }
     if (s.panel) {
@@ -3488,7 +3488,7 @@ ${payload}`;
 
 }
 
-/* ============================ 设置页 ============================ */
+/* ============================ Settings tab ============================ */
 
 
 
