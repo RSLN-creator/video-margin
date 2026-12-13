@@ -40,7 +40,7 @@ const imageNecessityLib = require('../domain/image-necessity');
  */
 const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
 
-/** 视觉处理的Result categories used by the UI and diagnostics. */
+/** Result categories used by the UI and diagnostics. */
 const VISUAL_OUTCOME = Object.freeze({
   SKIPPED_NO_REQUEST: 'skipped-no-request',
   SKIPPED_NOT_NEEDED: 'skipped-not-needed',
