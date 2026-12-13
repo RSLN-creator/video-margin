@@ -20,8 +20,8 @@ const START_NOTE = '---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n- **00:00** [�
 const NOTE_PATH = '课程/数字逻辑.md';
 
 /**
- * 内存库：笔记按路径存放，任务账本与附件各自一份。
- * 新建 harness 并传入同一 storage 即可模拟"插件重启、实例销毁"。
+ * In-memory vault: notes are stored by path, with separate stores for the job ledger and attachments.
+ * Create a new harness with the same storage object to simulate plugin restart and instance destruction.
  */
 function makeStorage(initialNote = START_NOTE) {
   return {
@@ -29,7 +29,7 @@ function makeStorage(initialNote = START_NOTE) {
     jobText: null,
     assets: new Map(),
     writes: 0,
-    /** 让下一次 assetStore.exists 返回 false，用于模拟附件丢失。 */
+    /** Make the next assetStore.exists call return false to simulate a missing attachment. */
     missingAssets: new Set(),
   };
 }
@@ -89,7 +89,7 @@ function makeHarness({ model = null, storage = null, noteReads = null } = {}) {
     retry: retryLib,
     prompt: promptLib,
     sleep: async () => {},
-    // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
+    // The citation allowlist filter is a required dependency (S6-C); construction must fail when it is missing.
     embedSanitizer,
   });
 
@@ -122,7 +122,7 @@ function ingestInput(overrides = {}) {
   };
 }
 
-/** 模型 stub：按调用序号返回不同响应。 */
+/** Model stub that returns different responses based on the call index. */
 function scriptedModel(responses) {
   const calls = [];
   return {
@@ -176,7 +176,7 @@ test('证据顺序：字幕与截图按媒体时间交错', async () => {
   const { bundle } = await h.coordinator.ingest(ingestInput());
   const seq = evidenceLib.buildSequence(bundle);
   const lines = seq.split('\n').slice(1);
-  // 首行应是 00:00 的字幕，之后才是 00:00 的截图或 00:20 的截图
+  // The first line must be the subtitle at 00:00, followed by the screenshot at 00:00 or 00:20.
   assert.match(lines[0], /字幕/);
   assert.match(lines[0], /00:00\.0/);
   assert.ok(seq.includes('00:20.0'), '中间帧出现在序列中');
@@ -207,9 +207,9 @@ test('模型报错时不提交，任务保留可重试', async () => {
   assert.ok(calls >= 1);
   assert.equal(h.writes, 0, '失败不得写入');
   const job = await h.jobStore.get('job-1');
-  // 网络类失败是"环境暂时不可用"，不是"这段内容坏了"：
-  // 停在 BLOCKED(retry-exhausted) 等网络恢复后人工排队，而不是终态 FAILED，
-  // 否则第二天网络好了也没人继续处理，等于静默丢段。
+  // Network failures indicate temporary environment unavailability, not invalid lesson content.
+  // Keep the job at BLOCKED(retry-exhausted) for manual requeue after connectivity returns rather than marking it terminal FAILED;
+  // otherwise no one would resume the segment when the network recovers, causing silent content loss.
   assert.equal(job.status, JOB_STATUS.BLOCKED, `网络故障必须保留可继续，实际 ${job.status}`);
   assert.equal(job.blockReason, BLOCK_REASON.RETRY_EXHAUSTED);
   assert.equal((await h.jobStore.all()).length, 1);
@@ -249,7 +249,7 @@ test('模型引用不存在的证据时拒绝写入', async () => {
 });
 
 test('笔记在提交前被改动时拒绝覆盖', async () => {
-  // 在处理过程中（模型生成后、提交前）用户手动编辑了笔记
+  // The user manually edits the note during processing, after model generation but before commit.
   const h = makeHarness({
     model: {
       name: 'slow',
@@ -284,7 +284,7 @@ test('① 重启后凭磁盘恢复：不传 bundle 也能完成处理，写入�
   const first = makeHarness({ storage });
   await first.coordinator.ingest(ingestInput());
 
-  // 销毁实例：新 coordinator + 新 JobStore，只共享磁盘内容
+  // Destroy the instances and create a new coordinator and JobStore; share only persisted storage.
   const reads = [];
   const second = makeHarness({ storage, noteReads: reads });
   const resume = await second.coordinator.resume();
@@ -305,7 +305,7 @@ test('② GENERATED + 已存草稿：重启后直接提交，不再调用模型'
   const model = scriptedModel([goodDraft()]);
   const first = makeHarness({ storage, model });
   await first.coordinator.ingest(ingestInput());
-  // 生成成功但停在 generated：模拟"写入前关闭"
+  // Generation succeeds but remains in generated, simulating shutdown before note writing.
   const draft = JSON.parse(goodDraft().raw);
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATING, { attempts: 1 });
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATED, {
@@ -329,7 +329,7 @@ test('②b GENERATED 但草稿丢失：回队列重新生成，不会卡死', as
   const first = makeHarness({ storage, model });
   await first.coordinator.ingest(ingestInput());
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATING, { attempts: 1 });
-  // 模拟旧版任务：停在 generated 但没有草稿
+  // Simulate a legacy job that reached generated without a saved draft.
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATED, { targetPath: NOTE_PATH });
 
   const second = makeHarness({ storage, model });
@@ -338,7 +338,7 @@ test('②b GENERATED 但草稿丢失：回队列重新生成，不会卡死', as
   assert.equal((await second.jobStore.get('job-1')).status, JOB_STATUS.COMMITTED);
   assert.equal(model.calls.length, 1, '无草稿时才允许重新生成一次');
 
-  // 同样的任务交给调度器也应能推进，而不是被跳过
+  // The scheduler must also be able to advance this job rather than skipping it.
   const third = makeHarness({ storage: makeStorage(), model });
   await third.coordinator.ingest(ingestInput());
   await third.jobStore.transition('job-1', JOB_STATUS.GENERATING, { attempts: 1 });
@@ -364,13 +364,13 @@ test('③ 模型持续截断：进入 BLOCKED，不写正文，不无限重试',
   assert.deepEqual(job.range, { startMs: 0, endMs: 45000 }, '原始时间范围必须完整保留');
   assert.equal(job.evidence.bundle.subtitles.length, 1, '证据必须完整保留');
 
-  // 自动调度器不得重试 BLOCKED
+  // The automatic scheduler must not retry BLOCKED jobs.
   const before = model.calls.length;
   const drained = await h.coordinator.drain();
   assert.equal(drained.processed, 0, 'BLOCKED 任务不进入自动调度');
   assert.equal(model.calls.length, before, '不得再发起模型请求');
 
-  // 用户处理后可以手动重新排队
+  // After resolving the issue, the user may requeue the job manually.
   const requeued = await h.coordinator.requeue('job-1');
   assert.equal(requeued.status, JOB_STATUS.QUEUED);
   assert.equal((await h.jobStore.get('job-1')).blockReason, null);
@@ -417,7 +417,7 @@ test('⑤ 无字幕 + 截断：不抛 TypeError，不丢任务', async () => {
 test('⑥ CAPTURED 任务经合法迁移恢复到可处理状态', async () => {
   const h = makeHarness();
   const { bundle } = await h.coordinator.ingest(ingestInput());
-  // 把任务退回 captured，模拟"采集完成但未入队就关闭"
+  // Return the job to captured to simulate shutdown after capture but before queue insertion.
   await h.jobStore.transition('job-1', JOB_STATUS.BLOCKED, { blockReason: BLOCK_REASON.EVIDENCE_MISSING });
   const captured = await h.jobStore.get('job-1');
   assert.equal(captured.status, JOB_STATUS.BLOCKED);
@@ -456,7 +456,7 @@ test('⑦ 恢复提交时用户已改笔记：noteBaseDigest 不一致，拒绝�
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATING, { attempts: 1 });
   await first.jobStore.transition('job-1', JOB_STATUS.GENERATED, { draft, noteBaseDigest: baseDigest, targetPath: NOTE_PATH });
 
-  // 用户在后台生成期间改了正文
+  // The user edits the note while background generation is running.
   const edited = `${START_NOTE}\n用户自己补的一段推导。\n`;
   storage.notes.set(NOTE_PATH, edited);
 
@@ -488,8 +488,8 @@ test('⑧ 存储失败：不得报告恢复或提交成功', async () => {
   assert.equal((await h.jobStore.get('job-1')).status, JOB_STATUS.COMMITTING, '任务保留在原状态，未被谎报完成');
   assert.equal(h.writes, 1, '正文可能已写，但绝不标记 committed');
 
-  // 换个真正需要迁移的任务来测"resume 期间的写入失败计入 errors 而非 resumable"：
-  // committing 现在刻意不做回滚（要留给 process 认账），不能拿来验证迁移失败。
+  // Use a job that genuinely requires migration to verify that write failures during resume count as errors rather than resumable jobs:
+  // committing deliberately is not rolled back; process must reconcile it, so it cannot be used to test migration failure.
   const second = makeHarness({ model: scriptedModel([goodDraft()]) });
   await second.jobStore.enqueue({
     schemaVersion: 2, jobId: 'r1', courseId: 'c', sessionId: 's', segmentId: 'seg:x:0-1000',
@@ -514,13 +514,13 @@ test('⑨ 未绑定目标的采集：停在 persisted，不写任何笔记，不
   assert.equal(job.status, JOB_STATUS.PERSISTED, '未绑定目标只能到 persisted');
   assert.equal(job.targetPath, null);
 
-  // 调度器不得把没目标的任务取出来跑
+  // The scheduler must not pick up a job that has no target note.
   const drained = await h.coordinator.drain();
   assert.equal(drained.processed, 0, '没有目标的任务不得进入调度');
   assert.equal(h.writes, 0, '不得写进任何笔记');
   assert.equal(h.note, START_NOTE, '正文必须原样不动');
 
-  // resume 如实区分"等待绑定"，不算作可恢复
+  // resume must report waiting-for-binding accurately; it is not an automatically recoverable job.
   const resume = await h.coordinator.resume();
   assert.equal(resume.unbound, 1);
   assert.equal(resume.resumable, 0);
@@ -545,7 +545,7 @@ test('⑪ 绑定目标后才入队；改绑被拒绝，不会写到第二份笔�
   assert.equal(bound.ok, true);
   assert.equal(bound.status, JOB_STATUS.QUEUED, '绑定即入队');
 
-  // 改绑会让同一段证据落到两份笔记，必须拦住
+  // Rebinding would write the same evidence segment into two notes and must be rejected.
   const rebind = await h.coordinator.bindTarget('job-1', '课程/模拟电路.md');
   assert.equal(rebind.ok, false);
   assert.match(rebind.reason, /不允许改绑/);
@@ -562,7 +562,7 @@ test('⑫ 未绑定任务跨重启：证据还在，绑定后仍能提交', asyn
   const first = makeHarness({ storage });
   await first.coordinator.ingest(ingestInput({ targetPath: undefined }));
 
-  // 销毁实例，只共享磁盘
+  // Destroy the instances and share only disk state.
   const second = makeHarness({ storage });
   const resume = await second.coordinator.resume();
   assert.equal(resume.unbound, 1, '重启后仍算等待绑定，不会被误当作可执行');
@@ -578,7 +578,7 @@ test('⑫ 未绑定任务跨重启：证据还在，绑定后仍能提交', asyn
 
 test('⑬ 旧账本里无路径的 queued 任务：调度器不取，也不会被推成死锁', async () => {
   const h = makeHarness({ model: scriptedModel([goodDraft()]) });
-  // 模拟旧版本写下的账本：有完整证据但从来没有 targetPath
+  // Simulate a ledger written by an older version: evidence is complete, but targetPath was never recorded.
   const job = {
     schemaVersion: 2, jobId: 'legacy', courseId: 'course-1', sessionId: 'session-1',
     segmentId: 'seg:bilibili:BV1xx#p1:0-45000', media,
@@ -595,11 +595,11 @@ test('⑬ 旧账本里无路径的 queued 任务：调度器不取，也不会�
     attempts: 0, createdAtMs: 0, updatedAtMs: 0,
     lastError: null, promptVersion: null, model: null,
   };
-  // 绕过 enqueue 校验直接写盘，还原"旧代码写下的不合规账本"
+  // Bypass enqueue validation and write directly to disk to reproduce a noncompliant ledger created by older code.
   h.storage.jobText = JSON.stringify({ schemaVersion: 1, jobs: { legacy: job }, order: ['legacy'] });
   const fresh = makeHarness({ storage: h.storage, model: scriptedModel([goodDraft()]) });
 
-  // 取出来只会推成 BLOCKED(target-missing)，而 requeue 又要求路径 —— 那就是死锁
+  // Loading it would produce BLOCKED(target-missing), while requeue requires a target path, creating a dead end.
   const drained = await fresh.coordinator.drain();
   assert.equal(drained.processed, 0, '缺路径的任务不得被取出');
   assert.equal((await fresh.jobStore.get('legacy')).status, JOB_STATUS.QUEUED, '留在队列里等绑定，不被推成 blocked');
@@ -623,12 +623,12 @@ test('⑬ 旧账本里无路径的 queued 任务：调度器不取，也不会�
 
 test('⑭ 错误分类：没密钥/401 进 auth，5xx 与断网进 retry-exhausted，400 才是真失败', async () => {
   const cases = [
-    // [标签, 模型行为, 期望状态, 期望 blockReason]
+    // [scenario label, model behavior, expected status, expected blockReason]
     ['无密钥', 'no-key', JOB_STATUS.BLOCKED, BLOCK_REASON.AUTH],
     ['HTTP 401', new Error('HTTP 401 unauthorized'), JOB_STATUS.BLOCKED, BLOCK_REASON.AUTH],
     ['HTTP 500', new Error('HTTP 500 server error'), JOB_STATUS.BLOCKED, BLOCK_REASON.RETRY_EXHAUSTED],
     ['断网', new Error('Failed to fetch'), JOB_STATUS.BLOCKED, BLOCK_REASON.RETRY_EXHAUSTED],
-    // 400 是请求本身有问题，重试无用、也不该让用户傻等
+    // HTTP 400 indicates a malformed request; retrying is useless and should not make the user wait.
     ['HTTP 400', new Error('HTTP 400 bad request'), JOB_STATUS.FAILED, null],
   ];
 
@@ -638,7 +638,7 @@ test('⑭ 错误分类：没密钥/401 进 auth，5xx 与断网进 retry-exhaust
         name: 'probe',
         generate: async () => {
           if (behavior === 'no-key') {
-            // 复刻适配层：没密钥时必须带契约枚举（小写 auth）
+            // Mirror adapter behavior: when no API key is available, the failure must include the contract enum (lowercase auth).
             const error = new Error('未配置 API Key');
             error.kind = 'auth';
             throw error;
@@ -674,7 +674,7 @@ test('⑮ 同一段重复投递：返回既有任务，不报错、不重复落�
   const noteAfterFirst = h.note;
   const assetCountAfterFirst = h.storage.assets.size;
 
-  // 同一 jobId（同源 + 同时间范围）再投一次：必须命中幂等短路
+  // Submit the same jobId again (same source and media interval); idempotency must short-circuit the duplicate.
   const second = await h.coordinator.ingest(ingestInput());
   assert.equal(second.deduplicated, true, '重复投递必须走幂等短路，而不是撞状态机报错');
   assert.equal(second.job.status, JOB_STATUS.COMMITTED, '返回的是既有已提交任务');
@@ -716,7 +716,7 @@ test('调度器：单并发处理 queued，遵守 nextAttemptAtMs，跳过 block
   assert.ok(summary.results.every((r) => r.ok), JSON.stringify(summary.results));
   assert.equal((await h.jobStore.counts()).committed, 2);
 
-  // 到期的才可执行：把任务设成未来才可执行
+  // Only due jobs may run; place this job in the future to verify it is not scheduled yet.
   await h.coordinator.ingest(ingestInput({ jobId: 'job-3', segmentId: 'seg:x:90000-135000', range: { startMs: 90000, endMs: 135000 } }));
   await h.jobStore.transition('job-3', JOB_STATUS.GENERATING);
   await h.jobStore.transition('job-3', JOB_STATUS.QUEUED, { nextAttemptAtMs: Date.now() + 60_000 });
