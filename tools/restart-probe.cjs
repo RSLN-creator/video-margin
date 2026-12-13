@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * 真实重启恢复验证。
+ * Real-process restart and recovery verification.
  *
- * 三个阶段，必须分进程执行（脚本自己不会重启 Obsidian）：
- *   prepare  —— 在隔离库里造一条"生成中途被打断"的任务（generating），
- *               并记录账本原文；
- *   restart  —— 杀掉 Obsidian 进程，重新以调试端口启动（由调用方执行）；
- *   verify   —— 重新连上，读 resume() 的结果与账本最终状态。
+ * Run these three stages in separate processes; the script does not restart Obsidian itself:
+ *   `prepare` — create a task in the isolated vault that is interrupted during generation (`generating`),
+ *               and record the original ledger contents.
+ *   `restart` — terminate Obsidian and relaunch it with a debugging port (performed by the caller).
+ *   `verify` — reconnect and inspect the result of `resume()` and the final ledger state.
  *
- * 为什么必须真重启：resume() 的单元测试用的是内存账本，
- * 它证明的是"逻辑正确"，不是"磁盘上的 job-store.json 能被读回并按预期推进"。
- * 这两件事之间的差异（序列化、并发写、恢复顺序）只有真进程能暴露。
+ * Why a real restart is required: unit tests for `resume()` use an in-memory ledger,
+ * so they prove logical correctness, not that the on-disk `job-store.json` can be reloaded and advanced as expected.
+ * Differences in serialization, concurrent writes, and recovery ordering can be exposed only by a real process.
  *
- * 安全边界：只操作隔离库；不动正式库。
+ * Safety boundary: operate only on the isolated vault; never touch the production vault.
  */
 
 const fs = require('node:fs');
