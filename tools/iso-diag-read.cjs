@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 单点定位：真机 `makeReviewCards` 里读到的正文，与磁盘正文是否逐字节相同。
+ * Isolate whether the body read by `makeReviewCards` on a real device is byte-for-byte identical to the body on disk.
  *
- * 已经排除的：bundle 哈希一致、进程完整重启、bundle 内含最新判据。
- * 剩下的唯一可疑点是**读取路径**：`this.editorFor(file)?.getValue()`
- * 可能拿到编辑器缓冲区，而它未必等于 `vault.read()`。
+ * Already ruled out: matching bundle hashes, a full process restart, and the latest criteria being present in the bundle.
+ * The remaining suspect is the **read path**: `this.editorFor(file)?.getValue()`
+ * may return the editor buffer, which is not necessarily the same as `vault.read()`.
  *
- * 做法：在真机里同时取三种来源，各自求长度与首尾哈希，再比对。
+ * Method: retrieve all three sources on the real device, calculate each length and prefix/suffix hash, then compare them.
  */
 
 const crypto = require('node:crypto');
@@ -25,7 +25,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE_REL)});
     const vaultText = await app.vault.read(f);
     const editorText = p.editorFor(f)?.getValue() ?? null;
-    // 插件内部用的正是这一句
+    // This is the exact expression used internally by the plugin.
     const usedText = p.editorFor(f)?.getValue() ?? await app.vault.read(f);
     return {
       vaultLen: vaultText.length,
@@ -33,7 +33,7 @@ const NOTE_REL = '课程/最终验证 P6.md';
       usedLen: usedText.length,
       editorEqualsVault: editorText === null ? null : editorText === vaultText,
       usedEqualsVault: usedText === vaultText,
-      // 取前 80 字与后 80 字做指纹，避免整段回传
+      // Fingerprint the first and last 80 characters instead of returning the entire body.
       vaultHead: vaultText.slice(0, 80),
       usedHead: usedText.slice(0, 80),
       vaultTail: vaultText.slice(-80),
