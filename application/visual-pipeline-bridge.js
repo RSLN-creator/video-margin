@@ -1,30 +1,30 @@
 'use strict';
 
 /**
- * Q4 视觉接线：把视觉素材能力挂到既有 PipelineCoordinator 上，不另建平行管线。
+ * Q4 visual wiring: connect visual assets to the existing PipelineCoordinator instead of creating a parallel pipeline.
  *
- * 这个模块是什么：一层**适配与编排**，夹在 coordinator 与视觉协调器之间。
- * 它决定"这次提交要不要处理视觉素材""处理失败时正文怎么办"，
- * 并把结果交给 `note/visual-embedder.js` 插入正文。
+ * This module is an **adapter and orchestration layer** between the coordinator and visual coordinators.
+ * It decides whether a commit needs visual processing and how to handle failures without changing note content,
+ * then passes the result to `note/visual-embedder.js` for insertion into the note body.
  *
- * 关键数据流：
+ * Data flow:
  *   coordinator.commitDraft(job, draft)
- *     → this.enrich(job, draft)                 ← 本模块
- *         1. 有 visualRequests 才继续，否则原样返回（零成本）
- *         2. visualCoordinator.plan + materialize 产出资产
- *         3. visualEmbedder.embedVisuals 得到新正文
- *     → coordinator 继续走 normalizeSection → mergeIntoNote → validateAssembly
+ *     -> this.enrich(job, draft)                 <- this module
+ *         1. Continue only when visualRequests are present; otherwise return the draft unchanged at zero cost.
+ *         2. visualCoordinator.plan and materialize produce visual assets.
+ *         3. visualEmbedder.embedVisuals produces the updated note body.
+ *     -> the coordinator continues through normalizeSection -> mergeIntoNote -> validateAssembly.
  *
- * 不可违反的约束：
- *   - **不改变既有提交语义**。视觉处理只是"把正文换成带图的正文"，
- *     章节判定、证据校验、只追加、CAS 写入全部仍由 coordinator 与 assembler 负责。
+ * Invariants:
+ *   - **Do not change commit semantics.** Visual processing only replaces the body with a version containing images;
+ *     section selection, evidence validation, append-only behavior, and compare-and-swap writes remain the responsibility of the coordinator and assembler.
  *   - **Visual failures must not block note generation.** Keep the note body unchanged and record the failure in diagnostics.
  *     Never reject a knowledge segment or insert placeholder prose because image processing failed. This follows priority 2 in §1.3.
- *     "课堂证据完整"高于"图片真实完整"。
- *   - 默认仍只运行确定性几何规划；显式打开实验设置后，适配层才注入视觉模型选择器。
- *     语义候选必须再通过同一完整性闸门；模型失败、取消、越界或证据不足都回退几何结果。
- *     视觉模型调用有任务级硬上限，并沿用统一的图像能力、预算、取消与 usage 账本。
- *   - 不 require obsidian；不读 DOM；不联网。
+ *     Preserving lesson evidence takes priority over producing a complete image.
+ *   - Use deterministic geometric planning by default. Inject a vision-model selector only when the experimental setting is explicitly enabled.
+ *     Semantic candidates must pass the same completeness gate. On model failure, cancellation, out-of-bounds results, or insufficient evidence, fall back to geometric candidates.
+ *     Vision-model calls have a hard per-job limit and use the shared image-capability, budget, cancellation, and usage accounting.
+ *   - Do not require Obsidian, access the DOM, or perform network requests.
  */
 
 const { VISUAL_SOURCE } = require('../contracts');
@@ -32,21 +32,21 @@ const { VisualAttemptBudget, ATTEMPT_OUTCOME, buildTextFallbackNote } = require(
 const imageNecessityLib = require('../domain/image-necessity');
 
 /**
- * 每段最多处理几张图。
+ * Maximum number of images to process per segment.
  *
- * 取 1 的依据：真机上一门课的笔记被写成“每段一图”，大量图片只重复正文
- * 已经说清的内容（课程介绍页、目录页也在内），读者反而更难读。产品要求
+ * Why the limit is one: a real-course test produced one image per segment, many of which repeated information already explained in the body
+ * including course introductions and table-of-contents pages. The result was harder to read. The product requires
  * Request an image only when genuine visual evidence materially improves understanding or recall; one image per segment is usually sufficient.
  */
 const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
 
-/** 视觉处理的结果分类，给 UI 与日志用。 */
+/** Result categories used by the UI and diagnostics. */
 const VISUAL_OUTCOME = Object.freeze({
   SKIPPED_NO_REQUEST: 'skipped-no-request',
   SKIPPED_NOT_NEEDED: 'skipped-not-needed',
   SKIPPED_DISABLED: 'skipped-disabled',
   SKIPPED_EXISTING: 'skipped-existing',
-  /** 该知识点已用完配图尝试次数，按产品要求转为简洁文字讲解 */
+  /** The topic has exhausted its image attempts; switch to a concise text explanation as required by the product. */
   SKIPPED_EXHAUSTED: 'skipped-exhausted',
   SUCCEEDED: 'succeeded',
   PARTIAL: 'partial',
@@ -55,9 +55,9 @@ const VISUAL_OUTCOME = Object.freeze({
 
 /**
  * @param {object} deps
- * @param {object} [deps.visualCoordinator] { plan, materialize }；缺失则整层停用
+ * @param {object} [deps.visualCoordinator] { plan, materialize }; when absent, disable this layer
  * @param {object} deps.embedder { embedVisuals }
- * @param {object} [deps.assetStore] 需要 has() 做落盘校验
+ * @param {object} [deps.assetStore] Must expose has() to verify persisted assets
  * @param {(state:object)=>void} [deps.onState]
  * @param {(error:Error)=>void} [deps.onError]
  */
@@ -77,33 +77,33 @@ class VisualPipelineBridge {
     this.onState = typeof onState === 'function' ? onState : () => {};
     this.onError = typeof onError === 'function' ? onError : null;
     /**
-     * 版面提取器：`({buffer, mime}) => Promise<{ok, layout?, code?, reason?}>`
+     * Layout extractor: `({buffer, mime}) => Promise<{ok, layout?, code?, reason?}>`
      *
-     * 为什么由桥来调、而不是让协调器自己取帧再分析：
-     *   协调器是纯数据层（拿到的必须是已提取好的版面线索），
-     *   取帧字节与平台解码是适配器能力。桥正好夹在两者之间。
-     *   少了这一层，`plan()` 的 `layouts` 永远是空对象，
-     *   规划器会为每一帧记"缺少该帧的版面线索"并全部跳过——
-     *   这正是上一版"视觉链路逻辑就绪但一帧也裁不出图"的真因。
+     * Why the bridge invokes the extractor instead of making the coordinator capture and analyze frames itself:
+     *   The coordinator is a data layer and must receive already-extracted layout cues.
+     *   Frame-byte access and platform decoding belong to adapters; this bridge sits between those responsibilities.
+     *   Without this layer, `plan()` would always receive an empty `layouts` object,
+     *   and the planner would skip every frame as lacking layout evidence.
+     *   This was the reason the previous visual pipeline was logically wired but could not crop any frames.
      */
     this.layoutExtractor = typeof layoutExtractor === 'function' ? layoutExtractor : null;
     this.semanticSelectionEnabled = semanticSelectionEnabled === true;
     /**
-     * 外部图片协调器（Q3）。给了就在"视频裁切拿不到图"时补一张外部图；
-     * 不给就只走视频裁切，行为与未接入 Q3 前一致。
+     * External-image coordinator (Q3). When injected, it can provide an external image when video cropping produces no usable result;
+     * when absent, use video crops only, preserving the pre-Q3 behavior.
      *
-     * 为什么外部补充放在这里、而不是另开一条写作管线：
-     *   两种图的**产物形态完全相同**（都是已落盘的 visualAsset），
-     *   差别只在 provenance 与 license。让它们都经 embedVisuals 进正文，
-     *   就只需要维护一个插入规则；分开写两套必然漂移。
+     * Why external-image fallback belongs here instead of in a separate writing pipeline:
+     *   Both sources produce the same artifact shape: a persisted visualAsset.
+     *   Only provenance and license differ. Routing both through embedVisuals
+     *   keeps one insertion rule; two separate paths would inevitably drift.
      */
     this.externalImages = externalImages && typeof externalImages.resolve === 'function'
       ? externalImages
       : null;
     /**
-     * 图片需求规划器（`ai/image-need-planner.js`）。回答"这段该不该去网上找图"：
-     * 视频原图已覆盖、纯公式推导都不该搜，否则会把"老师当时画了什么"换成一张网图。
-     * 没注入时保持历史行为（直接按请求主题检索），只是少了这层克制。
+     * Image-need planner (`ai/image-need-planner.js`). It decides whether this segment should search the web for an image:
+     * do not search when the original video already supplies the figure or when the segment is a formula derivation; otherwise a web image could replace what the instructor actually drew.
+     * Without an injected planner, preserve the historical behavior and search directly from the request topic, but without this additional restraint.
      */
     this.imageNeedPlanner = imageNeedPlanner && typeof imageNeedPlanner.planImageNeeds === 'function'
       ? imageNeedPlanner
@@ -113,22 +113,22 @@ class VisualPipelineBridge {
       : null;
     this.externalImagePolicy = String(externalImagePolicy || 'whitelist');
     /**
-     * 配图尝试上限。产品要求：一个知识点试 N 次还拿不到图，就不再试，
-     * 转为简洁文字讲解——而不是无限重试或留一个空洞。
-     * 计数按知识点跨片段共享，避免"换一段就重置"。
+     * Image-attempt limit. The product requires stopping after N unsuccessful attempts for one topic,
+     * then switching to a concise text explanation instead of retrying indefinitely or leaving an empty placeholder.
+     * Share the counter across segments for the same topic so a new segment does not reset the limit.
      */
     this.budget = budget || new VisualAttemptBudget({ maxAttempts: maxAttemptsPerTopic });
-    /** 最近一次处理结果，给 UI 与诊断用。 */
+    /** Most recent processing result for the UI and diagnostics. */
     this.last = null;
   }
 
-  /** 是否具备处理能力。缺协调器就整体跳过，而不是抛错让提交失败。 */
+  /** Whether visual processing is available. Skip the layer when no coordinator is configured; never fail a note commit for this reason. */
   get enabled() {
-    // 只要有任一来源可用就能工作：
-    //   - 有视频协调器 → 能裁截图；
-    //   - 有外部协调器 → 能搜外部图。
-    // 上一版要求必须有视频协调器，于是"只开了联网搜图"的配置会被判成
-    // 整个视觉层不可用——用户开了开关却一张图也拿不到。
+    // Any one available source is sufficient:
+    //   - a video coordinator enables frame cropping;
+    //   - an external coordinator enables web image search.
+    // The previous version required a video coordinator, so configurations with only web image search enabled were treated as
+    // unavailable; users enabled the setting but could not obtain any images.
     const videoReady = Boolean(this.visualCoordinator
       && typeof this.visualCoordinator.plan === 'function'
       && typeof this.visualCoordinator.materialize === 'function');
@@ -136,22 +136,22 @@ class VisualPipelineBridge {
     return videoReady || externalReady;
   }
   /**
-   * 主入口：给草稿补上图片。
+   * Main entry point: enrich a draft with visual assets.
    *
-   * 返回值恒为 `{ draft, visual }`，**永不抛错**：
-   * 提交路径上的视觉增强不允许成为新的失败点。
+   * Always return `{ draft, visual }` and **never throw**:
+   * visual enhancement must never become a new failure point on the commit path.
    *
    * @param {object} job
    * @param {object} draft
    * @param {object} [options]
-   * @param {object} [options.bundle] 证据包（取帧路径用）
-   * @param {string} [options.courseKey] 资产子目录
+   * @param {object} [options.bundle] Evidence bundle used to retrieve frames
+   * @param {string} [options.courseKey] Asset subdirectory
    * @param {AbortSignal} [options.signal]
    */
   async enrich(job, draft, { bundle = null, courseKey = null, signal = null, existingMarkdown = '' } = {}) {
     const declared = Array.isArray(draft?.visualRequests) ? draft.visualRequests : [];
-    // 图片配额是硬约束，不听模型自觉：真机上"每段都配一张"会让笔记变成图片墙。
-    // 超出的请求直接丢弃并计数，不进入规划、不下载、不裁图。
+    // Image quotas are hard limits and must not rely on model restraint; a real-course test showed that one image per segment turns notes into image walls.
+    // Drop and count requests above the limit; do not plan, download, or crop them.
     let requests = declared.slice(0, MAX_VISUAL_REQUESTS_PER_SEGMENT);
     const droppedRequests = declared.length - requests.length;
     if (!requests.length) {
@@ -161,16 +161,16 @@ class VisualPipelineBridge {
       return this.record(draft, { outcome: VISUAL_OUTCOME.SKIPPED_DISABLED, requests: requests.length, reason: '已取消' });
     }
 
-    // visualRequests.kind 是来源意图，不是优先级提示：
-    // external 明确表示本段课堂画面里没有目标图，绝不能裁一张无关视频帧来替代。
-    // 旧版本没有 kind 的请求按 video_crop 处理，兼容此前生成的任务。
+    // visualRequests.kind expresses source intent, not priority:
+    // external explicitly means the required image is absent from the lesson frame; never substitute an unrelated video frame.
+    // Requests without kind are treated as video_crop to preserve compatibility with previously generated jobs.
     const declaredKind = requests[0]?.kind || null;
     const legacyRequest = !declaredKind;
     const videoReady = Boolean(this.visualCoordinator
       && typeof this.visualCoordinator.plan === 'function'
       && typeof this.visualCoordinator.materialize === 'function');
-    // 兼容旧任务：没有 kind 的历史请求维持 video-first，裁不到时再外搜。
-    // 新模型显式声明来源后才启用严格来源语义，不允许跨来源兜底。
+    // For legacy jobs without kind, preserve the previous video-first behavior and search externally only when cropping fails.
+    // Apply strict source semantics only when the model explicitly declares a source; do not fall back across source types.
     let requestKind = declaredKind || (videoReady ? 'legacy-video-first' : VISUAL_SOURCE.EXTERNAL);
     let preAnalyzedLayouts = null;
     let preAnalyzedEvidence = null;
@@ -245,8 +245,8 @@ class VisualPipelineBridge {
       });
     }
 
-    // 配额闸门必须在实际处理前：已达上限的知识点不再花搜索/下载额度，
-    // 而应直接把正文转为文字讲解。
+    // Apply the quota gate before processing: topics at the limit must not consume additional search or download budget,
+    // and should instead be explained in text.
     const topicKey = this.topicKeyOf(job, draft, requests);
     const gate = this.budget.canAttempt(topicKey);
     if (!gate.allowed) {
@@ -274,12 +274,12 @@ class VisualPipelineBridge {
     let layoutNotes = [];
     let materializeFailures = [];
     if (requestKind === VISUAL_SOURCE.EXTERNAL) {
-      // 显式 external 只走联网补充链，不读取/分析课堂帧。
+      // An explicit external request uses only the web-image fallback and does not read or analyze lesson frames.
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
       if (external.ok && external.assets.length) assets = external.assets;
     } else {
       try {
-        // video_crop 与无 kind 的旧任务都从课堂帧规划；后者保留历史外搜回退。
+        // video_crop requests and legacy requests without kind are planned from lesson frames; legacy requests retain the historical web-search fallback.
         const analyzed = preAnalyzedLayouts
           ? { layouts: preAnalyzedLayouts, evidence: preAnalyzedEvidence, notes: preLayoutNotes }
           : await this.extractLayouts(bundle, { signal });
@@ -318,7 +318,7 @@ class VisualPipelineBridge {
       }
     }
 
-    // 仅对没有声明来源的旧草稿保留 video-first → external 的历史行为。
+    // Preserve the historical video-first -> external behavior only for legacy drafts without an explicit source.
     if (!assets.length && requestKind === 'legacy-video-first' && this.externalImages && !signal?.aborted) {
       external = await this.resolveExternal(draft, requests, { courseKey, signal });
       if (external.ok && external.assets.length) assets = external.assets;
@@ -328,7 +328,7 @@ class VisualPipelineBridge {
     const trace = {
       layoutAnalyzedCount,
       layoutNotes,
-      // 被配额丢掉的请求数：诊断里要能看出"模型想要图、但按规则没给"。
+      // Count requests dropped by quotas so diagnostics can distinguish "the model requested an image" from "the policy did not allow it."
       droppedVisualRequests: droppedRequests,
       plannedFrameCount: planFrames.length,
       candidateCount: planFrames.reduce((sum, frame) => sum + (Array.isArray(frame?.candidates) ? frame.candidates.length : 0), 0),
@@ -389,8 +389,8 @@ class VisualPipelineBridge {
     const insertedCount = embedded.inserted.length;
     const skippedItems = embedded.skipped || [];
     const skippedCount = skippedItems.length;
-    // 插入器的"跳过 / 未匹配"原因与失败出口同一口径：诊断要能回答
-    // "为什么这张图没进来"，而不能只剩一个计数。
+    // Use the same reason format for embedder skips/unmatched assets and processing failures so diagnostics can answer
+    // why an image was not inserted instead of exposing only a counter.
     const embedReasons = {
       skipReasons: skippedItems.map((item) => item?.reason).filter(Boolean).slice(0, 12),
       unmatchedReasons: (embedded.unmatched || []).map((item) => item?.reason).filter(Boolean).slice(0, 12),
@@ -442,7 +442,7 @@ class VisualPipelineBridge {
       requests: requests.length,
       inserted: insertedCount,
       skipped: skippedCount,
-      // 与失败出口同一口径：跳过与未匹配的原因必须随结果一起落盘。
+      // Use the same failure semantics: persist skip and unmatched reasons alongside the result.
       ...embedReasons,
       pendingNote: Boolean(embedded.pendingNote),
       assetIds: embedded.inserted.map((item) => item.assetId).filter(Boolean),
@@ -450,10 +450,10 @@ class VisualPipelineBridge {
   }
 
   /**
-   * 失败时的统一出口：记账一次真实尝试，然后判断该继续标"待补充"还是转文字讲解。
+   * Unified failure exit: record one actual attempt, then decide whether to keep the image marked as pending or switch to a text explanation.
    *
-   * 两种处理的分界就是配额：还有次数就保留"待补充图示"（下次可能拿到），
-   * 用完了就必须转文字——否则读者会一直看到"待补充"却永远补不上。
+   * The quota determines the next action: when attempts remain, keep the pending-image note because a later attempt may succeed;
+   * when the quota is exhausted, switch to text so readers do not see a pending image that can never be supplied.
    */
   recordFailureOrFallback(draft, topicKey, { requests, reason, planned = 0, ...trace }) {
     const after = this.budget.record(topicKey, { outcome: ATTEMPT_OUTCOME.TRIED, reason });
@@ -480,12 +480,12 @@ class VisualPipelineBridge {
   }
 
   /**
-   * 按知识点聚合出一把键。
+   * Build a grouping key for a knowledge topic.
    *
-   * 为什么不用 jobId：同一知识点会在多个片段里被讲到，用 jobId 会让
-   * "每段都重新有 N 次机会"，上限形同虚设。
-   * 优先用模型给的 relatedTopic；没有就退到本段第一条证据 ID——
-   * 后者粒度更细（每个片段独立计数），但至少不会让无主题需求无限重试。
+   * Do not use jobId: the same topic may appear in multiple segments, and a job-based key would allow
+   * each segment to receive a fresh set of N attempts, making the limit ineffective.
+   * Prefer the model-provided relatedTopic; if unavailable, fall back to the first evidence ID in the segment.
+   * The fallback is more granular and counts per segment, but it still prevents topic-less requests from retrying indefinitely.
    */
   topicKeyOf(job, draft, requests) {
     const topics = (requests || [])
@@ -497,13 +497,13 @@ class VisualPipelineBridge {
     return `job:${job?.jobId || 'unknown'}`;
   }
 
-  /** 给用户看的主题名（用于文字讲解那句"某某示意图"）。 */
+  /** Human-readable topic name used in the text explanation (for example, "diagram of ..."). */
   topicLabelOf(draft, requests) {
     const request = (requests || [])[0];
     return String(request?.alt || request?.relatedTopic || request?.purpose || '此处示意').trim();
   }
 
-  /** 把正文转成"图没了但说清为什么不补"的形态。 */
+  /** Convert the body into a form that explains why an image is missing instead of leaving a blank placeholder. */
   async recordWithTextFallback(draft, { outcome, requests, topic, attempts, reason, planned = 0, ...trace }) {
     let markdown = String(draft?.markdown ?? '');
     try {
@@ -518,14 +518,14 @@ class VisualPipelineBridge {
   }
 
   /**
-   * 逐帧提版面线索，产出规划器要的两本索引。
+   * Extract layout cues from each frame and build the two indexes required by the planner.
    *
-   * 两本索引的键都必须与 `bundle.frames[].evidenceId` 一致：
-   * 规划器用 `layouts[evidenceId]` 查版面，用 `evidence[evidenceId]` 查完整性判定
-   * 要用的内容证据。键对不上时的表现是"所有帧都缺版面线索"，与"这一帧没内容"
-   * 无法区分——所以这里宁可把原因写进 notes 也不能默默跳过。
+   * Both indexes must use keys matching `bundle.frames[].evidenceId`:
+   * the planner reads layout cues from `layouts[evidenceId]` and supporting evidence for completeness checks from `evidence[evidenceId]`.
+   * A key mismatch makes every frame appear to lack layout cues and is indistinguishable from a frame containing no content;
+   * record the reason in notes instead of silently skipping the frame.
    *
-   * @returns {Promise<{layouts:Object, evidence:Object, notes:Array}>}
+   * @returns {Promise<{layouts:Object, evidence:Object, notes:Array}>} Layout and evidence indexes plus extraction notes
    */
   async extractLayouts(bundle, { signal = null } = {}) {
     const layouts = {};
@@ -563,9 +563,9 @@ class VisualPipelineBridge {
         continue;
       }
       layouts[evidenceId] = analyzed.layout;
-      // 把提取器真实提供的几何证据传给完整性判定：
-      // textLines 是检测到的墨迹行边界（无 OCR 文本）；textBlocks 是合并后的版面块。
-      // figureBlocks 是图形区域估计；不构造不存在的 OCR 文本或 fillRatio。
+      // Pass the geometric evidence actually provided by the extractor to completeness validation:
+      // textLines are detected ink-line bounds (not OCR text); textBlocks are merged layout regions.
+      // figureBlocks are estimated figure regions. Do not fabricate OCR text or fillRatio.
       const layout = analyzed.layout;
       evidence[evidenceId] = {
         frameWidth: layout.frameWidth ?? null,
@@ -598,7 +598,7 @@ class VisualPipelineBridge {
     return { layouts, evidence, notes };
   }
 
-  /** 取一帧的原始字节：优先用 bundle 里已缓存的，否则按路径从资产存储读回。 */
+  /** Read a frame's original bytes, preferring the cached bundle value and otherwise loading it from the asset store by path. */
   async readFrameBytes(frame) {
     if (Buffer.isBuffer(frame?.bytes) && frame.bytes.length) return frame.bytes;
     if (!frame?.path) return null;
@@ -607,26 +607,26 @@ class VisualPipelineBridge {
       const buffer = await this.assetStore.readBytes(frame.path);
       return Buffer.isBuffer(buffer) && buffer.length ? buffer : null;
     } catch (error) {
-      // 读不到帧不是"这一帧没有板书"，必须留痕让人能查
+      // A missing frame does not mean the frame contains no board content; record the failure so it can be investigated.
       this.report(error);
       return null;
     }
   }
 
   /**
-   * 视频裁切拿不到图时，按模型给的视觉需求去联网补一张。
+   * When video cropping cannot provide an image, search the web using the model's visual request.
    *
-   * 检索词只从**模型已经写出的需求**里取（alt / relatedTopic / purpose），
-   * 不让本层自己发挥：本层没有课程上下文，自己编关键词只会搜到无关图片。
-   * 拿不到检索词就直接放弃，不猜。
+   * Build search terms only from the **visual request already supplied by the model** (alt / relatedTopic / purpose);
+   * this layer has no course context, so inventing search terms here would likely return unrelated images.
+   * Abandon the search when no usable term is available; do not guess.
    *
-   * @returns {Promise<{ok:boolean, assets:Array, reason?:string}>}
+   * @returns {Promise<{ok:boolean, assets:Array, reason?:string}>} Search result and any failure reason
    */
   /**
-   * 这一主题在本草稿里已经有的图（只算还在 Vault 里的）。
+   * Images already present for this topic in the current draft (count only assets that still exist in the vault).
    *
-   * 为什么要有：规划器判定"视频原图已覆盖就不用再搜网图"依赖这条证据。
-   * 用户删掉文件后必须允许重新补图，所以路径存在性要现查，不能只信记录。
+   * Why this is needed: the planner uses this evidence to avoid web searches when the video already covers the topic.
+   * Allow a replacement when the user deletes an asset, so verify path existence instead of trusting stale records.
    */
   async existingVisualsForTopic(draft, topicKey) {
     const assets = Array.isArray(draft?.visualAssets) ? draft.visualAssets : [];
@@ -657,8 +657,8 @@ class VisualPipelineBridge {
       return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词' };
     }
     const topicKey = this.topicKeyOf(null, draft, requests);
-    // 规划器回答"该不该搜、搜什么"。拿不到结论时保持历史行为（直接用请求原文搜），
-    // 但把原因带回去，免得"规划器没跑"和"规划器说不用搜"在诊断里长得一样。
+    // The planner decides whether to search and what to search for. If it cannot produce a decision, preserve the historical behavior and search using the original request,
+    // but retain the reason so diagnostics can distinguish "planner did not run" from "planner decided not to search."
     let planner = null;
     if (this.imageNeedPlanner && typeof this.imageNeedPlanner.planImageNeeds === 'function') {
       try {
@@ -672,7 +672,7 @@ class VisualPipelineBridge {
         }) || [];
         if (plan) {
           planner = { need: plan.need === true, query: plan.query || '', reason: plan.reason || '', existingCount: existing.length };
-          // 视频原图已覆盖 / 纯公式推导：不搜外部图，理由直接进诊断。
+          // The original video already covers the topic or the segment is a formula derivation: skip web search and record the reason in diagnostics.
           if (!planner.need) {
             return { ok: false, assets: [], reason: planner.reason || '图片规划判定不需要外部图', planner };
           }
@@ -690,9 +690,9 @@ class VisualPipelineBridge {
       const result = await this.externalImages.resolve({
         courseKey,
         topicKey,
-        // 一条 visualRequest 只插一张图，避免为未被使用的候选多下载/多计费。
+        // Insert at most one image per visualRequest to avoid downloading or paying for unused candidates.
         limit: 1,
-        // 主题键里带有 topic: / evidence: 前缀，检索时只用可读主题
+        // Topic keys may contain topic: or evidence: prefixes; search only with the human-readable topic.
         query,
         kind: first?.kind ?? undefined,
         signal,
@@ -700,8 +700,8 @@ class VisualPipelineBridge {
       if (!result || result.ok !== true) {
         return { ok: false, assets: [], reason: result?.reason || '外部图片解析未产出可用资产', planner };
       }
-      // 将确切的 request-topic 保留在这次处理副本上。外部图片标题可能是英文，
-      // 不一定包含中文检索词；embedder 应按来源请求的主题确定性匹配，而非猜标题相似度。
+      // Preserve the exact request topic on this processing copy. External image titles may be in English
+      // and may not contain the original search terms; the embedder must match deterministically by the requested topic rather than guessing from title similarity.
       const assets = Array.isArray(result.assets) ? result.assets : [];
       return {
         ok: true,
@@ -709,24 +709,24 @@ class VisualPipelineBridge {
         planner,
       };
     } catch (error) {
-      // 联网是本层的可选能力，失败不能拖垮提交；但必须留痕
+      // Network access is optional for this layer and must not block a commit when it fails, but the failure must be recorded.
       this.report(error);
       return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}`, planner };
     }
   }
 
   /**
-   * 按规划结果逐帧落盘。
+   * Persist each planned frame asset.
    *
-   * 刻意逐帧 try/catch：一帧失败不该让整段失去已有图片。
-   * 这与 coordinator 里"截断一律 BLOCKED"是不同层面的问题——
-   * 截断丢的是知识，图片失败丢的是插图，严重程度不同。
+   * Catch errors per frame so one failed frame does not discard images already produced for the segment.
+   * This is different from the coordinator rule that truncated model output becomes BLOCKED:
+   * truncation can lose knowledge, while an image failure loses only an illustration; their severity differs.
    *
-   * **字段名必须是 `frames`**：协调器的 plan() 返回 `{ ok, frames, skipped, reasons }`。
-   * 这里曾经读 `planInfo.planned`，读到 undefined 后当空数组处理，
-   * 于是每一段都表现为"计划 0 帧"——模块全对、数据流断在一个字段名上。
-   * 真机才发现（单测里喂的替身直接返回 planned，把缺陷盖住了）。
-   * 现在两种形状都接受，避免再因为一端改字段名而静默失效。
+   * **The field name must be `frames`**: the coordinator's plan() returns `{ ok, frames, skipped, reasons }`.
+   * This code previously read `planInfo.planned`, treated undefined as an empty array,
+   * and reported zero planned frames for every segment. The modules were correct; the data flow broke on a single field name.
+   * The defect was found in the actual app because unit-test doubles returned planned directly and masked the mismatch.
+   * Accept both shapes now to prevent silent failure if one side renames the field again.
    */
   async materializePlanned(job, planInfo, { courseKey, bundle, signal }) {
     const planned = Array.isArray(planInfo?.frames)
@@ -750,7 +750,7 @@ class VisualPipelineBridge {
           fallbackReasons: Array.isArray(frame.reasons) ? frame.reasons : [],
           signal,
         });
-        // materialize 的返回形状可能是单数或数组，两种都接受但不猜语义
+        // materialize may return one asset or an array; accept both shapes without guessing their meaning.
         const produced = Array.isArray(result) ? result : (result?.assets ?? (result?.ok ? [result.asset] : []));
         for (const item of produced) {
           if (item && item.path) assets.push(item);
@@ -779,7 +779,7 @@ class VisualPipelineBridge {
       }
     }
 
-    // 只保留视频裁切来源：外部图片走 Q3 独立链路，混进来会让来源不可判定
+    // Keep only video-crop assets here; external images use the separate Q3 path, and mixing them would make provenance ambiguous.
     return {
       assets: assets.filter((a) => a && a.source === VISUAL_SOURCE.VIDEO_CROP),
       failures,
@@ -803,10 +803,10 @@ class VisualPipelineBridge {
 }
 
 /**
- * 缺图说明块。
+ * Missing-image explanation block.
  *
- * 写进正文而不是只记日志，理由同 visual-embedder 的 pendingVisualNote：
- * 读者必须知道"这里本该有图但没生成"，否则会以为自己看漏了。
+ * Write this into the note body rather than only logging it, for the same reason as visual-embedder.pendingVisualNote:
+ * readers need to know that an image was expected but was not produced; otherwise they may think they missed it.
  */
 function buildPendingBlock(visual) {
   void visual;

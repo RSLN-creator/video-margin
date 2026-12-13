@@ -1,20 +1,20 @@
 'use strict';
 
 /**
- * 从笔记正文重建课程索引（`course-context.rebuildFromMarkdown`）。
+ * Rebuild the course index from note Markdown using course-context.rebuildFromMarkdown.
  *
- * 为什么这一组重要：这个函数有**两个消费者**，且对它们的要求不同。
+ * Why this matters: the function has two consumers with different requirements.
  *
- *   1. `PipelineCoordinator.generateAndCommit` —— 每段生成前都从磁盘正文重建，
- *      用来告诉模型"这门课讲到哪了"。它只需要术语清单与章节标题。
- *   2. 复习卡（Issue #16）—— 需要**内容**：定义、条件、公式表达式。
+ * 1. PipelineCoordinator.generateAndCommit rebuilds the index from the persisted note before each segment
+ *    to tell the model where the course has progressed. It needs only a term list and section titles.
+ * 2. Review cards (issue #16) need the actual content: definitions, conditions, and formula expressions.
  *
- * 真正的缺陷是早期实现只做了第 1 类需求：`**加粗术语**` 收进概念，
- * `definitionSummary` 恒为空。对模型无影响，对复习卡是致命的——
- * 只有名字没有内容的概念产出的卡答案是空的，下游只能整批丢弃，
- * 用户看到"生成了 0 张卡"，而笔记里明明写着定义。
+ * The original defect was that the first implementation served only the first consumer: it collected bold terms as concepts
+ * while definitionSummary remained empty. This did not affect the model context but made review cards unusable:
+ * concept cards contained only a name and had an empty answer, so downstream validation discarded them,
+ * leaving users with zero cards even though the note visibly contained definitions.
  *
- * 这里断言的是"从真实笔记形态里能拿到什么"，包括拿不到时如实留空。
+ * These tests assert what can be recovered from real note structures, including cases where the correct result is empty.
  */
 
 const assert = require('node:assert/strict');
@@ -24,7 +24,7 @@ const { rebuildFromMarkdown, emptyContext, buildContextView } = require('../doma
 const { toStudyUnits } = require('../note/study-units');
 const cards = require('../note/cards');
 
-/** 一份真实形态的课程笔记：标题、加粗定义、条件、独立公式块。 */
+/** A representative course note containing headings, bold definitions, conditions, and standalone formula blocks. */
 const NOTE = [
   '---',
   'video: "BV1xx411c7mD?p=3"',
@@ -51,7 +51,7 @@ test('重建会带出适用条件（复习时要背的就是它）', () => {
   const context = rebuildFromMarkdown(NOTE);
   const flux = context.concepts.find((c) => c.name === '电通量');
   assert.match(flux.conditions, /面法向方向/, `条件必须带出来，实得 ${JSON.stringify(flux.conditions)}`);
-  // 条件不应残留"适用条件："前缀——那是排版符号，不是知识
+  // Strip the presentation prefix from conditions; it is formatting, not part of the knowledge itself.
   assert.equal(/适用条件/.test(flux.conditions), false, '条件文本不该带前缀');
 });
 
@@ -139,7 +139,7 @@ test('空正文返回空上下文，不抛错', () => {
 });
 
 test('重建结果能被 toStudyUnits 转出可渲染的单元', () => {
-  // 这是"两个消费者都对得上"的判据：正文 → 索引 → 单元，链路真的通。
+  // This verifies that both consumers receive usable data: note body -> course index -> study units.
   const { toStudyUnits } = require('../note/study-units');
   const units = toStudyUnits(rebuildFromMarkdown(NOTE));
   assert.ok(units.length >= 2, `应至少转出概念与公式，实得 ${units.length}`);
@@ -165,16 +165,16 @@ test('重建出的上下文仍满足 validateContext 的结构约束', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实笔记上跑出来的五类垃圾概念                                        */
+/* Five classes of spurious concepts found in real notes                    */
 /* ------------------------------------------------------------------ */
 
 /**
- * 这一组全部来自正式库里真实存在的课程笔记（`Video Notes/03 第二章 静电场…`、
- * 04 第三章 恒定电流…）在真实流水线上的实测结果，不是构造的极值。
+ * These cases use existing course notes from the vault's Video Notes folder,
+ * exercised through the production pipeline; they are not fabricated edge cases.
  *
- * 每一类都会直接变成一张垃圾复习卡：用户点"生成复习卡"，
- * 得到的是"11:11 是什么？""课程主题 是什么？"——比没有卡更糟，
- * 因为它看起来像插件正常工作。
+ * Each flawed extraction would create an unusable review card when the user invokes Generate Review Cards,
+ * such as asking what a timestamp or a generic course topic means. This is worse than producing no card
+ * because the plugin appears to have worked normally.
  */
 const REAL_NOTE = [
   '## 随堂笔记',
@@ -234,11 +234,11 @@ test('并列解释里两个词各拿到自己的定义，不张冠李戴', () =>
   const bound = context.concepts.find((c) => c.name === '极化电荷');
   assert.ok(free && bound, '两个概念都应被提取');
 
-  // "由**自由电荷**和**极化电荷**共同产生" 里，紧跟自由电荷后面的是并列项，
-  // 不是它的定义。宁可留空，也不能把"共同产生"或"**极化电荷**共同产生"当定义。
+  // In a phrase listing free charge and polarization charge together, the text after free charge is a parallel item,
+  // not its definition. Leave the definition empty rather than treating the shared verb phrase as a definition.
   assert.equal(/共同产生/.test(free.definitionSummary), false,
     `自由电荷的定义不该是并列项残句，实得 ${JSON.stringify(free.definitionSummary)}`);
-  // 第二行"极化电荷：由于…产生的束缚电荷"才是它的真正定义
+  // The following labeled sentence is the actual definition of polarization charge.
   assert.match(bound.definitionSummary, /束缚电荷/,
     `极化电荷应拿到自己的定义，实得 ${JSON.stringify(bound.definitionSummary)}`);
 });
@@ -247,7 +247,7 @@ test('定义里的公式必须保留，不能被遮罩吞掉', () => {
   const context = rebuildFromMarkdown(REAL_NOTE);
   const gauss = context.concepts.find((c) => c.name === '有介质时的高斯定理');
   assert.ok(gauss, '应提取到「有介质时的高斯定理」');
-  // 遮罩副本把 $...$ 换成空格，曾得到"引入 后，高斯定理变为"——公式正是定义核心
+  // Replacing a formula span with spaces once produced a sentence equivalent to "after introducing, Gauss's law becomes"; the formula itself is essential to the definition.
   assert.match(gauss.definitionSummary, /\$|\\vec|\\nabla/, `定义里的公式被吞掉了：${JSON.stringify(gauss.definitionSummary)}`);
 });
 
@@ -508,13 +508,13 @@ test('Markdown-rebuilt IDs distinguish same-name concepts in different chapters'
 });
 
 /* ------------------------------------------------------------------ */
-/* 板书图片与例题：真实笔记的两种写法都要认（#38 / #17）               */
+/* Board images and worked examples: support both formats found in real notes (#38 / #17) */
 /* ------------------------------------------------------------------ */
 
 /*
- * 这两组曾在真机笔记上完全失效，而单测全绿——因为测试只覆盖了
- * 「图片与定义同一段」和「例题是独立标题」两种理想写法。
- * 真实笔记里图片几乎总是单独成段，例题则大量写成行内「例题：…」。
+ * Both cases previously failed on real notes while unit tests stayed green because tests covered only
+ * ideal layouts where an image shares a paragraph with its definition and every example has its own heading.
+ * In real notes, images are usually standalone paragraphs and examples often appear inline within prose.
  */
 
 test('板书图片：wiki 嵌入与 Markdown 标准语法都要关联到概念', () => {
@@ -605,17 +605,17 @@ test('例题：多道题各自成条，"例如"这类行文词不算例题', () 
 
 
 /* ------------------------------------------------------------------ */
-/* 知识层级：子概念要挂到父概念下（#38）                               */
+/* Knowledge hierarchy: child concepts must belong to a parent concept (#38) */
 /* ------------------------------------------------------------------ */
 
 /*
- * 用户要求建立「课程 → 章节 → 知识模块 → 知识点」的上下级关系。
- * 重建路径此前把 parentConceptId 写死为空——`resolveParentConceptIds`
- * 只在增量路径里调用过，重建从来没有。后果是卡片只有两级，
- * 子概念与父概念断开，看起来还是散卡。
+ * The requested hierarchy is course -> chapter -> knowledge module -> knowledge point.
+ * The rebuild path previously hard-coded parentConceptId as empty; resolveParentConceptIds
+ * was called only by the incremental path, never by rebuild. As a result, cards had only two levels
+ * and child concepts were disconnected from their parent, leaving them as isolated cards.
  *
- * 推断必须保守：只认"名字是另一个概念的前缀 + 紧跟分隔符"。
- * 猜错父概念会让卡片挂到错误路径下，比没有父概念更糟。
+ * Parent inference must be conservative: accept only when one concept name is a prefix of another and is followed immediately by a delimiter.
+ * Assigning the wrong parent places a card under an incorrect path and is worse than leaving it unparented.
  */
 test('子概念按名称前缀挂到父概念下，并带出三级层级', () => {
   const context = rebuildFromMarkdown([
@@ -640,30 +640,30 @@ test('同前缀但不是子概念时不猜父子关系', () => {
     ['## 随堂笔记', '### 静电场', ...lines].join('\n'), { courseId: 'course-em' },
   );
 
-  // "电场耦合系数" 与 "电场" 共享前缀，但没有分隔符 → 是另一个独立概念
+  // "Electric-field coupling coefficient" shares a prefix with "electric field" but has no delimiter, so it is a separate concept.
   const a = build(['**电场**：单位正电荷所受的力。', '', '**电场耦合系数**：独立的耦合量。']);
   assert.equal(a.concepts.find((x) => x.name === '电场耦合系数').parentConceptId, '',
     '无分隔符的同前缀词不能被当成子概念');
 
-  // "电容率" 同理：它不是"电容"的子概念
+  // The same applies to permittivity: it is not a child concept of capacitance.
   const b = build(['**电容**：导体储存电荷的能力。', '', '**电容率**：介质属性。']);
   assert.equal(b.concepts.find((x) => x.name === '电容率').parentConceptId, '');
 
-  // 有分隔符才认
+  // Accept the parent relationship only when a delimiter is present.
   const c = build(['**磁场**：磁力作用的区域。', '', '**磁场与电流**：右手螺旋关系。']);
   assert.equal(c.concepts.find((x) => x.name === '磁场与电流').parentConceptId,
     c.concepts.find((x) => x.name === '磁场').conceptId);
 });
 
 /* ------------------------------------------------------------------ */
-/* 定义提取：跳过引导句 / 保留实质内容 / 拒绝题干与课堂叙述（#38）      */
+/* Definition extraction: skip lead-ins, retain substantive content, and reject problem statements and classroom narration (#38) */
 /* ------------------------------------------------------------------ */
 
 /*
- * 下面每条都来自真实课程笔记的实测（课程/E1 首次播放.md）。
- * 改前「高斯定律」这张核心卡的答案是
- *   "是麦克斯韦方程组中非常重要的组成部分之一"
- * ——只交代了它属于哪个体系，没回答"它是什么"。
+ * Each case below comes from a real course note tested in the isolated course vault.
+ * Before the fix, the answer on the core Gauss's law card was
+ *   "one of the important components of Maxwell's equations"
+ * This stated only which larger system it belongs to and did not explain what the law is.
  */
 test('第一句是引导句时，取后续实质定义而不是引导句', () => {
   const context = rebuildFromMarkdown([

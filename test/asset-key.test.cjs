@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 资产身份测试。
+ * Asset identity tests.
  *
- * 这组守的是一条真实缺陷：同一门课的三类资产（整帧截图、裁剪图、外部图片）
- * 各自用不同方式清洗路径，于是可能落进不同目录，排查时表现为
- * "图在库里但笔记引用找不到"。
+ * These guard a real defect: the three asset kinds for one course (full-frame screenshots, crops,
+ * external images) each sanitized paths differently, so they could land in different directories.
+ * The symptom was "the image is in the vault but the note reference cannot find it".
  */
 
 const assert = require('node:assert/strict');
@@ -25,8 +25,8 @@ test('库内视频路径不产生层级（斜杠被压平）', () => {
 });
 
 test('中文被保留（不能把中文课都挤进同一个目录）', () => {
-  // 历史缺陷：用 `[^\w.-]` 清洗会把中文整段清成下划线，
-  // 中文课程目录变成 `vault_.mp4`，所有中文课共用一个目录。
+  // Previous defect: normalization with a pattern that excluded CJK characters replaced the entire course title with underscores.
+  // A CJK-titled course directory became `vault_.mp4`, causing all such courses to share one directory.
   const a = courseAssetKey('vault:课程/电磁场.mp4');
   const b = courseAssetKey('vault:课程/模拟电子.mp4');
   assert.match(a, /电磁场/);
@@ -48,7 +48,7 @@ test('连续分隔符被压成一个，首尾不留下划线或点', () => {
 });
 
 test('空输入与纯非法字符回退到 course，不返回空串', () => {
-  // 空串会拼出 `_assets//x.png`，在 Obsidian 里是个坏路径
+  // An empty value produces `_assets//x.png`, which is an invalid path in Obsidian.
   assert.equal(courseAssetKey(''), 'course');
   assert.equal(courseAssetKey('   '), 'course');
   assert.equal(courseAssetKey('///'), 'course');
@@ -60,7 +60,7 @@ test('超长名按码点截断，不切断代理对', () => {
   const long = '课'.repeat(200);
   const key = courseAssetKey(long);
   assert.equal(Array.from(key).length, MAX_KEY_LENGTH);
-  // 混合 emoji：按码元截断会产生孤立代理项，某些文件系统会直接写失败
+  // Mixed emoji: truncating by UTF-16 code unit can leave an unpaired surrogate, which some filesystems reject.
   const emoji = `🧪${'x'.repeat(100)}`;
   const cut = courseAssetKey(emoji);
   assert.equal(Array.from(cut).length, MAX_KEY_LENGTH);
@@ -74,11 +74,11 @@ test('同一输入永远得到同一结果（可当作持久化身份）', () =>
 
 test('三类资产身份一致：截图、裁剪、外部素材用同一把键', () => {
   const sourceKey = 'bilibili:BV1Jc6TYoEzQ#p3';
-  // 上一版三条路各自清洗：
+  // The previous implementation normalized each of the three paths separately:
   //   coordinator: sourceKey.replace(...)
-  //   visual bridge: job.courseId（原始值）
-  //   external image: courseId（原始值）
-  // 现在只有一个来源，三者必须相等。
+  //   Visual bridge: `job.courseId` (raw value).
+  //   External image: `courseId` (raw value).
+  // There is now one authoritative source, so all three values must match.
   const fromCoordinator = courseAssetKey(sourceKey);
   const fromBridge = courseAssetKey(sourceKey);
   const fromExternal = courseAssetKey(sourceKey);

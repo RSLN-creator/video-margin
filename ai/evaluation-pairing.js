@@ -161,7 +161,7 @@ function createBlindReviewPackets(pairedResults, {
         A: {
           availability: first.status === 'ok' ? 'available' : 'unavailable',
           markdown: typeof first.markdown === 'string' ? first.markdown : null,
-          // 不把 provider 错误细节暴露给盲评者，避免侧信道提示版本。
+          // Do not expose provider error details to blind reviewers; they could reveal which version produced the result.
           failure: first.status === 'ok' ? null : '该输出未能成功生成或通过解析；请按 insufficient-evidence 处理。',
         },
         B: {
@@ -247,16 +247,16 @@ function unblindReviewSubmissions(packets, keyDocument) {
   const mappings = keyDocument?.mappings;
   if (!Array.isArray(mappings) || mappings.length === 0) throw new Error('缺少 blind-key mappings');
 
-  // 每位评审者的**预期**配对集合来自 blind-key，而不是"其他评审者提交了什么"。
+  // Each reviewer's **expected** pair set comes from the blind key, not from what other reviewers submitted.
   //
-  // 只比较评审者之间的提交集合无法证明覆盖完整：两位评审若共同漏掉同一个
-  // pair（或生成包之后有配对被误删），两组集合仍然完全相同，解盲会成功，
-  // 最终报告却少了原始运行数据里的样本——外观完整、实际是部分实验。
-  // 因此预期集合必须是盲化映射本身，提交集合要求与它**精确相等**：
-  // 少一个算缺评，多一个算越界（映射里没有这一对）。
+  // Comparing submitted sets only across reviewers cannot prove complete coverage: if two reviewers omit the same
+  // pair (or a pair is accidentally removed after package generation), their sets still match and unblinding succeeds,
+  // but the final report is missing a sample from the original run: the experiment looks complete but is partial.
+  // Therefore, the expected set must come from the blind mapping itself, and the submitted set must match it **exactly**:
+  // A missing pair is incomplete review; an extra pair is out of scope because it does not exist in the mapping.
   //
-  // 映射也必须先自检唯一：同一 reviewerId 下重复的 pairId、或两个 pairId
-  // 指向同一行 (sampleKey::runIndex)，都会让"逐对比较"变成重复计分。
+  // Validate mapping uniqueness first: duplicate `pairId` values for one `reviewerId`, or two `pairId` values
+  // pointing to the same row (`sampleKey::runIndex`) would make pair-by-pair comparison count the same sample more than once.
   const expectedPairIdsByReviewer = new Map();
   const expectedRowKeysByReviewer = new Map();
   for (const mapping of mappings) {
@@ -372,8 +372,8 @@ function unblindReviewSubmissions(packets, keyDocument) {
       });
     }
 
-    // 覆盖完整性：提交集合必须与 blind-key 里该评审者的全部映射精确相等。
-    // 只比"评审者之间是否一致"会把"共同漏评"当成通过（见函数头注释）。
+    // Coverage integrity: the submitted set must exactly match every mapping for this reviewer in the blind key.
+    // Checking only whether reviewers agree would incorrectly accept omissions shared by all reviewers (see the function documentation).
     const missingPairIds = [...expectedPairIds].filter((pairId) => !reviewerPairIds.includes(pairId));
     const unknownPairIds = reviewerPairIds.filter((pairId) => !expectedPairIds.has(pairId));
     if (missingPairIds.length > 0 || unknownPairIds.length > 0) {
@@ -386,9 +386,9 @@ function unblindReviewSubmissions(packets, keyDocument) {
     if (duplicateRowKeys.length > 0) {
       throw new Error(`评审者 ${packet.reviewerId} 对同一配对重复评分：${[...new Set(duplicateRowKeys)].join(',')}`);
     }
-    // 跨评审者仍要求覆盖面相同：所有评审者都必须覆盖同一份运行数据。
-    // 这一条在逐人对照 blind-key 之后是冗余校验，保留是为了在映射本身
-    // 就遗漏某个配对时立刻报错，而不是产出一份"人人一致地不完整"的报告。
+    // Coverage must also agree across reviewers: every reviewer must assess the same run data.
+    // This check is redundant after validating each reviewer against the blind key, but it remains to catch cases where the mapping
+    // itself omits a pair, so the process fails immediately instead of producing a report that is consistently incomplete for everyone.
     if (expectedPairKeys === null) expectedPairKeys = [...reviewerRowKeys].sort();
     else if (JSON.stringify([...reviewerRowKeys].sort()) !== JSON.stringify(expectedPairKeys)) {
       throw new Error(`评审者 ${packet.reviewerId} 的样本集合与其他评审者不一致`);

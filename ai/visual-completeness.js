@@ -1,61 +1,61 @@
 'use strict';
 
 /**
- * 裁剪完整性判定：这张图到底能不能代表「画面里的那一整块内容」。
+ * Crop-completeness validation: determine whether an image represents the entire intended region of the frame.
  *
- * 这个模块是什么：**纯判定逻辑**。输入一个候选区域 + 该区域的内容证据，
- * 输出"能否用"的结论、扣分明细与违规项。它不裁图、不落盘、不读像素，
- * 也不需要视觉大模型——第一版只做确定性检查。
+ * This module contains **pure decision logic**. It accepts a candidate region and evidence about the content within it,
+ * and returns an accept/reject decision, score breakdown, and violations. It does not crop images, persist assets, or read pixels,
+ * and requires no vision model; the first version uses deterministic checks only.
  *
- * 为什么必须是确定性检查而不是模型判断：
- * 规范要求"不要第一版就引入复杂且昂贵的模型链"。更实际的理由是——
- * 这里判错的方向不对称：把残缺的图当成完整（假通过）会让用户看到的板书少一行公式，
- * 而他无从发现；把完整的图判成残缺（假拒绝）只是多走一次整帧回退，内容不丢。
- * 因此所有判据都偏向"不确定就降级"，绝不为提高自动化率放宽。
+ * Why validation must be deterministic rather than delegated to a model:
+ * The specification requires avoiding a complex, expensive model pipeline in the first version. More importantly,
+ * the two error directions have different costs: falsely accepting an incomplete image may omit a formula line from the board,
+ * which the user may not notice; falsely rejecting a complete image only triggers a full-frame fallback, which preserves the content.
+ * Therefore, all checks fail conservatively when uncertain; never loosen them merely to increase automation.
  *
- * 关键数据流：
- *   candidate（createCropCandidate 产物）
- *     + evidence（帧尺寸、文本行、图形块、排除区、可选的填充率）
- *     → evaluateCandidate → 逐项检查 → { ok, score, violations, reasons }
- *     → decide(candidates, options) → { accepted, rejected, fallback }
+ * Data flow:
+ *   candidate (output of createCropCandidate)
+ *     + evidence (frame size, text lines, graphic blocks, excluded regions, optional fill ratio)
+ *     -> evaluateCandidate -> check each criterion -> { ok, score, violations, reasons }
+ *     -> decide(candidates, options) -> { accepted, rejected, fallback }
  *
- * 不可违反的约束：
- *   - `ok: true` 只能来自"所有致命项都通过"。缺证据不算通过：未核对的项
- *     要如实记进 reasons 并扣分，不能因为"没数据"就跳过。
- *   - 证据置信不足时 `decide` 必须给出 `fallback: 'full-frame'` 或把候选放进待复核，
- *     **不得**为了让流程自动往下走而把低分候选当成 accepted。
- *   - 本模块不修改候选、不生成新 region；回退整帧由调用方用
- *     `visual-region-planner.fullFrameCandidate()` 构造，避免这里偷偷造资产。
+ * Invariants:
+ *   - `ok: true` is allowed only when every fatal check passes. Missing evidence is not a pass:
+ *     record every unchecked item in reasons and reduce the score; do not skip checks because data is missing.
+ *   - When evidence is insufficient, decide must return `fallback: 'full-frame'` or place the candidate in needs-review,
+ *     and **must not** accept a low-scoring candidate just to keep the pipeline moving.
+ *   - This module does not modify candidates or create new regions. The caller constructs full-frame fallback candidates through
+ *     `visual-region-planner.fullFrameCandidate()` so this module cannot create assets implicitly.
  */
 
 /**
- * 默认阈值。
+ * Default thresholds.
  *
- * 为什么是这些数：
- *   - minRegionWidthPx 160 / minRegionHeightPx 90：板书最小可读单元大约是一行公式
- *     或一个电路符号块；低于此尺寸在 Obsidian 里放大也会糊成一团。
- *   - minSidePx 48：任何一边低于 48 像素都不可能容纳一个可辨识的符号。
- *   - truncationTolerance 0.02：版面框与文字实际墨迹之间有 1–2% 的固有偏差，
- *     不留这点余量会把每一行都判成截断。
- *   - edgeTolerance 0.015：图形块触到区域边界即视为被切（图形没有"留白"这回事）。
- *   - minFigureInsideRatio 0.2：图形块只有不到两成落在区域内时，是旁边那块图的探边，
- *     不是"这块图被切了"。低于这个比例不举报，否则每一道题的文字候选都会被
- *     邻座的电路图连坐判死，整帧永远回退。超过两成就算"区域里出现了一个残缺图形"，
- *     那是真实缺陷：图在画面里只剩一半，读它的人一定会误解。
- *   - minFillRatio 0.06：区域内非背景像素占比下限。整片空白说明裁到了画面留白。
- *   - adjacentGapRatio 2.5：行间距超过行高 2.5 倍，中间那块空白里本来还有内容，
- *     说明这道题的裁剪跨过了别的段落。
- *   - maxExclusionRatio 0.12：播放器 UI / 水印占候选面积超过 12% 就不该当内容图。
- *   - minScore 0.62：低于此分不接收。confidentScore 0.8：介于两者之间的接收但标记待复核。
- *   - maxArea 0.98：等于整帧的候选没有裁剪价值（整帧另有回退路径）。
- *   - minAspect 0.35 / maxAspect 8：极端长条裁出来没法读，多半是误把控制条当成了内容。
+ * Rationale for the thresholds:
+ *   - minRegionWidthPx 160 / minRegionHeightPx 90: the smallest readable board unit is roughly one formula line
+ *     or one circuit-symbol group; below this size, enlarging the crop in Obsidian still produces an unreadable blur.
+ *   - minSidePx 48: a side shorter than 48 pixels cannot contain a recognizable symbol.
+ *   - truncationTolerance 0.02: layout boxes naturally differ from actual ink bounds by 1–2%;
+ *     without this tolerance, nearly every text line would be classified as truncated.
+ *   - edgeTolerance 0.015: a figure touching the region boundary is treated as clipped; figures do not have the same whitespace margin as text.
+ *   - minFigureInsideRatio 0.2: when less than one fifth of a figure lies inside the region, it is likely a neighboring figure touching the boundary,
+ *     not evidence that the intended figure was clipped. Do not report it below this ratio; otherwise text candidates for every question could be
+ *     rejected because of an adjacent circuit diagram, forcing full-frame fallback. Above one fifth, treat it as a partially included figure;
+ *     this is a real defect because readers could misunderstand a figure that is only half visible.
+ *   - minFillRatio 0.06: minimum fraction of non-background pixels. A nearly empty region indicates that the crop contains only blank margins.
+ *   - adjacentGapRatio 2.5: when the gap between text rows exceeds 2.5 times the row height, the blank area likely contains omitted content,
+ *     indicating that the crop spans across another paragraph.
+ *   - maxExclusionRatio 0.12: if player UI or a watermark covers more than 12% of the candidate, do not treat it as a content image.
+ *   - minScore 0.62: reject lower scores. confidentScore 0.8: accept scores between the two thresholds only with a needs-review marker.
+ *   - maxArea 0.98: a candidate covering almost the entire frame has no crop value; full-frame fallback is handled separately.
+ *   - minAspect 0.35 / maxAspect 8: extreme strips are unreadable and usually indicate that a control bar was mistaken for content.
  *
- * 「缺字段」与「空数组」是两回事，这条区分决定分数是否可信：
- *   - 上游明确报了 `figureBlocks: []`，说明它查过了、画面里没有图形块——
- *     这时"图形触边"是真的核对过了，不扣分；
- *   - 上游完全没给 `figureBlocks` 这个键，说明我们不知道有没有图形——
- *     这时"图形触边"是没核对，按 missing* 扣分。
- * 两者混为一谈会让"什么都没给"也拿到满分，那正是"缺证据当成通过"。
+ * A missing field and an empty array are different facts; this distinction determines whether a score is trustworthy:
+ *   - an explicit `figureBlocks: []` means the upstream extractor checked and found no figure blocks;
+ *     the figure-edge check was completed, so do not penalize it;
+ *   - when the upstream extractor omits the `figureBlocks` key, we do not know whether figures are present;
+ *     the figure-edge check is unverified and must incur the corresponding missing-evidence penalty.
+ * Treating these states as equivalent would let an entirely missing evidence set receive a perfect score, turning missing evidence into a false pass.
  */
 const DEFAULTS = Object.freeze({
   minRegionWidthPx: 160,
@@ -74,15 +74,15 @@ const DEFAULTS = Object.freeze({
   minScore: 0.62,
   confidentScore: 0.8,
   /**
-   * 扣分表。
+   * Penalty table.
    *
-   * 违规项按"漏判会出什么事"定分：文字被切、误含相邻题、分辨率不够会直接
-   * 产出一张误导读者的图，扣得最重；形状与内容带只影响裁剪好不好看，扣得最轻。
+   * Set violation penalties according to the consequence of a false pass: clipped text, neighboring questions, and insufficient resolution can directly
+   * produce a misleading image and receive the largest penalties; shape and content-bound issues mainly affect appearance and receive smaller penalties.
    *
-   * 缺失证据项加起来是 0.27，意义是：**一条证据都没有时，最高分只有 0.73**。
-   * 0.73 高于 minScore（可通过致命项检查，内容能用）但低于 confidentScore
-   * （必须标记待复核）。这个落点不是凑出来的——它保证"没核对过的东西
-   * 永远不会被当成高置信结果"，同时不会让纯几何候选直接判死。
+   * Missing-evidence penalties total 0.27, meaning that **a candidate with no supporting evidence can score at most 0.73**.
+   * 0.73 is above minScore (fatal checks may pass and the content may be usable) but below confidentScore
+   * (so the candidate must be marked for review). This balance is intentional: it ensures that unchecked items
+   * are never treated as high-confidence results without automatically rejecting every geometry-only candidate.
    */
   penalties: Object.freeze({
     truncatedText: 0.6,
@@ -114,7 +114,7 @@ function intersectBox(a, b) {
   return { x, y, w: right - x, h: bottom - y };
 }
 
-/** target 有百分之多少被 cover 盖住。 */
+/** Fraction of target area covered by cover. */
 function overlapFraction(target, cover) {
   const area = areaOf(target);
   if (area <= 0) return 0;
@@ -122,11 +122,11 @@ function overlapFraction(target, cover) {
   return inter ? areaOf(inter) / area : 0;
 }
 
-/** 归一化文本行 → 校验过的矩形。缺 bbox 的行直接报错：没有几何就无法判断截断。 */
+/** Convert a normalized text line into a validated rectangle. Throw when bbox is missing; clipping cannot be assessed without geometry. */
 function normalizeLines(lines, label = 'textLines') {
   if (!Array.isArray(lines)) return [];
   return lines.map((line, i) => {
-    // 允许直接传裸矩形，但必须能认出它是矩形：只有带有限 x 值才算。
+    // Accept a bare rectangle only when it can be identified unambiguously by a finite x coordinate.
     const raw = line?.bbox ?? (Number.isFinite(line?.x) ? line : null);
     if (!raw || typeof raw !== 'object') throw new Error(`evidence.${label}[${i}] 缺少 bbox`);
     for (const key of ['x', 'y', 'w', 'h']) {
@@ -155,22 +155,22 @@ function normalizeBoxes(list, label) {
 }
 
 /**
- * 内容证据。
+ * Content evidence.
  *
- * 字段（全部可选，但缺哪项就在结论里说明哪项没核对）：
- *   frameWidth / frameHeight  原始帧像素尺寸，用于分辨率判定
- *   regionPixels              该区域裁出来后的像素尺寸 {width,height}（若上游已算过）
- *   textLines                 [{bbox, text?, groupId?, kind?}] 与 frame 同一坐标系的逐行文字框（若有）
- *   textBlocks                [{bbox, id?, kind?, lines?}] 合并后的版面文本块；不是 OCR 行
- *   figureBlocks              [{bbox, kind?}] 图形/公式连通块
+ * Fields are optional, but every omitted field must be reported as an unchecked item:
+ *   frameWidth / frameHeight  Original frame dimensions in pixels, used for resolution checks
+ *   regionPixels              Pixel dimensions {width,height} of the cropped region, if already computed upstream
+ *   textLines                 Per-line text boxes in the same coordinate space as the frame: [{bbox, text?, groupId?, kind?}]
+ *   textBlocks                Merged layout text blocks, not OCR lines: [{bbox, id?, kind?, lines?}]
+ *   figureBlocks              Connected figure or formula regions: [{bbox, kind?}]
  *
- * 只有 textLines 才能做逐行检查；textBlocks 仅提供较粗的块边界检查，并保留未核对惩罚。
- *   exclusions                [{bbox, kind}] 播放器 UI / 黑边 / 水印
- *   contentBox                有效内容带（去黑边后的画面），缺省整帧
- *   fillRatio                 [0,1] 区域内非背景像素占比（上游像素统计给出）
+ * Only textLines support per-line checks. textBlocks provide coarse block-boundary checks and retain the unchecked-evidence penalty.
+ *   exclusions                Excluded regions such as player UI, letterboxing, and watermarks: [{bbox, kind}]
+ *   contentBox                Valid content bounds after removing letterboxing; defaults to the full frame
+ *   fillRatio                 Ratio of non-background pixels in the region, from 0 to 1, supplied by upstream pixel statistics
  *
- * `provided` 记录"上游到底报没报这一项"，供未核对判定使用。
- * 报了一个空数组与压根没报，是两种不同的事实。
+ * `provided` records whether the upstream stage supplied each field, which is used to identify unchecked criteria.
+ * An explicitly supplied empty array is different from an omitted field.
  */
 function normalizeEvidence(evidence) {
   const input = evidence && typeof evidence === 'object' ? evidence : {};
@@ -194,7 +194,7 @@ function normalizeEvidence(evidence) {
       textLines: Array.isArray(input.textLines),
       textBlocks: Array.isArray(input.textBlocks),
       figureBlocks: Array.isArray(input.figureBlocks),
-      // 分辨率可由帧尺寸或已算好的像素尺寸任一路径核对
+      // Resolution can be checked using either the frame dimensions or precomputed crop pixel dimensions.
       resolution: Boolean(input.frameWidth) || Boolean(input.frameHeight) || hasRegionPixels,
       fillRatio: Number.isFinite(input.fillRatio),
       contentBox: Boolean(input.contentBox),
@@ -203,14 +203,14 @@ function normalizeEvidence(evidence) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 单项检查                                                            */
+/* Individual checks                                                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * 文字截断：区域里有没有"被边界切断"的文字行。
+ * Text truncation: determine whether any text line is cut by the crop boundary.
  *
- * 判据是"行与区域有交集，但不是完全包含在区域内"——交集非零说明这一行确实
- * 落在候选里，未完全包含说明它伸出了边界。伸出 2% 以内算版面抖动，放过。
+ * A text line is clipped when it intersects the region but is not fully contained; a non-zero intersection means the line
+ * is part of the candidate, while incomplete containment means it extends beyond the boundary. Ignore extensions within 2% as layout jitter.
  */
 function checkTruncatedText(region, evidence, options) {
   const hasLines = evidence.provided.textLines;
@@ -226,7 +226,7 @@ function checkTruncatedText(region, evidence, options) {
     };
   }
   if (!geometry.length) {
-    // 显式空数组表示提取器已检查但没有检测到文字内容，不等同于字段缺失。
+    // An explicit empty array means the extractor checked and found no text; it is not equivalent to a missing field.
     return { id: 'truncated-text', ok: true, reason: hasLines ? '证据中无文本行' : '版面提取器未检测到文本块' };
   }
   const cut = [];
@@ -260,7 +260,7 @@ function checkTruncatedText(region, evidence, options) {
   return { id: 'truncated-text', ok: true, reason: '' };
 }
 
-/** 图形/公式触边：图形没有"留白"概念，贴到边界就意味着笔画被切掉。 */
+/** Figure/formula clipping: figures do not have a text-like whitespace margin; touching the crop boundary means strokes may be cut. */
 function checkClippedFigure(region, evidence, options) {
   if (!evidence.provided.figureBlocks && !evidence.figureBlocks.length) {
     return {
@@ -280,7 +280,7 @@ function checkClippedFigure(region, evidence, options) {
     if (!intersectBox(region, block.bbox)) continue;
     const inside = overlapFraction(block.bbox, region);
     if (inside >= 1 - tol) continue;
-    // 只关心"本来该完整、却被区域边界切到"的块：交集必须足够大，否则只是相邻图形探头
+    // Check only blocks that should be fully included but are clipped by the region boundary. Require substantial intersection so nearby figures merely touching the candidate are not reported.
     if (inside < options.minFigureInsideRatio) continue;
     clipped.push({ ...block, inside });
   }
@@ -294,7 +294,7 @@ function checkClippedFigure(region, evidence, options) {
   };
 }
 
-/** 区内文本行的纵向中心与高度，供相邻判定使用。 */
+/** Vertical center and height of a text line within the region, used to detect neighboring content. */
 function containedLines(region, evidence) {
   return evidence.textLines
     .filter((line) => overlapFraction(line.bbox, region) >= 1 - 1e-6)
@@ -302,19 +302,19 @@ function containedLines(region, evidence) {
 }
 
 /**
- * 误含相邻题目。
+ * Accidental inclusion of an adjacent question.
  *
- * 两种判据，优先用证据里的分组：
- *   1. groupId：文本行自带分组（由规划层合并得到）。区域完整包含两组及以上，
- *      就是把两道题裁进了同一张图。
- *   2. 几何兜底：没有 groupId 时，看区内文本行的纵向间隙。两行之间空出
- *      超过行高 adjacentGapRatio 倍的空白，中间本该还有内容，说明区域跨过了
- *      另一段文字——这是"整带尺度"候选最典型的过取形态。
+ * Use two criteria, preferring explicit grouping evidence:
+ *   1. groupId: text lines carry group IDs produced by the planner. If the region fully contains two or more groups,
+ *      the crop contains multiple questions.
+ *   2. Geometric fallback: when groupId is unavailable, inspect vertical gaps between text lines inside the region. A gap
+ *      larger than adjacentGapRatio times the line height suggests omitted content between the lines, meaning the region spans
+ *      another text block. This is a typical over-crop produced by full-band candidates.
  */
 function checkAdjacentQuestion(region, evidence, options) {
   if (!evidence.provided.textLines && !evidence.textLines.length) {
-    // 缺文本行就没法判断"是否误含相邻题"。这项是全流程里最会影响结论的一项，
-    // 因此与截断共用同一档扣分（missingTextLines），不重复叠加。
+    // Without text lines, adjacent-question inclusion cannot be evaluated. This is one of the most consequential checks in the pipeline,
+    // so it shares the missingTextLines penalty with truncation rather than applying the same penalty twice.
     return {
       id: 'adjacent-question',
       ok: true,
@@ -359,7 +359,7 @@ function checkAdjacentQuestion(region, evidence, options) {
   return { id: 'adjacent-question', ok: true, reason: '' };
 }
 
-/** 分辨率：裁出来的像素尺寸必须够读。缺帧尺寸时如实扣分，不假装通过。 */
+/** Resolution: the crop must contain enough pixels to remain readable. Apply the unchecked-evidence penalty when frame dimensions are missing; never assume a pass. */
 function checkResolution(region, evidence, options) {
   let width = evidence.regionPixels?.width ?? null;
   let height = evidence.regionPixels?.height ?? null;
@@ -389,7 +389,7 @@ function checkResolution(region, evidence, options) {
   return { id: 'resolution', ok: true, detail: { width, height }, reason: '' };
 }
 
-/** 无关内容：排除区占比 + 空白占比。两者都说明"这块区域里没多少真内容"。 */
+/** Irrelevant content: combine exclusion coverage and blank-area ratio; both indicate that little meaningful content remains in the region. */
 function checkIrrelevantContent(region, evidence, options) {
   const violations = [];
   let penalty = 0;
@@ -434,7 +434,7 @@ function checkIrrelevantContent(region, evidence, options) {
   };
 }
 
-/** 是否超出内容带（黑边之外）。超出说明裁到了画面之外的留白。 */
+/** Whether the crop extends beyond the content bounds; an extension indicates that blank letterboxed margins were included. */
 function checkContentBand(region, evidence, options) {
   const band = evidence.contentBox;
   if (!evidence.provided.contentBox) {
@@ -460,7 +460,7 @@ function checkContentBand(region, evidence, options) {
   return { id: 'content-band', ok: true, reason: '' };
 }
 
-/** 面积与长宽比：太小没信息、太大等于没裁、极端长条读不了。 */
+/** Area and aspect ratio: very small regions contain little information, very large regions are effectively uncropped, and extreme strips are unreadable. */
 function checkShape(region, options) {
   const area = areaOf(region);
   const aspect = region.h > 0 ? region.w / region.h : Infinity;
@@ -488,15 +488,15 @@ function checkShape(region, options) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 主入口                                                              */
+/* Main entry point                                                   */
 /* ------------------------------------------------------------------ */
 
 /**
- * 评估一个候选的完整性。
+ * Evaluate the completeness of one crop candidate.
  *
- * @param {object} candidate createCropCandidate 产物
- * @param {object} evidence  见 normalizeEvidence。也接受 {evidence:..., siblings:...} 形态时由 decide 传入
- * @param {object} [options] 覆盖 DEFAULTS
+ * @param {object} candidate Result of createCropCandidate()
+ * @param {object} evidence See normalizeEvidence(); decide() may also provide {evidence:..., siblings:...}.
+ * @param {object} [options] Overrides for DEFAULTS
  * @returns {{ok:boolean, score:number, violations:Array, reasons:Array, checks:Array, skipped:Array}}
  */
 function evaluateCandidate(candidate, evidence, options = {}) {
@@ -526,8 +526,8 @@ function evaluateCandidate(candidate, evidence, options = {}) {
   let fatal = false;
 
   for (const check of checks) {
-    // 扣分只在检查自己声明时发生：违规项声明"漏判的代价"，未核对项声明
-    // "我们对这张图还有多少不知道"。两者都是真实的分数扣减，不互相替代。
+    // Apply penalties only to checks that report them: a violation represents the cost of a false pass, while an unchecked item represents
+    // how much remains unknown about the image. Both reduce the score and are not interchangeable.
     penalty += Number(check.penalty ?? 0);
     if (check.skipped) {
       skipped.push(check.id);
@@ -537,7 +537,7 @@ function evaluateCandidate(candidate, evidence, options = {}) {
     violations.push({ id: check.id, fatal: Boolean(check.fatal), reason: check.reason, detail: check.detail ?? null });
     reasons.push(`${check.id}：${check.reason}`);
     if (check.fatal) fatal = true;
-    // 违规项同时声明了 penalty（上面已累加），这里不再重复累加同一次扣分。
+    // Violations already contribute their penalty above; do not subtract the same penalty a second time here.
   }
 
   const score = round4(Math.max(0, 1 - penalty));
@@ -555,18 +555,18 @@ function evaluateCandidate(candidate, evidence, options = {}) {
 }
 
 /**
- * 在候选之间做取舍。
+ * Choose among candidate regions.
  *
- * 回退规则（顺序不可调换）：
- *   1. 没有候选 → 整帧回退。没有可信区域时，整帧至少不漏内容。
- *   2. 有候选但一个都没通过 → 整帧回退。
- *   3. 通过但分数低于 confidentScore → 接收并标记待复核（needsReview）。
- *      这不是"放水"：内容已经过致命项检查，只是置信度不高，用户能看到并判断。
+ * Fallback rules (do not change the order):
+ *   1. No candidates -> full-frame fallback. When no region is trustworthy, the full frame at least preserves all content.
+ *   2. Candidates exist but none pass -> full-frame fallback.
+ *   3. A candidate passes but scores below confidentScore -> accept it with needsReview.
+ *      This is not a permissive bypass: fatal checks passed, but confidence is limited, so the user can inspect the result.
  *
  * @param {Array} candidates
  * @param {object} [options]
- * @param {object|Function|Map} [options.evidence] 共享证据、按候选取证据的函数，或 id→证据的 Map
- * @param {object} [options.thresholds] 覆盖 DEFAULTS
+ * @param {object|Function|Map} [options.evidence] Shared evidence, a per-candidate evidence callback, or an ID-to-evidence Map
+ * @param {object} [options.thresholds] Overrides for DEFAULTS
  * @returns {{accepted:Array, rejected:Array, needsReview:Array, fallback:'full-frame'|null, reasons:string[]}}
  */
 function decide(candidates, options = {}) {
@@ -617,7 +617,7 @@ function decide(candidates, options = {}) {
     accepted.push(entry);
   }
 
-  // 按分数降序：调用方通常只需要最可信的那一个。
+  // Sort by descending score; callers usually need only the most trustworthy candidate.
   accepted.sort((a, b) => b.score - a.score || b.candidate.region.h - a.candidate.region.h);
   rejected.sort((a, b) => b.score - a.score);
 

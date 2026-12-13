@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 真实 Electron 里的复习卡层级核验（#38）。
+ * Verify review-card hierarchy in a real Electron instance (#38).
  *
- * 在隔离库里造一份真实笔记，走**产品自己的命令**生成复习卡，
- * 然后读回生成的卡片文件，确认：
- *   1. 子概念卡出现在正确的章节子牌组下；
- *   2. 卡片问句带三级路径（课程 / 章节 / 父概念）；
- *   3. 卡片文件能被 SR 的 #flashcards 标签结构识别。
+ * Create a real note in the isolated vault and generate review cards through the **product's own command**.
+ * Read the generated card file back and verify:
+ *   1. Child-concept cards appear under the correct chapter subdeck.
+ *   2. Card questions include the three-level path (course / chapter / parent concept).
+ *   3. SR recognizes the card file's `#flashcards` tag structure.
  *
- * 不伪造：文件是插件自己写的，读回来的也是磁盘上的真实内容。
+ * No fabricated artifacts: the plugin writes the file, and the content is read back from disk.
  */
 
 const path = require('node:path');
@@ -36,24 +36,24 @@ const RUN = `(async () => {
   const p = app.plugins.plugins['video-margin'];
   const notePath = ${JSON.stringify(NOTE)};
 
-  // 1) 写一份真实笔记（若已存在则覆盖内容，保持路径稳定）
+  // 1) Write a real note; overwrite its content if it already exists so the path stays stable.
   const existing = app.vault.getAbstractFileByPath(notePath);
   if (existing) await app.vault.modify(existing, ${JSON.stringify(BODY)});
   else await app.vault.create(notePath, ${JSON.stringify(BODY)});
   await new Promise((r) => setTimeout(r, 400));
   const file = app.vault.getAbstractFileByPath(notePath);
 
-  // 2) 走产品自己的命令生成复习卡
+  // 2) Generate review cards through the product's own command.
   await p.makeReviewCards(file);
   await new Promise((r) => setTimeout(r, 900));
 
-  // 3) 读回生成的卡片文件
+  // 3) Read the generated card file back from disk.
   const cardsPath = p.reviewCardsPath(file);
   const cardsFile = app.vault.getAbstractFileByPath(cardsPath);
   if (!cardsFile) return { ok: false, reason: 'card file not created', cardsPath };
   const content = await app.vault.read(cardsFile);
 
-  // 4) 结构断言
+  // 4) Assert the card structure.
   const lines = content.split('\\n');
   const deckTags = [...new Set(lines.filter((l) => /^#flashcards\\//.test(l)).map((l) => l.trim()))];
   const questions = lines.filter((l) => /知识点「/.test(l)).map((l) => l.trim());
@@ -100,7 +100,7 @@ const RUN = `(async () => {
     }
   }
 
-  // 清理测试笔记与卡片（不留在用户库里）
+  // Remove the test note and cards so no artifacts remain in the user vault.
   await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const notePath = ${JSON.stringify(NOTE)};

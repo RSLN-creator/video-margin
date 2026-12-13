@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 旧资产目录迁移的命令行入口。
+ * CLI entry point for migrating legacy asset directories.
  *
- * 用法：
- *   node tools/migrate-legacy-assets.cjs --vault <库根>            # 默认 dry-run
- *   node tools/migrate-legacy-assets.cjs --vault <库根> --apply    # 真正执行
- *   node tools/migrate-legacy-assets.cjs --vault <库根> --verify   # 只做完整性校验
+ * Usage:
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root>            # default dry run
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root> --apply    # apply the migration
+ *   node tools/migrate-legacy-assets.cjs --vault <vault-root> --verify   # verify integrity only
  *
- * 回滚依据写到 <库根>/.obsidian/plugins/video-margin/pipeline2/migrations/ 下，
- * 每个文件记录源路径、目标路径、哈希与字节数；笔记记录改写前哈希。
+ * Rollback metadata is written under `<vault-root>/.obsidian/plugins/video-margin/pipeline2/migrations/`.
+ * Each file record includes the source path, destination path, hash, and byte count; note records include the hash before rewriting.
  *
- * 为什么默认 dry-run：这一步会删源目录。默认就该是"说出来要做什么"，
- * 而不是"已经做完了"。执行必须显式加 --apply。
+ * Why dry-run is the default: this operation deletes the source directory. The default should describe what would happen,
+ * not perform it. Execution requires the explicit `--apply` flag.
  */
 
 const fs = require('node:fs');
@@ -29,7 +29,7 @@ const has = (name) => process.argv.includes(name);
 function main() {
   const vault = arg('--vault');
   if (!vault) {
-    console.error('需要 --vault <库根>');
+  console.error('需要 --vault <库根>');
     process.exitCode = 2;
     return;
   }
@@ -44,7 +44,7 @@ function main() {
     return;
   }
 
-  // 笔记目录：库根下所有非隐藏目录（资产目录本身除外）
+  // Note directories: all non-hidden directories under the vault root, excluding the asset directory itself.
   const notesDirs = [vaultRoot];
   const planned = migrator.plan({ assetsDir, notesDirs, jobStorePath });
 
@@ -86,7 +86,7 @@ function main() {
     return;
   }
 
-  // 回滚依据落盘
+  // Persist rollback metadata.
   const migDir = path.join(p2, 'migrations');
   fs.mkdirSync(migDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -103,7 +103,7 @@ function main() {
     manifest: manifestPath,
   }, null, 2));
 
-  // 执行完立刻校验：迁移的验收标准是"每个引用都能解析、每个文件都存在"
+  // Verify immediately after execution: every reference must resolve and every file must exist.
   const v = migrator.verify({ assetsDir, notesDirs });
   console.log('\n=== 校验 ===');
   console.log(JSON.stringify(v, null, 2));

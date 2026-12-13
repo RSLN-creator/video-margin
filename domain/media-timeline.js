@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 媒体时间轴：把播放采样、字幕区间、截图时刻统一到同一套整数毫秒。
+ * Media timeline: represent playback samples, subtitle intervals, and screenshot timestamps on one integer-millisecond axis.
  *
- * 这个模块是什么：跳播检测、有效观看区间合并、覆盖率计算。
+ * This module detects seeks, merges valid watched intervals, and calculates coverage.
  *
- * 关键数据流：播放采样 (mediaMs, playing, seeking) → markWatched → 区间并集
- * → coverage。跳播不产生观看时间；倍速播放按媒体时间计，不按墙上时钟。
+ * Data flow: playback sample (mediaMs, playing, seeking) -> markWatched() -> interval union
+ * -> coverage. Seeking does not create watched time; playback speed is measured in media time, not wall-clock time.
  *
- * 不可违反的约束：
- *   - 只处理整数毫秒，不接收浮点秒、不读取 Date.now()。
- *   - 覆盖率是区间并集，不是首尾差——拖进度条不能刷覆盖率。
- *   - 本模块不依赖 Obsidian、DOM、网络。
+ * Invariants:
+ * - Use integer milliseconds only; do not accept floating-point seconds or read Date.now().
+ * - Coverage is the union of watched intervals, not the distance between the first and last timestamps; seeking must not inflate coverage.
+ * - This module has no dependency on Obsidian, the DOM, or networking.
  */
 
 const { requireMediaMs } = require('../contracts');
 
-/** 把 [a,b] 并入已排序且互不重叠的区间列表，返回新区间列表。 */
+/** Merge [a, b] into a sorted list of non-overlapping intervals and return a new list. */
 function mergeRange(ranges, startMs, endMs) {
   requireMediaMs(startMs, 'startMs');
   requireMediaMs(endMs, 'endMs');
@@ -34,14 +34,14 @@ function mergeRange(ranges, startMs, endMs) {
   return out;
 }
 
-/** 区间并集的总长度。 */
+/** Return the total length of the interval union. */
 function totalMs(ranges) {
   return ranges.reduce((sum, r) => sum + Math.max(0, r.endMs - r.startMs), 0);
 }
 
 /**
- * 覆盖率百分比。
- * durationMs 为 0（尚未读到元数据）时返回 0，不返回 Infinity 或 NaN。
+ * Calculate coverage percentage.
+ * Return 0 when durationMs is zero (metadata is not available yet); never return Infinity or NaN.
  */
 function coveragePercent(ranges, durationMs) {
   if (!Number.isInteger(durationMs) || durationMs <= 0) return 0;
@@ -50,12 +50,12 @@ function coveragePercent(ranges, durationMs) {
 }
 
 /**
- * 播放采样状态机。区分三种采样：
- *   - 正常推进：把 [上一采样, 本次] 记为已观看；
- *   - 跳播（seeking 或时间跳变）：切断，不记录跨越的那一段；
- *   - 暂停：不推进，也不记观看。
+ * Playback-sampling state machine with three distinct sample types:
+ * - Normal progression: mark the interval from the previous sample to the current sample as watched.
+ * - Seek (the seeking flag or an unexpected time jump): break the interval and do not count the skipped content.
+ * - Pause: do not advance the timeline or add watched time.
  *
- * 跳变判定沿用现有 tolerance 语义：媒体时间前进超过 elapsed×rate+容差即视为跳播。
+ * Preserve the existing tolerance rule: treat media-time advancement beyond elapsed × rate + tolerance as a seek.
  */
 class MediaTimeline {
   constructor({ durationMs = 0, toleranceMs = 1250, settleMs = 2000 } = {}) {
@@ -73,8 +73,8 @@ class MediaTimeline {
   }
 
   /**
-   * 媒体源变化（切分 P、换视频）。必须清空已观看区间，
-   * 否则两门课的覆盖率会混在一起。
+   * When the media source changes (new part or video), clear watched intervals;
+   * otherwise coverage from two different courses would be combined.
    */
   setFingerprint(sourceKey) {
     if (this.fingerprint === sourceKey) return false;
@@ -90,7 +90,7 @@ class MediaTimeline {
   }
 
   /**
-   * 推入一次采样。
+   * Push one playback sample.
    * @param {{tMs:number, playing:boolean, seeking?:boolean, ended?:boolean, rate?:number, wallClockMs?:number}} sample
    * @returns {{seeked:boolean, watched:boolean, ended:boolean}}
    */
@@ -124,28 +124,28 @@ class MediaTimeline {
     if (sample.playing && this.startedWallClockMs == null && Number.isFinite(sample.wallClockMs)) {
       this.startedWallClockMs = sample.wallClockMs;
     }
-    // HTMLMediaElement 播放到结尾时 ended=true 且 playing=false。
-    // 最后一次正常播放采样到 ended 帧之间仍是实际播放区间，不能漏算；
-    // 但 seekPending 时的 ended 帧不能把拖动跨越区间伪装成观看。
+    // HTMLMediaElement reports ended=true and playing=false at natural playback completion.
+    // The interval between the last normal playback sample and the ended frame is still watched time and must be included.
+    // However, an ended frame while seekPending must not turn a seeked-over interval into watched time.
     const endedAfterContinuousPlayback = sample.ended && !this.seekPending;
     if (prev && (sample.playing || endedAfterContinuousPlayback) && !prev.seeking && deltaMs > 0) {
       this.watched = mergeRange(this.watched, prev.tMs, tMs);
       watched = true;
     }
-    // 跳播后必须连续播放足够久，才认为播放位置已经可信；
-    // 否则"拖到结尾"会被误判成自然结束。
+    // After a seek, require enough continuous playback before treating the media position as stable;
+    // otherwise seeking to the end could be misclassified as natural completion.
     if (this.seekPending) {
       this.continuousAfterSeekMs = (this.continuousAfterSeekMs || 0) + (watched ? deltaMs : 0);
       if (this.continuousAfterSeekMs >= this.settleMs) this.seekPending = false;
     }
     this.lastSample = { tMs, wallClockMs: sample.wallClockMs, seeking: Boolean(sample.seeking) };
 
-    // 只有连续推进到结尾才算自然结束；跳播后立刻 ended 不算。
+    // Only continuous playback to the end counts as natural completion; an ended event immediately after seeking does not.
     if (sample.ended && !seeked && !this.seekPending) this.naturallyEnded = true;
     return { seeked: false, watched, ended: Boolean(sample.ended) };
   }
 
-  /** 当前覆盖百分比。 */
+  /** Current watched-coverage percentage. */
   coverage() {
     return coveragePercent(this.watched, this.durationMs || this.lastSample?.tMs || 0);
   }

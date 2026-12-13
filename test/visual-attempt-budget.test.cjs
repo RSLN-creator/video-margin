@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 配图尝试上限测试。
+ * Tests for the visual-attempt limit.
  *
- * 守的是"该放弃时就放弃"：配额必须是硬的，不能变成"再试一次"的软约束。
- * 同时守"没真试过就不该扣配额"——否则用户配好密钥时发现额度已被空转耗光。
+ * Enforce stopping when the budget is exhausted: the limit must be hard, not a soft suggestion to "try once more".
+ * Also enforce that attempts consume quota only when they actually run; otherwise users may find the budget exhausted after configuring their credentials without making a real attempt.
  */
 
 const assert = require('node:assert/strict');
@@ -72,7 +72,7 @@ test('配额按知识点独立计算，互不影响', () => {
 test('同一知识点跨片段共用配额（不因换片段重置）', () => {
   const budget = new VisualAttemptBudget({ maxAttempts: 2 });
   budget.record('topic:x', { outcome: ATTEMPT_OUTCOME.TRIED });
-  // 模拟第二个片段再次请求同一知识点
+  // Simulate a second segment requesting the same knowledge point.
   budget.record('topic:x', { outcome: ATTEMPT_OUTCOME.TRIED });
   assert.equal(budget.canAttempt('topic:x').exhausted, true);
 });
@@ -122,7 +122,7 @@ test('非法 maxAttempts 回落到默认值，不变成 0 或 NaN', () => {
   }
 });
 
-/* ---------------- 文字讲解降级 ---------------- */
+/* ---------------- Fall back to a text explanation ---------------- */
 
 test('转文字讲解时说明"本来要图、为什么没有、怎么读"', () => {
   const note = buildTextFallbackNote({ topic: '电磁波极化示意图', reason: '候选图许可未知', attempts: 3 });

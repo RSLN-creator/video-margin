@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 玻璃折射的连续验证（不清理、不关标签，便于观察持久性）。
+ * Continuous check of glass refraction (no cleanup, no tab close, so persistence stays observable).
  *
- * 关键判据：**鼠标不在工具栏上时**，折射层是否仍然存在。
- * 这是用户说的"把普通模糊叫 Liquid Glass"的核心：
- * 若只有 hover 才折射，用户平时看到的就只是 CSS blur。
+ * Key criterion: does the refraction layer still exist **while the pointer is not over the toolbar**?
+ * That distinction is the crux of "Liquid Glass" versus plain blur:
+ * if refraction only happens on hover, what people normally see is just CSS blur.
  */
 
 const { listTargets, pickMainTarget, connect, sleep } = require('./cdp-real-course.cjs');

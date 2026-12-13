@@ -1,24 +1,24 @@
 'use strict';
 
 /**
- * 复习卡：两类卡（记忆卡 / 输出卡），数量由可考单元决定，不乘固定系数。
+ * Review cards: two card types (recall / output). The count is determined by examinable units, not by a fixed multiplier.
  *
- * 这个模块是什么：单元清单 → 卡片渲染 → Spaced Repetition 格式校验 → 独立文件内容。
+ * This module turns a study-unit list into rendered cards, validates the Spaced Repetition format, and produces a standalone file.
  *
- * 关键数据流：笔记正文 + 课程上下文 → 单元清单 → renderCards → validateCards
- * → 独立 <课程>-复习卡.md。
+ * Data flow: note body + course context -> study units -> renderCards -> validateCards
+ * -> standalone `<course>-review-cards.md` file.
  *
- * 不可违反的约束：
- *   - 不写死张数。一个可考单元最多两张：记忆卡 + 输出卡。
- *   - 输出卡只在有推导/条件/例题时才出——不是每个概念都值得要求推导。
- *   - 卡片写独立文件，绝不进入主笔记 —— SR 全文扫描会把孤立 `?` 行当分隔符。
- *   - 卡片正文中的 `?` 必须替换为全角，空行必须折叠。
+ * Invariants:
+ *   - Never hard-code a card count. Each examinable unit produces at most two cards: one recall card and one output card.
+ *   - Generate an output card only when the unit has a derivation, conditions, or an example; not every concept requires a derivation.
+ *   - Write cards to a separate file, never into the main note; SR scans the whole file and treats standalone `?` lines as delimiters.
+ *   - Replace `?` characters in card text with their full-width form and collapse blank lines.
  */
 
 const { requireNonEmptyString } = require('../contracts');
 const { createHash } = require('node:crypto');
 
-/** 硬上限，防止一节课产出上百张卡。超出按权重截断并记入待补卡。 */
+/** Hard limit to prevent a single lesson from producing hundreds of cards. Truncate by priority and record omitted units for later review. */
 const MAX_CARDS_PER_COURSE = 60;
 
 const UNIT_KIND = Object.freeze({
@@ -28,7 +28,7 @@ const UNIT_KIND = Object.freeze({
   CONTRAST: 'contrast',
 });
 
-/** 该单元是否值得出输出卡（要求独立推导/解释/应用）。 */
+/** Whether a unit warrants an output card (requires independent derivation, explanation, or application). */
 function deservesOutputCard(unit) {
   if (!unit) return false;
   if (unit.kind === UNIT_KIND.FORMULA) return Boolean(unit.conditions || unit.derivation);
@@ -37,7 +37,7 @@ function deservesOutputCard(unit) {
   return false;
 }
 
-/** 单元权重：决定截断时先保谁。有推导与例题的优先。 */
+/** Unit priority used during truncation. Units with derivations and examples take precedence. */
 function unitWeight(unit) {
   let weight = 1;
   if (unit.kind === UNIT_KIND.EXAMPLE) weight += 3;
@@ -47,7 +47,7 @@ function unitWeight(unit) {
   return weight;
 }
 
-/** 清洗卡片文本：折叠空行、替换孤立问号、去代码围栏。 */
+/** Clean card text by collapsing blank lines, replacing standalone question marks, and removing code fences. */
 function sanitizeCardText(text) {
   return String(text == null ? '' : text)
     .replace(/\r\n/g, '\n')
@@ -62,14 +62,14 @@ function sanitizeCardText(text) {
 }
 
 /**
- * 渲染卡片。
+ * Render cards.
  *
- * 多行 `?` 语法：问题多行，单独一行 `?`，答案多行。
- * 问题与答案都必须非空；任一为空则丢弃该卡。
+ * Multiline `?` syntax: the question may span multiple lines, followed by a standalone `?` line and a multiline answer.
+ * Both question and answer must be non-empty; discard a card if either is empty.
  *
- * @param {Array<object>} units 单元清单
+ * @param {Array<object>} units Study-unit list
  * @param {object} [options]
- * @param {string} [options.deck] 牌组名（写入 #flashcards/<deck>）
+ * @param {string} [options.deck] Deck name written to #flashcards/<deck>
  * @returns {{ cards:Array, skipped:Array, truncated:boolean }}
  */
 function renderCards(units, options = {}) {
@@ -77,7 +77,7 @@ function renderCards(units, options = {}) {
   const maxCards = Number.isInteger(options.maxCards) ? options.maxCards : MAX_CARDS_PER_COURSE;
   const list = Array.isArray(units) ? units : [];
 
-  // 截断：按权重排序后取前 N 个单元，保持原顺序输出
+  // Truncation: select the first N units by priority, then preserve their original order in the output.
   let kept = list;
   let truncated = false;
   const projected = list.reduce((sum, unit) => sum + 1 + (deservesOutputCard(unit) ? 1 : 0), 0);
@@ -119,7 +119,7 @@ function renderCards(units, options = {}) {
       sourceUnitId: String(unit.unitId || '').trim(),
     };
 
-    // 记忆卡：每个单元一张
+    // Recall card: one per unit.
     const recallFront = sanitizeCardText(unit.recallQuestion || questionFor(unit));
     const recallBack = sanitizeCardText(unit.answer || answerFor(unit));
     if (recallFront && recallBack) {
@@ -134,7 +134,7 @@ function renderCards(units, options = {}) {
       skipped.push({ unit, reason: 'EMPTY_RECALL_CARD' });
     }
 
-    // 输出卡：只在值得时出
+    // Output card: generate only when the unit warrants it.
     if (deservesOutputCard(unit)) {
       const outputFront = sanitizeCardText(unit.outputQuestion || outputQuestionFor(unit));
       const outputBack = sanitizeCardText(unit.outputAnswer || outputAnswerFor(unit));
@@ -154,16 +154,16 @@ function renderCards(units, options = {}) {
 }
 
 /**
- * 记忆卡的问题面。
+ * Build the question side of a recall card.
  *
- * 三条规则都来自真机数据（隔离库 P6 的 10 张卡）：
+ * These three rules come from real-app evidence (10 cards in isolated vault P6):
  *
- * 1. **公式缺符号说明时不问"各项含义"。** 那会把问题原样还回去
- *    （问"中各项的含义是什么？"，答"同一个公式"）。没有符号数据就问
- *    "写出并说明适用条件"，答案由表达式与条件组成，问题与答案不同向。
- * 2. **例题不问"是什么"。** `例题1 是什么？` 不是可考问题；
- *    应该问它的条件与求解要点。
- * 3. 概念仍是"XX 是什么"，因为答案来自定义句，问答是不同向的。
+ * 1. **Do not ask for the meaning of each symbol when symbol definitions are missing.** That would make the answer repeat the question
+ *    (for example, asking "what does each term in this formula mean?" and answering "the same formula"). Without symbol definitions, ask
+ *    the learner to write the formula and explain its conditions of use; the expression and conditions provide an answer distinct from the question.
+ * 2. **Do not ask what an example problem is.** `What is Example 1?` is not an examinable question;
+ *    ask for its conditions and solution approach instead.
+ * 3. Concept cards may ask "What is X?" because the answer comes from a definition and does not repeat the question.
  */
 function questionFor(unit) {
   if (unit.kind === UNIT_KIND.FORMULA) {
@@ -184,17 +184,17 @@ function questionFor(unit) {
   if (unit.kind === UNIT_KIND.EXAMPLE) {
     const title = String(unit.name || '').trim();
     const statement = String(unit.question || '').trim();
-    // StudyUnit.name is often just the first 60 chars of questionSummary.
-    // Use the full statement once instead of printing its prefix a second time.
+    // StudyUnit.name is often only the first 60 characters of questionSummary.
+    // Use the full statement once instead of repeating its prefix.
     const material = statement || title;
-    // 问句只问"怎么解"，题干作为材料单独一行。
+    // The question asks only how to solve it; present the problem statement separately as source material.
     //
-    // 曾经是 `题目材料：<题干>\n\n请独立求解：…`：
-    //   - "题目材料："是照抄课本的口语标签，用户明确不要；
-    //   - 它的位置让问句以题干开头，读起来像"让你复述题目"，
-    //     而真正要考的是解题路径；
-    //   - 三行里有两行是同一个题干（name 常是 questionSummary 的前 60 字）。
-    // 现在题干只出现一次，问句本身直接指向求解动作。
+    // The previous format was `Problem material: <statement>\n\nSolve independently: ...`:
+    //   - "Problem material:" copied an informal textbook-style label that the user explicitly rejected;
+    //   - its placement made the question begin with the problem statement, which read like a request to repeat the question;
+    //     the actual learning objective is the solution path;
+    //   - two of the three lines repeated the same problem statement because name is often the first 60 characters of questionSummary.
+    // Now the statement appears only once, and the question directly asks for the solving action.
     return `${material}\n\n请独立求解：明确求解目标，说明选择的原理或公式，并写出课堂记录中的关键推导步骤。`;
   }
   if (unit.kind === UNIT_KIND.CONTRAST) return `${unit.name} 与相近概念的区别是什么？请从定义、适用条件和实际用途比较。`;
@@ -202,16 +202,16 @@ function questionFor(unit) {
     .map((part) => String(part || '').trim()).filter(Boolean).join(' / ');
   const context = scope ? `在「${scope}」这一课程层级中，` : '在本课程中，';
   /*
-   * 概念卡按"手上有哪份数据"决定问什么，而不是一律问"X 是什么"。
+   * Choose a concept-card question based on the information actually available, rather than always asking "What is X?".
    *
-   * 用户明确要求：不能只问"这个概念是什么"，要具体到子概念与其成立条件。
-   * 但"具体"不能靠编——只有在课堂记录真的给了条件/关系时才能问条件/关系，
-   * 否则答案会是空的，那正是"没有学习价值的卡"。
+   * The user explicitly requires questions to go beyond "What is this concept?" and identify sub-concepts and their conditions.
+   * Specificity must not be invented: ask about conditions or relationships only when the classroom record actually provides them,
+   * or the answer will be empty, producing a card with no learning value.
    *
-   * 三种情况：
-   *   - 有条件：问"成立条件是什么"（答案=条件句，问答不同向）；
-   *   - 有关系：问"与哪些概念相关、怎么相关"；
-   *   - 都只有定义：退化为定义题，但仍点明所属章节，让卡片带着上下文。
+   * Three cases:
+   * - If conditions exist, ask for the conditions; the answer is the actual condition statement, not a restatement of the question.
+   * - If relationships exist, ask which concepts are related and how.
+   * - If only a definition exists, use a definition question but still identify the chapter so the card retains context.
    */
   const hasConditions = Boolean(String(unit.conditions || '').trim());
   const hasRelations = Boolean(String(unit.relations || '').trim());
@@ -248,7 +248,7 @@ function outputQuestionFor(unit) {
     const statement = String(unit.question || '').trim();
     // StudyUnit.name is often just the first 60 chars of questionSummary.
     // Use the full statement once instead of printing its prefix a second time.
-    // 与 recall 卡同一原则：题干只出现一次，问句直接指向"不看答案重做"。
+    // Follow the same rule as recall cards: show the problem once and ask the learner to solve it again without viewing the answer.
     const material = statement || title;
     return `${material}\n\n不看答案独立重做：写出求解目标、方法选择依据、关键推导步骤和最终结论。`;
   }
@@ -262,8 +262,8 @@ function outputAnswerFor(unit) {
 }
 
 /**
- * 生成独立复习卡文件内容。
- * 首行牌组标签必须在 `#flashcards` 命名空间下，SR 才认。
+ * Generate the content of a standalone review-card file.
+ * The first-line deck tag must use the #flashcards namespace for Spaced Repetition to recognize it.
  */
 function formatTimestamp(ms) {
   if (!Number.isInteger(ms) || ms < 0) return '';
@@ -307,10 +307,10 @@ function safeCardImagePaths(card) {
 }
 
 /**
- * 只输出课程根标签（不带章节）。
+ * Emit only the course-level deck tag, without a chapter.
  *
- * 用在文件第一行：Spaced Repetition 要求标签出现在文件开头，
- * 否则整份文件不会被解析成卡片（真机实测，见 buildCardsFile 注释）。
+ * This tag is written on the first line because Spaced Repetition requires it at the start of the file;
+ * otherwise the plugin will not parse the file as cards (verified on a real device; see the buildCardsFile comment).
  */
 function deckTagForCourse(deck) {
   const root = String(deck || '').trim()
@@ -546,15 +546,15 @@ function preserveExistingCardState(cards, existingMarkdown) {
 function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, courseId = '', sourceUrl = '' }) {
   const lines = [];
   /*
-   * 牌组标签必须是**文件第一行**。
+   * The deck tag must be the first line of the file.
    *
-   * 这是真机实测出来的硬约束（#38）：先前把标签放在标题、来源、说明之后
-   * （第 7 行左右），Spaced Repetition 完全没解析出任何卡片——
-   * 它的 `fullDeckTree` 里根本没有本课程的牌组，卡片一张都不进复习队列。
-   * 同一个 Vault 里能被识别的旧卡片文件，标签都在第 1 行。
+   * This is a real-device constraint verified in #38. Previously, the tag appeared after the title, source, and description
+   * (around line 7), and Spaced Repetition failed to parse any cards.
+   * The course deck was absent from fullDeckTree, so none of the cards entered the review queue.
+   * Existing card files recognized in the same vault all place the tag on line 1.
    *
-   * 为什么先前没人发现：单测只检查"文件里有没有 #flashcards 标签"，
-   * 那对位置毫无要求；而"SR 会不会认"必须在真实插件里才测得出。
+   * Why this went unnoticed: unit tests checked only whether the file contained a #flashcards tag,
+   * without checking its position. Whether Spaced Repetition recognizes the file can be established only in the real plugin.
    */
   lines.push(deckTagForCourse(deck), '');
   if (courseTitle) lines.push('# ' + courseTitle + ' · 复习卡', '');
@@ -568,12 +568,12 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
     const sectionKey = sectionPath.join('/');
     if (sectionKey !== previousSection) {
       /*
-       * 换章节时必须重新声明标签。
+       * Re-declare the deck tag whenever the chapter changes.
        *
-       * SR 的标签作用域是"从这里开始往下，直到下一个标签"。
-       * 只在文件开头写一次课程根标签，后面章节的卡片就会全部落进课程牌组、
-       * 章节子牌组永远是空的；反过来只在章节处写，前面已写好的卡片会归错。
-       * 每换一次章节就补一行标签，作用域才对得上。
+       * Spaced Repetition tag scope applies from the tag line downward until the next tag.
+       * If only the course-level tag appears at the top of the file, cards in later chapters all remain in the course deck
+       * and chapter subdecks stay empty. Conversely, declaring tags only at chapter boundaries misassigns earlier cards.
+       * Add one tag line at each chapter boundary so tag scope matches the intended deck hierarchy.
        */
       lines.push(deckTagForSection(deck, sectionPath), '');
       lines.push('## ' + sectionLabel, '');
@@ -611,7 +611,7 @@ function buildCardsFile({ cards, deck, courseTitle = '', notePath = null, course
 }
 
 /**
- * 校验：张数一致、无空答案、无孤立分隔符导致的额外卡。
+ * Validate that the card count matches, answers are non-empty, and stray separators do not create extra cards.
  * @returns {{ok:boolean, reasons:string[], detectedCount:number}}
  */
 function validateCards(content, expectedCount) {
@@ -627,7 +627,7 @@ function validateCards(content, expectedCount) {
     reasons.push(`分隔符数量 ${detected} 与预期卡数 ${expectedCount} 不一致`);
   }
 
-  // 每个 `?` 前后必须都有非空内容
+  // Require non-empty content on both sides of every question separator.
   for (let i = 0; i < lines.length; i += 1) {
     if (lines[i].trim() !== '?') continue;
     let before = i - 1;
@@ -639,13 +639,13 @@ function validateCards(content, expectedCount) {
   }
 
   if (/^\s*\?\s*$/m.test(text.replace(/^.*\?.*$/gm, (m) => (m.trim() === '?' ? m : ''))) === false && expectedCount > 0) {
-    // 兜底提示，不重复报错
+    // Fallback hint; avoid reporting the same error twice.
   }
 
   return { ok: reasons.length === 0, reasons, detectedCount: detected };
 }
 
-/** 待补卡清单：被截断掉的单元，用户可手动展开。 */
+/** List study units omitted by truncation; users can expand this list manually. */
 function pendingUnits(units, cards) {
   const covered = new Set(cards.map((c) => c.unitKind + ':' + c.front));
   return units.filter((unit) => {

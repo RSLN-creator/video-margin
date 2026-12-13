@@ -1,41 +1,41 @@
 'use strict';
 
 /**
- * Golden Set：写作质量验收的固定样本集。
+ * Golden Set: a fixed sample set for learning-note quality evaluation.
  *
- * 这个模块是什么：24 条课程证据样本 + 它们对应的"合格正文应满足什么"的判据。
- * 用来做**同一份证据、两版提示词**的对照，而不是拿来做功能演示。
+ * This module contains 24 course-evidence samples and the criteria a satisfactory note body should meet for each sample.
+ * Use it to compare two prompt versions against the same evidence, not as a feature demonstration.
  *
- * 关键数据流：
- *   GOLDEN_SAMPLES[i] → runner 用指定提示词生成 → evaluateNote 机器筛查
- *   → 人工/盲评打分 → compareGoldenSet 汇总。
+ * Data flow:
+ * GOLDEN_SAMPLES[i] -> runner generates with the selected prompt -> evaluateNote performs machine screening
+ * -> human or blinded scoring -> compareGoldenSet aggregates the results.
  *
- * 不可违反的约束：
- *   - 每条样本必须标明 provenance。**不得**把构造样本冒充真实课堂。
- *   - 证据字段的形状必须与运行时一致（字幕带 id 与毫秒区间），
- *     否则对照结论不适用于真实链路。
- *   - 这里只放证据，不放"期望输出"的标准答案。
- *     写标准答案会让评估退化成"抄得对不对"，而不是"讲得好不好"。
+ * Invariants:
+ * - Every sample must declare its provenance. Never present a constructed sample as real classroom evidence.
+ * - Evidence fields must match runtime shapes (subtitle IDs and millisecond intervals),
+ *   or the comparison would not apply to the production path.
+ * - Include evidence only; do not provide a canonical expected answer.
+ *   A canonical answer would turn the evaluation into a copying test rather than an assessment of explanation quality.
  *
- * provenance 三档：
- *   real-course   真实课堂的**逐句字幕原文**（目前为 0 条，见下方说明）
- *   real-note     知识点取自真实笔记，但字幕是按知识点重写的（**不是课堂原话**）
- *   constructed   教材级构造样本，用于覆盖真实笔记尚未涉及的学科
+ * Provenance categories:
+ *   real-course   Verbatim, sentence-level subtitles from a real class (currently zero; see the correction below).
+ *   real-note     Knowledge points taken from a real note, but subtitles rewritten from those points (not verbatim classroom speech).
+ *   constructed   Textbook-style constructed samples covering subjects not yet represented in real notes.
  *
- * 2026-12-08 纠正一处自我欺骗（独立盲评发现）：
- *   初版把 6 条标成 `real-note` 并在注释里写"证据原文可查"。
- *   实际核查：那 6 条的字幕是我按两篇真实笔记的**知识点**重写的口语化文本，
- *   与课堂原话逐句比对命中 0（那两篇笔记本身是 AI 生成的书面正文，
- *   里面没有任何口语句式可作字幕）。
- *   标成 real-note 等于把"我写的内容"说成"老师的原话"，并且抬高了样本集的可信度。
- *   现在一律改标 `constructed`，并在此写明依据。
+ * Correction made on 2026-12-08 after an independent blind review:
+ * The initial version labeled six samples as real-note and claimed in comments that their original evidence could be verified.
+ * Verification showed that the subtitles for those six samples were conversational rewrites based on knowledge points from two real notes,
+ * with zero sentence-level matches to classroom speech. The two notes themselves were AI-generated written prose,
+ * so they contained no spoken-language sentences that could serve as original subtitles.
+ * Labeling them real-note misrepresented generated text as instructor speech and overstated the credibility of the sample set.
+ * All six are now labeled constructed, with the rationale documented here.
  *
- * 因此本样本集**24/24 都是构造样本**，达不到规范 §2.8
- * "至少准备 24 个真实课程片段"的字面要求。补足它需要真实课程跑出更多笔记，
- * 那要真实播放与 API 额度，不在本轮范围。报告里不许再写成"真实课程样本"。
+ * As a result, all 24 samples in this set are constructed and do not satisfy the literal requirement in section 2.8
+ * to prepare at least 24 real course segments. Meeting that requirement requires generating notes from additional real courses;
+ * that requires real playback and API quota and is outside this round. Reports must not describe this set as real-course samples.
  */
 
-/** 覆盖规范 2.8 要求的七类内容。每条至少打一个 category 标签。 */
+/** Cover the seven content categories required by section 2.8; each sample must have at least one category label. */
 const CATEGORIES = Object.freeze({
   FORMULA_DERIVATION: 'formula-derivation',
   ANALOG_ELECTRONICS: 'analog-electronics',
@@ -45,7 +45,7 @@ const CATEGORIES = Object.freeze({
   DIAGRAM_AND_EXPERIMENT: 'diagram-and-experiment',
 });
 
-/** 把一段连续讲解切成带毫秒区间的字幕。偏移量由 startMs 决定，间隔按字数粗算。 */
+/** Convert a continuous explanation into subtitle cues with millisecond intervals. startMs sets the offset, and gaps are estimated from text length. */
 function cues(lines, startMs = 0, stepMs = 6000) {
   return lines.map((text, i) => ({
     id: `sub-${String(i + 1).padStart(3, '0')}-${startMs + i * stepMs}`,
@@ -56,11 +56,11 @@ function cues(lines, startMs = 0, stepMs = 6000) {
 }
 
 const GOLDEN_SAMPLES = [
-  /* ---------------- 电磁场：真实课程（来自用户本机笔记 P3） ---------------- */
+  /* ---------------- Electromagnetic fields: real-course sample (from local note P3) ---------------- */
   {
     key: 'em-gauss-dielectric',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Knowledge points come from a real note, but the subtitle text is rewritten rather than verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '电介质中的高斯定理与电位移矢量',
@@ -76,13 +76,13 @@ const GOLDEN_SAMPLES = [
       '于是高斯定理就写成散度的D等于自由电荷密度',
     ], 671000, 4500),
     frames: [],
-    // 判据：必须解释"为什么要引入 D"，而不只是写出定义
+    // Acceptance criterion: explain why D is introduced, not merely state its definition.
     mustExplain: ['引入 D 的目的是消去极化电荷', 'D 的源只有自由电荷'],
   },
   {
     key: 'em-boundary-conditions',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // The concepts come from a real note, but captions are rewritten around those concepts; they are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '静电场的边界条件',
@@ -102,7 +102,7 @@ const GOLDEN_SAMPLES = [
   {
     key: 'em-line-charge-field',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.BLACKBOARD_EXAMPLE],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Concepts come from real notes, but captions are rewritten around those concepts and are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '无限长直线电荷的电场（积分法）',
@@ -123,7 +123,7 @@ const GOLDEN_SAMPLES = [
   {
     key: 'em-line-charge-gauss',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Concepts come from real notes, but captions are rewritten around those concepts and are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '用高斯定理求无限长直线电荷的电场',
@@ -142,11 +142,11 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['侧面通量 E·2πrL', '上下底面通量为零', '包围电荷 ρ_l L'],
   },
 
-  /* ---------------- 恒定电流：真实课程（P4） ---------------- */
+  /* ---------------- Constant current: real-course sample (P4) ---------------- */
   {
     key: 'em-current-density',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Concepts come from real notes, but captions are rewritten around those concepts and are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '传导电流与欧姆定律的微分形式',
@@ -167,7 +167,7 @@ const GOLDEN_SAMPLES = [
   {
     key: 'em-continuity-equation',
     categories: [CATEGORIES.ELECTROMAGNETICS, CATEGORIES.FORMULA_DERIVATION],
-    // 知识点取自真实笔记，但字幕是按知识点重写的，不是课堂原话（见文件头说明）
+    // Concepts come from real notes, but captions are rewritten around those concepts and are not verbatim classroom speech (see the file header).
     provenance: 'constructed',
     subtitleProvenance: '知识点取自本机真实笔记，字幕按知识点重写，非课堂原话',
     title: '电流连续性方程',
@@ -184,7 +184,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['连续性方程来自电荷守恒', '恒定条件下退化为 ∇·J=0'],
   },
 
-  /* ---------------- 模拟电子技术：真实课堂形态（构造证据，覆盖学科） ---------------- */
+  /* ---------------- Analog electronics: realistic classroom format (synthetic evidence covering the subject) ---------------- */
   {
     key: 'ae-opamp-virtual-short',
     categories: [CATEGORIES.ANALOG_ELECTRONICS, CATEGORIES.FORMULA_DERIVATION],
@@ -263,7 +263,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['先假设截止再验证', '恒压降模型的 0.7V'],
   },
 
-  /* ---------------- 电路分析 ---------------- */
+  /* ---------------- Circuit analysis ---------------- */
   {
     key: 'ca-kcl-kvl',
     categories: [CATEGORIES.CIRCUIT_ANALYSIS, CATEGORIES.BLACKBOARD_EXAMPLE],
@@ -322,7 +322,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['功率不能叠加', '功率需先求总电压电流'],
   },
 
-  /* ---------------- 数学公式与推导 ---------------- */
+  /* ---------------- Mathematical formulas and derivations ---------------- */
   {
     key: 'math-partial-derivative',
     categories: [CATEGORIES.FORMULA_DERIVATION],
@@ -378,7 +378,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['佩亚诺只给阶，拉格朗日可估误差'],
   },
 
-  /* ---------------- 板书例题 ---------------- */
+  /* ---------------- Worked examples from board notes ---------------- */
   {
     key: 'bb-integral-by-parts',
     categories: [CATEGORIES.BLACKBOARD_EXAMPLE, CATEGORIES.FORMULA_DERIVATION],
@@ -392,7 +392,7 @@ const GOLDEN_SAMPLES = [
       '那么du就是dx，v就是e的x次方',
       '代进公式得到',
     ], 0, 12000),
-    // 板书只写到一半，末帧被遮挡
+    // The board work is incomplete, and the final frame is obstructed.
     frames: [
       {
         evidenceId: 'evidence-frame-76000',
@@ -450,7 +450,7 @@ const GOLDEN_SAMPLES = [
     mustExplain: ['代数余子式的符号规则'],
   },
 
-  /* ---------------- 图形与实验讲解 ---------------- */
+  /* ---------------- Figures and experimental explanations ---------------- */
   {
     key: 'de-multisim-common-emitter',
     categories: [CATEGORIES.DIAGRAM_AND_EXPERIMENT, CATEGORIES.ANALOG_ELECTRONICS],
@@ -524,7 +524,7 @@ const GOLDEN_SAMPLES = [
     ], 180000, 11000),
     frames: [],
     mustExplain: ['三种极化对应轨迹形状', '旋向依赖观察方向'],
-    // 这条样本专门用来验证 Q2/Q3 的视觉需求：纯文字讲不清轨迹
+    // This sample specifically exercises Q2/Q3 visual requests: the trajectory is difficult to explain with text alone.
     expectsVisualNeed: true,
   },
   {
@@ -564,12 +564,12 @@ const GOLDEN_SAMPLES = [
   },
 ];
 
-/** 按类别筛选样本，用于分学科看质量，而不是只看总分。 */
+/** Filter samples by category to evaluate quality by subject area rather than relying only on the aggregate score. */
 function samplesByCategory(category) {
   return GOLDEN_SAMPLES.filter((s) => s.categories.includes(category));
 }
 
-/** 来源统计。报告里必须先说清"哪些是真课堂、哪些是构造"。 */
+/** Summarize provenance. Reports must state clearly which samples are real classroom evidence and which are constructed. */
 function provenanceSummary() {
   const counts = {};
   for (const sample of GOLDEN_SAMPLES) {

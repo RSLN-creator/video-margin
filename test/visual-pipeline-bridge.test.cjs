@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 视觉接线层的测试。
+ * Tests for the visual bridge.
  *
- * 这层最关键的性质是**永不拖垮笔记**：图片失败时正文必须原样落地。
- * 因此几乎每个用例都在问同一个问题——"图坏了，知识还在吗"。
+ * The key invariant is **never let images break the note**: the body must be persisted unchanged when image handling fails.
+ * Most tests therefore ask the same question: if the image path fails, does the knowledge remain intact?
  */
 
 const assert = require('node:assert/strict');
@@ -45,7 +45,7 @@ function draftWithRequest(overrides = {}) {
   };
 }
 
-/** 可控的视觉协调器替身：能指定 plan 与 materialize 的行为。 */
+/** A controllable visual-coordinator stub whose `plan` and `materialize` behavior can be configured. */
 function fakeCoordinator({ planResult = { planned: [{ frameEvidenceId: 'evidence-frame-120000', atMs: 120000, framePath: 'p.png', candidates: [] }] }, produce = [asset()], planError = null, materializeError = null } = {}) {
   return {
     calls: { plan: 0, materialize: 0, materializeArgs: null },
@@ -121,7 +121,7 @@ test('extractLayouts 将新版提取器的墨迹行几何框传给逐行检查�
   assert.deepEqual(result.evidence['frame-b'].textBlocks, [{ id: 'text-0', bbox: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }, text: '', kind: null }]);
 });
 
-/* ---------------- 零成本路径 ---------------- */
+/* ---------------- Zero-cost path ---------------- */
 
 test('没有视觉需求时不调用协调器，正文一字不改', async () => {
   const coordinator = fakeCoordinator();
@@ -139,11 +139,11 @@ test('未接入视觉能力时只记诊断，不改知识正文', async () => {
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.SKIPPED_DISABLED);
   assert.equal(result.draft.markdown.includes('待补充图示'), false);
   assert.match(result.visual.reason, /本地视频裁图未开启/);
-  // 原文必须还在
+  // The original body must remain unchanged.
   assert.ok(result.draft.markdown.includes('由虚短可得'));
 });
 
-/* ---------------- 成功路径 ---------------- */
+/* ---------------- Success path ---------------- */
 
 test('正常路径：图片插入正文，且原有字段不动', async () => {
   const bridge = new VisualPipelineBridge({
@@ -195,7 +195,7 @@ test('资产不在磁盘上时不插入坏链接，也不改正文', async () =>
   assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
 });
 
-/* ---------------- 失败不拖垮笔记 ---------------- */
+/* ---------------- Failures must not break note persistence ---------------- */
 
 test('规划阶段抛错时正文完整保留', async () => {
   const errors = [];
@@ -255,7 +255,7 @@ test('embedder 抛错时正文仍可提交', async () => {
   assert.ok(result.draft.markdown.includes('由虚短可得'));
 });
 
-/* ---------------- 来源过滤 ---------------- */
+/* ---------------- Source filtering ---------------- */
 
 test('外部来源图片不得混入视频裁切链路', async () => {
   const external = asset({ source: 'external', evidenceId: 'evidence-frame-120000', visualId: 'ext:1' });
@@ -269,7 +269,7 @@ test('外部来源图片不得混入视频裁切链路', async () => {
   assert.ok(!result.draft.markdown.includes('![['), '外部图片不该在这条链路上被引用');
 });
 
-/* ---------------- 取消 ---------------- */
+/* ---------------- Cancellation ---------------- */
 
 test('已取消时不做任何视觉处理', async () => {
   const coordinator = fakeCoordinator();
@@ -281,7 +281,7 @@ test('已取消时不做任何视觉处理', async () => {
   assert.equal(coordinator.calls.plan, 0);
 });
 
-/* ---------------- 状态与内容 ---------------- */
+/* ---------------- Status and content ---------------- */
 
 test('last 状态可供 UI 读取，且不含图片二进制', async () => {
   const bridge = new VisualPipelineBridge({
@@ -293,7 +293,7 @@ test('last 状态可供 UI 读取，且不含图片二进制', async () => {
   assert.ok(bridge.last);
   assert.equal(bridge.last.outcome, VISUAL_OUTCOME.SUCCEEDED);
   assert.ok(Array.isArray(bridge.last.assetIds));
-  // 规范 §6.3：禁止把图片二进制塞进任务存储/状态
+  // Project standard §6.3: image binaries must not be stored in job records or status snapshots.
   assert.equal(JSON.stringify(bridge.last).includes('base64'), false);
 });
 
@@ -306,11 +306,11 @@ test('构造时缺少 embedder 直接报错，不留到运行期', () => {
   assert.throws(() => new VisualPipelineBridge({}), /需要 embedder\.embedVisuals/);
 });
 
-/* ---------------- 配图尝试上限 → 转文字讲解 ---------------- */
+/* ---------------- Image-attempt limit: fall back to a text explanation ---------------- */
 
 const { VisualAttemptBudget } = require('../domain/visual-attempt-budget');
 
-/** 一直失败的协调器：用来测"试到上限就放弃"。 */
+/** A coordinator that always fails, used to verify that attempts stop at the configured limit. */
 function alwaysFailingCoordinator() {
   return {
     calls: { plan: 0 },
@@ -337,7 +337,7 @@ test('未达上限时只记诊断，达上限后转文字讲解', async () => {
   assert.equal(first.draft.markdown.includes('待补充图示'), false);
   assert.equal(first.visual.attemptsLeft, 1);
 
-  // 第 2 次：用完配额 → 转文字讲解
+  // Attempt 2: quota exhausted; fall back to a text explanation.
   const second = await bridge.enrich({}, draftWithTopic());
   assert.equal(second.visual.outcome, VISUAL_OUTCOME.SKIPPED_EXHAUSTED);
   assert.ok(second.draft.markdown.includes('电磁波极化示意图'));
@@ -373,7 +373,7 @@ test('已成功过的知识点不再取第二张图', async () => {
 
 test('不同知识点各自独立计数', async () => {
   const coordinator = alwaysFailingCoordinator();
-  // 用 2 次配额：这样"第一次失败"仍在配额内（FAILED），才能观察到两个知识点互不牵连
+  // Use a quota of two so the first failure remains within the quota (`FAILED`), allowing the test to verify that two knowledge points do not affect each other's budgets.
   const budget = new VisualAttemptBudget({ maxAttempts: 2 });
   const bridge = new VisualPipelineBridge({ visualCoordinator: coordinator, embedder, budget });
 
@@ -597,8 +597,8 @@ test('diagnostic summary distinguishes no-request and failed-embed outcomes with
 });
 
 test('诊断落盘要说明图片为什么被跳过或没匹配上，而不只给计数', async () => {
-  // 诊断模块读 skipReasons / unmatchedReasons；桥若不产出这两个键，
-  // _vm-debug.json 里永远是空数组，排查时只能看到"跳过了 N 张"。
+  // The diagnostics module reads `skipReasons` and `unmatchedReasons`. If the bridge omits these keys,
+  // `_vm-debug.json` always contains empty arrays, leaving only "skipped N images" during diagnosis.
   const noMatchBridge = new VisualPipelineBridge({
     visualCoordinator: fakeCoordinator(),
     embedder: {
@@ -675,7 +675,7 @@ test('图片需求规划器接入后，纯公式主题不再去联网搜图', as
     draftWithRequest({
       visualRequests: [{
         kind: 'external',
-        // 纯公式推导主题：规划器应判 need=false，外部检索必须一次都不发。
+        // For a formula-derivation topic, the planner should set `need=false` and never issue an external search.
         relatedTopic: '公式推导 恒等式',
         sourceEvidenceRefs: ['evidence-frame-120000'],
         alt: '公式推导 恒等式',

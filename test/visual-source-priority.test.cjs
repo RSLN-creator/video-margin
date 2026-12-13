@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 视觉链路的来源优先级测试。
+ * Tests for visual-source priority.
  *
- * 守两条产品约定：
- *   1. 现场截图是本课证据，能用就不该用外部图；
- *   2. 视频裁切拿不到图时，外部图必须能补上——否则"搜到、下载、落盘"
- *      全都白做，笔记里永远没有那张图。
+ * Protect two product contracts:
+ *   1. A screenshot captured from the current lesson is evidence for that lesson and should take priority over an external image when usable.
+ *   2. When cropping the video cannot produce an image, an external image must be able to fill the gap; otherwise search, download, and persistence
+ *      would all be wasted and the note would still lack the image.
  */
 
 const assert = require('node:assert/strict');
@@ -53,7 +53,7 @@ function externalAsset(overrides = {}) {
   };
 }
 
-/** 视频协调器替身：plan 产一帧，materialize 按参数决定给不给图。 */
+/** Video-coordinator stub: `plan` returns one frame, and `materialize` returns or omits the image according to its options. */
 function videoCoordinator({ assets = [] } = {}) {
   return {
     async plan() {
@@ -97,7 +97,7 @@ test('视频裁切有图时不搜外部图（现场证据优先）', async () =>
     externalImages: external,
   });
 
-  // 用证据 ID 命中截图：视频裁切靠 evidenceId 匹配，不是靠主题词
+  // Match the screenshot by evidence ID; video cropping uses `evidenceId`, not topic keywords.
   const result = await bridge.enrich(
     job,
     draft({ visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-120000'], alt: '板书' }] }),
@@ -199,13 +199,13 @@ test('外部协调器抛错时留痕，不影响正文', async () => {
   assert.ok(result.draft.markdown.includes('本段讲 PN 结。'));
 });
 
-/* ---------------- 字段名契约（实机缺陷回归） ---------------- */
+/* ---------------- Field-name contract (real-device regression) ---------------- */
 
 test('规划结果用真实协调器的 frames 字段时也能落盘', async () => {
-  // 实机缺陷：协调器 plan() 返回 { ok, frames, skipped, reasons }，
-  // 而桥原先读 planInfo.planned，读到 undefined 当空数组，
-  // 于是每段都报"计划 0 帧"，模块全对、数据流断在一个字段名上。
-  // 这里刻意用协调器**真实**返回形状（frames），而不是测试替身惯用的 planned。
+  // Observed defect: the coordinator's `plan()` returns `{ ok, frames, skipped, reasons }`,
+  // but the bridge read `planInfo.planned` and treated `undefined` as an empty array.
+  // Every segment therefore reported "planned 0 frames". The modules were correct; the data flow was broken by a single field-name mismatch.
+  // Use the coordinator's **actual** return shape (`frames`) here, not the `planned` field used by conventional test stubs.
   const calls = [];
   const coordinator = {
     async plan() {

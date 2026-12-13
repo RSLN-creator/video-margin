@@ -1,44 +1,45 @@
 'use strict';
 
 /**
- * 图片搜索适配器：把"某家图片搜索服务"收敛成一个可替换的契约。
+ * Image-search adapter: normalize vendor-specific responses behind a replaceable contract.
  *
- * 这个模块是什么：一个**接口定义** + 一个可注入的实现骨架。
- * 它不决定用哪家服务，也不内置任何服务地址与密钥——
- * 真实接入时由调用方在设置里给出 endpoint / apiKey / fetchImpl。
+ * This module defines the provider interface and an injectable implementation
+ * skeleton. It does not choose a vendor or embed service URLs or credentials;
+ * callers supply endpoint, apiKey, and fetchImpl when configuring a provider.
  *
- * 关键数据流：
- *   createSearchProvider({fetchImpl, endpoint, apiKey})
- *     → provider.search({query, limit, signal})
- *     → {ok:true, results:[...]} 或 {ok:false, reason, code}
- *     → external-image-coordinator 逐条筛许可与尺寸
+ * Data flow:
+ *   createSearchProvider({ fetchImpl, endpoint, apiKey })
+ *     -> provider.search({ query, limit, signal })
+ *     -> { ok: true, results: [...] } or { ok: false, reason, code }
+ *     -> external-image-coordinator screens each result for license and dimensions
  *
- * 不可违反的约束：
- *   - **不抛到 UI**：网络错误、非 2xx、超时、取消一律转成结构化失败。
- *     搜索失败是常态（限流、断网），不是异常；UI 只该看到一句原因。
- *   - 不硬编码任何第三方服务地址或密钥作为默认值。缺配置时明确报
- *     `NOT_CONFIGURED`，而不是偷偷去连一个地址。
- *   - 结果字段名统一在 normalizeResults 里定，各家的形状差异只出现在这里。
- *   - 不做"搜索结果里没有许可就删掉"的过滤：许可判定属于
- *     domain/image-license.js，本层只搬运原始信息。
+ * Invariants:
+ * - Never throw provider failures into the UI. Network errors, non-2xx responses,
+ *   timeouts, and cancellation become structured failures. Search failures are
+ *   expected operational outcomes; the UI should receive a concise reason.
+ * - Never provide a third-party URL or credential as a hard-coded default. Missing
+ *   configuration must return NOT_CONFIGURED rather than contacting an implicit host.
+ * - Normalize vendor-specific field names only in normalizeResults.
+ * - Do not discard results merely because license metadata is absent. License
+ *   decisions belong to domain/image-license.js; this adapter preserves raw metadata.
  *
  * @typedef {object} ImageSearchResult
- * @property {string} title      图片标题（图中内容的名字）
- * @property {string} pageUrl    来源页面地址（用于追溯，必须是完整 URL）
- * @property {string} imageUrl   图片直链
- * @property {number} width      像素宽（未知为 0）
- * @property {number} height     像素高（未知为 0）
- * @property {string} mime       提供方声明的 MIME（不可信，落盘前必须重新嗅探）
- * @property {string} author     作者/署名串
- * @property {string} licenseText 提供方给出的许可文本
- * @property {string} licenseUrl  许可链接
- * @property {string} provider   提供方标识，用于排查"这张图从哪来"
+ * @property {string} title      Image title or name of the depicted content
+ * @property {string} pageUrl    Full source-page URL used for provenance
+ * @property {string} imageUrl   Direct image URL
+ * @property {number} width      Image width in pixels (0 when unknown)
+ * @property {number} height     Image height in pixels (0 when unknown)
+ * @property {string} mime       Provider-declared MIME type (untrusted; sniff again before persistence)
+ * @property {string} author     Author or attribution string
+ * @property {string} licenseText License text supplied by the provider
+ * @property {string} licenseUrl  License URL
+ * @property {string} provider   Provider identifier used to trace the image source
  *
  * @typedef {object} ImageSearchProvider
  * @property {(args:{query:string, limit?:number, signal?:AbortSignal}) => Promise<{ok:true, results:ImageSearchResult[], provider:string} | {ok:false, reason:string, code:string}>} search
  */
 
-/** 失败码。与 ERROR_KIND 分开：这里是搜索/下载自己的分类，不参与模型重试策略。 */
+/** Search and download failure codes; separate from ERROR_KIND and model retry policy. */
 const SEARCH_CODE = Object.freeze({
   NOT_CONFIGURED: 'NOT_CONFIGURED',
   INVALID_QUERY: 'INVALID_QUERY',
@@ -54,7 +55,7 @@ const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-/** 各家常把图片尺寸放在不同字段里；统一从这里取，不在下游各写一遍。 */
+/** Vendor responses use different dimension fields; normalize them here instead of duplicating lookup logic downstream. */
 const WIDTH_KEYS = ['width', 'imageWidth', 'w', 'original_width', 'thumb_width'];
 const HEIGHT_KEYS = ['height', 'imageHeight', 'h', 'original_height', 'thumb_height'];
 const IMAGE_URL_KEYS = ['imageUrl', 'image_url', 'image', 'url', 'src', 'thumbnailUrl', 'thumbnail'];
@@ -64,7 +65,7 @@ const AUTHOR_KEYS = ['author', 'creator', 'artist', 'user', 'owner'];
 const LICENSE_TEXT_KEYS = ['licenseText', 'license', 'license_name', 'licenseName', 'rights', 'usageTerms'];
 const LICENSE_URL_KEYS = ['licenseUrl', 'license_url', 'licenseUri', 'license_link', 'licenseDeed'];
 
-/** 容器字段：各家把结果列表放在这些键下。取第一个是数组的。 */
+/** Candidate container fields used by different vendors; return the first array found. */
 const LIST_KEYS = ['results', 'items', 'data', 'images', 'photos', 'hits', 'value'];
 
 function pick(source, keys) {
@@ -77,10 +78,11 @@ function pick(source, keys) {
 }
 
 /**
- * 从嵌套结构里取出结果数组。
+ * Extract a result array from a nested provider response.
  *
- * 为什么要递归一层：多数服务是 `{data:{results:[...]}}` 或 `{hits:{hits:[...]}}`，
- * 只认顶层数组会让"格式不支持"和"真的没结果"看起来一样，排查时无从下手。
+ * Many providers return shapes such as `{ data: { results: [...] } }` or
+ * `{ hits: { hits: [...] } }`. Reading only the top level would make an unsupported
+ * response shape indistinguishable from a valid response with no results.
  */
 function extractList(raw) {
   if (Array.isArray(raw)) return raw;
@@ -96,7 +98,7 @@ function extractList(raw) {
   return null;
 }
 
-/** 只接受 http(s) 绝对地址。协议相对的 `//host/path` 直接判无效。 */
+/** Accept only absolute HTTP(S) URLs; reject protocol-relative URLs such as //host/path. */
 function toUrlString(value) {
   const text = String(value ?? '').trim();
   if (!text) return '';
@@ -105,8 +107,8 @@ function toUrlString(value) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
     return url.toString();
   } catch (error) {
-    // 不是合法 URL 就是没有可用地址；这里返回空串让上游按"缺字段"处理，
-    // 不向上抛——一条坏结果不该让整批搜索结果失败
+    // Treat malformed URLs as missing fields. Do not throw: one bad result must not
+    // invalidate the entire batch.
     return '';
   }
 }
@@ -117,13 +119,13 @@ function toInt(value) {
 }
 
 /**
- * 把各家返回形状统一成 ImageSearchResult。
+ * Normalize vendor-specific results into ImageSearchResult objects.
  *
- * 缺 imageUrl 或 pageUrl 的结果会被丢弃：没有图片直链就无法下载，
- * 没有来源页面就无法追溯许可——留着一个无法验证的候选只会让下游多写一套判空。
+ * Drop entries without imageUrl or pageUrl: an image cannot be downloaded without
+ * its direct URL, and its license cannot be reviewed without a source page.
  *
- * @param {any} raw 提供方原始响应体
- * @param {string} provider 提供方标识
+ * @param {any} raw Raw provider response
+ * @param {string} provider Provider identifier
  * @returns {{results:ImageSearchResult[], dropped:number}}
  */
 function normalizeResults(raw, provider = 'unknown') {
@@ -143,7 +145,7 @@ function normalizeResults(raw, provider = 'unknown') {
       imageUrl,
       width: toInt(pick(item, WIDTH_KEYS)),
       height: toInt(pick(item, HEIGHT_KEYS)),
-      // 声明值原样保留，但下游一律以嗅探结果为准：服务器给的 Content-Type 可以撒谎
+      // Preserve the declared value for diagnostics, but downstream sniffing is authoritative; servers can misstate Content-Type.
       mime: String(pick(item, ['mime', 'mimeType', 'mime_type', 'type', 'format']) ?? '').trim().toLowerCase(),
       author: String(pick(item, AUTHOR_KEYS) ?? '').trim(),
       licenseText: String(pick(item, LICENSE_TEXT_KEYS) ?? '').trim(),
@@ -154,7 +156,7 @@ function normalizeResults(raw, provider = 'unknown') {
   return { results, dropped };
 }
 
-/** 调用方给了 AbortSignal 又已经中止时，立刻返回取消，不发请求。 */
+/** Return cancellation immediately when the caller's AbortSignal is already aborted. */
 function cancelledResult() {
   return { ok: false, code: SEARCH_CODE.CANCELLED, reason: '搜索已取消' };
 }
@@ -167,17 +169,17 @@ function errorCodeOf(error) {
 }
 
 /**
- * 创建一个搜索提供方。
+ * Create a search provider.
  *
  * @param {object} options
- * @param {Function} [options.fetchImpl] 注入的 fetch（默认取全局 fetch；测试必须注入假实现）
- * @param {string} [options.endpoint] 服务地址，**不含默认值**，必须由调用方给出
- * @param {string} [options.apiKey] 鉴权串，**不含默认值**
- * @param {(body:any)=>any} [options.parseBody] 响应解析器，默认按 JSON 解析
- * @param {(raw:any)=>any} [options.mapResults] 可选的字段映射钩子（各家形状差异较大时）
+ * @param {Function} [options.fetchImpl] Injected fetch implementation; defaults to global fetch. Tests must inject a stub.
+ * @param {string} [options.endpoint] Required service URL; no default is provided.
+ * @param {string} [options.apiKey] Optional authorization token; no default is provided.
+ * @param {(body:any)=>any} [options.parseBody] Response parser; defaults to JSON.
+ * @param {(raw:any)=>any} [options.mapResults] Optional hook for vendor-specific response mapping.
  * @param {number} [options.timeoutMs]
- * @param {object} [options.headers] 额外请求头
- * @param {string} [options.providerName] 提供方标识，写进每条结果用于追溯
+ * @param {object} [options.headers] Additional request headers.
+ * @param {string} [options.providerName] Provider identifier copied into each result.
  * @returns {ImageSearchProvider}
  */
 function createSearchProvider({
@@ -203,7 +205,7 @@ function createSearchProvider({
   async function search({ query, limit = DEFAULT_LIMIT, signal = null } = {}) {
     const text = String(query ?? '').trim();
     if (!text) return { ok: false, code: SEARCH_CODE.INVALID_QUERY, reason: '查询词为空，不发请求' };
-    // 配置缺失必须说清楚缺什么：这里报"未配置"，而不是拿空 endpoint 去连
+    // Report missing configuration explicitly instead of attempting a request with an empty endpoint.
     if (!baseUrl) {
       return {
         ok: false,
@@ -220,8 +222,8 @@ function createSearchProvider({
     const combined = new AbortController();
     const onAbort = () => combined.abort();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    // 超时与取消都会让 fetch 抛 AbortError，随机推"为什么被中止"不可靠，
-    // 因此用显式标志记录本模块自己发起的超时
+    // Fetch reports both timeouts and cancellation as AbortError. Track timeouts
+    // initiated by this provider explicitly so they can be distinguished reliably.
     let timedOut = false;
     let timer = null;
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -251,7 +253,8 @@ function createSearchProvider({
         return { ok: false, code: SEARCH_CODE.BAD_PAYLOAD, reason: '搜索服务返回了非 HTTP 响应对象' };
       }
       if (!response.ok) {
-        // 422/403 这类是配置问题，跟网络抖动区分开，用户才知道该改设置还是该等
+        // Treat authentication and rate-limit responses as actionable configuration
+        // or quota states rather than transient network failures.
         const hint = response.status === 401 || response.status === 403
           ? '：鉴权失败，请检查 API Key'
           : response.status === 429 ? '：被限流，稍后再试' : '';
@@ -288,8 +291,8 @@ function createSearchProvider({
       return { ok: true, results, provider: name };
     } catch (error) {
       if (combined.signal.aborted) {
-        // 超时与用户取消都表现为 AbortError，靠 abort reason 区分：
-        // 混成一句"已取消"会让用户以为是自己点的，实际是网络太慢
+        // Both timeouts and user cancellation appear as AbortError. Distinguish the
+        // provider's own timeout so a slow network is not reported as user cancellation.
         const timedOut = timer && combined.signal.reason instanceof Error;
         if (timedOut && signal?.aborted !== true) {
           return { ok: false, code: SEARCH_CODE.TIMEOUT, reason: `搜索超时（${timeoutMs}ms）` };

@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 覆盖索引与协调器的接线正确性（P2 Alpha 接手新增）。
+ * Integration tests for coverage-index wiring in the coordinator (added during P2 Alpha).
  *
- * 这里补的是两个"单元测试各自正确、拼起来就漏"的缺口：
+ * These tests cover two integration gaps where individually correct unit-tested components failed when connected:
  *
- *   1. 认账路径不写覆盖。
- *      process() 遇到 COMMITTING 会走 acknowledgeCommitted() 直接 return，
- *      而 recordCoverage 只挂在 commitDraft 末尾。结果是：
- *      "正文写成功、账本没确认"的那一段，笔记里有内容、覆盖索引里没有它，
- *      下次重播查不到覆盖 → 再写一遍。正是覆盖去重要防的重复堆积。
+ * 1. The commit-acknowledgement path did not record coverage.
+ *    When process() encountered COMMITTING, it returned directly through acknowledgeCommitted(),
+ *    while recordCoverage was called only at the end of commitDraft. As a result,
+ *    a segment whose note body was written but whose ledger transition was not acknowledged appeared in the note but not in the coverage index,
+ *    so replay found no coverage and wrote it again, causing the duplication that coverage deduplication is designed to prevent.
  *
- *   2. covered 短路返回的 job 是 null。
- *      ingest() 判定 covered 时返回 { job: null, bundle: null, covered: true }，
- *      调用方若按任务状态分支（queued.status / deduplicated && queued.status），
- *      会在"重播已记过的段落"这个最正常的路径上抛 TypeError。
+ * 2. A covered short-circuit returns a null job.
+ *    When ingest() determines that a segment is covered, it returns { job: null, bundle: null, covered: true }.
+ *    A caller that branches on job status (queued.status or deduplicated && queued.status)
+ *    would throw a TypeError on the normal path of replaying a previously recorded segment.
  *
- * 两条都属于数据正确性/可用性缺陷，因此用真实协调器路径验证，而不是只测纯函数。
+ * Both are data-correctness and availability defects, so exercise the real coordinator path rather than testing only pure functions.
  */
 
 const assert = require('node:assert/strict');
@@ -79,7 +79,7 @@ function makeHarness({ initialNote = noteHead(), contextStrategy = 'balanced', i
     getInputBudgetTokens: () => inputBudgetTokens,
     sleep: async () => {},
     guardFormula: (d) => ({ draft: d, softened: false }),
-    // 引用白名单过滤器是必需依赖（S6-C）：缺它时构造函数直接拒绝装配。
+    // The citation allowlist filter is a required dependency (S6-C); construction must fail when it is missing.
     embedSanitizer,
   });
 
@@ -114,7 +114,7 @@ function baseJob(overrides = {}) {
   };
 }
 
-/** 造一个"正文已写入、账本停在 COMMITTING"的任务，模拟写入后崩溃。 */
+/** Create a job whose note body is written while the ledger remains COMMITTING, simulating a crash after the note write. */
 async function stageCommitting(h, { written, jobId = 'job:ack-1' } = {}) {
   const job = baseJob({ jobId });
   await h.jobStore.enqueue(job);
@@ -223,7 +223,7 @@ test('认账重复进入不会产生第二条覆盖记录（append 幂等）', a
   await h.coordinator.process(jobId, {});
   assert.equal((await h.coverage.all()).length, 1);
 
-  // 手工再走一次认账路径（模拟恢复被重复触发）
+  // Run the acknowledgement path again to simulate recovery being triggered more than once.
   const job = await h.jobStore.get(jobId);
   await h.coordinator.recordCoverage(job);
   assert.equal((await h.coverage.all()).length, 1, '同一 jobId 只能有一条覆盖记录');
@@ -231,7 +231,7 @@ test('认账重复进入不会产生第二条覆盖记录（append 幂等）', a
 
 test('覆盖短路返回的形状可被调用方安全消费：job 为 null 时不得解引用状态', async () => {
   const h = makeHarness();
-  // 先登记一条已提交覆盖，模拟"这一段之前写过"
+  // Register an existing committed coverage record to simulate a segment that was already written.
   await h.coverage.append({
     media, targetPath: NOTE, range: { startMs: 600000, endMs: 630000 }, jobId: 'job:earlier',
   });
@@ -243,7 +243,7 @@ test('覆盖短路返回的形状可被调用方安全消费：job 为 null 时�
     segmentId: 'seg:bilibili:BV1xx#p3:600000-632400',
     media,
     targetPath: NOTE,
-    // 抖动 +2400ms：真实重播的正常形态
+    // Add 2,400 ms of start-time jitter, matching normal replay behavior observed in measurements.
     range: { startMs: 600000, endMs: 632400 },
     samples: [],
     subtitles: [],
@@ -253,8 +253,8 @@ test('覆盖短路返回的形状可被调用方安全消费：job 为 null 时�
   assert.equal(result.covered, true, '应判定为已覆盖');
   assert.equal(result.job, null, '短路时不创建任务，job 就是 null');
   assert.equal(result.bundle, null);
-  // 这是接线处的真实断言：调用方必须先看 covered，再碰 job。
-  // 若顺序反了（先读 queued.status），这里就是 TypeError 而不是断言失败。
+  // This verifies the integration boundary: callers must check covered before accessing job.
+  // Reversing the order and reading queued.status first would throw a TypeError instead of reaching the assertion.
   assert.doesNotThrow(() => {
     if (result.covered) return;
     void result.job.status;
@@ -290,13 +290,13 @@ test('未提交成功（BLOCKED）的段落不写覆盖，之后仍能正常写�
 });
 
 /* ------------------------------------------------------------------------ */
-/* 提示词上下文：生产链路必须真的把"讲到哪"送进模型                          */
+/* Prompt context: production must pass the lecture position to the model   */
 /* ------------------------------------------------------------------------ */
 /*
- * 真实缺陷：generateAndCommit 原本只在调用方传了 courseContext 时才构建
- * contextView，而真实跟随链路（ingestIntoSegment → process）只传 signal。
- * 于是 contextView 恒为空串——"把已写入正文交给模型"这条改进在真机上从未生效。
- * 下面用模型 stub 直接断言"模型实际收到了什么"，比读源码更可靠。
+ * Production defect: generateAndCommit previously built
+ * contextView only when the caller supplied courseContext, while the actual follow path (ingestIntoSegment -> process) passed only signal.
+ * As a result, contextView was always empty and the improvement to provide previously written note content to the model never worked on a real device.
+ * Assert directly against what the model stub actually receives; this is more reliable than inspecting source text.
  */
 
 test('真实调用路径下模型必须收到课程标识与已有章节清单', async () => {
@@ -334,13 +334,13 @@ test('真实调用路径下模型必须收到课程标识与已有章节清单',
   assert.ok(msg.includes('笔记标题树'), '必须给出已有章节的标题树，否则会重复建近似标题');
   assert.ok(msg.includes('电荷密度与电场的高斯定律'), '标题树里要有真实已有章节');
   assert.ok(!msg.includes('当前目标笔记的完整已有内容'), 'balanced 不得注入完整目标笔记');
-  // 行为按 P1 计划改变：balanced 默认回传最近 5 段原文，不再是"一律不注入正文"。
-  // 仍然有预算与区块名，模型知道这是"已写入、不要重写"的上下文，不是本段新证据。
+  // The P1 plan changed this behavior: balanced now includes the five most recent original segments by default instead of never injecting note content.
+  // Keep the budget and section label so the model recognizes this as previously written context, not new evidence for the current segment.
   assert.ok(msg.includes('已写入的最近正文'), 'balanced 必须带最近原文，否则模型不知道上一段写到哪');
   assert.ok(msg.includes('老师先按空间维数区分电荷密度'), '最近原文可以进入上下文，但只按策略与预算取');
   assert.ok(msg.includes('本段直接证据'), '当前片段证据必须与历史上下文分开标注');
   assert.ok(/视频\/课程标题：/.test(msg), '必须告诉模型这是哪门课（生产链路原本一直缺这一行）');
-  // 这里的 media 用的是 BV1xx#p3，兜底应当从 sourceKey 解析出视频号
+  // This media identity uses BV1xx#p3; the fallback must derive the video ID from sourceKey.
   assert.ok(msg.includes('BV1xx'), '课程标识来自媒体指纹/源键，不能为空');
 });
 
@@ -471,7 +471,7 @@ test('课程标题优先用显式传入的，缺失时用媒体指纹兜底', as
   await h.coordinator.process(ing.job.jobId, { title: '第二章 静电场' });
   assert.ok(seen[0].includes('视频/课程标题：第二章 静电场'), '显式标题必须原样用上');
 
-  // 第二次不带 title：应当退回媒体指纹，而不是空
+  // The second call omits title and must fall back to the media fingerprint rather than an empty value.
   const h2 = makeHarness();
   const seen2 = [];
   h2.coordinator.model = {
@@ -571,7 +571,7 @@ test('partial ingest filters frames, timed text and PCM to exact uncovered inter
     t,
     dataUrl: `data:image/png;base64,${Buffer.from(`frame-${t}`).toString('base64')}`,
   }));
-  // 同一张图在一个已覆盖时间和一个新增时间都出现：保留图片，但只保留新增锚点。
+  // The same image occurs at both a covered timestamp and a new timestamp: keep the image but retain only the new evidence anchor.
   samples.find((sample) => sample.t === 36000).sourceTimes = [36000, 45000];
   const pcm = Float32Array.from({ length: 40000 }, (_, index) => Math.sin(index / 23));
   const pcmBase64 = Buffer.from(new Uint8Array(pcm.buffer)).toString('base64');

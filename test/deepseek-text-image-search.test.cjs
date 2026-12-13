@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * DeepSeek 文字搜图测试（搜网页 → 抓正文 → 取图）。
+ * Tests for DeepSeek text-based image search (web search → page fetch → image extraction).
  *
- * 守四件事：
- *   1. 这是"按关键词找图"，与以图搜图是两条路；
- *   2. 计费口径必须如实带出（Search/Fetch 按次计费，不是免费）；
- *   3. 页面里的图没有许可信息，必须留空落到 unknown，不许编造；
- *   4. 装饰图/图标/内联 base64 必须滤掉，否则筛许可会被垃圾淹没。
+ * Protect four behaviors:
+ *   1. This searches for images by keyword and is a separate path from reverse-image search.
+ *   2. Report billing accurately: Search and Fetch are charged per request, not free.
+ *   3. Images found on pages have no license metadata; leave the license unknown rather than inventing one.
+ *   4. Filter decorative images, icons, and inline base64 data, or irrelevant candidates will overwhelm license screening.
  */
 
 const assert = require('node:assert/strict');
@@ -39,7 +39,7 @@ const MARKDOWN_WITH_IMAGES = [
   '![图标](/favicon.png)',
 ].join('\n');
 
-/** 按 path 分派的模型替身：search 与 fetch 返回不同内容。 */
+/** A model stub that dispatches by path and returns different content for search and fetch. */
 function fakeModel({ pages = null, fetchMap = null, searchError = null, fetchError = null, hasKey = true } = {}) {
   const calls = [];
   return {
@@ -68,7 +68,7 @@ function fakeModel({ pages = null, fetchMap = null, searchError = null, fetchErr
   };
 }
 
-/* ---------------- Markdown 取图 ---------------- */
+/* ---------------- Extract images from Markdown ---------------- */
 
 test('从标准 Markdown 里取出图片与 alt', () => {
   const images = extractImagesFromMarkdown(MARKDOWN_WITH_IMAGES);
@@ -103,9 +103,9 @@ test('没有图片的正文返回空数组，不抛错', () => {
 });
 
 test('危险协议在提取阶段就被丢弃，不留给下游去拦', () => {
-  // 自测发现：`![x](javascript:alert(1))` 曾被原样提取。
-  // 下游下载器确实会拒，但让它们进候选列表会污染"搜到 N 条全部不可用"的统计，
-  // 把真正的失败原因（许可未知/下载失败）淹没在垃圾协议噪声里。
+  // A self-test found that `![x](javascript:alert(1))` was previously extracted unchanged.
+  // The downstream downloader rejects these URLs, but allowing them into the candidate list pollutes the "N results found, all unavailable" metric,
+  // burying real failure reasons (unknown license or download failure) under noise from invalid protocols.
   const attacks = [
     '![x](javascript:alert(1))',
     '![x](data:text/html,<script>)',
@@ -131,7 +131,7 @@ test('协议相对地址保留但会被 absolutize 转成 https', () => {
   assert.equal(absolutize(images[0].url, 'https://page.example/'), 'https://cdn.example.com/a.png');
 });
 
-/* ---------------- 垃圾图过滤 ---------------- */
+/* ---------------- Filter irrelevant images ---------------- */
 
 test('图标、favicon、统计像素、base64 内联图都要滤掉', () => {
   assert.equal(looksLikeJunkImage('https://a.com/favicon.ico'), true);
@@ -150,7 +150,7 @@ test('正常内容图不该被误杀', () => {
   assert.equal(looksLikeJunkImage('https://cdn.example.edu/diagram.webp'), false);
 });
 
-/* ---------------- 相对地址补全 ---------------- */
+/* ---------------- Resolve relative URLs ---------------- */
 
 test('站内相对图片地址要补全成绝对地址', () => {
   assert.equal(absolutize('/img/a.png', 'https://example.com/page'), 'https://example.com/img/a.png');
@@ -161,7 +161,7 @@ test('站内相对图片地址要补全成绝对地址', () => {
   assert.equal(absolutize('data:image/png;base64,x', 'https://example.com/'), '');
 });
 
-/* ---------------- 成功链路 ---------------- */
+/* ---------------- Successful flow ---------------- */
 
 test('按关键词搜图：搜索 → 抓页 → 取图，返回统一形状', async () => {
   const model = fakeModel();
@@ -174,7 +174,7 @@ test('按关键词搜图：搜索 → 抓页 → 取图，返回统一形状', a
   assert.equal(result.results[0].imageUrl, 'https://cdn.example.edu/ce-amp.png');
   assert.equal(result.results[0].pageUrl, 'https://example.edu/ce');
   assert.equal(result.results[0].title, '共射放大电路');
-  // favicon 那条必须被滤掉
+  // The favicon must be filtered out.
   assert.equal(result.results.some((r) => r.imageUrl.includes('favicon')), false);
 });
 
@@ -224,7 +224,7 @@ test('优先抓权威度高的页面', async () => {
   const provider = createDeepSeekTextImageSearch({ model });
   const result = await provider.search({ query: 'x' });
   assert.equal(result.ok, true);
-  // 权威度 0 的应被过滤，只抓大学页
+  // A page with zero authority must be filtered; fetch only the university page.
   assert.equal(model.calls.filter((c) => c.path === DEEPSEEK_FETCH_PATH).length, 1);
   assert.equal(result.results[0].pageUrl, 'https://example.edu/b');
 });
@@ -259,7 +259,7 @@ test('抓取页面数有上限（逐页都计费）', async () => {
   assert.ok(fetches <= 4, `抓取页数应受限，实际 ${fetches}`);
 });
 
-/* ---------------- 失败语义 ---------------- */
+/* ---------------- Failure semantics ---------------- */
 
 test('没有密钥时报 NOT_CONFIGURED 且不发请求', async () => {
   const model = fakeModel({ hasKey: false });

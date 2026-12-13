@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 启动跟随时的笔记选择流程（P2 Alpha 接手新增）。
+ * Note-selection flow when starting follow mode (added during the P2 Alpha handoff).
  *
- * 用户真机反馈："卡这里了" —— 点了开始跟随，界面停在「检查中…」，
- * 实际上是一个「选择随堂笔记或新建」的浮层在等着输入。
+ * Real-device user feedback: "It's stuck here." After clicking Start Follow, the UI remained at "Checking..."
+ * while a modal asking the user to select or create an in-class note was waiting for input.
  *
- * 根因不是选择器本身（该弹的时候要弹），而是**状态文案与真实原因不符**：
- *   - 已有绑定的课：不该弹选择器；
- *   - 确实需要选择时：工具栏必须说"请选择笔记"，而不是"检查中…"；
- *   - 用户关掉选择器：状态要回到可重试的 idle，不能永远停在中间态。
+ * The selector itself was not the problem; it should appear when needed. The issue was that **the displayed status did not match the actual reason**:
+ *   - A course that is already bound must not show the selector.
+ *   - When selection is required, the toolbar must say "Select a note", not "Checking...".
+ *   - If the user closes the selector, return to a retryable `idle` state instead of remaining stuck in an intermediate state.
  *
- * 这三条都属于"用户不知道怎么继续"的可用性缺陷，用源码结构 + 行为契约双重固定。
+ * All three are usability defects that leave users unsure how to proceed. Protect them through both source-structure and behavior-contract tests.
  */
 
 const assert = require('node:assert/strict');
@@ -26,7 +26,7 @@ test('需要选择笔记时，工具栏文案必须明说，不能停在"检查�
   assert.ok(/needsNoteChoice\s*\(/.test(mainSrc), '必须能预判"这次会不会问用户"');
   assert.ok(/s\.phase = 'choosing'/.test(mainSrc), '需要选择时要进入 choosing 相位');
   assert.ok(/请在上方选择笔记/.test(mainSrc), '文案必须告诉用户去选择器里操作');
-  // 关键顺序：判定要发生在 bindSource 之前，否则弹窗期间状态已写入"检查中…"
+  // The decision must occur before `bindSource`; otherwise the "Checking..." state is written while the selection dialog is open.
   const askIdx = mainSrc.indexOf('const willAsk = this.needsNoteChoice');
   const bindIdx = mainSrc.indexOf('await this.bindSource(view, source, true)');
   assert.ok(askIdx > 0 && bindIdx > askIdx, '必须在 bindSource 之前判断并设置文案');
@@ -44,15 +44,15 @@ test('needsNoteChoice 与 noteFileFor 的短路条件一致：已绑定就不问
   const helperIdx = mainSrc.indexOf('needsNoteChoice(view, meta)');
   assert.ok(helperIdx > 0);
   const helper = mainSrc.slice(helperIdx, helperIdx + 1500);
-  // 已绑定且文件仍在 → false
+  // Already bound and the file still exists → `false`.
   assert.ok(/hasExplicit/.test(helper) && /return false/.test(helper),
     '已显式绑定且文件存在时必须返回 false');
-  // 自动建笔记 + 无同名候选 → false
+  // Automatic note creation enabled and no same-name candidate → `false`.
   assert.ok(/autoCreateNotes/.test(helper), '要覆盖"会自动建笔记所以不问"的情形');
 });
 
 test('自动建笔记开启时不应弹选择器（与 noteFileFor 行为一致）', () => {
-  // 复刻判定：autoCreateNotes=true 且没有同名候选 → noteFileFor 直接建，不 select
+  // Reproduce the production decision: with `autoCreateNotes=true` and no same-name candidate, `noteFileFor` creates the note directly without opening the selector.
   const autoCreate = true;
   const exactLen = 0;
   const choose = true;

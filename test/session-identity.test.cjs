@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * Session 身份生命周期测试。
+ * Session identity lifecycle tests.
  *
- * 缺陷背景：capture-bridge 原本用 `session:<sourceKey>` 兜底，
- * 而 FollowSession 从不设置 binding.sessionId，于是同一视频的每次观看
- * 共用一个 sessionId（实测 11 轮全部相同）。这使"重看"与"同一次观看的续段"
- * 在数据上无法区分，课程覆盖去重失去判断依据。
+ * Regression background: `capture-bridge` originally used `session:<sourceKey>` as a fallback,
+ * but `FollowSession` never set `binding.sessionId`, so every viewing session of the same video
+ * shared one `sessionId` (all 11 observed runs were identical). This made a replay indistinguishable from a continuation of the same viewing session
+ * and removed the evidence needed for course-coverage deduplication.
  *
- * 修复后：每次 new FollowSession 生成独立 sessionId，并注入它产出的所有片段。
+ * After the fix, each `FollowSession` receives a unique `sessionId`, which is attached to every segment it produces.
  */
 
 const assert = require('node:assert/strict');
@@ -42,7 +42,7 @@ test('每次新建 FollowSession 得到不同的 sessionId', () => {
   assert.ok(a.sessionId, 'sessionId 不能为空');
   assert.notEqual(a.sessionId, b.sessionId, '两次观看必须是不同的 Session');
   assert.notEqual(b.sessionId, c.sessionId);
-  // 同时生成也不能撞号（同一毫秒内多次创建）
+  // Concurrent creation must not generate collisions, even when multiple sessions start in the same millisecond.
   const ids = new Set(Array.from({ length: 20 }, () => makeFollow().follow.sessionId));
   assert.equal(ids.size, 20, '20 次创建必须得到 20 个不同 ID');
 });
@@ -72,7 +72,7 @@ test('重开跟随得到新 sessionId，旧片段身份不被改写', () => {
   one.enqueue({ first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } }, 'interval');
   const oldSid = one.binding.sessionId;
 
-  // 模拟"停止后重新开始跟随"：新 session、新 binding
+  // Simulate stopping and restarting follow mode: create a new session and a new binding.
   const two = makeFollow().follow;
   two.enqueue({ first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } }, 'interval');
   assert.notEqual(two.binding.sessionId, oldSid, '重看必须产生新的 Session');
@@ -91,8 +91,8 @@ test('capture-bridge 使用片段自带的 sessionId，不再回退成课程 key
 });
 
 test('缺少 sessionId 时仍可用，但取值必须可辨识为回退', async () => {
-  // 兼容旧数据：老账本里的片段可能没有 sessionId。
-  // 回退值必须与真实 session 明显不同，避免被误认为一次独立观看。
+  // Backward compatibility: segments in older ledgers may not have a `sessionId`.
+  // The fallback value must be clearly distinct from a real session so it is not mistaken for a separate viewing session.
   const seg = await toSegment({
     binding: { key: 'vault:课程/a.mp4', file: { path: 'a.md' }, cues: [] },
     from: 0,
@@ -104,10 +104,10 @@ test('缺少 sessionId 时仍可用，但取值必须可辨识为回退', async 
 });
 
 test('重开跟随时强制改写旧 sessionId，不沿用上一轮', () => {
-  // 真机复现：重播的片段仍挂在第一次跟随的 sessionId 上，
-  // 因为 binding 是复用对象且 "没有才写" 的兜底会保留旧值。
+  // Real-device reproduction: replayed segments remained attached to the first follow session's `sessionId`
+  // because the binding object was reused and the "set only when missing" fallback preserved the old value.
   const { follow } = makeFollow();
-  // 模拟旧绑定残留
+  // Simulate a stale binding from an earlier session.
   follow.binding.sessionId = 'sess:stale-old';
   const page = { first: { t: 0 }, last: { t: 30 }, lastImage: { t: 30, dataUrl: 'data:image/png;base64,A' } };
   follow.enqueue(page, 'interval');

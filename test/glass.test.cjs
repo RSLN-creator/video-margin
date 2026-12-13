@@ -47,20 +47,21 @@ test('invalid pixel buffers are rejected without allocating a malformed output',
 });
 
 /*
- * 本地 <video> 的折射路径（#22）。
+ * Refraction for local `<video>` elements (#22).
  *
- * 用户明确区分过"真实折射"与"普通半透明模糊"：早期实现只给 webview 做折射，
- * 库内本地视频没有 webview，于是玻璃层只剩 CSS backdrop-filter blur——
- * 那就是毛玻璃。这条路径是用真实 DOM 形状驱动 paintVideoEdges 验证的。
+ * Users explicitly distinguish real refraction from ordinary translucent blur. The early
+ * implementation refracted only webview video; local vault videos have no webview, so the
+ * glass layer fell back to CSS `backdrop-filter: blur`, which is just frosted glass. This
+ * path uses realistic DOM geometry to exercise `paintVideoEdges`.
  */
 
-/** 造一个足够真实的假 warp / video 组合。 */
+/** Create a realistic mock `warp` / video pair. */
 function makeScene({ warpW = 300, warpH = 40, videoW = 600, videoH = 400, warpLeft = 50, warpTop = 40, videoLeft = 40, videoTop = 60, ready = 4 } = {}) {
   const canvases = [];
   const ctxState = { drawn: null, put: null };
   const doc = {
-    // 真实 document 一定有 defaultView；缺了它 paintVideoEdges 会在入口直接返回 false，
-    // 于是"测了折射"其实什么都没测。
+    // A real document always has `defaultView`. Without it, `paintVideoEdges` returns
+    // `false` immediately, so a supposed refraction test would exercise nothing.
     defaultView: { matchMedia: () => ({ matches: false }) },
     createElement() {
       const canvas = {
@@ -71,7 +72,7 @@ function makeScene({ warpW = 300, warpH = 40, videoW = 600, videoH = 400, warpLe
             drawImage(...args) { ctxState.drawn = args; },
             getImageData(x, y, w, h) {
               const data = new Uint8ClampedArray(w * h * 4);
-              // 填一点非零像素，模拟视频画面
+              // Add non-zero pixels to simulate video content.
               for (let i = 0; i < data.length; i += 4) { data[i] = 40; data[i + 1] = 80; data[i + 2] = 120; data[i + 3] = 255; }
               return { data, width: w, height: h };
             },
@@ -90,8 +91,8 @@ function makeScene({ warpW = 300, warpH = 40, videoW = 600, videoH = 400, warpLe
     ownerDocument: doc,
     getBoundingClientRect: () => ({ left: warpLeft, top: warpTop, width: warpW, height: warpH }),
     querySelector: () => null,
-    // appendChild 必须把节点"存"进 warp，之后 querySelector('canvas') 要能找到：
-    // 真实 DOM 里 appendChild 就是这么生效的，替身漏掉会让"是否真的画出 canvas"无法验证。
+    // `appendChild` must retain the node on `warp` so `querySelector('canvas')` can find it.
+    // This matches real DOM behavior; without it, the test cannot verify canvas creation.
     appendChild(node) {
       warp.__canvas = node;
       warpCanvas.width = node.width;
@@ -112,11 +113,11 @@ function makeScene({ warpW = 300, warpH = 40, videoW = 600, videoH = 400, warpLe
 
 test('本地视频：玻璃层跨在视频边缘外时仍要画折射', async () => {
   const { paintVideoEdges } = require('../glass');
-  // warp.top(40) 比 video.top(60) 更靠上：工具栏浮在视频上方，
-  // 采样区必然越出视频边界——这是最常见形态。
+  // `warp.top(40)` is above `video.top(60)`: the toolbar floats above the video, so the
+  // sampling area necessarily extends beyond the video bounds. This is the common layout.
   const { warp, video } = makeScene({ warpTop: 40, videoTop: 60 });
   const result = await paintVideoEdges(warp, video, () => true);
-  // 返回值从 true 改成 { painted, luminance }：调用方要靠亮度决定文字深浅。
+  // The return value changed from `true` to `{ painted, luminance }` so callers can choose text contrast based on sampled luminance.
   assert.equal(result?.painted, true, '跨在视频边缘外不得被整体否决，否则本地视频永远是毛玻璃');
   assert.equal(typeof result.luminance, 'number', '必须回报采样区亮度，否则文字颜色无从判断');
   assert.ok(result.luminance > 0 && result.luminance <= 1, `亮度应在 0–1，实得 ${result.luminance}`);
@@ -145,7 +146,7 @@ test('本地视频：元数据未就绪 / 已卸载 / 上下文失效时如实�
 test('本地视频：跨域污染画布时降级为 false，不谎称折射成功', async () => {
   const { paintVideoEdges } = require('../glass');
   const { warp, video, doc } = makeScene();
-  // 让 getImageData 抛 SecurityError，模拟跨域视频
+  // Make `getImageData` throw `SecurityError` to simulate cross-origin video.
   const origCreate = doc.createElement;
   doc.createElement = () => {
     const c = origCreate.call(doc);
@@ -162,16 +163,19 @@ test('本地视频：跨域污染画布时降级为 false，不谎称折射成�
 });
 
 /*
- * 工具栏必须浮在**真实画面**上，不是视频元素框上（#22 的关键）。
+ * The toolbar must float over the **actual picture**, not the video element box (the key
+ * requirement in #22).
  *
- * 真机实测：视频元素 656×680，源 640×360，`object-fit: contain` 让上下各留 156px 黑边。
- * 真实画面在 y=246..615，而工具栏原本固定在 y=84..128——完全不重叠。
- * 折射采样采到白底，canvas 画了但视觉上没有任何折射，
- * 用户看到的仍是一条白胶囊：这才是"把普通模糊叫 Liquid Glass"的最后一层原因。
+ * A real-device measurement used a 656×680 video element and a 640×360 source. With
+ * `object-fit: contain`, this leaves 156px of black bars above and below. The actual
+ * picture occupies y=246..615, while the toolbar was fixed at y=84..128, so they did not
+ * overlap. Refraction sampled the white background; the canvas was painted but produced
+ * no visible refraction. The user still saw a white pill, exposing the final reason that
+ * ordinary blur must not be presented as Liquid Glass.
  */
 test('naturalPictureRect 扣掉 object-fit: contain 的黑边', () => {
   const { naturalPictureRect } = require('../glass');
-  // 元素 656×680，源 640×360 → 等比缩放后画面 656×369，上下各留 155.5
+  // Element: 656×680; source: 640×360. Aspect-preserving scaling yields a 656×369 picture with 155.5px bars above and below.
   const rect = { top: 90, left: 356, width: 656, height: 680 };
   const out = naturalPictureRect({ videoWidth: 640, videoHeight: 360, objectFit: 'contain' }, rect);
   assert.ok(out);
@@ -179,12 +183,12 @@ test('naturalPictureRect 扣掉 object-fit: contain 的黑边', () => {
   assert.equal(Math.round(out.height), 369, '高度按比例');
   assert.equal(Math.round(out.top), 246, '顶部要加上黑边，这正是工具栏该落的位置');
 
-  // cover / fill 没有黑边
+  // `cover` and `fill` have no letterbox bars.
   const cover = naturalPictureRect({ videoWidth: 640, videoHeight: 360, objectFit: 'cover' }, rect);
   assert.equal(Math.round(cover.top), 90);
   assert.equal(Math.round(cover.height), 680);
 
-  // 拿不到原始尺寸时返回 null，调用方保持原布局
+  // Return `null` when intrinsic dimensions are unavailable so the caller keeps its current layout.
   assert.equal(naturalPictureRect({ videoWidth: 0, videoHeight: 0 }, rect), null);
 });
 
@@ -197,11 +201,11 @@ test('averageLuminance 按 Rec.709 加权，供文字颜色判定使用', () => 
   };
   assert.equal(averageLuminance(mk(0, 0, 0), 10, 10), 0, '纯黑亮度 0');
   assert.equal(averageLuminance(mk(255, 255, 255), 10, 10), 1, '纯白亮度 1');
-  // 绿色权重最高：纯绿应比纯红亮
+  // Green has the highest Rec. 709 channel weight, so pure green must be brighter than pure red.
   const green = averageLuminance(mk(0, 255, 0), 10, 10);
   const red = averageLuminance(mk(255, 0, 0), 10, 10);
   assert.ok(green > red, `纯绿(${green})应比纯红(${red})亮，这是 Rec.709 的权重`);
-  // 全透明像素不算数
+  // Fully transparent pixels do not contribute.
   const empty = new Uint8ClampedArray(10 * 10 * 4);
   assert.equal(averageLuminance(empty, 10, 10), null, '没有不透明像素时返回 null');
 });

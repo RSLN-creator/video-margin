@@ -17,27 +17,29 @@ function recordInterval(value) {
 }
 
 /**
- * 未落盘片段的内存上限（采集侧积压水位）。
+ * Maximum number of captured segments that may wait in memory before persistence.
  *
- * 为什么要有水位：每个待落盘片段都揣着若干帧 dataURL 与一段音频，无上限堆积就是 OOM。
+ * Each unpersisted segment retains several frame data URLs and an audio buffer. An unbounded queue can exhaust memory.
  *
- * 为什么**不是**丢段：旧实现到 12 段直接拒收并报"生成积压，当前片段未入队"，
- * 把模型的吞吐转嫁成课堂证据的永久损失——学生看完了课，回来发现少了三段。
- * 模型慢是工程现实，丢内容是产品缺陷，两者不能互相抵消。
+ * Do not drop segments at the limit. The previous implementation rejected new segments after 12 queued items and
+ * reported generation backlog, permanently losing classroom evidence. Slow model throughput is an engineering
+ * constraint; losing lesson content is a product defect and cannot be treated as an acceptable trade-off.
  *
- * 现在超过水位只做**背压**：停止取新帧（画面采样让位），已经结算的片段照常入队落盘；
- * 落盘成功后即离开内存队列，交由 job-store 持久账本接管，重启后仍能继续处理。
+ * Apply backpressure instead: stop sampling new frames while allowing already-settled segments to enter the queue
+ * and persist normally. Once saved, a segment leaves the in-memory queue and is managed by the durable job ledger,
+ * so processing can resume after a restart.
  */
 const DEFAULT_MAX_PENDING = 24;
 
 /**
- * 生成一次观看会话的身份。
+ * Create the identity for one viewing session.
  *
- * 为什么不能复用 sourceKey：同一视频的每次观看都应该是一个独立 Session。
- * 若用 `session:<sourceKey>` 兜底，重看与同一次观看的续段在数据上无法区分，
- * 课程覆盖去重就失去了判断依据。
+ * Do not reuse sourceKey: each viewing of the same video is a distinct session. Falling back to
+ * `session:<sourceKey>` makes a replay indistinguishable from a continuation of the original viewing, removing
+ * the information required for course-coverage deduplication.
  *
- * 用时间戳 + 随机串，保证同一进程内多次跟随不会撞号，也不需要持久化计数器。
+ * Combine a timestamp and random suffix so multiple follow sessions in one process do not collide and no
+ * persisted counter is required.
  */
 function makeSessionId() {
   const stamp = Date.now().toString(36);
@@ -48,15 +50,16 @@ function makeSessionId() {
 class FollowSession {
   constructor({ snapshot, identify, bind, audio, resetAudio, persist, generate, report, speechEnabled, intervalSeconds = () => DEFAULT_INTERVAL_SECONDS, adaptive = () => false, sessionId = null, onBeforeSettle = null, onBeforeSample = null, onEnded = null, maxPending = DEFAULT_MAX_PENDING }) {
     Object.assign(this, { snapshot, identify, bind, audio, resetAudio, report, speechEnabled, intervalSeconds, adaptive });
-    // persist：把片段变成**已落盘任务**（证据先持久化），不做模型请求。
-    // generate：旧形态（采集即生成）。有 persist 时 generate 不再由本类调用——
-    // 生成改由持久账本驱动的后台泵负责，这样模型慢不会反噬采集。
+    // persist converts a settled segment into a durable job by saving its evidence; it does not call the model.
+    // generate is the legacy capture-and-generate path. When persist is available, this class no longer calls
+    // generate; a background pump driven by the durable job ledger performs generation so model latency cannot
+    // block capture.
     this.persist = typeof persist === 'function' ? persist : null;
     this.generate = generate;
     this.maxPending = Number.isFinite(maxPending) && maxPending > 0 ? Math.trunc(maxPending) : DEFAULT_MAX_PENDING;
     this.onBeforeSettle = typeof onBeforeSettle === 'function' ? onBeforeSettle : null;
-    // 采样前钩子：用于刷新"当前真实播放的是哪一集"这类异步信息。
-    // 必须在 identify() 之前跑完，否则本次采样拿到的仍是上一集的身份。
+    // Run this hook before sampling to refresh asynchronous state such as the media item currently playing.
+    // It must complete before identify(), or the sample may be assigned to the previously playing item.
     this.onBeforeSample = typeof onBeforeSample === 'function' ? onBeforeSample : null;
     this.timeline = new MediaTimeline();
     this.onEnded = typeof onEnded === 'function' ? onEnded : null;
@@ -68,13 +71,13 @@ class FollowSession {
     this.sceneOrdinal = 0;
     this.jobs = [];
     this.abort = new AbortController();
-    // 一次实际观看 = 一个 Session。必须是"这次跟随"自己的身份，不能拿课程 key 顶替：
-    // 用 `session:<sourceKey>` 兜底会让同一视频的每次观看共用同一个 sessionId，
-    // 于是"重看"与"同一次观看的续段"在数据上无法区分，覆盖去重也就无从判断。
+    // One real viewing equals one Session. Use the identity of this follow operation, not the course key.
+    // Falling back to `session:<sourceKey>` would give every viewing of the same video the same sessionId,
+    // making a replay indistinguishable from a continuation and preventing reliable coverage deduplication.
     this.sessionId = sessionId || makeSessionId();
   }
 
-  /** 采集侧是否已经压到水位：是则暂停取新帧，但时钟继续走。 */
+/** Whether capture has reached its queue watermark. When true, pause new frame sampling but keep the clock running. */
   get backpressured() {
     return this.jobs.length >= this.maxPending;
   }
@@ -84,7 +87,7 @@ class FollowSession {
     if (!frame || !Number.isFinite(frame.t)) return null;
     if (this.binding?.key && this.timeline.fingerprint !== this.binding.key) {
       this.timeline.setFingerprint(this.binding.key);
-      // 新分P/新视频是另一门课，上一段已经通知过结束，不能把标志带过去。
+      // A new video part or video is a different course. The previous segment already notified completion, so reset the flag.
       this.endedNotified = false;
     }
     if (Number.isFinite(frame.duration) && frame.duration > 0) {
@@ -100,20 +103,19 @@ class FollowSession {
     });
     if (step.ended && this.timeline.naturallyEnded && !this.endedNotified) {
       this.endedNotified = true;
-      // 等最后一个片段**真正落盘**后再通知宿主。
+      // The previous queueMicrotask ran only after the synchronous part of sample(). The final settle('ended')
+      // merely placed the segment in the in-memory queue; onBeforeSettle and persist(job) inside drain() were
+      // still asynchronous, so nothing had reached disk when the microtask ran.
       //
-      // 这里曾经是 queueMicrotask：它只保证排在当前 sample() 的同步部分之后，
-      // 而最后一段的 settle('ended') 只是把它放进内存队列；随后 drain() 里
-      // 的 onBeforeSettle 与 persist(job) 还是异步的，微任务跑完时磁盘上什么都没有。
-      // 宿主 handleFollowEnded() 立刻读 JobStore，于是可能提前判定完成，
-      // 或看到 pending === 0 直接退出、最后一段随后才提交也不再触发。
+      // The host's handleFollowEnded() then read JobStore immediately and could mark the session complete too early,
+      // or exit after seeing pending === 0. The final segment could be committed afterwards without another callback.
       //
-      // 改为等 whenIdle()：它同时等 drain 结束与内存队列清空。落盘失败不是
-      // "完成"，此时把 stallError 一起交出去，让宿主说"还有段没保存"。
+      // Wait for whenIdle() instead. It waits for drain() to finish and for the in-memory queue to become empty.
+      // A persistence failure is not completion; pass stallError to the host so it can report the unsaved segment.
       //
-      // 必须再让出一拍才问屏障：recordTimeline() 早于同一拍 sample() 里的
-      // settle('ended')，此刻队列还是空的，直接调 whenIdle() 会立刻返回
-      // "已经空闲"，屏障等于没等。让出到微任务后 settle 已入队、drain 已在跑。
+      // Yield one more microtask before checking the barrier. recordTimeline() runs before settle('ended') in the
+      // same sample() turn, so calling whenIdle() immediately would observe an empty queue and return too early.
+      // After yielding, settle() has enqueued the job and drain() is running.
       queueMicrotask(() => {
         void this.whenIdle()
           .then((outcome) => this.onEnded?.(this.completionSnapshot(), outcome))
@@ -123,7 +125,7 @@ class FollowSession {
     return step;
   }
 
-  /** 当前观看会话的快照，供完成判定使用。 */
+/** Snapshot the current viewing session for completion checks. */
   completionSnapshot() {
     return this.timeline.snapshot();
   }
@@ -133,10 +135,10 @@ class FollowSession {
     if (this.sampling || this.stopped || this.abort.signal.aborted) return;
     this.sampling = true;
     try {
-      // 先刷新"当前真实播放内容"，再 identify()。
-      // B 站自动跳集时 URL 比播放器滞后约 1.5 秒；不在这里刷新，
-      // identify() 读到的就是旧分P，新分P的采样会被记到旧身份下。
-      // 失败不阻塞采样——拿不到就退回只看 URL 的旧行为。
+      // Refresh the actual playing media identity before calling identify().
+      // During Bilibili automatic part changes, the URL may lag behind the player by about 1.5 seconds.
+      // Without this refresh, identify() may read the old part and assign new-part samples to the wrong identity.
+      // A refresh failure must not block sampling; fall back to the previous URL-only behavior.
       if (this.onBeforeSample) {
         await Promise.resolve().then(() => this.onBeforeSample()).catch(() => {});
       }
@@ -150,23 +152,24 @@ class FollowSession {
         }
         return;
       }
-      // 身份不可信时**不采样**：B 站跳集存在约 1.5 秒窗口，视频已换但页面
-      // 状态未跟。此时记下这一拍，证据会落进错的分P。宁可少一拍，
-      // 也不要一份归属错误的证据——截图缺一张可以补，写错笔记要人工分辨。
+      // Do not sample while media identity is uncertain. During a Bilibili part switch, the player may have
+      // changed while the page state is still stale for roughly 1.5 seconds. Recording now would attach evidence
+      // to the wrong part. Missing one frame is recoverable; evidence assigned to the wrong note requires manual review.
       if (source.meta?.partUnstable) {
         this.report({ unstablePart: true });
         return;
       }
       if (!this.binding) {
-        // 第一次绑定不需要确认：没有旧身份可抖动。
+        // The first binding needs no confirmation because there is no previous identity that could be stale.
         this.binding = await this.bind(source);
       } else if (source.key !== this.binding.key) {
-        // 旧结算先关掉：这一段属于原身份，边界不能因为跳转丢掉。
+        // Close out the old identity first; the segment belongs to it and must not be lost during navigation.
         this.settle('navigation', false);
         this.previous = null;
         await this.resetAudio();
-        // 新身份要连续出现两次才绑定：站内跳转期间会交替读到新旧两支视频，
-        // 只在第一次出现时重绑，同一段播放会被拆成两篇笔记。
+        // Require the new identity to appear twice consecutively before binding it. During in-site navigation,
+        // reads may alternate between the old and new videos; rebinding on the first observation could split
+        // one continuous viewing session across two notes.
         if (this.candidateKey !== source.key) {
           this.candidateKey = source.key;
           this.candidateStreak = 1;
@@ -273,16 +276,17 @@ class FollowSession {
     else void this.sample(true);
   }
 
-  /**
-   * 取本段的音频。
-   *
-   * 旧实现只取 `[to-15, to]`——因为环形缓冲只有 18 秒，取多了也拿不到。
-   * 缓冲扩到 90 秒之后，这个窗口成了真正的浪费：一次 45 秒的记录间隔里，
-   * 前 30 秒的讲解被主动丢掉了，用户看到的是"这段只有末尾说了话"。
-   *
-   * 现在按整段要。真实能拿到多少由环形缓冲决定，采集侧会如实返回
-   * startMs/endMs，下游按那个区间标注证据，不按这里请求的窗口。
-   */
+/**
+ * Retrieve audio for the entire segment.
+ *
+ * The previous implementation requested only `[to - 15, to]` because the ring buffer retained 18 seconds.
+ * After the buffer grew to 90 seconds, this window discarded the first 30 seconds of a 45-second recording
+ * interval and made the note appear to contain speech only at the end.
+ *
+ * Request the complete segment instead. The ring buffer determines how much audio is actually available and
+ * capture returns the real startMs/endMs interval. Downstream evidence must use that interval rather than the
+ * requested window.
+ */
   segmentAudio(from, to) {
     return this.audio(from, to).catch(() => null);
   }
@@ -299,35 +303,34 @@ class FollowSession {
     const from = page.first.t;
     const to = boundary;
     if (to - from < 0.5 && reason !== 'manual') return;
-    // 本次片段属于"这次观看"。
+    // This segment belongs to the current viewing session.
     //
-    // 必须强制改写而不是"没有才写"：binding 是复用对象，重开跟随时可能带着
-    // 上一轮的 sessionId（真机复现：重播的片段仍挂在第一次的 session 上）。
-    // 一次 FollowSession 产出的所有片段都应是同一个 sessionId，这就是 Session 的语义。
+    // Always overwrite the sessionId instead of setting it only when absent. `binding` is a reused object and
+    // may retain the previous sessionId when follow starts again. A real-device reproduction showed replayed
+    // segments still attached to the first session.
+    // Every segment emitted by one FollowSession must share one sessionId; that is the session's identity contract.
     binding.sessionId = this.sessionId;
-    // 采集条件：开启语音补充 且 本段没有字幕。
-    //
-    // 这里**不看当前走的是哪条链路**。音频是课堂原件，采集与否属于"证据获取"，
-    // 不该由"由谁来写笔记"决定——之前按链路关掉采集，等于把证据先丢掉，
-    // 之后无论换什么模型都补不回来。
+    // Do not condition audio capture on the active note-writing pipeline. Audio is original classroom evidence,
+    // so capture belongs to evidence acquisition, not to the component that later writes the note.
+    // Disabling capture for one pipeline would discard evidence that cannot be recovered by switching models later.
     const audio = recorded || (includeAudio && this.speechEnabled() && !L.sliceSubtitle(binding.cues, from, to)
       ? this.segmentAudio(from, to) : null);
-    // 已结算的片段一律进队列，不再按长度拒收。
-    // 水位只影响"是否继续取新帧"（见 backpressured），不影响已经拿到的内容。
+    // Enqueue every settled segment; do not reject it based on queue length.
+    // The watermark controls only whether new frames are sampled (see backpressured), not whether captured content is kept.
     this.jobs.push({ binding, from, to, page, audio });
     if (this.backpressured) this.report({ backpressure: this.jobs.length });
     void this.drain();
   }
 
-  /**
-   * 排空队列。
-   *
-   * 两种形态，由构造参数决定，不按开关切换：
-   *   - 有 persist：只**落盘**（证据先入账），随后立刻让出队列位。
-   *     真正的模型生成由持久账本驱动的后台泵负责，因此模型再慢也不会把内存队列顶满，
-   *     更不会因此丢段。落盘成功即从内存移除——内容已经在磁盘上，重启也拿得回。
-   *   - 无 persist：保持旧行为的"入队即生成"，供纯逻辑测试与旧装配使用。
-   */
+/**
+ * Drain the pending segment queue.
+ *
+ * The behavior is selected by constructor dependencies, not by a runtime toggle:
+ * - With persist: save evidence only, then release the queue slot. Model generation is handled by a background
+ *   pump driven by the durable job ledger, so model latency cannot fill the in-memory queue or drop segments.
+ *   Once persistence succeeds, the segment can be removed from memory because the durable evidence survives restart.
+ * - Without persist: retain the legacy enqueue-and-generate behavior for pure logic tests and older assemblies.
+ */
   async drain() {
     if (this.draining) return;
     this.draining = true;
@@ -336,14 +339,15 @@ class FollowSession {
         const job = this.jobs[0];
         this.report({ generating: true, pending: this.jobs.length });
         try {
-          // 处理前补一次字幕：must be await 的，否则字幕还是在"已判定无字幕"
-          // 之后才回来，本段照样只剩截图。失败不阻塞——没有字幕也照常记录。
+          // Await subtitle retrieval before processing. Otherwise subtitles may arrive only after the segment was
+          // classified as subtitle-free, leaving the note with screenshots alone. A retrieval failure is nonfatal;
+          // record the segment normally even when no subtitles are available.
           if (this.onBeforeSettle) {
             await Promise.resolve().then(() => this.onBeforeSettle(job.binding)).catch(() => {});
           }
           if (this.persist) {
-            // 先落盘再出队。落盘失败必须留在队列里重试，
-            // 否则这一段的截图与音频只存在于内存，崩溃即永久消失。
+            // Persist before dequeuing. On failure, keep the segment queued for retry; otherwise its screenshots
+            // and audio exist only in memory and would be permanently lost if the plugin crashes.
             const persisted = await this.persist(job);
             this.jobs.shift();
             if (!this.abort.signal.aborted) this.report({ persisted: job.from, source: persisted });
@@ -354,7 +358,7 @@ class FollowSession {
           }
         } catch (error) {
           if (this.abort.signal.aborted) break;
-          // 落盘路径的失败是可重试的：不弹出队列，等一下再试，并把积压量告诉用户。
+          // Persistence failures are retryable: keep the item queued, wait briefly, and report the backlog to the user.
           if (this.persist) {
             this.stallError = error;
             this.report({ error, backpressure: this.jobs.length });
@@ -428,14 +432,15 @@ class FollowSession {
 }
 
 /**
- * 本文件只导出 FollowSession 与录制定时。
+ * This module exports only FollowSession and recording timing.
  *
- * 这里曾有 `collectEvidence` / `noteInput`：把"取字幕/截图/音频 → 组证据 →
- * 决定发给模型什么"塞在一个函数里。2.0 链路把这件事拆到了
- * `adapters/capture-bridge.js`（形状转换）与 `ai/evidence-builder.js`（证据选择与预算），
- * 那两处才是生产路径。旧版只剩下测试在调，属于"代码没了价值、测试还在保它"。
- * 这两个只在测试里活着的函数已退休；它们的判据搬到真实行为上：
- *   - 字幕/截图/音频的取舍 → capture-bridge 与 evidence-builder 的用例；
- *   - "模型不支持图片就不发图" → logic.preflightReason（启动时唯一拦截点）。
+ * The former collectEvidence and noteInput helpers combined subtitle/frame/audio retrieval, evidence assembly,
+ * and model-input selection in one function. The 2.0 pipeline moved these responsibilities to
+ * adapters/capture-bridge.js (shape conversion) and ai/evidence-builder.js (evidence selection and budgeting).
+ * Those modules are the production path; the retired helpers survived only because tests still called them.
+ * Their acceptance criteria now test real behavior:
+ * - Subtitle, frame, and audio selection is covered by capture-bridge and evidence-builder tests.
+ * - The rule "do not send images when the model does not support them" is enforced by logic.preflightReason,
+ *   the single preflight gate at startup.
  */
 module.exports = { FollowSession, recordInterval, MIN_ADAPTIVE_SECONDS };

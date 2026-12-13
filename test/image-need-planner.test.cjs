@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * 图片需求规划测试。
+ * Tests for visual-evidence planning.
  *
- * 守的是**克制**：不该搜的绝不能搜。
- * 每多搜一次，就多一次许可风险、多一次下载、多占一份配额；
- * 而"用网图替换掉老师当时的板书"是净损失。
- * 同时每条结论都必须带 reason——只有布尔值的话，用户永远不知道
- * 为什么这段没配图。
+ * Protect **restraint**: do not search when an image is not actually needed.
+ * Every additional search adds license risk, another download, and more quota usage.
+ * Replacing the teacher's original board work with an online image is a net loss.
+ * Every decision must also include a `reason`; a boolean alone never tells users
+ * why a segment has no supporting image.
  */
 
 const assert = require('node:assert/strict');
@@ -81,7 +81,7 @@ test('对比/结构/空间关系类主题需要图', () => {
     assert.ok(plan.query.length > 0);
     assert.ok(plan.priority > 0);
   }
-  // 原因里必须点出具体依据，而不是只写"需要图"
+  // The reason must identify the specific evidence, not merely say "an image is needed".
   assert.match(planOf(plans, 'c1').reason, /对比/);
   assert.match(planOf(plans, 'c2').reason, /结构/);
 });

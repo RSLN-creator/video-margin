@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * P1 跟随上下文策略的纯函数契约。
+ * Pure-function contract for the P1 follow-context strategy.
  *
- * 行为规格：compact = 最近 2 段，balanced = 最近 5 段，full = 整篇（受字符预算）。
- * 这些数来自产品计划，不是实现里随手写的默认值。
+ * Behavior: `compact` = latest 2 segments; `balanced` = latest 5; `full` = the entire note, subject to a character budget.
+ * These values come from the product plan; they are not arbitrary implementation defaults.
  */
 
 const assert = require('node:assert/strict');

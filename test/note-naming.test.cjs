@@ -1,17 +1,20 @@
 'use strict';
 
 /**
- * 课程笔记的**命名与归属规则**（P1 · Issue #15）。
+ * Course-note naming and grouping rules (P1 · Issue #15).
  *
- * 这一组守的是"用户配一次、之后每节课都不用再选"背后的那几条确定性规则：
+ * These tests protect the deterministic rules behind the promise that users configure
+ * naming once and do not need to choose again for every lesson:
  *
- *   1. 目录 + 模板 → 文件名可预测，且文件名只由规则决定，不由"当时碰巧打开的顺序"决定；
- *   2. 非法字符不会漏进路径（否则 Obsidian 直接创建失败，用户看到的是"跟随没写"）；
- *   3. 模板写错占位符时回退到标题，而不是产出一个语义不明的名字；
- *   4. 多 P 两种归属各自成立，且课程身份能从分 P 身份还原。
+ *   1. Folder + template produce predictable names independent of file-open order.
+ *   2. Illegal characters never reach a path and cause Obsidian file creation to fail.
+ *   3. An invalid template placeholder falls back to the title instead of producing an
+ *      ambiguous filename.
+ *   4. Per-part and per-course grouping both work, and course identity can be recovered
+ *      from a part identity.
  *
- * 规则实现只在 `logic.notePathFor` 一处；设置页预览也调它。
- * 因此这里断言它就是断言"用户预览里看到的那个路径"。
+ * `logic.notePathFor` is the single implementation; the settings preview calls it too.
+ * These assertions therefore verify the same paths users see in the preview.
  */
 
 const assert = require('node:assert/strict');
@@ -54,13 +57,13 @@ test('模板占位符都能替换，{{part}} 只对分 P 视频有值', () => {
     noteNameFor({ key: `${BV}#p3`, title: TITLE }, options),
     `${TITLE} · P3`,
   );
-  // 库内视频没有分P：占位符为空，多余的连接符必须被收掉，不留 "第1讲 · "
+  // Local-vault videos have no part number, so remove the empty placeholder and its separator.
   assert.equal(noteNameFor({ key: 'vault:a.mp4', title: '第1讲' }, options), '第1讲');
 });
 
 test('模板里写错占位符时回退到标题，不产出语义不明的文件名', () => {
-  // "{{titel}} 课" 若被机械替换会得到 "课" —— 用户无法从名字找回这门课，
-  // 而且看起来像插件坏了。回退到标题是可解释的行为。
+  // Blindly replacing `{{titel}} lesson` would produce only `lesson`, which is not identifiable
+  // and looks like a plugin failure. Falling back to the title is predictable.
   assert.equal(
     noteNameFor({ key: `${BV}#p3`, title: TITLE }, { template: '{{titel}} 课' }),
     TITLE,
@@ -110,7 +113,7 @@ test('目录校验仍然拒绝逃逸路径与非法段', () => {
 
 test('占位符清单是公开常量，设置页与实现同源', () => {
   assert.deepEqual([...NOTE_NAME_PLACEHOLDERS], ['title', 'part', 'course']);
-  // 清单里的每一个都必须真能替换（不能文档里有、实现里没有）
+  // Every advertised placeholder must be supported by the implementation.
   for (const name of NOTE_NAME_PLACEHOLDERS) {
     const out = noteNameFor({ key: `${BV}#p2`, title: 'T' }, { template: `{{${name}}}` });
     assert.equal(/\{\{/.test(out), false, `占位符 {{${name}}} 没有被实现识别`);
@@ -119,16 +122,19 @@ test('占位符清单是公开常量，设置页与实现同源', () => {
 });
 
 test('per-course 在"key 已被抹掉分P"时仍要生效（真机踩过的坑）', () => {
-  // 实际调用链是：noteTargetPath 用 noteKey(meta) 当 key，而 noteKey 在 per-course 下
-  // 会把 `#pN` 抹掉（绑定要用同一个身份）。于是这段分支曾永远不执行——
-  // 两种归属算出同一个文件名，per-course 实际失效，而且不报错。
+  // The call chain used `noteKey(meta)` as the key for `noteTargetPath`. Under per-course
+  // grouping, `noteKey` stripped `#pN` to bind all parts to one identity. That made this
+  // branch unreachable: both grouping modes produced the same filename, silently
+  // disabling per-course behavior.
   //
-  // 修法是让命名改看**视频身份**（保留 #pN）；这条测试锁住"即使传进来的是抹掉分P的 key，
-  // 也不能静默退回 per-part 行为"这个契约的一半——另一半靠调用方传对 key。
+  // The fix makes naming use the **video identity**, preserving `#pN`. This test locks in
+  // half of the contract: a key that still contains its part number must not silently
+  // fall back to per-part naming. The caller is responsible for passing that key.
   const withPart = noteNameFor({ key: `${BV}#p3`, title: TITLE }, { grouping: NOTE_GROUPING.PER_COURSE });
   assert.match(withPart, /BV1xx411c7mD$/, `带分P的 key 必须能算出课程名，实得 ${withPart}`);
 
-  // 抹掉分P的 key：无法判断"这属于多分P课程"，只能按标题——这是有意的降级。
+  // Without `#pN`, the key cannot establish that this belongs to a multi-part course;
+  // falling back to the title is intentional.
   const noPart = noteNameFor({ key: BV, title: TITLE }, { grouping: NOTE_GROUPING.PER_COURSE });
   assert.equal(noPart, TITLE, '缺分P信息时按标题兜底，不猜课程号');
 });
@@ -139,16 +145,17 @@ test('库内视频在 per-course 下不追加课程号（它本来就没有分�
 });
 
 /* ------------------------------------------------------------------ */
-/* 分集标题相同的去重（真机实测的坑）                                    */
+/* Disambiguate identical part titles (observed in the real player).                */
 /* ------------------------------------------------------------------ */
 
 /**
- * B 站同一门课的分集标题常常一模一样：P3 与 P4 都叫"第三章 恒定电流"。
- * 只按标题命名会得到同名文件，后者被加 `(2)`——用户看到
- * "第三章 恒定电流.md" 与 "第三章 恒定电流 (2).md"，分不清哪篇是哪一集。
+ * Parts in the same Bilibili course often share an identical title; for example, P3 and
+ * P4 may both be named `Chapter 3: Constant Current`. Title-only naming creates a collision, and the
+ * second file receives `(2)`, leaving users unable to tell which part each note belongs to.
  *
- * 修法只在**真撞名**时补 P 号：既有用户的笔记文件名不受影响
- * （它们已经存在，不会进到这条路），新建的分集才带 P 号。
+ * Add the part number only when a real collision occurs. Existing notes keep their names
+ * because they already exist and never enter this creation path; only new colliding parts
+ * receive the part suffix.
  */
 test('分集标题撞名时补 P 号，而不是静默加 (2)', () => {
   const base = 'Video Notes/第三章 恒定电流';
@@ -180,7 +187,7 @@ test('库内视频撞名时不加 P 号（它没有分P概念）', () => {
 
 test('补了 P 号后仍然撞名时退回原路径（由调用方继续加序号）', () => {
   const base = 'Video Notes/第三章';
-  // 连 `· P4` 都已被占用：不能死循环，交回调用方
+  // The `· P4` name is already occupied; avoid looping and let the caller continue.
   const occupied = () => true;
   assert.equal(disambiguatePartName(base, 'bilibili:BV1xx411c7mD#p4', occupied), base);
 });

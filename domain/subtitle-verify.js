@@ -1,30 +1,30 @@
 'use strict';
 
 /**
- * 字幕内容属于这个视频的核验。
+ * Verify that subtitle content actually belongs to the current video.
  *
- * 背景：B 站字幕 CDN（aisubtitle.hdslb.com）真机实测会返回**别的视频**的字幕。
- * 10 次采样里只有 2–3 次是正确的电磁场课内容，其余是"离谱投稿第七集"
- * "最近一周的行情""作为科学界小有分量的奖项"等完全无关内容。
+ * Background: real-device tests showed that the Bilibili subtitle CDN (aisubtitle.hdslb.com) sometimes returns subtitles from a different video.
+ * In ten samples, only two or three contained the expected electromagnetics lesson; the rest belonged to unrelated content,
+ * such as unrelated entertainment uploads, market updates, or descriptions of scientific awards.
  *
- * 危害：这类错误会让笔记写下与课程无关的内容，比没有字幕严重得多。
+ * Impact: this can put content unrelated to the course into the note, which is worse than having no subtitles.
  *
- * 判据（两层，都要过）：
- *   1. 时长吻合：字幕最大时间戳应与视频时长同量级（挡掉时长差很远的串台）。
- *   2. 主题吻合：字幕文本里应出现该课程的自然语言信号词。
+ * Both validation layers must pass:
+ * 1. Duration match: the final subtitle timestamp must be on the same scale as the video duration, rejecting tracks with large duration mismatches.
+ * 2. Topic match: subtitle text must contain natural-language signals associated with the course.
  *
- * 第 2 条不能靠固定词表硬编码某门课——那只能防一门课。
- * 改用"与课程标题/分P名的字面共现"：正确字幕会提到标题里的词（电磁场、静电场、高斯…），
- * 串台字幕不会。中文按二元片段匹配，避免依赖分词。
+ * Do not hard-code a fixed vocabulary for one subject; that would protect only one course.
+ * Instead, match literal terms from the course title or part title. Relevant subtitles are likely to mention title terms such as the subject, field, or named law,
+ * while unrelated subtitles are not. Match Chinese text using n-gram windows rather than depending on a tokenizer.
  */
 
-/** 从标题里抽出可用的关键词片段（2–4 字的中文块 + 英文术语）。 */
+/** Extract searchable title tokens: two-to-four-character Chinese windows and English technical terms. */
 function titleTokens(title) {
   const text = String(title || '');
   const tokens = new Set();
-  // 英文/数字术语
+  // English and alphanumeric technical terms.
   for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9]{2,}/g)) tokens.add(m[0].toLowerCase());
-  // 中文：把连续汉字段切成 2–4 字的滑动窗口
+  // Chinese: split each contiguous Han-character sequence into sliding windows of two to four characters.
   for (const block of text.match(/[\u4e00-\u9fa5]{2,}/g) || []) {
     for (let n = 2; n <= 4; n += 1) {
       for (let i = 0; i + n <= block.length; i += 1) tokens.add(block.slice(i, i + n));
@@ -34,12 +34,12 @@ function titleTokens(title) {
 }
 
 /**
- * Two-character Chinese windows are useful anchors for subject words such as
- * "静电场" or "烂梗", but conversational common bigrams also appear in almost
- * any unrelated transcript. Counting those as evidence lets a phone review
- * pass as subtitles for a music video merely because both contain "那些" and
- * "不了". Keep three-character-and-longer windows, and remove the generic
- * two-character set before scoring.
+ * Two-character Chinese windows can identify subject-specific terms,
+ * but common conversational bigrams also occur in almost
+ * any unrelated transcript. Counting them as evidence could make a phone review
+ * appear to match subtitles for a music video merely because both contain common conversational phrases.
+ * Require windows of at least three characters for topic evidence, and remove generic
+ * two-character windows before scoring.
  */
 const GENERIC_TITLE_BIGRAMS = new Set([
   '那些', '这些', '一个', '这个', '那个', '什么', '怎么', '如何',
@@ -54,13 +54,13 @@ function informativeTitleTokens(title) {
 }
 
 /**
- * 判定一批字幕是否属于该课程。
+ * Determine whether a set of subtitle cues belongs to the specified course.
  *
  * @param {Array<{text:string}>} cues
  * @param {object} opts
- * @param {string} [opts.title]     课程标题（视频标题或分P名）
- * @param {number} [opts.durationSeconds] 视频时长
- * @param {number} [opts.minMatches] 至少命中几个标题片段（默认 2）
+ * @param {string} [opts.title]     Course title (video title or part title).
+ * @param {number} [opts.durationSeconds] Video duration in seconds.
+ * @param {number} [opts.minMatches] Minimum number of title-token matches (default: 2).
  * @returns {{ok:boolean, reason:string, matches:number, msRatio:number|null}}
  */
 function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds = 0, minMatches = 2 } = {}) {

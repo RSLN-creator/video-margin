@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 裁剪完整性判定。
+ * Crop completeness checks.
  *
- * 这里断言的重点是**错误方向的不对称**：判错的两种结果代价完全不同——
- * 把残缺的图当完整（假通过）会让用户看到少一行公式的板书，而他无从发现；
- * 把完整的图判成残缺（假拒绝）只是多走一次整帧回退，内容不丢。
- * 所以每个用例都同时检查"该拒绝的拒绝了"和"该接受的仍被接受"。
+ * The key property here is the **asymmetry between error directions**: the two kinds of misclassification have very different costs.
+ * Treating an incomplete image as complete (false acceptance) can hide a line of a board formula without the user noticing.
+ * Treating a complete image as incomplete (false rejection) only triggers a full-frame fallback; no content is lost.
+ * Every case therefore checks both that invalid candidates are rejected and valid candidates are still accepted.
  */
 
 const assert = require('node:assert/strict');
@@ -26,7 +26,7 @@ const {
 } = require('../ai/visual-completeness');
 const { createCropCandidate, createVisualRegion, cropCandidateId, VISUAL_KIND } = require('../contracts');
 
-/** 造一个候选：frameEvidenceId 固定，便于断言 id 稳定。 */
+/** Create a candidate with a fixed `frameEvidenceId` so tests can assert stable IDs. */
 function candidate(region, { id = null, kind = VISUAL_KIND.QUESTION, score = 0.9 } = {}) {
   const visualRegion = createVisualRegion({
     frameEvidenceId: 'evidence-frame-1000',
@@ -47,7 +47,7 @@ function candidate(region, { id = null, kind = VISUAL_KIND.QUESTION, score = 0.9
   });
 }
 
-/** 区域 {x:.1,y:.2,w:.5,h:.2} 内的两条完整文字行，同一组。 */
+/** Two complete text lines in the same group inside region `{x:.1,y:.2,w:.5,h:.2}`. */
 const INSIDE_LINES = [
   { bbox: { x: 0.13, y: 0.23, w: 0.3, h: 0.04 }, groupId: 'g1', text: '1、求电流' },
   { bbox: { x: 0.13, y: 0.29, w: 0.3, h: 0.04 }, groupId: 'g1', text: '已知 R1=10' },
@@ -67,14 +67,14 @@ const cleanEvidence = (extra = {}) => ({
 const REGION = { x: 0.1, y: 0.2, w: 0.5, h: 0.2 };
 
 /* ------------------------------------------------------------------ */
-/* 文字截断                                                            */
+/* Text truncation                                                        */
 /* ------------------------------------------------------------------ */
 
 test('文字截断：区域内的行被边界切断时检出', () => {
   const check = checkTruncatedText(
     candidate(REGION).region,
     normalizeEvidence(cleanEvidence({
-      // 这一行一半在区域外
+      // Half of this line is outside the region.
       textLines: [{ bbox: { x: 0.45, y: 0.23, w: 0.4, h: 0.04 }, groupId: 'g1' }],
     })),
     DEFAULTS,
@@ -93,7 +93,7 @@ test('文字截断：伸出边界的抖动在容差内放行（版面框与墨�
   const check = checkTruncatedText(
     candidate(REGION).region,
     normalizeEvidence(cleanEvidence({
-      // 右边界 0.41，只伸出区域 0.01（不到 1%）
+      // The right edge is 0.41, extending only 0.01 (less than 1%) beyond the region.
       textLines: [{ bbox: { x: 0.21, y: 0.23, w: 0.2, h: 0.04 }, groupId: 'g1' }],
     })),
     DEFAULTS,
@@ -151,7 +151,7 @@ test('文字截断：明确报空数组（查过、画面无文字）不算未�
 });
 
 /* ------------------------------------------------------------------ */
-/* 图形触边                                                            */
+/* Figure touching the region boundary                                    */
 /* ------------------------------------------------------------------ */
 
 test('图形触边：图形块大部分在区内、少量被切时检出', () => {
@@ -181,7 +181,7 @@ test('图形触边：邻座图形的探边不连坐（只探头不到两成）',
   const check = checkClippedFigure(
     candidate(REGION).region,
     normalizeEvidence(cleanEvidence({
-      // 图形几乎全在区域外，只有边缘 5% 探进来
+      // Almost the entire figure is outside the region; only 5% of its edge overlaps.
       figureBlocks: [{ bbox: { x: 0.59, y: 0.24, w: 0.3, h: 0.1 } }],
     })),
     DEFAULTS,
@@ -190,7 +190,7 @@ test('图形触边：邻座图形的探边不连坐（只探头不到两成）',
 });
 
 /* ------------------------------------------------------------------ */
-/* 误含相邻题目                                                        */
+/* Accidental inclusion of an adjacent problem                             */
 /* ------------------------------------------------------------------ */
 
 test('误含相邻题：区内含两组不同文本块时检出（致命）', () => {
@@ -239,7 +239,7 @@ test('误含相邻题：同一组内紧凑排列的行不误判', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 分辨率                                                              */
+/* Resolution                                                              */
 /* ------------------------------------------------------------------ */
 
 test('低分辨率拒绝：裁出尺寸低于可读下限时致命', () => {
@@ -248,7 +248,7 @@ test('低分辨率拒绝：裁出尺寸低于可读下限时致命', () => {
   assert.equal(check.ok, false);
   assert.equal(check.fatal, true);
   assert.match(check.reason, /可读下限/);
-  // 1920×0.05=96px 宽，低于 160px 下限
+  // 1920 × 0.05 = 96 px wide, below the 160 px minimum.
   assert.equal(check.detail.width, 96);
 });
 
@@ -281,7 +281,7 @@ test('分辨率：优先使用证据里已算好的 regionPixels', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 无关内容占比                                                        */
+/* Proportion of unrelated content                                        */
 /* ------------------------------------------------------------------ */
 
 test('无关内容：播放器 UI 占候选超过阈值时扣分并检出', () => {
@@ -317,7 +317,7 @@ test('无关内容：没有填充率时标 skipped，不当成"内容满满"', (
 });
 
 /* ------------------------------------------------------------------ */
-/* 形状与面积                                                          */
+/* Shape and area                                                          */
 /* ------------------------------------------------------------------ */
 
 test('形状：极端长条（把控制条误当内容）检出', () => {
@@ -337,7 +337,7 @@ test('形状：正常题目框通过', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* evaluateCandidate 汇总                                              */
+/* `evaluateCandidate` aggregation                                         */
 /* ------------------------------------------------------------------ */
 
 test('evaluateCandidate：证据齐备的干净候选通过，分数为 1 且无违规', () => {
@@ -395,7 +395,7 @@ test('evaluateCandidate：结果不影响候选本身（只判不改）', () => 
 });
 
 /* ------------------------------------------------------------------ */
-/* decide：取舍与回退                                                  */
+/* `decide`: acceptance and fallback                                       */
 /* ------------------------------------------------------------------ */
 
 test('decide：没有候选时回退整帧', () => {
@@ -427,7 +427,7 @@ test('decide：通过且高置信的候选被接受，不回退', () => {
 
 test('decide：置信不足（未核对项扣分）时接收但标记待复核，且不回退', () => {
   const cand = candidate(REGION);
-  // 缺文本/填充率证据：致命项都通过，但分数被未核对项扣到 confidentScore 之下
+  // Missing text/fill-ratio evidence: all fatal checks pass, but unverified items reduce the score below `confidentScore`.
   const result = decide([cand], { evidence: { frameWidth: 1920, frameHeight: 1080 } });
   assert.equal(result.accepted.length, 1, '内容过了致命项检查，应保留');
   assert.equal(result.needsReview.length, 1, '置信不足必须标记待复核');

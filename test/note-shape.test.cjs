@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 笔记形态判定：同一套规则对不同课程给不同形态，不能预先定死模板。
+ * Note-shape classification: the same rules should produce different structures for different courses; do not hard-code a single template.
  *
- * 课程标题取自 B 站真实课程（线性代数速成课、高等数学速成、四级翻译），
- * 用来验证"语言课出短语表、数理课出定义公式、人文课出论证、教程出步骤"。
+ * Course titles come from real Bilibili courses (linear algebra crash course, advanced mathematics crash course, and CET-4 translation).
+ * They verify that language lessons produce phrase lists, STEM lessons produce definitions and formulas, humanities lessons produce arguments, and tutorials produce steps.
  */
 
 const assert = require('node:assert/strict');
@@ -65,7 +65,7 @@ test('搞笑/娱乐分区优先识别为记录型，不被标题里的考试词�
 });
 
 test('英文关键词按词边界匹配，不能被别的单词前缀带偏', () => {
-  // 'gre' 不该命中 'great'：只有英文强信号时才应判成语言类。
+  // `gre` must not match `great`; classify a note as language-focused only when strong English-language signals are present.
   const result = decideNoteShape({ title: 'Great Expectations 读书会', sequence: 'we talked about great expectations' });
   assert.notEqual(result.domain, 'language');
 });

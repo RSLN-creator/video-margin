@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 课程大纲：全局先规划，再按段写。
+ * Course outline: plan globally before generating individual segments.
  *
- * 真实问题：分段生成时每段只看到自己那几分钟，同一门课的框架被反复介绍、
- * 章节名各写各的。给一份全课大纲，比在提示词里加十条"不要重复"更有效。
+ * Observed problem: when generating segments independently, each segment sees only its own few minutes, so the course framework is repeatedly introduced
+ * and chapter titles become inconsistent. A course-wide outline is more effective than adding ten "do not repeat" instructions to the prompt.
  */
 
 const assert = require('node:assert/strict');

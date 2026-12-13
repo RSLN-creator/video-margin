@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * 启动跟随并观察（B 站 webview）。启动与观察分成两次 evaluate，
- * 避免长时间 evaluate 被外层超时打断——之前整轮跑空就是这个原因。
+ * Start following and observe in the Bilibili webview. Startup and observation are two separate
+ * evaluate calls so the outer timeout cannot cut a long one short; a whole run once came back empty for that reason.
  */
 const { connect, listTargets, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
 const fs = require('node:fs');
@@ -22,7 +22,7 @@ function readJobs() {
   const page = pickMainTarget(await listTargets());
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 重载插件以读取新的 useSubtitles 设置
+  // reload the plugin so it picks up the new useSubtitles setting
   await cdp.evaluate(`(async function(){
     await app.plugins.disablePlugin('video-margin');
     await new Promise(function(r){ setTimeout(r, 800); });
@@ -33,7 +33,7 @@ function readJobs() {
   })()`, 30000).then((r) => console.log('重载：', r));
   await sleep(2000);
 
-  // 启动跟随（单独一次，快速返回）
+  // start following (single call, returns quickly)
   const started = await cdp.evaluate(`(async function(){
     var p = app.plugins.plugins['video-margin'];
     var leaves = Object.values(app.workspace.getLeavesOfType('webviewer'));
@@ -45,7 +45,7 @@ function readJobs() {
   })()`, 45000);
   console.log('启动跟随：', started);
 
-  // 保活：播放并静音
+  // keep-alive: play and mute
   await cdp.evaluate(`(function(){
     var leaves = Object.values(app.workspace.getLeavesOfType('webviewer'));
     var wv = leaves[0] && leaves[0].view.containerEl.querySelector('webview');
@@ -65,7 +65,7 @@ function readJobs() {
     if (fresh.filter((j) => j.status === 'committed').length >= 2) break;
   }
 
-  // 汇总
+  // summary
   const fresh = readJobs().filter((j) => !known.has(j.jobId));
   console.log('\n=== 结果 ===');
   let a = 0; let t = 0; let c = 0;

@@ -13,23 +13,23 @@ function playerSnapshot(root, options) {
       if (index) videos.push(...roots[index].querySelectorAll('video'));
     }
   }
-  // 选择优先级（后续条件一律不得越过前面的）：
-  //   1. 可见且在播；
-  //   2. 可见且有画面；
-  //   3. 在播；
-  //   4. 任意有画面的。
-  // 不能只写"未暂停优先，否则取第一个"：同时开两个播放器标签时，隐藏的那个
-  // 可能是 all[0]，于是时钟读到 0 而不是用户正在看的位置——这会让时间戳与截图错位。
+  // Selection priority; later criteria must never outrank earlier ones:
+  // 1. Visible and playing.
+  // 2. Visible and displaying a frame.
+  // 3. Playing.
+  // 4. Any view with a frame.
+  // Do not use the rule "prefer anything not paused, otherwise take the first result". When two player tabs are open, the hidden one may be all[0],
+  // causing the clock to read 0 instead of the position the user is watching and desynchronizing timestamps from screenshots.
   const drawable = videos.filter((element) => element.videoWidth);
   const shown = (element) => {
-    // "有布局矩形"不等于"看得见"：visibility:hidden 与 opacity:0 仍可能有矩形，
-    // 而 Obsidian 切走的非活动 Leaf 正是这种状态。浏览器给了 checkVisibility 就用它，
-    // 它同时把 display:none、visibility:hidden、content-visibility 一并算进去。
+    // Having a layout rectangle does not mean an element is visible: visibility:hidden and opacity:0 may still produce a rectangle.
+    // An inactive Obsidian leaf can be in exactly this state. Use checkVisibility when the browser provides it;
+    // it also accounts for display:none, visibility:hidden, and content-visibility.
     if (typeof element.checkVisibility === 'function') {
       try {
         if (!element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
       } catch (_) {
-        // 老版本只接受零参：退化为基本判据，不因参数不支持而整体失效
+        // Older implementations accept no arguments; fall back to the basic check rather than failing because options are unsupported.
         if (!element.checkVisibility()) return false;
       }
     }
@@ -111,17 +111,17 @@ function describeFrame(canvas, quality, scene) {
 
 // PCM gives independently cuttable chunks in Chromium, including builds without Ogg encoding.
 //
-// 缓冲区长度决定"一次能补回多少语音"。旧实现只留 18 秒，于是无字幕片段
-// 实际只能转写末尾约 15 秒——一节课的大部分讲解直接消失，用户看到的却是
-// 一篇格式正常的笔记。这里留 90 秒，足以覆盖一次 45 秒记录间隔再加前一段的尾巴；
-// 内存代价是 90s × 16kHz × 4B ≈ 5.8 MB，对桌面 Electron 可忽略。
+// Buffer length determines how much speech can be recovered in one request. The previous implementation retained only 18 seconds, so subtitle-free segments
+// could transcribe only roughly the final 15 seconds. Most of the lesson explanation disappeared even though the resulting note
+// still looked structurally valid. Retain 90 seconds to cover a 45-second capture interval plus the tail of the preceding segment.
+// The memory cost is 90 s x 16 kHz x 4 bytes, approximately 5.8 MB, which is negligible for desktop Electron.
 const AUDIO_BUFFER_SECONDS = 90;
 
 /**
- * B 站走 webview 时，本函数会被 toString() 送进 guest 执行——
- * 因此它**不能引用任何外层绑定**（常量、工具函数都在 guest 里不存在，
- * 引用即 ReferenceError，而报错只会表现为"没有声音"）。
- * 常量与 base64 编码都必须内联在函数体里。
+ * When Bilibili playback uses a webview, this function is serialized with toString() and executed in the guest process.
+ * It therefore cannot reference any outer-scope binding; constants and helper functions do not exist in the guest,
+ * and a ReferenceError would surface only as missing audio.
+ * Constants and base64 encoding must be defined inline in the function body.
  */
 function startAudio(video, root) {
   const BUFFER_SECONDS = 90;
@@ -132,9 +132,9 @@ function startAudio(video, root) {
     return source.context.state === 'running' ? 'ready' : 'waiting';
   }
   source?.close();
-  // captureStream 不存在 = 这个宿主根本不能取音（跨源、老 Chromium），
-  // 与"视频本身没有音轨"是两回事：前者要换播放器，后者换什么都没用。
-  // 混成同一个返回值会让界面给出错误的建议。
+  // If captureStream is unavailable, the host cannot capture audio at all (for example, because of cross-origin restrictions or an older Chromium version).
+  // This is different from a video with no audio track: the former may require another player, while the latter cannot be fixed by changing players.
+  // Combining these outcomes would cause the UI to show the wrong recommendation.
   if (typeof video.captureStream !== 'function') return 'unavailable';
   let stream;
   try { stream = video.captureStream(); } catch (_) { return 'unavailable'; }
@@ -153,8 +153,8 @@ function startAudio(video, root) {
       if (video.paused || video.seeking || video.ended) return;
       const values = new Float32Array(event.inputBuffer.getChannelData(0));
       const duration = values.length / context.sampleRate;
-      // end 是该块结束时的播放位置，start 由样本数反推——
-      // 不猜、不复用上一次的 currentTime，否则样本与时间轴会缓慢错位。
+      // end is the playback position at the end of this chunk; derive start from the sample count.
+      // Do not guess or reuse the previous currentTime, or audio samples will gradually drift from the media timeline.
       chunks.push({ end: video.currentTime, start: video.currentTime - duration, values });
       while (chunks.length && chunks[0].start < video.currentTime - BUFFER_SECONDS) chunks.shift();
     };
@@ -176,13 +176,13 @@ function startAudio(video, root) {
 }
 
 /**
- * 取 [from, end] 窗口内的 PCM。
+ * Read PCM samples for the [from, end] interval.
  *
- * 返回的 startMs/endMs 是**这段音频实际覆盖的播放区间**，不是调用方请求的窗口。
- * 环形缓冲可能不足 90 秒，或片段开头本就没采到——调用方必须按这里的区间
- * 去标注证据，否则会把"只转了末尾 15 秒"写成"整段都转写过"。
+ * The returned startMs/endMs describe the playback interval actually covered by the audio, not the window requested by the caller.
+ * The ring buffer may contain less than 90 seconds, or capture may have started after the segment began. Callers must use this interval
+ * when labeling evidence; otherwise, transcribing only the last 15 seconds could be misrepresented as transcription of the entire segment.
  *
- * 与 startAudio 同理：本函数会被 toString() 送进 guest，不得引用外层绑定。
+ * As with startAudio, this function is serialized with toString() and executed in the guest; it must not reference outer-scope bindings.
  */
 function readAudio(root, from, end, reset) {
   const audio = (root.defaultView || root.ownerDocument.defaultView).__videoMarginAudioSources?.get(root);
@@ -191,8 +191,8 @@ function readAudio(root, from, end, reset) {
     audio.close();
     return null;
   }
-  // 区间重叠即取：用 start < end 而不是 end <= end，否则跨窗口边界的那一块会被丢掉，
-  // 表现为每段音频都短一截、句子开头缺字。
+  // Include overlapping intervals using start < end rather than end <= end; otherwise a chunk crossing the window boundary would be dropped,
+  // making each audio segment slightly shorter and cutting off sentence beginnings.
   const chunks = audio.chunks.filter((chunk) => chunk.end > from && chunk.start < end + 0.04);
   if (!chunks.length) return null;
   const sampleRate = audio.context.sampleRate;
@@ -208,7 +208,7 @@ function readAudio(root, from, end, reset) {
     if (Math.abs(pcm[i]) > 0.012) { audible = true; break; }
   }
   if (!audible) return null;
-  // base64 内联编码：guest 侧拿不到外层函数；数字数组会让消息体积膨胀 4 倍以上。
+  // Inline base64 encoding because the guest cannot access outer-scope functions; a numeric array would increase message size by more than four times.
   const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
   let binary = '';
   const STEP = 0x8000;
@@ -227,7 +227,7 @@ function readAudio(root, from, end, reset) {
   };
 }
 
-/** 音频能力探测：给界面和诊断用，不触发采集。 */
+/** Detect audio-capture capabilities for the UI and diagnostics without starting capture. */
 function audioCapability() {
   const types = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus'];
   return {

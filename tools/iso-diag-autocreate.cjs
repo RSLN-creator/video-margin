@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 只验证一件事：`noteFileFor(choose:true)` 在没有匹配笔记时会不会自动建。
+ * Verify one behavior only: whether `noteFileFor(choose: true)` creates a note automatically when no matching note exists.
  *
- * 为什么单独测：这是 #15「一键跟随」的核心行为，而它受三个条件共同影响——
- *   - `autoCreateNotes`（用户开关）；
- *   - 目标目录是否存在（createMediaNote 要先建目录）；
- *   - 目标文件名是否撞车（撞车会走选择器，表现为"卡住"）。
- * 三个条件里任何一个不满足，用户看到的就是"点了开始跟随，没反应"或"弹出选择器"。
+ * Why this has a dedicated probe: this is the core behavior of #15 (one-click follow), and it depends on three conditions:
+ *   - `autoCreateNotes` (the user setting).
+ *   - Whether the target directory exists (`createMediaNote` must create it first).
+ *   - Whether the target filename collides (a collision opens the selector and can look like a hang).
+ * If any condition is not met, users see either no response after clicking Start Follow or an unexpected selector.
  *
- * 这里逐步打印判定链上每一步的真实值，失败时能直接看出是哪个条件没满足。
+ * Print the actual value at each decision point so a failure reveals exactly which condition was not met.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -48,13 +48,13 @@ const BV = 'BV1Jc6TYoEzQ';
         }).length,
         wouldCollide: p.media.notePathCollision(meta),
       };
-      // 清理残留
+      // Remove leftovers.
       delete s.noteBindings[key];
       const old = app.vault.getAbstractFileByPath(target);
       if (old) await app.vault.delete(old);
 
-      // 不直接 await：若它弹了选择器会永久挂住，CDP 只能超时。
-      // 用竞速把'挂住'变成可观察结果。
+      // Do not await directly: if a selector opens, the call may remain pending until CDP times out.
+      // Use a race so a hang becomes an observable result.
       const racePromise = p.media.noteFileFor(null, { choose: true, meta });
       const timeoutPromise = new Promise((res) => setTimeout(() => res('__TIMEOUT__'), 8000));
       const got = await Promise.race([racePromise, timeoutPromise]);
@@ -64,7 +64,7 @@ const BV = 'BV1Jc6TYoEzQ';
       out.steps.boundAfter = s.noteBindings[key] ?? null;
       out.steps.created = Boolean(file);
 
-      // 清理
+      // Cleanup.
       if (file) {
         const node = app.vault.getAbstractFileByPath(file.path);
         if (node) await app.vault.delete(node);

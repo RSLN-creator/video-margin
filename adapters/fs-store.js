@@ -1,25 +1,25 @@
 'use strict';
 
 /**
- * 真实文件系统适配器：把 2.0 架构所需的四个存储接口落到 Node fs 上。
+ * Real filesystem adapter for the four storage interfaces required by the 2.0 architecture.
  *
- * 这个模块是什么：job-store / asset-store / notes.commit 的**真实磁盘**实现，
- * 供 P1-A 的崩溃注入测试与后续 Obsidian 适配器共用同一套契约。
+ * This module provides the **on-disk** implementations of job-store, asset-store, and notes.commit,
+ * sharing the same contracts with P1-A crash-injection tests and the Obsidian adapter.
  *
- * 关键数据流：
- *   createFsStores({ root }) → { jobStore, assetStore, notes, paths }
- *   jobStore.read/write  → <root>/job-store.json（临时文件 + rename 原子替换）
- *   assetStore.writeBinary → <root>/<baseDir>/<course>/<assetId>.<ext>
- *   notes.read/commit      → <root>/<笔记相对路径>
+ * Data flow:
+ *   createFsStores({ root }) -> { jobStore, assetStore, notes, paths }
+ *   jobStore.read/write -> <root>/job-store.json (atomic replacement through a temporary file and rename)
+ *   assetStore.writeBinary -> <root>/<baseDir>/<course>/<assetId>.<ext>
+ *   notes.read/commit -> <root>/<note-relative-path>
  *
- * 不可违反的约束：
- *   - 写入必须原子：先写 `<file>.tmp-<pid>-<seq>`，fsync 后 rename。中途崩溃只能留下
- *     临时文件，绝不能留下半个 job-store.json——那是数据丢失的唯一入口。
- *   - 只允许在 root 之内读写；resolve 后越界直接抛错，防止路径穿越写到用户其他笔记。
- *   - 不做任何"读不到就返回空"的兜底：不存在返回 null，读失败抛错。
+ * Invariants:
+ * - Writes must be atomic: write `<file>.tmp-<pid>-<seq>`, fsync it, then rename. A crash may leave only
+ *   the temporary file; never leave a partial job-store.json, which would risk data loss.
+ * - Read and write only within root. Resolve every path and throw on traversal outside it so other user notes cannot be overwritten.
+ * - Never convert read failures into empty data: return null only when a file does not exist, and throw for other read errors.
  *
- * 为什么单独一个文件而不是塞进 JobStore：JobStore 只认 read/write 两个函数，
- * 把 fs 细节留在适配器里，测试可以换成内存实现而不改被测代码。
+ * Keep this adapter separate from JobStore: JobStore depends only on read/write functions,
+ * so filesystem details stay in the adapter and tests can substitute an in-memory implementation without changing the code under test.
  */
 
 const fs = require('node:fs');
@@ -30,7 +30,7 @@ const { JobStore } = require('../infrastructure/job-store');
 const { AssetStore } = require('../infrastructure/asset-store');
 const assembler = require('../note/markdown-assembler');
 
-/** 把库内相对路径解析到 root 之内；越界即抛错，不静默夹紧。 */
+/** Resolve a vault-relative path beneath root; throw on traversal instead of silently clamping it. */
 function resolveInside(root, relative) {
   const abs = path.resolve(root, String(relative));
   const rootWithSep = path.resolve(root) + path.sep;
@@ -43,10 +43,10 @@ function resolveInside(root, relative) {
 let atomicSeq = 0;
 
 /**
- * 原子写：写临时文件 → fsync → rename。
+ * Atomically write a file through a temporary file, fsync, and rename.
  *
- * fsync 是必须的：rename 本身在多数文件系统上原子，但如果不先 fsync，
- * 断电后可能出现"文件名已就位、内容还是空的"——那比没有文件更糟。
+ * fsync is required: rename is atomic on most filesystems, but without syncing first,
+ * a power loss could leave the final filename pointing to empty content, which is worse than no file.
  */
 async function atomicWriteFile(absPath, data) {
   const dir = path.dirname(absPath);
@@ -63,7 +63,7 @@ async function atomicWriteFile(absPath, data) {
   await fsp.rename(tmp, absPath);
 }
 
-/** 递归统计目录字节数；目录不存在按 0 计。 */
+/** Recursively total the directory size; treat a missing directory as zero bytes. */
 async function dirSize(dir) {
   let total = 0;
   let entries;
@@ -80,7 +80,7 @@ async function dirSize(dir) {
       try {
         total += (await fsp.stat(child)).size;
       } catch (error) {
-        // 并发删除属正常：统计不是一致快照，缺一个文件不影响配额判断
+        // Concurrent deletion is expected: this is not a consistent snapshot, and one missing file does not affect quota enforcement.
         if (error.code !== 'ENOENT') throw error;
       }
     }
@@ -89,12 +89,12 @@ async function dirSize(dir) {
 }
 
 /**
- * 创建一整套真实磁盘存储。
+ * Create the complete set of filesystem-backed stores.
  *
  * @param {object} options
- * @param {string} options.root 库根目录（测试用临时目录，接入时是 vault 根）
- * @param {string} [options.baseDir] 附件相对目录
- * @param {number} [options.quotaBytes]
+ * @param {string} options.root Vault root directory (a temporary directory in tests).
+ * @param {string} [options.baseDir] Relative directory for persisted assets
+ * @param {number} [options.quotaBytes] Optional asset-storage quota in bytes
  */
 function createFsStores({ root, baseDir = 'Video Notes/_assets', quotaBytes } = {}) {
   if (!root) throw new Error('createFsStores 需要 root');
@@ -128,10 +128,10 @@ function createFsStores({ root, baseDir = 'Video Notes/_assets', quotaBytes } = 
   });
 
   /**
-   * 笔记读写。
+   * Note persistence adapter.
    *
-   * commit 用「比较后写入」：磁盘内容必须仍等于写前快照，否则拒绝——
-   * 这是并发生效的最后一道闸门，不依赖时间窗口。
+   * commit uses compare-before-write: the on-disk content must still match the pre-write snapshot, otherwise reject the commit.
+   * This is the final concurrency guard and does not rely on a timing window.
    */
   const notes = {
     read: async (p) => {

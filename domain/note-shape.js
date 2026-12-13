@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * 笔记形态判定：给当前课程选一种最省字、最好复习的组织方式。
+ * Note-shape selection: choose the most concise and reviewable organization for the current course.
  *
- * 这个模块是什么：**纯规则判定**，不调模型、不读盘、不依赖 Obsidian。
- * 输入课程标题、本段字幕样本与可选的分集标题，输出形态建议与判定理由。
+ * This module makes deterministic rule-based decisions; it does not call a model, read files, or depend on Obsidian.
+ * It accepts the course title, subtitle samples from the current segment, and optional part titles, then returns a suggested note shape and rationale.
  *
- * 关键数据流：
- *   标题 + 字幕样本 + 分集标题
- *     → 领域打分（语言 / 数理 / 人文 / 操作）
- *     → 形态（phrase-table / definition-formula / argument / steps / general）
- *     → 篇幅建议（short / long）
- *     → 注入生成请求，作为"建议"而不是硬模板
+ * Data flow:
+ *   title + subtitle sample + part titles
+ *     -> domain scoring (language / STEM / humanities / procedural)
+ *     -> shape (phrase-table / definition-formula / argument / steps / general)
+ *     -> length suggestion (short / long)
+ *     -> inject into the generation request as a suggestion, not a rigid template
  *
- * 不可违反的约束：
- *   - **不预先定死模板**：同一套规则对不同课程给出不同形态；证据不足时给 general。
- *   - 判定必须可解释：每条结论都要能说出命中了哪些词，便于人工复核与回归。
- *   - 只做建议：模型可以用相反证据覆盖，但必须给出理由（见提示词）。
+ * Invariants:
+ * - Do not hard-code a template. The same rules should produce different shapes for different courses; return general when evidence is insufficient.
+ * - Every decision must be explainable by the terms that matched so reviewers can verify it and tests can protect it.
+ * - This is guidance only. The model may override it when contrary evidence exists, but must explain why (see the prompt).
  */
 
 const SHAPES = Object.freeze({
@@ -28,7 +28,7 @@ const SHAPES = Object.freeze({
   GENERAL: 'general',
 });
 
-/** 各领域的强信号词。命中即显著加分，避免被通用词稀释。 */
+/** Strong domain-specific signals. A match adds substantial weight so generic terms do not dilute the signal. */
 const SIGNALS = Object.freeze({
   language: [
     '四级', '六级', '考研英语', '雅思', '托福', '日语', '英语', '单词', '词汇', '短语',
@@ -51,7 +51,7 @@ const SIGNALS = Object.freeze({
   ],
 });
 
-/** 数理类里"这是推导/公式"而不是泛泛而谈的信号。 */
+/** STEM-specific signals indicating derivations or formulas rather than generic discussion. */
 const FORMULA_CUES = ['公式', '推导', '定理', '条件', '证明', '求解', '计算', '方程'];
 
 function normalize(text) {
@@ -62,7 +62,7 @@ function scoreDomain(text, words) {
   const hits = [];
   for (const word of words) {
     const needle = word.toLowerCase();
-    // 英文词按词边界匹配：'gre' 不该命中 'great importance' 里的前缀。
+    // Match English terms at word boundaries so 'gre' does not match the prefix of 'great importance'.
     if (/^[a-z0-9 ]+$/.test(needle)) {
       const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`).test(text)) hits.push(word);
@@ -75,23 +75,23 @@ function scoreDomain(text, words) {
 
 /**
  * @param {object} input
- * @param {string} [input.title] 视频/课程标题
- * @param {string} [input.sequence] 本段字幕样本（原文即可，不要求时间戳）
- * @param {string} [input.contextView] 已有的章节树或最近正文
- * @param {string[]} [input.partTitles] 分集标题（可选，整季页面能拿到）
- * @param {string} [input.partition] B 站分区名（如「知识」「音乐」「游戏」）
+ * @param {string} [input.title] Video or course title.
+ * @param {string} [input.sequence] Subtitle sample from this segment; original text is sufficient and timestamps are not required.
+ * @param {string} [input.contextView] Existing section tree or recent note body.
+ * @param {string[]} [input.partTitles] Part titles (optional; available on some season pages).
+ * @param {string} [input.partition] Bilibili category (for example, knowledge, music, or gaming).
  * @returns {{shape:string, noteType:'knowledge'|'record', length:'short'|'long', domain:string, confidence:number, reasons:string[]}}
  */
 function decideNoteShape({ title = '', sequence = '', contextView = '', partTitles = [], partition = '' } = {}) {
   const parts = Array.isArray(partTitles) ? partTitles.filter((item) => typeof item === 'string') : [];
-  // 标题权重最高：字幕样本可能只覆盖一小段；分集标题能反映整门课的组织方式。
+  // Give the title the highest weight: the subtitle sample may cover only a short segment, while part titles reveal the course's overall structure.
   const titleText = normalize(title);
   const partsText = normalize(parts.join(' '));
   const sequenceText = normalize(sequence);
   const contextText = normalize(contextView);
 
-  // 分区是平台自己给的内容归属：音乐/游戏/生活等分区先按"记录"处理，
-  // 不要因为字幕里没有公式就写成"暂无学科知识"。
+  // The platform's category provides content context. Treat music, gaming, and lifestyle categories as archival/record-style content first;
+  // do not infer that the content lacks subject knowledge merely because the subtitle sample contains no formulas.
   const RECORD_PARTITIONS = [
     '音乐', '游戏', '生活', '影视', '动画', '鬼畜', '搞笑', '娱乐',
     '舞蹈', '美食', '运动', '动物圈',
@@ -138,13 +138,13 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
     reasons.push('没有足够的领域信号，按通用形态处理');
   }
 
-  // 数理课但如果这一段完全没有公式线索，提示"可能只是概念铺垫"，形态仍保留。
+  // For an STEM course segment with no formula signals, note that it may be conceptual groundwork while preserving the course's overall shape.
   if (shape === SHAPES.DEFINITION_FORMULA) {
     const cues = FORMULA_CUES.filter((word) => sequenceText.includes(word) || titleText.includes(word));
     if (cues.length) reasons.push(`本段出现推导线索「${cues.slice(0, 3).join('、')}」`);
   }
 
-  // 篇幅：速成/复习类且单段短 → short；有完整例题、长推导 → long。
+  // Length: use short for brief crash-course or review segments; use long when a complete example or extended derivation is present.
   const shortCues = ['速成', '串讲', '复习', '考前', '突击', '10天', '30分钟', '小时速成', '不挂科'];
   const longCues = ['例题', '推导', '证明', '完整讲解', '系统课'];
   const shortHit = shortCues.filter((word) => titleText.includes(word));
@@ -154,8 +154,8 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
   if (longHit.length) reasons.push(`出现完整讲解线索「${longHit.slice(0, 2).join('、')}」`);
 
   const confidence = topScore === 0 ? 0 : Math.min(1, Number(((topScore - secondScore + 1) / (topScore + 2)).toFixed(2)));
-  // 分区是知识类、但本段没有命中领域词时，形态只能是 general，
-  // 不能因此把整篇判成"记录笔记"：那会让计算机/科技类教程按"发生了什么"来写。
+  // When the platform category is educational but this segment has no domain-specific matches, use general;
+  // do not classify the entire note as an archive, which would make computing and technology tutorials read like event logs.
   const KNOWLEDGE_PARTITIONS = ['知识', '科技', '教育', '校园', '财经', '人文', '社会', '科学', '技术', '编程', '职场', '历史'];
   const isKnowledgePartition = Boolean(partitionText)
     && KNOWLEDGE_PARTITIONS.some((name) => partitionText.includes(name));
@@ -166,7 +166,7 @@ function decideNoteShape({ title = '', sequence = '', contextView = '', partTitl
   return { shape, noteType, length, domain, confidence, reasons };
 }
 
-/** 给模型看的一句话建议。没有信号时明确说"按通用形态"，不假装有结论。 */
+/** Build a one-sentence suggestion for the model. When no signals exist, explicitly recommend the general shape rather than inventing a conclusion. */
 function shapeSuggestion(result) {
   if (!result || result.shape === SHAPES.GENERAL) {
     return '本段没有足够的领域信号：按通用形态组织，宁短不长，不要套用任何固定模板。';

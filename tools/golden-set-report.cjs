@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * Golden Set 对照工具（离线部分）。
+ * Golden Set comparison tool (offline stage).
  *
- * 这个工具**不调用模型**。它做三件事：
- *   1. 把 24 条样本按当前提示词构建成真实请求体，报告体积；
- *   2. 对给定的两份既有正文（旧提示词产物 / 新提示词产物）跑机器判据；
- *   3. 输出一份 Markdown 报告，明确写出"哪些结论已取证、哪些仍未取证"。
+ * This tool **does not call a model**. It performs three tasks:
+ *   1. Build production-shaped request bodies for all 24 samples using the current prompt and report their sizes.
+ *   2. Run machine-checkable criteria against two supplied note bodies (outputs from the old and new prompts).
+ *   3. Generate a Markdown report that explicitly distinguishes conclusions supported by evidence from those not yet verified.
  *
- * 为什么必须拆开：如果这个脚本自己调模型并给分，
- * 报告里的"4.2/5"就成了脚本编出来的数字，而不是真实评估。
- * 真实模型评估必须由人或独立评估方跑，产物再喂回这里。
+ * Why these stages must remain separate: if this script called the model and assigned its own score,
+ * a score such as "4.2/5" would be a number invented by the script rather than a real evaluation.
+ * A person or independent evaluator must run the live model evaluation and provide its outputs to this tool.
  *
- * 用法：
+ * Usage:
  *   node tools/golden-set-report.cjs
  *   node tools/golden-set-report.cjs --output docs/quality/golden-set-report.md
  *   node tools/golden-set-report.cjs --pairs docs/quality/pairs.json
  *
- * pairs.json 形状：
+ * `pairs.json` shape:
  *   [{ "sampleKey": "...", "baseline": "...", "candidate": "..." }]
  */
 

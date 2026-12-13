@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * B 站付费课程（cheese / pugv）身份与接口的回归测试。
+ * Regression tests for Bilibili paid-course (cheese / pugv) identity and API behavior.
  *
- * 缺陷形态：`videoKey()` 只认 BV 号与 av 号，付费课程 URL 落到通用分支，
- * 产出 `bilibili.com/cheese/play/ss136679049`——**不带 `bilibili:` 前缀**。
- * 而 `biliSubtitle()` 用 `key.startsWith('bilibili:')` 决定是否走字幕链路，
- * 于是付费课程被判成"非 B 站视频"，直接返回空字幕：
- * 用户看到的是"这门课没有字幕"，而不是任何错误。
+ * Failure mode: videoKey() recognized only BV and av IDs, so paid-course URLs fell through to the generic branch,
+ * producing `bilibili.com/cheese/play/ss136679049` without the required `bilibili:` prefix.
+ * biliSubtitle() uses key.startsWith('bilibili:') to decide whether to enter the subtitle path,
+ * so paid courses were classified as non-Bilibili videos and returned empty subtitles.
+ * Users saw a message implying that the course had no subtitles instead of receiving an error.
  *
- * 另一处必须守住：`identity()` 对不带 `#p` 的 bilibili key 补 `#p1`。
- * 整季页 `/cheese/play/ss<id>` 切集时 URL 不变，补 `#p1` 会让每一集
- * 都写成同一篇笔记，第二集起直接续写到第一集正文里。
+ * Another important boundary: identity() appends #p1 to Bilibili keys that do not already contain a part marker.
+ * On a season page, the URL `/cheese/play/ss<id>` does not change when the episode changes. Adding #p1 would make every episode
+ * resolve to the same note, causing episode 2 onward to append to episode 1's content.
  *
- * 实测依据见 `docs/bilibili-cheese-support.md`。
+ * See `docs/bilibili-cheese-support.md` for the real-device evidence.
  */
 
 const assert = require('node:assert/strict');
@@ -27,7 +27,7 @@ const ROOT = path.resolve(__dirname, '..');
 const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
 
 /* ------------------------------------------------------------------ */
-/* videoKey：付费课程必须带 bilibili: 前缀                              */
+/* videoKey(): paid-course keys must include the bilibili: prefix. */
 /* ------------------------------------------------------------------ */
 
 test('付费课程 URL 解析出带 bilibili: 前缀的身份', () => {
@@ -43,7 +43,7 @@ test('付费课程 URL 解析出带 bilibili: 前缀的身份', () => {
 });
 
 test('付费课程的追踪参数不影响身份', () => {
-  // 用户给的链接实际带这串查询参数
+  // The URL supplied by the user includes these query parameters.
   assert.equal(
     videoKey('https://www.bilibili.com/cheese/play/ss136679049?query_from=0&search_id=6207114758922576996'),
     'bilibili:cheese:ss136679049',
@@ -59,7 +59,7 @@ test('整季与单集是不同身份——否则 9 集写进同一篇', () => {
 test('普通视频与付费课程的身份互不干扰', () => {
   assert.equal(videoKey('https://www.bilibili.com/video/BV15d6EYSEKa/'), 'bilibili:BV15d6EYSEKa');
   assert.equal(videoKey('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3'), 'bilibili:BV15d6EYSEKa#p3');
-  // 付费课程不能被误判成普通视频
+  // A paid course must not be classified as an ordinary video.
   assert.ok(!videoKey('https://www.bilibili.com/cheese/play/ss136679049').includes('BV'));
 });
 
@@ -69,15 +69,15 @@ test('非 B 站 URL 仍走通用分支，不受 cheese 分支影响', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* identity()：付费课程不补 #p1                                         */
+/* identity(): do not append #p1 to paid-course season identities. */
 /* ------------------------------------------------------------------ */
 
 /**
- * 复现 adapters/obsidian-media.js 的 identity()。
+ * Reproduce identity() from adapters/obsidian-media.js.
  *
- * 之所以在测试里复现而不是 require：`identity` 是类方法，构造整个
- * ObsidianMedia 适配器需要宿主桩。这里守的是**规则本身**是否被写进源码，
- * 外加用同一条规则算出预期值。
+ * Reproduce the rule in this test instead of requiring the adapter directly because identity is a class method and constructing the full
+ * ObsidianMedia adapter requires a host stub. This check verifies that the rule itself is present in source
+ * and that the expected value follows from that same rule.
  */
 function identityOf(video) {
   const key = videoKey(video);
@@ -89,12 +89,12 @@ function identityOf(video) {
 test('付费课程不追加 #p1——整季页切集时 URL 不变', () => {
   assert.equal(identityOf('https://www.bilibili.com/cheese/play/ss136679049'), 'bilibili:cheese:ss136679049');
   assert.equal(identityOf('https://www.bilibili.com/cheese/play/ep1658773'), 'bilibili:cheese:ep1658773');
-  // 普通视频仍然补 #p1（既有行为不变）
+  // Ordinary videos must still receive #p1; preserve the existing behavior.
   assert.equal(identityOf('https://www.bilibili.com/video/BV15d6EYSEKa/'), 'bilibili:BV15d6EYSEKa#p1');
 });
 
 test('identity() 对 cheese 不补 #p1', () => {
-  // 直接 requirer 真实适配器，用最小的 plugin 桩，考验的是行为而非源码文本。
+  // Require the real adapter with a minimal plugin stub so this test exercises behavior rather than matching source text.
   const { MediaAdapter } = require('../adapters/obsidian-media');
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => null } });
   assert.equal(
@@ -102,7 +102,7 @@ test('identity() 对 cheese 不补 #p1', () => {
     'bilibili:cheese:ep1658776',
     '补 #p1 会把整季每一集写进同一篇',
   );
-  // 普通视频仍然补 #p1（既有行为不变）
+  // Ordinary videos must still receive #p1; preserve the existing behavior.
   assert.equal(
     adapter.identity({ video: 'https://www.bilibili.com/video/BV15d6EYSEKa/' }),
     'bilibili:BV15d6EYSEKa#p1',
@@ -110,7 +110,7 @@ test('identity() 对 cheese 不补 #p1', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 接口选择：付费课程不能走普通 view 接口                               */
+/* API selection: paid courses must not use the standard video-view endpoint. */
 /* ------------------------------------------------------------------ */
 
 test('biliParams 对付费课程走 cheese 专属分支', () => {
@@ -129,13 +129,13 @@ test('字幕请求对付费课程改用 aid+cid', () => {
 });
 
 test('未购买必须可判定，不能只看 code===0', () => {
-  // 未购买时 season 接口仍返回 code:0，且 playable 居然是 true。
+  // The season endpoint still returns code: 0 for an unpurchased course, and playable is unexpectedly true.
   assert.match(mediaSrc, /cheesePurchaseState/, '必须有购买状态推导（playable 不可靠）');
   assert.match(mediaSrc, /previewToast/, '必须保留 preview_toast，否则无法告诉用户"这是试看"');
 });
 
 /* ------------------------------------------------------------------ */
-/* 时长：字幕校验需要同基准的秒数                                       */
+/* Duration: subtitle validation requires duration values in the same time unit. */
 /* ------------------------------------------------------------------ */
 
 test('付费课程时长从 season 的 episode.duration 取', () => {
@@ -143,17 +143,17 @@ test('付费课程时长从 season 的 episode.duration 取', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实行为：用假 fetch 跑 cheeseParams                                 */
+/* Real behavior: exercise cheeseParams with a stubbed fetch implementation. */
 /* ------------------------------------------------------------------ */
 
 const { MediaAdapter } = require('../adapters/obsidian-media');
 
 /**
- * 造一个能记录请求的适配器。
+ * Create an adapter that records outgoing requests.
  *
- * 响应形状照抄 2026-12-09 对 ss136679049 的真实返回（见
- * `docs/bilibili-cheese-support.md`），只保留断言要用的字段：
- * season API 不给 bvid、给 aid/cid、未购买时 playable=false 且带 preview_toast。
+ * Mirror the real response observed for ss136679049 on 2026-12-09 (see
+ * `docs/bilibili-cheese-support.md`) and keep only fields required by the assertions:
+ * the season API omits bvid, provides aid/cid, and returns playable=false with preview_toast for an unpurchased course.
  */
 function makeAdapter(overrides = {}) {
   const requests = [];
@@ -167,8 +167,8 @@ function makeAdapter(overrides = {}) {
         data: {
           season_id: 136679049,
           title: '【模电/模拟电子技术基础】零基础 期末速成 全集',
-          // 照抄 2026-12-10 真实返回：**未购买**（payed=0）时
-          // playable 与 episode_can_view 仍然是 true，靠 label/preview_toast 才能看出来。
+          // Mirror the real response observed on 2026-12-10: when the course is unpurchased (payed=0),
+          // playable and episode_can_view are still true; label and preview_toast reveal the purchase restriction.
           user_status: { payed: 0 },
           episodes: [
             {
@@ -188,7 +188,7 @@ function makeAdapter(overrides = {}) {
       };
     }
     if (url.includes('/x/player/v2')) {
-      // 未登录时 subtitles 为空，但 need_login_subtitle 为 true。
+      // When logged out, subtitles is empty while need_login_subtitle is true.
       return { code: 0, data: { aid: 114365936175920, cid: 29508174271, need_login_subtitle: true, subtitle: { subtitles: [] } } };
     }
     throw new Error(`未预期的请求：${url}`);
@@ -217,7 +217,7 @@ test('cheeseParams 从单集 URL 解析出 aid/cid/标题', async () => {
 
 test('未购买的集标出 preview-only 与试看提示', async () => {
   const { adapter } = makeAdapter();
-  // 用整季入口进，season 接口返回的第一集可看；这里直接测第二集的判定路径。
+  // Enter through the season URL, where the season endpoint reports the first episode as playable; exercise the second-episode identity path here.
   const params = await adapter.cheeseParams(
     view,
     { video: 'https://www.bilibili.com/cheese/play/ep1658774', title: '' },
@@ -228,12 +228,12 @@ test('未购买的集标出 preview-only 与试看提示', async () => {
 });
 
 /**
- * 整季 URL 但服务端没有续播记录时，只能退回第一集——**必须标记为猜的**。
+ * If a season URL has no server-side resume record, the only available fallback is episode 1; this identity must be marked as guessed.
  *
- * 旧实现退回第一集后当作确定身份使用：第一集的 cid、字幕、时长会被当成
- * 第 N 集的内容写进笔记（归属对、内容错，比取不到严重得多）。
- * 原注释写"由 biliPlayedCid 校正"是错的：cheese 页面没有 `__INITIAL_STATE__`
- * / `videoData` / `data-cid`，`biliPlayedCid` 返回 null。
+ * The previous implementation treated that fallback as certain, causing episode 1's cid, subtitles, and duration to be used as
+ * episode N's content in the note. Correct note ownership with incorrect content is worse than failing to retrieve the content.
+ * The earlier comment claiming that biliPlayedCid corrects this was wrong: cheese pages do not expose `__INITIAL_STATE__`,
+ * `videoData`, or `data-cid`, so biliPlayedCid returns null.
  */
 test('paid-course start requires confirmed purchase state before note binding', () => {
   const fs = require('node:fs');
@@ -317,7 +317,7 @@ test('整季 URL 退回第一集时必须标记 guessed，不能当作确定身�
 });
 
 test('服务端 last_ep_id 只是续播提示，没有播放器证据时仍标记 guessed', async () => {
-  // last_ep_id 只说明上次续播位置，不证明当前正在播放哪一集
+  // last_ep_id identifies the previous resume position; it does not prove which episode is currently playing.
   const { adapter } = makeAdapter({
     handler: (url) => {
       if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
@@ -345,9 +345,9 @@ test('服务端 last_ep_id 只是续播提示，没有播放器证据时仍标�
 });
 
 test('整季页在播放器完成跳转后按页面地址认出正在放的集，不再标记为猜的', async () => {
-  // 真机症状：整季 URL 打开、视频明明能看，插件却在播放器跳转完成前就判
-  // "无法确认正在播放的集数"并拒绝跟随。B 站整季页开始播放后会把地址栏
-  // 改写成 /cheese/play/ep…，这是页面自己给出的身份，不是猜。
+  // Real-device symptom: the season URL is open and the video is playable, but the plugin decides too early
+  // that the current episode cannot be confirmed and refuses to follow. After playback starts, Bilibili rewrites the address bar
+  // to `/cheese/play/ep...`; this identity is supplied by the page and is not a guess.
   const { adapter } = makeAdapter({
     handler: (url) => {
       if (!url.includes('/pugv/view/web/season')) throw new Error(`意外请求 ${url}`);
@@ -417,7 +417,7 @@ test('biliParams 对付费课程不再请求会返回 -404 的普通 view 接口
 });
 
 /* ------------------------------------------------------------------ */
-/* 打开入口：付费课程链接必须在「打开视频」里被接受                      */
+/* Entry point: paid-course playback URLs must be accepted by the Open Video command. */
 /* ------------------------------------------------------------------ */
 
 test('biliURL 接受付费课程链接，否则连播放都进不去', () => {
@@ -435,33 +435,33 @@ test('biliURL 接受付费课程链接，否则连播放都进不去', () => {
     biliURL('https://www.bilibili.com/cheese/play/ep1658773'),
     'https://www.bilibili.com/cheese/play/ep1658773',
   );
-  // 普通视频行为不变
+  // Preserve ordinary-video behavior.
   assert.equal(biliURL('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3'),
     'https://www.bilibili.com/video/BV15d6EYSEKa/?p=3');
-  // 不是播放页的 cheese 路径不放行，避免把课程详情页当成视频
+  // Do not allow cheese paths outside the playback page; course-detail pages must not be treated as media players.
   assert.equal(biliURL('https://www.bilibili.com/cheese/detail/ss136679049'), '');
   assert.equal(biliURL('https://www.bilibili.com/cheese/play/ss'), '');
 });
 
 /* ------------------------------------------------------------------ */
-/* 未购买：必须与"未登录"分开报                                          */
+/* Unpurchased access must be reported separately from an unauthenticated session. */
 /* ------------------------------------------------------------------ */
 
 /**
- * 未购买的集，player/v2 照样返回 code:0，只是没有字幕。
- * 若只按 need_login_subtitle 报 `login`，用户会反复去登录——
- * 而真正原因是没买。
+ * For an unpurchased episode, player/v2 still returns code: 0 but provides no subtitles.
+ * If need_login_subtitle alone is reported as a login error, users will repeatedly try to sign in,
+ * even though the actual reason is that the course has not been purchased.
  *
- * **判据不能用 playable**：真机实测（2026-12-10，ss136679049 全部 9 集）
- * 未购买的匿名请求下 playable 与 episode_can_view 都是 true。
+ * Do not use playable as the purchase criterion. A real-device check on 2026-12-10 covered all nine episodes of ss136679049
+ * and found that both playable and episode_can_view were true for anonymous requests to unpurchased episodes.
  */
 test('未购买判据不能用 playable——真实数据里它恒为 true', () => {
   const src = mediaSrc;
-  // 必须存在独立的购买状态推导
+  // Derive purchase status independently from playback availability.
   assert.match(src, /function cheesePurchaseState/, '必须有独立的购买状态推导函数');
   assert.match(src, /user_status\?\.payed/, '优先用服务端的 payed');
   assert.match(src, /试看\|购买/, 'label/preview_toast 里的试看字样是次优判据');
-  // 绝不能再把 playable 当购买判据
+  // Never use playable as the purchase-status signal.
   assert.doesNotMatch(src, /const payable = episode\.playable/, 'playable 不能作为购买判据');
   assert.match(src, /info\.cheese\.purchase === 'preview-only'/, 'locked 必须由 purchase 状态驱动');
 });
@@ -480,16 +480,16 @@ test('preview-only episode is blocked before requesting subtitles', async () => 
 
 test('cheesePurchaseState 对真实返回形态给出正确结论', () => {
   const { cheesePurchaseState } = require('../adapters/obsidian-media');
-  // 真实数据：未购买，payed=0，label='部分试看'
+  // Real response: unpurchased, payed=0, with a partial-preview label.
   const notBought = { user_status: { payed: 0 } };
   const previewEp = { label: '部分试看', preview_toast: '试看5分钟，购买后观看完整视频', playable: true, episode_can_view: true };
   assert.equal(cheesePurchaseState(notBought, previewEp), 'preview-only',
     'playable 为 true 也不代表买了');
 
-  // 已购买：payed=1
+  // Purchased: payed=1.
   assert.equal(cheesePurchaseState({ user_status: { payed: 1 } }, { label: '', playable: true }), 'purchased');
 
-  // 完全无信号：不猜
+  // No purchase signal: do not guess.
   assert.equal(cheesePurchaseState(null, { playable: true }), 'unknown', '没信号时不能断言未购买');
 });
 
@@ -503,16 +503,16 @@ test('用户界面把 locked 与 login 说成不同的话', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 最外层那道门：付费课程页面必须被信任，否则悬浮栏根本不挂载            */
+/* Outer trust gate: paid-course playback pages must be trusted or the floating toolbar will never mount. */
 /* ------------------------------------------------------------------ */
 
 /**
- * 真机反馈：「这个页面都没有悬浮栏啊！我怎么开启跟随？」
+ * Real-device feedback: the user could not see the floating toolbar and therefore could not start follow mode.
  *
- * 根因不在跟随逻辑，而在 `trustedGuest()`——它只认 `/video/(BV|av)`，
- * 付费课程 `/cheese/play/ep…` 被判为不可信 → `isMediaView()` 返回 false
- * → 悬浮栏不挂载、采样不执行。这是比身份解析更早的一道门，
- * 门不过后面全是死代码。
+ * The root cause was not follow logic but trustedGuest(), which recognized only `/video/(BV|av)` paths.
+ * Paid-course paths such as `/cheese/play/ep...` were classified as untrusted, so isMediaView() returned false,
+ * preventing the floating toolbar from mounting and sampling from running. This gate is earlier than identity parsing,
+ * so all downstream logic is unreachable until it is fixed.
  */
 test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () => {
   const { PlayerCapture } = require('../capture');
@@ -525,9 +525,9 @@ test('trustedGuest 必须放行付费课程页，否则悬浮栏不出现', () =
     '整季付费课程页同样要放行');
   assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/video/BV15d6EYSEKa/?p=3')), true,
     '普通视频行为不变');
-  // 不是播放页的 cheese 路径不放行
+  // Do not allow cheese paths outside the playback page.
   assert.equal(capture.trustedGuest(guest('https://www.bilibili.com/cheese/detail/ss136679049')), false);
-  // 非 B 站域名一律不放行
+  // Reject all non-Bilibili origins.
   assert.equal(capture.trustedGuest(guest('https://evil.example/cheese/play/ep1658776')), false);
   assert.equal(capture.trustedGuest(guest('http://www.bilibili.com/cheese/play/ep1658776')), false,
     '非 https 不放行');

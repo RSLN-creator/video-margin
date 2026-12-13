@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -24,21 +26,32 @@ jobs:
         run: node tools/ci-step-timer.cjs --name "Install" --report-dir .test-reports -- npm ci
 
       - name: Architecture boundaries
-        # IMPLEMENTATION_RULES.md §2：domain 不得依赖 Obsidian/DOM，
-        # ai 与 note 不得依赖 Obsidian。
-        # 空 catch 检查由独立脚本覆盖，且带正反样本自测。
+        # Enforce module dependency boundaries: domain must not depend on Obsidian or the DOM,
+        # and ai/note modules must not depend on Obsidian. The empty-catch rule has its own
+        # checker with positive and negative self-test samples.
         run: node tools/ci-step-timer.cjs --name "Architecture boundaries" --report-dir .test-reports -- bash tools/check-architecture.sh
 
       - name: No empty catch
         run: node tools/ci-step-timer.cjs --name "No empty catch" --report-dir .test-reports -- node tools/check-empty-catch.cjs
 
+      - name: English comments in changed source lines
+        run: node tools/check-english-comments.cjs --diff-base origin/main
+
+      - name: English source comments (full repository, blocking)
+        run: node tools/check-english-comments.cjs
+
+      - name: JavaScript syntax (tracked files)
+        run: node tools/check-js-syntax.cjs
+
       - name: Replay stats self-consistency
-        # 测量文档的数字必须自洽：跨度是极差、n=3 组的 SD 能由 min/max/mean 复现、
-        # 合并口径能由各组重建。文档数字被改错时会在这里失败。
+        # Measurement documentation must be internally consistent: ranges must match min/max,
+        # sample SD for n=3 must be reproducible from min/max/mean, and aggregate values must
+        # be reconstructible from the underlying groups.
         run: node tools/ci-step-timer.cjs --name "Replay stats self-consistency" --report-dir .test-reports -- npm run check:stats
 
       - name: Core tests
-        # 每个套件只执行一次；计时包装器不复制/重跑测试。exit sidecar 记录真实 suite 状态。
+        # Run each suite exactly once. The timing wrapper must not duplicate or rerun tests;
+        # the exit sidecar records the actual suite status.
         shell: bash
         run: |
           node tools/ci-step-timer.cjs --name "Core tests" --report-dir .test-reports --exit-code-file .test-reports/core.exit -- bash -c '
@@ -51,7 +64,8 @@ jobs:
           '
 
       - name: Future feature tests
-        # Future 是可见但非阻断套件；失败状态会记录，不能被统计门禁升级为阻断。
+        # Future is visible but non-blocking. Record its failure without allowing the test-count gate
+        # to turn that diagnostic result into a blocking failure.
         continue-on-error: true
         shell: bash
         run: |
@@ -65,7 +79,7 @@ jobs:
           '
 
       - name: Test counts and docs gate
-        # 只解析已执行的 stdout/exit code，不再启动任何测试子进程。
+        # Parse stdout and exit codes from suites that already ran; do not start any test subprocess here.
         run: node tools/ci-step-timer.cjs --name "Test counts and docs gate" --report-dir .test-reports -- node tools/test-counts.cjs --report-dir .test-reports --check-docs
 
       - name: Build

@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 把真机里插件实际使用的 `conceptUnit` / `formulaUnit` 源码取回来，与 dist 逐字对照。
+ * Retrieve the `conceptUnit` / `formulaUnit` source actually used by the live plugin and compare it byte for byte with `dist`.
  *
- * 这是定位"文件是新的、行为是旧的"的最后一步。若函数体不同，
- * 说明进程加载的 bundle 与磁盘上的不是同一份（缓存或另一路径）；
- * 若函数体相同，则问题在别处（例如调用方没有走这条路）。
+ * This is the final diagnostic step for "new files, old behavior". If the function bodies differ,
+ * the process loaded a different bundle from the one on disk (due to caching or another path).
+ * If the function bodies match, the cause is elsewhere, such as the caller not using this path.
  *
- * 取法：插件的模块作用域不可直接访问，但 esbuild 打的是一个文件，
- * 函数在闭包里。这里改用**行为探测**：给 conceptUnit 喂几组已知输入，
- * 看它拒绝/接受，与 dist 的预期比较——比取源码更可靠（不怕压缩改名）。
+ * The module scope is not directly accessible, but esbuild emits a single file,
+ * and the functions are enclosed in a closure. Use **behavioral probing** instead: provide known inputs to `conceptUnit`
+ * and compare its accept/reject results with the expectations from `dist`. This is more reliable than extracting source and is unaffected by minifier renaming.
  */
 
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
@@ -19,8 +19,8 @@ const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs'
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 行为探测：用 makeReviewCards 的可观察结果反推 study-units 的判据是否生效。
-  // 造三个"边界笔记"，逐个写入、生成、读回卡片数。
+  // Behavioral probe: use observable results from `makeReviewCards` to infer whether the `study-units` criteria are active.
+  // Create three boundary-case notes, then write each one, generate its cards, and read back the card count.
   const probe = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const out = [];

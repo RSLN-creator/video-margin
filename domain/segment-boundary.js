@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * @role 只读检查真实分段边界：切点是否落在字幕句中，还是落在句间空隙/句边。
- * @flow job ranges + evidence subtitles → boundaryEvidence → 报告；不修改任何分段。
- * @invariant 只对“前后都有字幕”的边界下判断；缺一侧数据标 no-data，不猜。
- * @boundary 纯模块：不依赖 Obsidian、DOM、网络；不是语义切段实现。
+ * @role Read-only inspection of actual segment boundaries: determine whether a split point falls inside a caption, in a gap between captions, or exactly at a caption edge.
+ * @flow Job ranges + evidence captions → `boundaryEvidence` → report. Do not modify any segment.
+ * @invariant Judge only boundaries with captions on both sides. Mark missing data on either side as `no-data`; do not guess.
+ * @boundary Pure module; no dependency on Obsidian, the DOM, or the network. This is not a semantic segmentation implementation.
  */
 
 function cueKey(cue) {
@@ -12,7 +12,7 @@ function cueKey(cue) {
   return `${cue?.startMs}-${cue?.endMs}-${String(cue?.text || '')}`;
 }
 
-/** 去重、过滤非法区间、按开始时间排序；不改变字幕文本。 */
+/** Deduplicate, discard invalid intervals, and sort by start time without changing caption text. */
 function normalizeCues(cues) {
   const map = new Map();
   for (const cue of Array.isArray(cues) ? cues : []) {
@@ -35,10 +35,10 @@ function nearestBoundary(boundaryMs, values, toleranceMs) {
 }
 
 /**
- * @role 判断一个切点的证据形态。
- * @input cues 该课程/笔记的全部已知字幕；boundaryMs 实际分段切点。
- * @output verdict：cut-cue（切在字幕句中）/ gap（句间空隙）/ cue-edge（正好句边）/
- *   no-data（切点一侧没有字幕，不能判断）。
+ * @role Classify the evidence around a split point.
+ * @input `cues` contains all known captions for the course/note; `boundaryMs` is the actual segment boundary.
+ * @output `verdict`: `cut-cue` (inside a caption), `gap` (between captions), `cue-edge` (exactly at a caption edge), or
+ *   `no-data` (one side of the boundary has no captions, so it cannot be classified).
  */
 function boundaryEvidence({ cues = [], boundaryMs, toleranceMs = 3000 } = {}) {
   const list = normalizeCues(cues);
@@ -51,7 +51,7 @@ function boundaryEvidence({ cues = [], boundaryMs, toleranceMs = 3000 } = {}) {
   const straddling = list.filter((cue) => cue.startMs < boundary && cue.endMs > boundary);
   const gapMs = before && after ? after.startMs - before.endMs : null;
 
-  // 切在字幕句中时，before/after 都可能为空；候选切点必须包含这条字幕自身的两端。
+  // When a split falls inside a caption, both `before` and `after` may be empty; the candidate boundary must include both endpoints of that caption.
   if (straddling.length) {
     const candidates = [
       before?.endMs,
@@ -88,9 +88,9 @@ function summarize(rows, extra = {}) {
 }
 
 /**
- * @role 把 committed 任务的实际范围边界与合并后的字幕对齐。
- * @invariant 只处理同一 targetPath 的 committed 任务；重叠任务（下一段开始早于上一段结束）
- *   不当作真实切点，计入 overlaps。
+ * @role Align the actual range boundaries of committed jobs with the merged captions.
+ * @invariant Process only committed jobs with the same `targetPath`. Overlapping jobs (where the next segment starts before the previous one ends)
+ *   are not treated as real split points; count them as overlaps.
  */
 function analyzeJobBoundaries({ jobs = [], targetPath = '', toleranceMs = 3000 } = {}) {
   const ordered = (Array.isArray(jobs) ? jobs : [])
@@ -104,7 +104,7 @@ function analyzeJobBoundaries({ jobs = [], targetPath = '', toleranceMs = 3000 }
     const prev = ordered[i - 1];
     const next = ordered[i];
     const boundaryMs = prev.range.endMs;
-    // 任何重叠都不是真实采集切点；只放过 next.start >= prev.end 的连续边界。
+    // Any overlap is not a real capture boundary; accept only contiguous boundaries where `next.start >= prev.end`.
     if (next.range.startMs < boundaryMs) {
       overlaps += 1;
       continue;
@@ -119,7 +119,7 @@ function analyzeJobBoundaries({ jobs = [], targetPath = '', toleranceMs = 3000 }
   return { rows, summary: summarize(rows, { jobs: ordered.length, cues: cues.length, overlaps }) };
 }
 
-/** 固定间隔模式：分析 start + k*segmentMs 的切点（用于对照实际任务边界）。 */
+/** Fixed-interval mode: analyze boundaries at `start + k * segmentMs` for comparison with actual job boundaries. */
 function analyzeFixedBoundaries({ cues = [], startMs = 0, endMs, segmentMs = 45000, toleranceMs = 3000 } = {}) {
   if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || !Number.isSafeInteger(segmentMs) || segmentMs <= 0) {
     throw new Error('fixed boundary 需要合法的 startMs/endMs/segmentMs');

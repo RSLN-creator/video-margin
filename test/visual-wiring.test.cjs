@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * Q4 接线测试：视觉能力接进 coordinator 之后，既有语义必须一点没变。
+ * Q4 wiring tests: adding visual capabilities to the coordinator must not change existing semantics.
  *
- * 这组用例的重点不是"图片能插进去"（那在 visual-embedder 里测过了），
- * 而是**没接视觉能力时链路行为是否与原来完全一致**，
- * 以及接了之后失败路径是否仍然守住只追加与提交语义。
+ * These tests do not focus on whether images can be embedded (that is covered by visual-embedder tests);
+ * they verify that the pipeline behaves exactly as before when visual capabilities are absent,
+ * and that failure paths preserve append-only and commit semantics when visual support is present.
  */
 
 const assert = require('node:assert/strict');
@@ -22,7 +22,7 @@ const promptLib = require('../ai/prompts/follow-note');
 const embedder = require('../note/visual-embedder');
 const { VisualPipelineBridge } = require('../application/visual-pipeline-bridge');
 
-/** 内存 JobStore：只为这些用例服务，行为对齐真实 store 的读写语义。 */
+/** In-memory JobStore used only by these tests; its read/write semantics match the real store. */
 function memoryJobStore(initial = {}) {
   const jobs = new Map(Object.entries(initial));
   return {
@@ -96,11 +96,11 @@ function makeCoordinator({
     parser: parserLib,
     retry: retryLib,
     prompt: promptLib,
-    // 真实生产装配总会传过滤器（S6-C 起为必需依赖），这里默认也传真的，
-    // 让"装配形态"与生产一致；要测缺依赖的场景单独构造。
+    // Production assembly always supplies the filter (required since S6-C); use a real filter by default here as well
+    // to keep this harness aligned with production. Construct a separate case when testing a missing dependency.
     embedSanitizer,
-    // 过滤器要证明"资产真实存在"才会放行嵌入，生产装配一定提供 assetStore。
-    // 不提供时图片会被正确移除——那是过滤器的本职，不是缺陷。
+    // The filter allows an embed only after proving that the asset exists, so production assembly always provides assetStore.
+    // Without assetStore, image embeds are correctly removed; this is expected filter behavior, not a defect.
     assetStore,
     assetPrefix: 'Video Notes/_assets',
     visualBridge,
@@ -120,7 +120,7 @@ test('未装配视觉桥时提交行为与原来一致（默认关闭是硬保�
     section: { action: 'continue', sectionId: 'sec-1' },
     markdown: '本段讲新的推导步骤。',
     evidenceRefs: [],
-    // 有视觉需求但没有桥：正文应原样提交，不出现缺图标记
+    // Visual demand without a bridge: commit the note body unchanged and do not add a missing-image marker.
     visualRequests: [{ sourceEvidenceRefs: ['evidence-frame-1'], alt: '电路图' }],
   };
 
@@ -180,7 +180,7 @@ test('装配视觉桥后图片插进正文，且仍走只追加通道', async ()
   assert.equal(result.ok, true);
   assert.ok(holder.text.includes('![['), '图片应该进正文');
   assert.ok(holder.text.includes('已有正文。'), '历史正文必须原样保留');
-  // 只追加：图片出现在既有正文之后
+  // Append-only behavior: images must appear after the existing note body.
   assert.ok(holder.text.indexOf('![[') > holder.text.indexOf('已有正文。'));
 });
 
@@ -190,7 +190,7 @@ test('视觉桥抛错时知识仍然写入（第二道防线）', async () => {
   const job = baseJob();
   store.jobs.set(job.jobId, job);
 
-  // 故意违反"永不抛错"契约的桥，验证 coordinator 的兜底
+  // Use a bridge that deliberately violates the no-throw contract to verify the coordinator's fallback.
   const bridge = { enrich: async () => { throw new Error('桥自己炸了'); } };
   const coordinator = makeCoordinator({
     jobStore: store,
@@ -214,7 +214,7 @@ test('视觉桥把正文改坏时，组装校验仍会拦住', async () => {
   const job = baseJob();
   store.jobs.set(job.jobId, job);
 
-  // 恶意/错误的桥：返回删掉历史正文的草稿
+  // Malicious or faulty bridge returns a draft with historical content removed.
   const bridge = {
     enrich: async (j, draft) => ({
       draft: { ...draft, section: { action: 'start', sectionId: 'sec-2', title: '电场的高斯定律' }, markdown: '把历史抹掉。' },
@@ -231,7 +231,7 @@ test('视觉桥把正文改坏时，组装校验仍会拦住', async () => {
     { section: { action: 'continue', sectionId: 'sec-1' }, markdown: '新内容。', evidenceRefs: [] },
     { rawSnapshot: BEFORE },
   );
-  // 标题与既有章节同名 → 被降级为 continue，正文追加而不是覆盖
+  // A title matching an existing section must be downgraded to continue so the body is appended rather than replaced.
   assert.equal(holder.text.includes('已有正文。'), true, '历史正文绝不能被覆盖');
   assert.equal(result.ok, true);
 });
@@ -244,7 +244,7 @@ test('enrichVisuals 未装配时原样返回同一对象（零改动）', async 
   assert.equal(out, draft, '未经视觉桥时必须返回同一个对象，不做无谓复制');
 });
 
-/* ---------------- 引用白名单（盲评发现的越权修复） ---------------- */
+/* ---------------- Reference allowlist (fix for unauthorized references found in blind review) ---------------- */
 
 const sanitizer = require('../note/embed-sanitizer');
 
@@ -310,7 +310,7 @@ test('指向不存在资产的引用被移除（不留坏链接）', async () =>
   const store = memoryJobStore();
   const job = baseJob();
   store.jobs.set(job.jobId, job);
-  // 所有资产都"不存在"
+  // Treat every asset as missing.
   const coordinator = makeCoordinatorWithSanitizer({
     jobStore: store, notes: memoryNotes(BEFORE, holder), has: async () => false,
   });
@@ -326,8 +326,8 @@ test('指向不存在资产的引用被移除（不留坏链接）', async () =>
 });
 
 test('未装配 sanitizer 时构造直接拒绝，而不是静默放行嵌入（S6-C）', () => {
-  // 上一版这里返回原草稿：缺过滤器 == 嵌入完全不校验，而且是静默的。
-  // 安全闸门不允许"依赖缺失时默认放行"，所以现在装配阶段就抛。
+  // The previous version returned the original draft here, so a missing filter silently bypassed all embed validation.
+  // The security gate must not default to allow when a dependency is missing; fail during assembly instead.
   assert.throws(
     () => makeCoordinator({
       jobStore: memoryJobStore(),
@@ -339,8 +339,8 @@ test('未装配 sanitizer 时构造直接拒绝，而不是静默放行嵌入（
 });
 
 test('只给 sanitizeEmbeds、没有 stripEmbeds 也拒绝装配（兜底能力不可选）', () => {
-  // 缺 stripEmbeds 时"过滤器抛错"只剩两个坏结局：放行原文，或丢弃正文。
-  // 两个都不能选，所以在装配阶段就按缺依赖处理。
+  // Without stripEmbeds, a filter exception leaves only two bad outcomes: pass the original content through or discard the body.
+  // Neither outcome is acceptable, so treat this as a missing dependency during assembly.
   const store = memoryJobStore();
   assert.throws(
     () => new PipelineCoordinator({
@@ -355,8 +355,8 @@ test('只给 sanitizeEmbeds、没有 stripEmbeds 也拒绝装配（兜底能力�
 });
 
 test('诊断信息必须有出口，不能只写不读', async () => {
-  // 第二轮盲评指出：8 处 stateErrors.push 无一处被读取，等于静默吞错。
-  // 现在分成两个出口：snapshot 给计数（轻量、推给 UI），diagnostics 给内容（排障用）。
+  // The second blind review found that none of the eight stateErrors.push entries was read, effectively swallowing every error.
+  // Expose two separate outputs: snapshot provides lightweight counts for the UI, while diagnostics provides full details for troubleshooting.
   const holder = { text: BEFORE };
   const store = memoryJobStore();
   const job = baseJob();
@@ -372,7 +372,7 @@ test('诊断信息必须有出口，不能只写不读', async () => {
   const snap = await coordinator.snapshot();
   assert.equal(typeof snap.pipeline.embedViolationCount, 'number');
   assert.ok(snap.pipeline.embedViolationCount >= 1, '快照里必须能看到越权次数');
-  // 快照不该塞完整错误内容（会拖重每次状态推送）
+  // Do not include full error details in the snapshot; that would make every state update unnecessarily heavy.
   assert.equal(snap.pipeline.embedViolations, undefined);
 
   const diag = coordinator.diagnostics();
@@ -386,8 +386,8 @@ test('诊断只给数量与摘要，不返回完整 Error 对象', async () => {
   const job = baseJob();
   store.jobs.set(job.jobId, job);
   const broken = { sanitizeEmbeds: async () => { throw new Error('过滤器坏了'); } };
-  // 缺 stripEmbeds 时装配就被拒绝，所以这里给一个**调用时才崩**的完整形态：
-  // 装配校验必须只看结构完整，不能因为实现坏了就拒绝启动。
+  // Assembly rejects a missing stripEmbeds dependency, so use a structurally complete bridge that fails only when invoked:
+  // Assembly validation must check structural completeness only; it must not reject startup because an implementation later fails.
   const brokenWithStrip = {
     sanitizeEmbeds: broken.sanitizeEmbeds,
     stripEmbeds: require('../note/embed-sanitizer').stripEmbeds,
@@ -411,7 +411,7 @@ test('诊断只给数量与摘要，不返回完整 Error 对象', async () => {
   const diag = coordinator.diagnostics({ limit: 5 });
   assert.ok(diag.stateErrorCount >= 1, '过滤器故障必须留痕');
   assert.equal(typeof diag.stateErrors[0].message, 'string');
-  // 只给摘要字段，不暴露整个 error 对象
+  // Expose only summary fields; do not leak the entire error object.
   assert.equal(diag.stateErrors[0].stack, undefined);
 });
 
@@ -431,13 +431,13 @@ test('sanitizer 自身抛错时保留原文，不丢知识', async () => {
     assembler, context: contextLib, notes: memoryNotes(BEFORE, holder),
     evidence: evidenceLib, parser: parserLib, retry: retryLib, prompt: promptLib,
     embedSanitizer: brokenWithStrip,
-    // 必须给 assetStore：没有它时 sanitizeDraftEmbeds 会因为无法证明存在性而走不进过滤，
-    // 测不到"抛错留痕"这条路径。
+    // Provide assetStore; without it, sanitizeDraftEmbeds cannot prove asset existence and cannot exercise the filter path.
+    // The error-recording path would otherwise remain untested.
     assetStore: { has: async () => true },
     assetPrefix: 'Video Notes/_assets',
   });
 
-  // 正文里必须真的含图片语法，否则 sanitizeDraftEmbeds 会提前返回、测不到异常路径
+  // The body must contain actual image syntax; otherwise sanitizeDraftEmbeds returns early and the exception path is not exercised.
   const draft = {
     section: { action: 'continue', sectionId: 'sec-1' },
     markdown: '重要推导。\n\n![[Video Notes/_assets/c/sha256-0123456789abcdef.png]]',
@@ -449,11 +449,11 @@ test('sanitizer 自身抛错时保留原文，不丢知识', async () => {
   assert.ok(coordinator.stateErrors.length >= 1, '必须留痕');
 });
 
-/* ---------------- 调用链级：只看 HTML 的草稿也必须过过滤器（P1-1） ---------------- */
+/* ---------------- Call-chain level: HTML-only drafts must also pass through the filter (P1-1) ---------------- */
 
 test('只含 HTML 图片、不含 Markdown 图片语法的草稿仍必须被过滤', async () => {
-  // 上一版调用方按 `markdown.includes('![')` 决定是否过滤，
-  // 于是这份草稿整段跳过过滤器，`<img src="../../Secret/x.png">` 会进成品。
+  // The previous caller used markdown.includes('![') to decide whether to run the filter,
+  // so this draft skipped filtering entirely and an embed such as `<img src="../../Secret/x.png">` reached the final note.
   const holder = { text: BEFORE };
   const store = memoryJobStore();
   const job = baseJob();
@@ -494,8 +494,8 @@ test('只含 iframe 的草稿也走同一条过滤链', async () => {
 });
 
 test('过滤器故障时正文保留、嵌入剥离（不再原样放行）', async () => {
-  // 原样放行等于把未经校验的越界引用写进用户笔记；
-  // 整段丢弃会让知识不可逆消失。所以退到"留正文、剥嵌入"这一档。
+  // Passing the original content through would write an unvalidated out-of-bound reference into the user's note.
+  // Discarding the whole body would irreversibly lose knowledge, so fall back to preserving the text while stripping embeds.
   const holder = { text: BEFORE };
   const store = memoryJobStore();
   const job = baseJob();

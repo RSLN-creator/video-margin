@@ -1,35 +1,35 @@
 'use strict';
 
 /**
- * 完成策略：判断一门课处于什么状态。
+ * Completion policy: determine the state of a course.
  *
- * 这个模块是什么：三个独立维度的状态判定——观看、笔记、学习。
- * 视频看完不等于笔记生成完，笔记生成完也不等于学过。
+ * This module evaluates three independent dimensions: viewing, note production, and learning.
+ * Finishing the video does not mean the notes are complete, and complete notes do not mean the learner has studied them.
  *
- * 关键数据流：MediaTimeline 快照 + JobStore 计数 + 复习记录 → evaluateCompletion
+ * Data flow: MediaTimeline snapshot + JobStore counts + review record -> evaluateCompletion().
  * → { watchStatus, noteStatus, learningStatus }。
  *
- * 不可违反的约束：
- *   - 纯函数，不读 app.workspace，不读文件，不读时间。
- *   - 不把 85% 覆盖率伪装成 100% 完成；watch_coverage 与 course_status 分开写。
- *   - 拖进度条到结尾不等于自然结束；pending/failed 未清零不算笔记完成。
+ * Invariants:
+ * - Pure function: do not read app.workspace, files, or the current time.
+ * - Never present 85% coverage as 100% completion; persist watch_coverage separately from course_status.
+ * - Seeking to the end is not natural playback completion. Notes are incomplete while pending or failed jobs remain.
  */
 
 const { WATCH_STATUS, NOTE_STATUS, LEARNING_STATUS } = require('../contracts');
 
-/** 观看状态门槛：课程完成规格要求主内容覆盖率至少 85%。 */
+/** Viewing threshold: the course-completion specification requires at least 85% coverage of the main content. */
 const DEFAULT_MAIN_CONTENT_THRESHOLD = 85;
 
 /**
  * @param {object} input
- * @param {number} input.durationMs 视频总时长
- * @param {Array<{startMs:number,endMs:number}>} input.watchedRanges 已观看区间并集
- * @param {boolean} input.naturallyEnded 是否自然播放结束（非拖动）
- * @param {number} input.pendingJobs 未完成的任务数
- * @param {number} input.failedJobs 明确失败的任务数
- * @param {number} [input.totalJobs] 本会话应产生的片段总数
- * @param {boolean} [input.reviewed] 是否完成过一次主动复习
- * @param {number} [input.mainContentThreshold] 主内容阈值百分比
+ * @param {number} input.durationMs Total video duration in milliseconds.
+ * @param {Array<{startMs:number,endMs:number}>} input.watchedRanges Union of watched intervals.
+ * @param {boolean} input.naturallyEnded Whether playback ended naturally rather than by seeking.
+ * @param {number} input.pendingJobs Number of unfinished jobs.
+ * @param {number} input.failedJobs Number of explicitly failed jobs.
+ * @param {number} [input.totalJobs] Total number of segments expected from this session.
+ * @param {boolean} [input.reviewed] Whether at least one deliberate review has been completed.
+ * @param {number} [input.mainContentThreshold] Main-content coverage threshold in percent.
  */
 function evaluateCompletion(input) {
   const {
@@ -62,7 +62,7 @@ function evaluateCompletion(input) {
     learningStatus = LEARNING_STATUS.NOT_REVIEWED;
   }
 
-  // 课程级状态：观看与笔记都完成才算课程完成；学习复习单独记录。
+  // Course completion requires both viewing and note production to be complete; study/review progress is recorded separately.
   const courseCompleted = watchStatus === WATCH_STATUS.COMPLETE && noteStatus === NOTE_STATUS.COMPLETE;
 
   return {
@@ -80,7 +80,7 @@ function evaluateCompletion(input) {
   };
 }
 
-/** 写入 frontmatter 的扁平视图。不写 progress:100，只写真实覆盖率。 */
+/** Flatten completion state for frontmatter. Persist actual coverage; never write a fabricated progress: 100. */
 function toFrontmatterFields(result) {
   return {
     course_status: result.courseCompleted ? 'completed' : 'in-progress',
@@ -91,10 +91,10 @@ function toFrontmatterFields(result) {
   };
 }
 
-/** 本地日期 YYYY-MM-DD；不用 UTC，避免中国时区在晚上写成前一天。 */
+/** Return a local YYYY-MM-DD date rather than UTC, which can shift the date near midnight in the user's timezone. */
 function localDateString(ms = Date.now()) {
-  // 非法时间必须落到"今天"，不能写出 NaN-NaN-NaN：这个字符串会进 frontmatter
-  // 的复习计划字段，写成 NaN 之后用户查不出是哪一步错的。
+  // Invalid input must fall back to today's date rather than producing NaN-NaN-NaN in frontmatter.
+  // A malformed review-plan date would be difficult for users to diagnose.
   const safeMs = Number.isFinite(ms) ? ms : Date.now();
   const date = new Date(safeMs);
   if (Number.isNaN(date.getTime())) return localDateString(Date.now());
@@ -105,12 +105,12 @@ function localDateString(ms = Date.now()) {
 }
 
 /**
- * 下次复习日期：默认一天后，后续可扩展成 1/3/7/14 天阶梯。
+ * Calculate the next review date: default to one day later, with room to add a 1/3/7/14-day schedule.
  *
- * 必须按**本地日历日**递增，不能用固定 86_400_000ms 加天数再转本地日期：
- * 跨夏令时切换日一天只有 23 或 25 小时，"now + 86400000" 会落到前一天或
- * 后一天，于是复习计划错一天。Date#setDate() 走的是日历运算，正午时刻
- * 也避开 00:00 附近的 DST 缺口。
+ * Increment by local calendar days rather than adding a fixed 86,400,000 ms and then converting to a local date:
+ * a daylight-saving transition day may contain only 23 or 25 hours, so adding 86,400,000 ms can land on the previous or
+ * following date and shift the review schedule. Date#setDate() performs calendar arithmetic, and using noon
+ * also avoids daylight-saving gaps near midnight.
  */
 function reviewDueFrom(nowMs = Date.now(), days = 1) {
   const step = Number.isFinite(days) ? Math.trunc(days) : 1;

@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * Home 六项快速操作的真机可用性验收（#21 / #37）。
+ * Real-device usability acceptance test for the six Home quick actions (#21 / #37).
  *
- * 用户反馈的核心是"AI 说做完了，实际一点不对"。所以这里不看源码里有没有命令表，
- * 而是在真实 Obsidian 里逐条问宿主：这个命令**现在**能不能执行。
+ * The core user complaint was "the AI says it finished, but nothing actually works." Do not inspect whether a command table exists in source;
+ * ask the actual Obsidian host whether each command **can execute now**.
  *
- * 判据分三层，逐层收紧：
- *   1. 命令在 commandPalette 里真实存在（findCommand 返回值非空）；
- *   2. Home 渲染出的按钮处于可用态（非 disabled、aria-disabled=false）；
- *   3. 真的点下去，宿主返回成功（executeCommandById 返回非 false）。
+ * Use three increasingly strict checks:
+ *   1. The command exists in `commandPalette` (`findCommand` returns a value).
+ *   2. The button rendered in Home is enabled (`disabled` is false and `aria-disabled` is false).
+ *   3. Click the button and verify that the host reports success (`executeCommandById` does not return `false`).
  *
- * 第 3 层会真的打开文件/白板/浏览器，所以每步之后都做清理，不把状态留给用户。
- * 安全边界：只连隔离库 vm-isolated-vault。
+ * The third check actually opens files, boards, or browser views, so clean up after every step and do not leave state behind for the user.
+ * Safety boundary: connect only to the isolated vault `vm-isolated-vault`.
  */
 
 const path = require('node:path');
@@ -39,7 +39,7 @@ const EXPECTED = [
     console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ` — ${detail}` : ''}`);
   };
 
-  // 先打开 Home 视图，拿到真实渲染出来的按钮
+  // Open the Home view first and inspect the buttons that were actually rendered.
   const opened = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     if (!p) return { ok: false, reason: 'plugin not loaded' };
@@ -50,9 +50,9 @@ const EXPECTED = [
   })()`).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
   check('Home 视图能打开', opened.ok, opened.ok ? `leaves=${opened.leaves}` : opened.reason);
 
-  // 逐条核对：命令存在 + 按钮可用。
-  // 期望的 id 从**产品自己的解析结果**取，而不是探针里另写一份——
-  // 另写一份正是本脚本第一版的问题：产品已支持候选命令，探针却还按旧 id 判定失败。
+  // Verify each command exists and its button is enabled.
+  // Obtain expected IDs from the **product's own resolution result**, not from a second hard-coded list in the probe.
+  // A duplicate list caused the first version of this probe to fail: the product supported fallback commands, but the probe still expected the old IDs.
   const probe = await cdp.evaluate(`(() => {
     const candidates = ${JSON.stringify(EXPECTED)};
     const leaves = app.workspace.getLeavesOfType('video-margin-home');
@@ -93,7 +93,7 @@ const EXPECTED = [
           : `宿主里没有 ${cmd.candidates.join(' / ')}`,
       );
     }
-    // 按钮可用态必须与命令解析结果一致：命令存在而按钮仍灰，就是接缝断了。
+    // Button enabled state must agree with command resolution. A resolved command with a disabled button indicates a broken integration boundary.
     for (const cmd of probe.commands) {
       if (!cmd.exists) continue;
       const button = probe.buttons.find((b) => b.title === cmd.label);
@@ -105,8 +105,8 @@ const EXPECTED = [
     }
   }
 
-  // 真实点击：只点"不会破坏库内容"的少数几条，其余只验证命令可执行性
-  // （新建类命令会在库里留下空文件，验收后立即清理）
+  // Perform real clicks only for the few actions that do not modify vault content; for all others, verify only that the command is executable.
+  // (Creation commands leave empty files in the vault; remove them immediately after the check.)
   const clickResults = await cdp.evaluate(`(async () => {
     const out = [];
     const created = [];
@@ -119,7 +119,7 @@ const EXPECTED = [
         await new Promise((res) => setTimeout(res, 1200));
         const after = app.vault.getFiles().map((f) => f.path);
         const added = after.filter((p) => !before.has(p));
-        // 清理本次新建的文件与空标签
+        // Remove files and empty tabs created by this run.
         for (const p of added) {
           const f = app.vault.getAbstractFileByPath(p);
           if (f) { await app.vault.delete(f); created.push(p); }
@@ -145,12 +145,12 @@ const EXPECTED = [
     }
   }
 
-  // 关闭 Home 与残留标签，恢复干净状态
+  // Close Home and any remaining tabs to restore a clean state.
   await cdp.evaluate(`(async () => {
     for (const leaf of app.workspace.getLeavesOfType('video-margin-home')) leaf.detach();
-    // 关掉本次打开的空标签（只关没有 file 的）
+    // Close the empty tabs opened by this run; close only tabs without an associated file.
     app.workspace.iterateAllLeaves((l) => {
-      if (!l.view?.file && l.view?.getViewType?.() !== 'markdown') { try { l.detach(); } catch (e) { /* 有的 leaf 不能关 */ } }
+      if (!l.view?.file && l.view?.getViewType?.() !== 'markdown') { try { l.detach(); } catch (e) { /* some leaves cannot be closed */ } }
     });
     return true;
   })()`).catch(() => false);

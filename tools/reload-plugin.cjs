@@ -1,11 +1,11 @@
 'use strict';
-// 在隔离库里重新加载插件，让新构建与设置生效。
+// Reload the plugin in the isolated vault so the new build and settings take effect.
 const { listTargets, connect } = require('./cdp-real-course.cjs');
 
 (async () => {
   const pages = (await listTargets()).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  // 主窗口是加载了 app:// 的那个；设置窗口是 about:blank，它的上下文里没有 `app`。
-  // 之前只按"第一个 page"取，打开过设置窗口后就会连错窗口并报 app is not defined。
+  // The main window loads `app://`; the settings window uses `about:blank` and has no `app` in its context.
+  // Selecting the first page connected to the wrong window after the settings window opened, causing `app is not defined`.
   const target = pages.find((t) => /^app:\/\//.test(t.url || ''))
     || pages.find((t) => !/^设置/.test(t.title || ''))
     || pages[0];

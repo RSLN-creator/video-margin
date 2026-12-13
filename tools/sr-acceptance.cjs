@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * 真实 Spaced Repetition 插件验收（Issue #16 的硬证据）。
+ * Acceptance test against the real Spaced Repetition plugin (hard evidence for Issue #16).
  *
- * 这个脚本要回答一个问题：**我们写的卡片文件，真插件到底认不认？**
+ * This script answers one question: **Does the real plugin recognize the card files we generate?**
  *
- * 摸索过程（写在注释里，避免下次再踩）：
- *   - SR 1.15.4 不暴露 `inst.parser` / `inst.store` / `store.deckTree`；
- *   - 真实数据入口是 `inst._dataManager._osrCore`；
- *   - 卡片树在 `core.fullDeckTree`，节点字段是
- *     `deckName` / `newRepItems` / `dueRepItems` / `subdecks` / `parent`；
- *   - 新卡落在 `newRepItems`（不是 `cards`），到期卡在 `dueRepItems`。
+ * Implementation findings (documented here to avoid repeating the investigation):
+ *   - SR 1.15.4 does not expose 'inst.parser', 'inst.store', or 'store.deckTree'.
+ *   - The actual data entry point is 'inst._dataManager._osrCore'.
+ *   - The deck tree is in 'core.fullDeckTree'; node fields are
+ *     'deckName' / 'newRepItems' / 'dueRepItems' / 'subdecks' / 'parent'；
+ *   - New cards are stored in 'newRepItems' (not 'cards'), and due cards are in 'dueRepItems'.
  *
- * 判据（不依赖任何内部方法调用，只读它自己承认的数据）：
- *   1. 我们的 deck 出现在 `fullDeckTree` 里；
- *   2. 卡数与我们写入的分隔符数一致；
- *   3. 卡片的问题面与答案面都非空，且答案里带得出 LaTeX 公式。
+ * Acceptance criteria (read only data exposed by the plugin; do not depend on internal method calls):
+ *   1. Our deck appears in 'fullDeckTree'.
+ *   2. The card count matches the number of separators written by our generator.
+ *   3. Both the question and answer sides are non-empty, and the answer preserves LaTeX formulas.
  *
- * 只读：不触发评分、不改 SR 数据。
+ * Read-only: do not submit ratings or modify SR data.
  */
 
 const fs = require('node:fs');
@@ -48,7 +48,7 @@ const BODY = [
   if (!page) { console.error('没有可连接实例'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  /* ---------- 1. SR 已加载且是真实版本 ---------- */
+  /* ---------- 1. SR is loaded and is the expected real version ---------- */
   const srVersion = await cdp.evaluate(`(() => {
     const id = 'obsidian-spaced-repetition';
     return {
@@ -60,14 +60,14 @@ const BODY = [
   check('Spaced Repetition 已加载且数据核心可用',
     srVersion?.loaded && srVersion?.hasCore, `version=${srVersion?.version}`);
 
-  /* ---------- 2. Video Margin 生成并发布卡片 ---------- */
+  /* ---------- 2. Video Margin generates and publishes cards ---------- */
   const made = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const existing = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE)});
     if (existing) await app.vault.modify(existing, ${JSON.stringify(BODY)});
     else await app.vault.create(${JSON.stringify(NOTE)}, ${JSON.stringify(BODY)});
     const f = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE)});
-    // 先删旧卡，保证测的是这次生成
+    // Remove old cards first so the test covers only this generation.
     if (p.isReviewCardsFile?.(f)) return { error: '笔记路径不该是卡片文件' };
     const cardsPath = p.reviewCardsPath(f);
     const old = app.vault.getAbstractFileByPath(cardsPath);
@@ -89,19 +89,19 @@ const BODY = [
     made?.created && made?.written > 0,
     `${made?.cardsPath}（写入 ${made?.written} 张，分隔符 ${made?.seps}）`);
 
-  /* ---------- 3. 让 SR 同步（它的数据未必实时跟上文件变化）---------- */
+  /* ---------- 3. Synchronize SR (its data may not immediately reflect file changes) ---------- */
   const sync = await cdp.evaluate(`(async () => {
     const inst = app.plugins.plugins['obsidian-spaced-repetition'];
     const core = inst?._dataManager?._osrCore;
     const out = { tried: [] };
-    // 1.15.4 的同步入口挂在 core 上
+    // In version 1.15.4, the synchronization entry point is attached to 'core'.
     for (const m of ['sync', 'syncVault', 'fullSync', 'rebuildDeckTree', 'updateDeckTree']) {
       if (typeof core?.[m] === 'function') {
         try { await core[m](); out.tried.push(m + ':ok'); } catch (e) { out.tried.push(m + ':' + String(e && e.message ? e.message : e)); }
         break;
       }
     }
-    // 也试试 dataManager 层
+    // Also check the 'dataManager' layer.
     if (!out.tried.length) {
       for (const m of ['sync', 'loadData']) {
         if (typeof inst?._dataManager?.[m] === 'function') {
@@ -116,7 +116,7 @@ const BODY = [
   console.log(`同步尝试：${JSON.stringify(sync?.tried)}`);
   await sleep(1200);
 
-  /* ---------- 4. 读 SR 的卡片树，找我们的 deck ---------- */
+  /* ---------- 4. Read the SR deck tree and locate our deck ---------- */
   const tree = await cdp.evaluate(`(() => {
     const core = app.plugins.plugins['obsidian-spaced-repetition']?._dataManager?._osrCore;
     const root = core?.fullDeckTree;

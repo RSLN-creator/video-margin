@@ -1,16 +1,16 @@
 'use strict';
 
 /*
- * 任务恢复界面：只展示 BLOCKED / FAILED，只有用户点击才执行恢复。
+ * Task-recovery UI: show only BLOCKED and FAILED jobs, and recover them only after an explicit user action.
  *
- * 为什么独立成文件：Modal 与 SuggestModal 都依赖 Obsidian，不能放进
- * ui/task-recovery.js 这个纯映射模块；宿主只负责把 coordinator 的
- * requeue / bindTarget / drain 注入进来。
+ * Keep this in a separate file because Modal and SuggestModal depend on Obsidian and cannot belong in
+ * the pure mapping module ui/task-recovery.js. The host injects the coordinator's
+ * requeue, bindTarget, and drain operations.
  *
- * 约束：
- *   - 不自动重试、不后台轮询；
- *   - 绑定目标失败时不排空队列，错误原样显示；
- *   - 恢复成功才关闭对话框。
+ * Invariants:
+ * - Do not retry automatically or poll in the background.
+ * - If target binding fails, do not drain the queue; display the original error.
+ * - Close the dialog only after recovery succeeds.
  */
 
 const { Modal, Notice, SuggestModal, Setting } = require('obsidian');
@@ -46,7 +46,7 @@ class NotePickerModal extends SuggestModal {
   }
 
   onClose() {
-    // 取消选择也要解除调用方的等待；否则恢复按钮会一直处于忙碌态。
+    // Cancelling the selection must also resolve the caller's pending wait; otherwise the recovery button stays busy.
     this.settle(null);
   }
 }

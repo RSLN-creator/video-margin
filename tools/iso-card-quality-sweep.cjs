@@ -1,6 +1,6 @@
 'use strict';
 /*
- * 在其他真实课程笔记上复核同一个判据，避免只对一篇调参。
+ * Re-check the same criteria on other real course notes so they are not tuned to a single note.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -29,11 +29,11 @@ for (const name of files) {
     const f = String(u.question || u.name || '');
     const problems = [];
     if (!ans) problems.push('答案为空');
-    // 答案像注记
+    // the answer looks like a transcript note
     if (/^[（(]\s*(?:字幕|听写|转写)/.test(ans)) problems.push('答案是转写注记');
-    // 答案像疑问
+    // the answer looks like a question
     if (/(?:什么|多少|怎样|如何)[？?]?$/.test(ans)) problems.push('答案是疑问句');
-    // 概念名是整句
+    // the concept name is a full sentence
     if (/就是|意味着|成正比|与.+有关/.test(u.name)) problems.push('概念名是整句');
     if (/^\s*\d+(?:\.\d+)*\s/.test(u.name)) problems.push('概念名是章节标题');
     if (problems.length) bad.push({ file: name, name: u.name, problems, ans: ans.slice(0, 40) });

@@ -9,15 +9,15 @@ function getRecentMarkdownFiles(vault, limit = 8) {
 }
 
 /*
- * Home 的六项快速操作。
+ * The six quick actions on Home.
  *
- * `ids` 是**候选命令**，不是单一命令名。原因（真机实测 1.15.1）：
- * 核心命令的 id 会随版本改名，写死一个就在别的版本上变成灰按钮。
- * 例如"新建数据库"A 写的是 `bases:create-new-base`，而 1.15.1 实际是
- * `bases:new-file`——按钮长期不可用，界面上只表现为"点不动"。
+ * `ids` contains **candidate command IDs**, not a single command name. Reason (observed on Obsidian 1.15.1):
+ * Core command IDs can change between versions; hard-coding one can leave the button disabled on another version.
+ * For example, the "Create database" action used `bases:create-new-base`, while 1.15.1 actually uses
+ * `bases:new-file`; the button remained unavailable and simply appeared unresponsive.
  *
- * 解析规则：按顺序找第一个在宿主里真实存在的命令。全都不存在才算不可用，
- * 此时 reason 要说出"这个能力需要哪个核心插件"，不能只说"命令未注册"。
+ * Resolution rule: select the first candidate command that actually exists in the host. The action is unavailable only if none exist.
+ * In that case, `reason` must identify the required core plugin instead of merely saying that the command is not registered.
  */
 const HOME_ACTIONS = Object.freeze([
   {
@@ -54,10 +54,10 @@ const HOME_ACTIONS = Object.freeze([
 ]);
 
 /**
- * 解析可用状态。
+ * Resolve whether the action is available.
  *
- * 返回的 `id` 是**实际命中的那个命令**：宿主上可能只有候选里的某一个，
- * 点击时必须执行真实存在的那条，否则按钮看起来可用、点下去什么也没发生。
+ * The returned `id` is **the command that actually matched**. The host may expose only one of the candidates,
+ * so the click handler must execute the existing command; otherwise the button looks enabled but does nothing.
  */
 function getQuickActionStates(findCommand) {
   return HOME_ACTIONS.map((action) => {
@@ -106,8 +106,8 @@ function getRecentCourseFiles(vault, metadataCache, noteBindings = {}, limit = 8
 
 
 /**
- * 返回已经到期的课程笔记。这里只读取插件写入的 review_due，
- * 不把建议性的 review_plan 冒充成已接入的自动间隔调度。
+ * Return course notes that are already due. Read only `review_due`, which the plugin writes,
+ * and do not present the advisory `review_plan` as an implemented automatic spaced-repetition scheduler.
  */
 function getDueReviewFiles(vault, metadataCache, now = Date.now(), limit = 5) {
   const today = localDateString(now);

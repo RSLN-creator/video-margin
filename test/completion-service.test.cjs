@@ -236,23 +236,23 @@ test('started_at 用首个真实播放采样日期，不用完成日', async () 
 
 // Regression: fixed 24-hour arithmetic must not shift local review dates across DST.
 test('reviewDueFrom 按本地日历日递增，跨夏令时不错一天', { skip: process.platform === 'win32' ? false : false }, () => {
-  // 用 Intl 确认当前进程时区是否真的会切换；不会切换时退化为日历一致性检查。
+  // Use `Intl` to verify that the process timezone actually changes; otherwise fall back to calendar-consistency checks.
   const probe = new Date(2026, 0, 1).getTimezoneOffset();
   const probeSummer = new Date(2026, 6, 1).getTimezoneOffset();
   const hasDst = probe !== probeSummer;
 
   assert.equal(reviewDueFrom(new Date(2026, 5, 10, 9, 0).getTime(), 0), '2026-06-10', 'days=0 是当天');
   assert.equal(reviewDueFrom(new Date(2026, 5, 10, 9, 0).getTime(), 1), '2026-06-11', '次日按日历日');
-  // 月末/年末进位走 Date#setDate()，不是手算月份
+  // Month-end and year-end rollover must use `Date#setDate()`, not manual month arithmetic.
   assert.equal(reviewDueFrom(new Date(2026, 11, 31, 23, 30).getTime(), 1), '2027-01-01', '跨年进位');
   assert.equal(reviewDueFrom(new Date(2026, 1, 28, 23, 30).getTime(), 1), '2026-03-01', '非闰年 2 月进位');
 
   if (!hasDst) return;
-  // 春季切换日（23:30 起算）：旧实现会给出 03-09。
+  // Spring transition day (starting at 23:30): the previous implementation returned 03-09.
   assert.equal(reviewDueFrom(new Date(2026, 2, 7, 23, 30).getTime(), 1), '2026-03-08', '春季 DST 边界只前进一个日历日');
-  // 秋季切换日（00:30 起算）：旧实现会给出 11-01。
+  // Fall transition day (starting at 00:30): the previous implementation returned 11-01.
   assert.equal(reviewDueFrom(new Date(2026, 10, 1, 0, 30).getTime(), 1), '2026-11-02', '秋季 DST 边界只前进一个日历日');
-  // 阶梯 1/3/7/14 跨同一段边界仍逐级正确
+  // The 1/3/7/14-day schedule must remain correct across the same calendar boundary.
   assert.deepEqual(
     [1, 3, 7, 14].map((d) => reviewDueFrom(new Date(2026, 2, 7, 23, 30).getTime(), d)),
     ['2026-03-08', '2026-03-10', '2026-03-14', '2026-03-21'],

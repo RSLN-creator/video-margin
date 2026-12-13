@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 视觉资产协调层。
+ * Tests for the visual-asset coordinator.
  *
- * 这一层的失败方式都很"安静"：返回一个指向不存在文件的资产、把配额超限说成
- * "这张图没价值"、取消之后继续落盘。用户看到的是一篇引用了坏图片的笔记，
- * 而账本上一切正常。所以下面重点断言**失败时到底返回了什么**，
- * 而不只是断言"抛了错"。
+ * Failures at this layer can be silent: returning an asset that points to a missing file, treating quota exhaustion as
+ * "this image is not useful", or persisting another image after cancellation. The user sees a note with a broken image reference
+ * while the ledger appears healthy. These tests therefore assert exactly what is returned on failure,
+ * rather than merely asserting that an exception was thrown.
  */
 
 const assert = require('node:assert/strict');
@@ -19,15 +19,15 @@ const completeness = require('../ai/visual-completeness');
 const { VISUAL_SOURCE, VISUAL_KIND, validateVisualRegion, createCropCandidate, createVisualRegion, cropCandidateId } = require('../contracts');
 
 /* ------------------------------------------------------------------ */
-/* 假件                                                                */
+/* Mocks and stubs                                                        */
 /* ------------------------------------------------------------------ */
 
-/** 真实 PNG 头（1×1 透明 PNG），用于让 sniffImageMime 认得出格式。 */
+/** Valid 1x1 transparent PNG bytes recognized by sniffImageMime. */
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
-/** 真实 JPEG 头（FF D8 FF E0 ...）。 */
+/** Valid JPEG signature bytes (FF D8 FF E0 ...). */
 const JPEG_HEAD = Buffer.concat([
   Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
   Buffer.alloc(32, 0),
@@ -55,7 +55,7 @@ function memoryStore({ quota = 512 * 1024 * 1024, used = 0, writeError = null } 
   return { store, files, dirs };
 }
 
-/** 裁剪器：把候选矩形编码进返回字节，便于断言"裁的是这一块"。 */
+/** Test cropper that encodes the candidate rectangle into returned bytes so tests can verify which region was cropped. */
 function fakeCropper({ mime = 'image/png', bytes = PNG_1X1, fail = null, onCall = null } = {}) {
   return {
     calls: [],
@@ -108,7 +108,7 @@ function makeCoordinator({
 }
 
 /* ------------------------------------------------------------------ */
-/* 成功落盘                                                            */
+/* Successful persistence                                                  */
 /* ------------------------------------------------------------------ */
 
 test('成功落盘：返回可引用的 video_crop 资产，字段齐全', async () => {
@@ -232,7 +232,7 @@ test('成功落盘：多种候选各自落盘，资产数量与候选数一致',
 });
 
 /* ------------------------------------------------------------------ */
-/* 裁剪器失败                                                          */
+/* Cropper failures                                                        */
 /* ------------------------------------------------------------------ */
 
 test('裁剪器抛错：如实返回 CROP_FAILED，不产生资产也不留文件', async () => {
@@ -271,7 +271,7 @@ test('裁剪器返回空字节：返回 CROP_INVALID，不落盘空文件', asyn
 });
 
 /* ------------------------------------------------------------------ */
-/* 非法图片格式                                                        */
+/* Invalid image formats                                                   */
 /* ------------------------------------------------------------------ */
 
 test('非法图片格式：裁剪器返回 HTML 时按魔数拒绝，不落盘', async () => {
@@ -291,7 +291,7 @@ test('格式嗅探优先于裁剪器自报的 mime（PNG 字节不能存成 .jpg
     courseKey: 'c', frameBuffer: PNG_1X1, frameEvidenceId: 'evidence-frame-1000', atMs: 1000, candidates: [makeCandidate()],
   });
   assert.equal(result.ok, true);
-  // 自报 jpeg、实际 PNG → 必须按 PNG 命名
+  // The cropper declares JPEG but returns PNG bytes; the persisted extension must follow the detected PNG format.
   assert.match(result.assets[0].path, /\.png$/);
   assert.equal(result.assets[0].provenance.frameMime, 'image/png');
 });
@@ -318,7 +318,7 @@ test('JPEG 裁剪结果正常落盘为 .jpg', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 配额                                                                */
+/* Quota                                                                   */
 /* ------------------------------------------------------------------ */
 
 test('配额超限：返回 QUOTA_EXCEEDED，不谎报成功', async () => {
@@ -333,7 +333,7 @@ test('配额超限：返回 QUOTA_EXCEEDED，不谎报成功', async () => {
 });
 
 test('配额超限：部分候选成功后超限，如实分开报告可用资产与失败', async () => {
-  // 配额刚好够第一张：第一张成功、其余超限
+  // The quota is sufficient for only the first image: the first save succeeds and subsequent candidates exceed the quota.
   const { coordinator } = makeCoordinator({ storeOpts: { quota: PNG_1X1.length * 2 + 20 } });
   const candidates = [
     makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 }),
@@ -360,7 +360,7 @@ test('落盘抛非配额错误：返回 SAVE_FAILED 并保留原因', async () =
 });
 
 /* ------------------------------------------------------------------ */
-/* 取帧失败                                                            */
+/* Frame extraction failures                                               */
 /* ------------------------------------------------------------------ */
 
 test('读不到原始帧：返回 FRAME_UNREADABLE，不去裁剪', async () => {
@@ -407,7 +407,7 @@ test('空候选列表：ok 且 skipped，不算失败', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 取消                                                                */
+/* Cancellation                                                            */
 /* ------------------------------------------------------------------ */
 
 test('取消：signal 已中止时立即返回 CANCELLED，不裁剪不落盘', async () => {
@@ -435,7 +435,7 @@ test('取消：中途取消时返回已落盘资产，不删也不谎报全部�
   coordinator.cropper = {
     async crop() {
       count += 1;
-      // 第二次进入裁剪前取消：第一张已真正落盘，第二张不该继续
+      // Cancel before the second crop begins: the first asset is already persisted, but the second candidate must not proceed.
       if (count === 2) controller.abort();
       return { buffer: Buffer.concat([PNG_1X1, Buffer.from(String(count))]), mime: 'image/png' };
     },
@@ -467,7 +467,7 @@ test('取消：裁剪器抛 AbortError 时报告 CANCELLED 而非裁剪失败', 
 });
 
 /* ------------------------------------------------------------------ */
-/* 幂等                                                                */
+/* Idempotency                                                             */
 /* ------------------------------------------------------------------ */
 
 test('幂等：同一候选重复调用只产生一份文件与一条资产', async () => {
@@ -502,7 +502,7 @@ test('幂等：同一批里重复出现的候选只处理一次', async () => {
 
 test('幂等：内容相同但 visualId 不同时各自保留身份、复用同一文件', async () => {
   const { coordinator, files } = makeCoordinator();
-  // 裁剪器对两块不同区域返回同样的字节（真实场景：两块空白区域）
+  // The cropper returns identical bytes for two different regions, as can happen when both regions contain blank space.
   coordinator.cropper = { crop: async () => ({ buffer: PNG_1X1, mime: 'image/png' }) };
   const a = makeCandidate({ x: 0.05, y: 0.1, w: 0.3, h: 0.15 });
   const b = makeCandidate({ x: 0.4, y: 0.1, w: 0.3, h: 0.15 });
@@ -530,7 +530,7 @@ test('幂等：不同课程各自独立，不复用别的课程的路径', async
 });
 
 /* ------------------------------------------------------------------ */
-/* 状态回调与失败留痕                                                  */
+/* Status callbacks and failure records                                    */
 /* ------------------------------------------------------------------ */
 
 test('状态回调：报告裁剪与完成阶段', async () => {
@@ -566,7 +566,7 @@ test('失败留痕：非致命失败进入 failures 列表并回调 onError', as
 });
 
 /* ------------------------------------------------------------------ */
-/* plan：从任务与证据包规划候选                                        */
+/* Plan candidates from the task and evidence package                      */
 /* ------------------------------------------------------------------ */
 
 test('plan：按帧分组产出候选，并把不可用候选记进 rejected', async () => {
@@ -576,7 +576,7 @@ test('plan：按帧分组产出候选，并把不可用候选记进 rejected', a
   };
   const layouts = {
     'evidence-frame-1000': {
-      // 像素坐标必须与帧尺寸一起给：规划层拒绝猜帧大小
+      // Pixel coordinates must be accompanied by frame dimensions; the planner must not guess the frame size.
       frameWidth: 1280,
       frameHeight: 720,
       coordSpace: 'pixel',
@@ -610,7 +610,7 @@ test('plan：完整性判定全拒时回退整帧，并通过 planner 构造（�
       textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.3, h: 0.1 }, text: '1、题' }],
     },
   };
-  // 低分辨率（320×180）+ 无其它证据 → 全部候选被拒
+  // A low-resolution 320x180 frame with no supporting evidence must cause all candidates to be rejected.
   const result = await coordinator.plan({}, bundle, { layouts });
   const frame = result.frames[0];
   assert.equal(frame.fallback, 'full-frame');
@@ -846,14 +846,14 @@ test('plan：低置信候选被标记待复核而不是静默当成高置信', a
   const bundle = { frames: [{ evidenceId: 'e1', atMs: 1000, path: 'a.png', sha256: 'x' }] };
   const result = await coordinator.plan({}, bundle, {
     layouts: { e1: { textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.4, h: 0.1 }, text: '一道题' }] } },
-    evidence: { e1: { frameWidth: 1280, frameHeight: 720 } }, // 只有尺寸，其余证据缺失
+    evidence: { e1: { frameWidth: 1280, frameHeight: 720 } }, // size only; the rest of the evidence is missing
   });
   const frame = result.frames[0];
   assert.ok(frame.needsReview.length >= 1, '缺证据时应收但不高置信');
 });
 
 /* ------------------------------------------------------------------ */
-/* 构造校验                                                            */
+/* Construction validation                                                 */
 /* ------------------------------------------------------------------ */
 
 test('构造：缺依赖立即报错，不留下半装配实例', () => {

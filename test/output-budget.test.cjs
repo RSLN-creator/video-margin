@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 输出预算必须够用，且**只有一个来源**（Issue #6）。
+ * The output budget must be sufficient and have **a single source of truth** (Issue #6).
  *
- * 真实缺陷三次：
- *   1. effort=high 时 reasoning token 也计入 max_tokens=1200，思考一长正文就没空间；
- *   2. 即使 effort=none，一段 12–13 条字幕 + JSON 外壳也会超过 1200；
- *   3. 预算散落在三处（生产适配器、整理链路、Golden Set），改一次只改一处，
- *      文档里"生产=1200"因此变成假事实。
+ * Three observed regressions:
+ *   1. With `effort=high`, reasoning tokens also counted toward `max_tokens=1200`, leaving no room for the response when reasoning was long.
+ *   2. Even with `effort=none`, 12–13 caption entries plus the JSON wrapper could exceed 1,200 tokens.
+ *   3. The budget was duplicated in three places (production adapter, note pipeline, and Golden Set), so changing one copy left the others untouched.
+ *      The documented claim that production used 1,200 tokens therefore became false.
  *
- * 因此这里的断言方向从"源码里那个数字够大"改为"那个数字只能来自配置工厂"：
- * 数字本身由 `ai/model-request-config` 的档位表决定，测试断言**解析结果**与
- * **没有第二处字面量**。前者是用户可见的后果，后者是 issue 的验收条件。
+ * The assertions therefore changed from checking that a source-code number is large enough to requiring that the value come only from the configuration factory:
+ * The value itself is determined by the profiles in `ai/model-request-config`; tests assert the **resolved value** and
+ * **the absence of a second literal**. The former is user-visible behavior; the latter is the issue's acceptance criterion.
  */
 
 const assert = require('node:assert/strict');
@@ -29,8 +29,8 @@ test('生产跟随的 max_tokens 不低于 4000（历史触顶下限）', () => 
 });
 
 test('思考模式与非思考模式用同一个预算（不许只改一条分支）', () => {
-  // 曾出现过 max_tokens 只在 thinking 分支设置，非思考分支仍是 1200。
-  // 现在预算不按分支走，两条分支必须得到同一个值。
+  // Previously, `max_tokens` was set only in the thinking branch, leaving the non-thinking branch at 1,200.
+  // The budget is no longer branch-dependent; both paths must resolve to the same value.
   const none = resolveModelRequestConfig({ task: 'follow', settings: { effort: 'none' } });
   const high = resolveModelRequestConfig({ task: 'follow', settings: { effort: 'high' } });
   assert.equal(none.maxTokens, high.maxTokens,
@@ -38,14 +38,14 @@ test('思考模式与非思考模式用同一个预算（不许只改一条分�
 });
 
 test('适配器不再自己写 max_tokens 字面量，而是走配置工厂', () => {
-  // issue 的验收条件："全仓受版本控制的源码里，max_tokens 字面量只出现在配置工厂内"。
+  // Issue acceptance criterion: the `max_tokens` literal may appear only in the configuration factory across tracked source files.
   assert.equal(/max_tokens:\s*\d+/.test(src), false,
     '适配器里不应再有 max_tokens 数字字面量；预算归 ai/model-request-config');
   assert.match(src, /resolveModelRequestConfig\(\{\s*task:\s*'follow'/, '必须通过工厂解析预算');
 });
 
 test('未知任务类型显式失败，不静默退回默认档', () => {
-  // 静默默认正是"某条新链路悄悄用了错的预算"的成因。
+  // A silent default is exactly how a new path can quietly use the wrong budget.
   assert.throws(
     () => resolveModelRequestConfig({ task: '不存在的任务' }),
     /未知的模型任务类型/,
@@ -60,7 +60,7 @@ test('maxTokens 不接受调用方覆盖（否则单一来源退化成默认值 
 });
 
 test('每个档位都写明了数值依据', () => {
-  // issue 要求"每档数值必须有依据：要么是当前值，要么给出实测对照"。
+  // The issue requires evidence for every profile value: either the current documented value or a measured comparison.
   for (const [name, profile] of Object.entries(TASK_PROFILES)) {
     assert.ok(Number.isInteger(profile.maxTokens) && profile.maxTokens > 0, `${name} 必须有正整数预算`);
     assert.ok(typeof profile.source === 'string' && profile.source.length > 10,
@@ -83,11 +83,11 @@ test('截断识别与 BLOCKED 保护仍在', () => {
 });
 
 test('全仓受控源码里 max_tokens 数字字面量只出现在配置工厂内', () => {
-  // issue #6 的验收条件原文："全仓受版本控制的源码里，max_tokens / maxTokens
-  // 字面量只出现在配置工厂内（可用 grep 断言）"。
+  // Issue #6 acceptance criterion: across tracked source files, `max_tokens` / `maxTokens`
+  // literals may appear only in the configuration factory (verifiable with grep).
   //
-  // 排除范围都是"不是源码"的目录：依赖、构建产物、打包副本。
-  // 测试文件本身也排除——它要引用这些数字才能断言（本文件里的 4000 是判据不是配置）。
+  // Exclude directories that do not contain source: dependencies, build artifacts, and bundled copies.
+  // Exclude test files themselves because they must reference numeric values for assertions; the 4,000 in this file is a threshold, not configuration.
   const skip = new Set(['node_modules', 'dist.main.js', 'release', '.git', 'docs', 'test', '_backup', '_work', '_diag']);
   const offenders = [];
   const walk = (dir) => {
@@ -120,7 +120,7 @@ test('覆盖索引已接入 ingest 与提交', () => {
   const coordinator = fs.readFileSync(path.join(__dirname, '..', 'application', 'pipeline-coordinator.js'), 'utf8');
   assert.ok(/this\.coverage\.find/.test(coordinator), 'ingest 必须查覆盖');
   assert.ok(/recordCoverage/.test(coordinator), '提交后必须记覆盖');
-  // 记录必须在 COMMITTED 之后
+  // The record must be written after the task reaches `COMMITTED`.
   const commitIdx = coordinator.indexOf('JOB_STATUS.COMMITTED');
   const recIdx = coordinator.indexOf('this.recordCoverage(job)');
   assert.ok(commitIdx > 0 && recIdx > commitIdx, '覆盖记录必须发生在提交成功之后');

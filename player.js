@@ -2,8 +2,8 @@
 const { ItemView, Modal, Notice, Setting } = require('obsidian');
 const { PLAYER_VIEW_TYPE } = require('./contracts');
 
-// 视图类型标识的唯一属主是 contracts.js（本文件要 require('obsidian')，
-// 而识别媒体视图的适配器不依赖 Obsidian，不能反过来 require 这里）。
+// `contracts.js` is the sole owner of the view-type identifier. This file requires `obsidian`,
+// while the media-view detection adapter is Obsidian-independent and must not require this module.
 const VIEW_TYPE = PLAYER_VIEW_TYPE;
 const VIDEO_EXTENSIONS = /^(mp4|webm|ogv|mov|m4v|mkv)$/i;
 
@@ -13,15 +13,15 @@ async function openVideo(app, source) {
   const leaf = app.workspace.getLeaf('tab');
   if (source.kind === 'bilibili') {
     try {
-      // 不探测 app.internalPlugins 的私有对象结构；直接尝试打开已注册的 Web Viewer。
-      // 视图类型是 Obsidian 内部实现，但 setViewState 是当前桌面版可用的宿主入口。
+      // Do not inspect the private shape of `app.internalPlugins`; try opening the registered Web Viewer directly.
+      // View types are an Obsidian implementation detail, but `setViewState` is the supported host entry point in current desktop versions.
       await leaf.setViewState({ type: 'webviewer', active: true, state: { url: source.url, navigate: true } });
       await app.workspace.revealLeaf(leaf);
       return { kind: 'webviewer' };
     } catch (error) {
       leaf.detach();
       try {
-        // Obsidian 会把 window.open 路由到 Web Viewer（若启用），否则交给系统浏览器。
+        // Obsidian routes `window.open` to Web Viewer when enabled; otherwise it delegates to the system browser.
         window.open(source.url);
       } catch (fallbackError) {
         throw new Error(
@@ -48,7 +48,7 @@ function biliURL(input) {
     const url = new URL(input);
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
 
-    // B 站分享短链：保留在官方短链域名内，让 Web Viewer/浏览器完成跳转。
+    // Keep Bilibili share links on the official short-link domain and let Web Viewer/the browser complete the redirect.
     if (url.hostname === 'b23.tv') {
       const code = /^\/([a-z0-9_-]{4,32})\/?$/i.exec(url.pathname)?.[1];
       return code ? `https://b23.tv/${code}` : '';

@@ -83,7 +83,7 @@ function evaluateFileCompletion({ targetPath, timeline = null, jobs = [], manual
   };
 }
 
-/** 给用户看的阻塞原因；完成时返回空串。 */
+/** User-facing reason a course is blocked from completing; empty string once it is complete. */
 function completionBlockedReason(result) {
   if (!result || result.courseCompleted) return '';
   const parts = [];

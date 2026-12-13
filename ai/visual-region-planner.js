@@ -1,31 +1,31 @@
 'use strict';
 
 /**
- * 视觉区域规划：把一帧的版面线索变成"值得裁剪"的候选区域。
+ * Visual region planner: turn frame-layout cues into crop candidates worth evaluating.
  *
- * 这个模块是什么：**纯几何与排序逻辑**。输入是已经提取好的版面线索
- * （OCR 文本框、图形连通块、播放器 UI 遮挡区），输出是若干归一化候选区域，
- * 每个都经 `contracts.createCropCandidate` 校验并带可解释的评分分项。
- * 它不碰 DOM、canvas、像素数据，也不发请求——那些属于适配器层。
+ * This module contains **pure geometry and ranking logic**. It accepts extracted layout cues
+ * (OCR text boxes, figure components, and player-UI exclusion zones) and returns normalized crop candidates.
+ * Each candidate is validated by `contracts.createCropCandidate` and includes explainable score components.
+ * It does not access the DOM, canvas, pixel data, or network; those are adapter-layer responsibilities.
  *
- * 关键数据流：
- *   layout（坐标空间 + 文本块 + 图形块 + 排除区）
- *     → normalizeLayout（统一成 0..1 归一化，越界即报错）
- *     → mergeTextBlocks（垂直相邻 + 水平重叠 → 题目/文本块）
- *     → 每个块按 base / padded / row / band 四个尺度扩展
- *     → fitRegion（裁到内容带、削掉播放器 UI 边条、丢弃落到水印/黑边的候选）
- *     → scoreRegion（完整性 / 覆盖率 / 居中 / 面积合理性 加权）
- *     → 同 kind 的 NMS 去重 + 按 id 去重 → 按分数排序
+ * Data flow:
+ *   layout (coordinate space + text blocks + figure blocks + exclusion zones)
+ *     -> normalizeLayout (normalize to 0..1; reject out-of-range coordinates)
+ *     -> mergeTextBlocks (merge vertically adjacent, horizontally overlapping blocks into question/text groups)
+ *     -> expand each group at four scales: base / padded / row / band
+ *     -> fitRegion (clip to content bounds, trim player UI bands, and discard candidates covered by watermarks or letterboxing)
+ *     -> scoreRegion (weighted completeness, coverage, centering, and area suitability)
+ *     -> same-kind NMS + ID deduplication -> sort by score
  *
- * 不可违反的约束：
- *   - 坐标一律相对**原始视频帧**归一化（0..1）。像素坐标必须带 frameWidth/frameHeight
- *     才能换算；缺尺寸直接报错，绝不猜测帧大小（猜错会让所有区域系统性偏移）。
- *   - 越界超过 REGION_EPSILON 一律报错而不是夹取：越界说明上游坐标空间搞错了，
- *     静默夹取会让全部候选挤在边上，看起来"有结果"其实全错。
- *   - 候选 id 只由帧身份 + 量化区域决定，**不含评分**：评分算法升级不能改变 id，
- *     否则同一区域会被当成新资产重复保存。
- *   - 本模块不判断"这张图能不能写进笔记"——那是 ai/visual-completeness.js 的职责。
- *     这里只负责"值得一试的区域"，多尺度候选是刻意保留的，不是冗余。
+ * Invariants:
+ *   - Coordinates are always normalized (0..1) against the **original video frame**. Pixel coordinates require frameWidth/frameHeight
+ *     for conversion; reject missing dimensions rather than guessing, which would systematically shift every region.
+ *   - Reject coordinates beyond REGION_EPSILON instead of clamping them; an out-of-range value means the upstream coordinate space is wrong,
+ *     and silent clamping would push candidates against the frame edge and produce plausible-looking but incorrect results.
+ *   - Candidate IDs depend only on frame identity and the quantized region, **not the score**. A scoring update must not change the ID,
+ *     or the same region would be persisted as a duplicate asset.
+ *   - This module does not decide whether an image may be embedded in a note; that is the responsibility of ai/visual-completeness.js.
+ *     It only proposes regions worth evaluating. Multiple scales are intentional alternatives, not redundant output.
  */
 
 const {
@@ -37,30 +37,30 @@ const {
   regionIoU,
 } = require('../contracts');
 
-/** 规划算法版本。写进 visualAsset.provenance，用于追溯"这张图是哪版规划裁的"。 */
+/** Planner algorithm version, written to visualAsset.provenance so the crop strategy can be traced. */
 const PLANNER_VERSION = 'visual-region-planner/1';
 
 /**
- * 默认参数。
+ * Default parameters.
  *
- * 为什么是这些数：
- *   - margin 0.02：多尺度里"原始框"那一档由版面框紧贴内容，裁剪会把笔画边缘切掉，
- *     2% 的边距在 1080p 上约 21px，够保住一行字的上下留白，又不会把相邻行带进来。
- *   - nmsIou 0.75：同一图形被两个连通块近似覆盖时 IoU 通常 > 0.8；
- *     0.75 能把这类重复压掉，同时保留"原框 vs 略大框"这种真实不同范围（IoU 常 < 0.7）。
- *   - minSidePx 24：短边不足 24 像素的裁剪在任何显示尺寸下都读不出内容。
- *   - mergeGapRatio 0.6：行间距超过行高的 60% 通常是换段或换块，不该并成同一题。
- *   - mergeOverlapRatio 0.3：左右并排的两栏水平重叠为 0，这条保证不会被并在一起。
- *   - maxFigureTextDensity 0.25：图形块的文字覆盖率超过 1/4 时多半是"整页文字"，
- *     再按图形裁会得到一张和整帧差不多的图，没有裁剪价值。
- *   - exclusionShrinkRatio 0.9：播放器 UI 条通常横贯整个宽度，
- *     用 0.9 判"横贯"既能削掉 UI 条，又不会把局部的角标误判成整条。
- *   - pairMaxGapRatio 0.75：题干与图的间距通常小于一行字高，留到 0.75 倍
- *     较矮者高度仍能配上；再大就跨到下一道题了。
- *   - pairMinOverlapRatio 0.25：题干与图横向至少四分之一重叠才算同一道题。
- *     左右分栏（一段文字、旁边一图）水平重叠常为 0，不该被并成一张。
- *   - pairMargin 0.01：配对框本身已经包住两块，只需极小边距保住笔画。
- *     用 0.02 会把相邻一行的开头带进来，反而制造"误含相邻题"。
+ * Rationale for these values:
+ *   - margin 0.02: the base scale follows the detected content bounds closely and can cut off stroke edges;
+ *     a 2% margin is about 21 px at 1080p, enough to preserve whitespace around a text line without including adjacent lines.
+ *   - nmsIou 0.75: when two detected components cover the same figure, their IoU is usually > 0.8;
+ *     0.75 suppresses these duplicates while preserving genuinely different extents such as a base box versus a slightly larger box (IoU is often < 0.7).
+ *   - minSidePx 24: a crop with a shorter side below 24 px is unreadable at practical display sizes.
+ *   - mergeGapRatio 0.6: a row gap greater than 60% of the line height usually indicates a paragraph or block boundary, not the same question.
+ *   - mergeOverlapRatio 0.3: side-by-side columns have zero horizontal overlap, so this threshold prevents them from being merged.
+ *   - maxFigureTextDensity 0.25: if text covers more than one quarter of a figure block, it is usually a full text page;
+ *     cropping it as a figure would produce an image almost as large as the full frame, with little value.
+ *   - exclusionShrinkRatio 0.9: player UI bars usually span nearly the full width,
+ *     so 0.9 detects them without misclassifying a small corner badge as a full-width bar.
+ *   - pairMaxGapRatio 0.75: the gap between a question and its figure is usually less than one line height; allowing up to 0.75 times
+ *     the shorter block's height captures the pair, while a larger gap risks crossing into the next question.
+ *   - pairMinOverlapRatio 0.25: a question and figure must overlap horizontally by at least one quarter to be treated as a pair.
+ *     Side-by-side columns (text next to a figure) often have zero overlap and must not be combined.
+ *   - pairMargin 0.01: a paired box already contains both blocks, so only a small margin is needed to preserve strokes.
+ *     A margin of 0.02 would include the start of an adjacent line and risk pulling in the next question.
  */
 const DEFAULTS = Object.freeze({
   margin: 0.02,
@@ -80,9 +80,9 @@ const DEFAULTS = Object.freeze({
   exclusionRejectRatio: 0.5,
   maxCandidates: 12,
   weights: Object.freeze({ completeness: 0.4, coverage: 0.25, centering: 0.15, area: 0.2 }),
-  /** 覆盖率归一化目标：区域内被内容占据到这个比例就算"满"。 */
+  /** Normalized coverage target: the fraction of the region that must be occupied by content to count as full. */
   targetFill: 0.6,
-  /** 面积合理性区间：太小没有信息，太大等于没裁。 */
+  /** Area suitability range: too small contains little information; too large is effectively uncropped. */
   idealArea: Object.freeze({ min: 0.03, max: 0.55 }),
 });
 
@@ -92,10 +92,10 @@ const round4 = (value) => Math.round(value * 10000) / 10000;
 const fixed3 = (value) => (Math.round(value * 1000) / 1000).toFixed(3);
 
 /* ------------------------------------------------------------------ */
-/* 坐标与矩形                                                          */
+/* Coordinates and rectangles                                                          */
 /* ------------------------------------------------------------------ */
 
-/** 两个矩形的交集；无交集返回 null（不返回零面积矩形，避免后续当成有效区域）。 */
+/** Intersection of two rectangles; return null when they do not overlap. Do not return a zero-area rectangle that could be treated as valid later. */
 function intersectBox(a, b) {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
@@ -113,7 +113,7 @@ function unionBox(a, b) {
   return { x, y, w: right - x, h: bottom - y };
 }
 
-/** 按比例向外扩展；不在这里夹到 0..1，交给 fitRegion 与 createVisualRegion 统一把关。 */
+/** Expand a rectangle proportionally. Do not clamp it to 0..1 here; fitRegion and createVisualRegion enforce bounds at the appropriate boundary. */
 function expandBox(box, margin) {
   return {
     x: box.x - margin,
@@ -123,7 +123,7 @@ function expandBox(box, margin) {
   };
 }
 
-/** cover 有百分之多少的面积落在 target 里。用于"这个块被区域包全了吗"。 */
+/** Fraction of cover's area that lies inside target. Used to determine whether a region contains an entire block. */
 function coveredFraction(target, cover) {
   const area = areaOf(cover);
   if (area <= 0) return 0;
@@ -131,7 +131,7 @@ function coveredFraction(target, cover) {
   return inter ? areaOf(inter) / area : 0;
 }
 
-/** target 自身有百分之多少被 cover 盖住。用于"排除区占了这个候选多大比例"。 */
+/** Fraction of target's area covered by cover. Used to measure how much of a candidate is obscured by an exclusion zone. */
 function overlapFraction(target, cover) {
   const area = areaOf(target);
   if (area <= 0) return 0;
@@ -139,7 +139,7 @@ function overlapFraction(target, cover) {
   return inter ? areaOf(inter) / area : 0;
 }
 
-/** 水平重叠占较窄者宽度的比例（行内对齐判断）。 */
+/** Horizontal overlap as a fraction of the narrower rectangle's width (for row-alignment checks). */
 function horizontalOverlapRatio(a, b) {
   const width = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
   if (width <= 0) return 0;
@@ -147,7 +147,7 @@ function horizontalOverlapRatio(a, b) {
   return ref > 0 ? width / ref : 0;
 }
 
-/** 垂直重叠占较矮者高度的比例（同行判断）。 */
+/** Vertical overlap as a fraction of the shorter rectangle's height (for same-row checks). */
 function verticalOverlapRatio(a, b) {
   const height = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
   if (height <= 0) return 0;
@@ -156,10 +156,10 @@ function verticalOverlapRatio(a, b) {
 }
 
 /**
- * 把外部 bbox 统一成归一化矩形。
+ * Normalize an external bounding box.
  *
- * `coordSpace` 必须显式给出：OCR 给的是像素，某些版面分析给的是比例。
- * 猜错一次就是全部候选偏移，所以缺 frameWidth/Height 时直接报错。
+ * `coordSpace` must be explicit: OCR usually returns pixels, while some layout analyzers return ratios.
+ * A wrong assumption shifts every candidate, so reject missing frameWidth/frameHeight.
  */
 function normalizeBox(box, { coordSpace = 'normalized', frameWidth = null, frameHeight = null, label = 'bbox' } = {}) {
   if (!box || typeof box !== 'object') throw new Error(`${label} 缺失`);
@@ -180,13 +180,13 @@ function normalizeBox(box, { coordSpace = 'normalized', frameWidth = null, frame
     throw new Error(`未知的 coordSpace：${coordSpace}（只支持 normalized / pixel）`);
   }
 
-  // 超出 1 说明坐标空间或数值本身有问题：宁可报错，也不能夹成一条贴着边缘的假区域。
+  // A value above 1 indicates an invalid coordinate space or value; reject it rather than clamp it into a false edge-hugging region.
   const limit = 1 + REGION_EPSILON;
   if (normalized.x < -REGION_EPSILON || normalized.y < -REGION_EPSILON
     || normalized.x + normalized.w > limit || normalized.y + normalized.h > limit) {
     throw new Error(`${label} 越界：归一化后必须落在 0..1 内（得到 x=${normalized.x.toFixed(4)}, y=${normalized.y.toFixed(4)}, w=${normalized.w.toFixed(4)}, h=${normalized.h.toFixed(4)}）`);
   }
-  // 浮点噪声导致的 -1e-9 这类值夹回合法范围，不让它污染后续 IoU 计算。
+  // Clamp tiny floating-point errors such as -1e-9 back into range so they do not contaminate later IoU calculations.
   return {
     x: clamp01(normalized.x),
     y: clamp01(normalized.y),
@@ -196,17 +196,17 @@ function normalizeBox(box, { coordSpace = 'normalized', frameWidth = null, frame
 }
 
 /**
- * 归一化版面线索。
+ * Normalize layout cues.
  *
- * layout 字段（全部可选，缺省即"没有这类线索"）：
- *   coordSpace   'normalized'（默认）| 'pixel'。所有 bbox 共用同一坐标空间。
- *   contentBox   内容带（去掉黑边后的有效画面）。缺省用整帧。
- *   textBlocks   [{ id?, bbox, text?, kind? }]  OCR/版面分析给出的文本块或文本行。
- *                kind 可给 'question'/'equation'/'text'，不给就按文本内容推断。
+ * Layout fields (all optional; an omitted field means that type of cue is unavailable):
+ *   coordSpace   'normalized' (default) | 'pixel'. All bounding boxes share this coordinate space.
+ *   contentBox   Content bounds after removing letterboxing. Defaults to the full frame.
+ *   textBlocks   [{ id?, bbox, text?, kind? }] Text blocks or text rows returned by OCR/layout analysis.
+ *                kind may be 'question', 'equation', or 'text'; if omitted, infer it from the text content.
  *   figureBlocks [{ id?, bbox, kind?, hint?, textDensity? }]
- *                图形连通块。textDensity 是[0,1]的文字覆盖率，缺省按 0 处理。
+ *                Figure components. textDensity is the text-coverage ratio from 0 to 1 and defaults to 0.
  *   exclusions   [{ bbox, kind: 'player-ui'|'letterbox'|'watermark'|'subtitle'|'other' }]
- *                必须排除的画面区域（player-ui 是控制条、letterbox 是黑边、watermark 是水印）。
+ *                Image regions that must be excluded (player-ui is a control bar, letterbox is a border, and watermark is a watermark).
  */
 function normalizeLayout(layout, { frameWidth = null, frameHeight = null } = {}) {
   const input = layout && typeof layout === 'object' ? layout : {};
@@ -242,7 +242,7 @@ function normalizeLayout(layout, { frameWidth = null, frameHeight = null } = {})
 }
 
 /* ------------------------------------------------------------------ */
-/* 文本块合并                                                          */
+/* Text-block merging                                                          */
 /* ------------------------------------------------------------------ */
 
 function verticalGap(a, b) {
@@ -250,25 +250,25 @@ function verticalGap(a, b) {
 }
 
 /**
- * 两段文字是否属于同一块（同一道题、同一段说明）。
+ * Whether two text regions belong to the same block (the same question or explanatory paragraph).
  *
- * 两个条件必须同时成立：
- *   1. 垂直方向相邻（间距不超过较矮者高度的 mergeGapRatio）；
- *   2. 水平方向对齐（重叠至少占较窄者的 mergeOverlapRatio）。
- * 只看第 1 条会把左右两栏并成一块；只看第 2 条会把整栏并成一块。
+ * Both conditions must hold:
+ *   1. They are vertically adjacent (the gap does not exceed mergeGapRatio times the shorter block's height);
+ *   2. They are horizontally aligned (overlap is at least mergeOverlapRatio times the narrower block's width).
+ * Using only the first condition merges side-by-side columns; using only the second merges an entire column.
  */
 function shouldMerge(a, b, options) {
   const { gapRatio, overlapRatio } = options;
   if (horizontalOverlapRatio(a, b) < overlapRatio) return false;
   const gap = verticalGap(a, b);
   if (gap > gapRatio * Math.max(a.h, b.h)) return false;
-  // 垂直方向互相覆盖超过一半：多半是同一条文字被重复检出，
-  // 合并会得到零增益的并集，留着反而让 NMS 更容易吃掉真正的候选。
+  // If two blocks overlap vertically by more than half, they are likely duplicate detections of the same text line;
+  // merging them adds no useful area and may cause NMS to suppress a valid candidate.
   if (-gap > 0.5 * Math.min(a.h, b.h)) return false;
   return true;
 }
 
-/** 把文本块按"垂直相邻 + 水平对齐"聚成组。迭代到不再变化，避免依赖输入顺序。 */
+/** Group text blocks by vertical adjacency and horizontal alignment. Iterate until stable so results do not depend on input order. */
 function mergeTextBlocks(blocks, { gapRatio = DEFAULTS.mergeGapRatio, overlapRatio = DEFAULTS.mergeOverlapRatio } = {}) {
   const options = { gapRatio, overlapRatio };
   let groups = blocks.map((block) => ({ blocks: [block], box: { ...block.bbox } }));
@@ -292,11 +292,11 @@ function mergeTextBlocks(blocks, { gapRatio = DEFAULTS.mergeGapRatio, overlapRat
 }
 
 /**
- * 文本块的类别。
+ * Classify a text block.
  *
- * 只做"看起来像不像一道题"的确定性判断：题号前缀或问号。
- * 判错的代价有限——类别只影响排序与 UI 展示，不参与"能否写进笔记"的判定
- * （那条由完整性与来源校验决定），所以这里不引入更复杂的语义模型。
+ * Use only deterministic cues to decide whether text resembles a question: a question-number prefix or a question mark.
+ * The cost of misclassification is limited: the kind affects ranking and UI display only, not whether the image may be embedded in a note
+ * (which is decided by completeness and provenance checks), so no more complex semantic model is needed here.
  */
 function inferTextKind(group) {
   const explicit = group.blocks.find((block) => block.kind)?.kind;
@@ -307,7 +307,7 @@ function inferTextKind(group) {
   return VISUAL_KIND.TEXT;
 }
 
-/** 图形块的类别：显式 kind 优先，其次 hint，最后按"大面积低文字密度"当示意图。 */
+/** Figure-block kind: prefer an explicit kind, then hint, and otherwise infer a diagram from large area and low text density. */
 function inferFigureKind(block) {
   if (block.kind && Object.values(VISUAL_KIND).includes(block.kind)) return block.kind;
   if (block.hint && Object.values(VISUAL_KIND).includes(block.hint)) return block.hint;
@@ -315,42 +315,42 @@ function inferFigureKind(block) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 多尺度                                                              */
+/* Multiple scales                                                              */
 /* ------------------------------------------------------------------ */
 
 /**
- * 一行里的其它块：垂直方向与本块有实质重叠（同一视觉行）。
- * 用来把"题目文字"扩成"整行"，避免只裁到半句。
+ * Other blocks in the same row: blocks with meaningful vertical overlap with the current block.
+ * Used to expand a question-text block to the full row instead of cropping only half a sentence.
  */
 function rowNeighbours(base, blocks) {
   return blocks.filter((block) => block.bbox !== base && verticalOverlapRatio(base, block.bbox) >= 0.5);
 }
 
 /**
- * 与一段文字同属"一道题"的图形块：题干与图必须一起裁。
+ * Find figure blocks that belong to the same question as a text block; the question and figure must be cropped together.
  *
- * 为什么需要这一层（Issue #17 的核心缺陷）：
- * 只沿"同一行"扩展时，典型板书布局（题干在上、电路图在下）会被拆成两个候选：
- * 文字候选只有题干、图形候选只有图。二者单独看都"完整"，合起来却是两张
- * 各自残缺的图——用户拿到一张只有干巴巴的图，或一段没有图的题干。
- * 这比裁错更糟：它看起来是对的。
+ * Why this step is needed (the core defect tracked in Issue #17):
+ * Expanding only within the same row splits a common board layout (question above, circuit diagram below) into two candidates:
+ * the text candidate contains only the question, and the figure candidate only the diagram. Each may appear complete in isolation, but together they form two
+ * incomplete crops: a bare diagram or a question without its figure.
+ * This is worse than an obviously bad crop because each result looks plausible.
  *
- * 判据刻意保守（宁可少配对，也不要跨题配对）：
- *   1. 垂直相邻：题干底到图顶的间距不超过二者高度的 pairMaxGapRatio 倍；
- *   2. 水平相接：横向重叠至少占较窄者的 pairMinOverlapRatio，
- *      左右分栏的"这里一段、那里一图"不算同一题；
- *   3. 不跨到下一道题：中间不能夹着别的文字块（那说明图属于下一题）。
+ * The pairing criteria are intentionally conservative: prefer missing a pair over combining content from different questions.
+ *   1. Vertical adjacency: the gap from the bottom of the question to the top of the figure does not exceed pairMaxGapRatio times the shorter height;
+ *   2. Horizontal alignment: horizontal overlap is at least pairMinOverlapRatio of the narrower block;
+ *      side-by-side columns with text in one and a figure in the other are not the same question;
+ *   3. Do not cross into the next question: no other text block may lie between the question and figure, or the figure may belong to the next question.
  *
- * 判错的代价：多带一点无关区域（用户仍能读懂），而不是少带图（读者会误解）。
+ * Cost of a false positive: include a little unrelated area that the reader can still understand, rather than omit a figure and risk misinterpretation.
  */
 function figurePartnersFor(box, context, options) {
   const partners = [];
   for (const figure of context.figureBlocks) {
     const gap = verticalGap(box, figure.bbox);
-    // 只认"上下相邻"，不认左右并排：并排时同排扩展（row 尺度）已经覆盖
+    // Accept only vertical adjacency, not side-by-side pairing; same-row expansion already handles side-by-side blocks.
     if (gap > options.pairMaxGapRatio * Math.max(box.h, figure.bbox.h)) continue;
     if (horizontalOverlapRatio(box, figure.bbox) < options.pairMinOverlapRatio) continue;
-    // 中间夹着别的文字块 → 这张图更可能属于下一道题
+    // Another text block lies between them -> the figure is more likely to belong to the next question.
     const blocker = context.textBlocks.some((line) => {
       if (line.bbox === box) return false;
       const lineGap = verticalGap(box, line.bbox);
@@ -365,11 +365,11 @@ function figurePartnersFor(box, context, options) {
 }
 
 /**
- * 尺度枚举。刻意都保留：哪一档"内容最完整"由完整性判定决定，
- * 规划层只负责把可能性摆全，不替下游拍板。
+ * Enumerate candidate scales and keep them all. Completeness scoring decides which scale contains the most complete content;
+ * the planner exposes the alternatives and leaves the final decision to downstream validation.
  *
- * 新增 `pair` 档：题干 + 属于它的图形块合成一个区域。
- * 这是"题目原图"该有的形态——问题、已知条件、图、标注必须在同一张图里。
+ * The `pair` scale combines a question with the figure that belongs to it.
+ * This is the expected form of a question image: the question, given conditions, figure, and annotations should remain together.
  */
 function scalesFor(base, context, options) {
   const { contentBox, textBlocks, figureBlocks } = context;
@@ -385,14 +385,14 @@ function scalesFor(base, context, options) {
     scales.push({ scale: 'row', box: rowBox });
   }
 
-  // 题干 + 图形成一个整体。顺序放在 band 之前：
-  // band 是"整屏"，它一定更大更保守；pair 才是用户真正想要的题目原图。
+  // Combine the question and figure as one region. Place this scale before band:
+  // band represents the full screen and is always larger and more conservative; pair is the focused image of the question that users actually need.
   const partners = figurePartnersFor(base, context, options);
   if (partners.length) {
     let pairBox = { ...base };
     for (const figure of partners) pairBox = unionBox(pairBox, figure.bbox);
-    // 配对尺度的"支撑内容"必须包含图形块，否则评分把刚包进来的那块图
-    // 当成空白区域扣覆盖率——它明明就是这张图存在的理由。
+    // The support content for the paired scale must include the figure block; otherwise scoring treats the newly included figure
+    // as empty space and penalizes coverage even though it is the reason the paired image exists.
     scales.push({
       scale: 'pair',
       box: expandBox(pairBox, options.pairMargin),
@@ -400,8 +400,8 @@ function scalesFor(base, context, options) {
     });
   }
 
-  // 内容带用"纵向扩到内容带、横向也扩到内容带"：
-  // 讲义一页就是一屏，整带候选是"这一屏内容"的最保守读法。
+  // For the content-band scale, expand both vertically and horizontally to the content bounds:
+  // a slide often fills the screen, so the full content band is the most conservative representation of the page.
   if (areaOf(contentBox) > areaOf(base) * 1.15) {
     scales.push({ scale: 'band', box: { ...contentBox } });
   }
@@ -409,20 +409,20 @@ function scalesFor(base, context, options) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 排除区：裁到内容带 + 削掉边条 + 丢弃不可用的区域                      */
+/* Exclusions: clip to content bounds, trim edge bars, and discard unusable regions                      */
 /* ------------------------------------------------------------------ */
 
 /**
- * 把候选处理成"不含播放器 UI / 黑边"的可用区域。
+ * Convert a candidate into a usable region without player UI or letterboxing.
  *
- * 分三步，对应三种真实形态：
- *   1. 与内容带取交集——黑边、信箱式上下留白在这一步消失；
- *   2. 横贯候选宽度的排除条（控制条、进度条、字幕条）从最近的边切掉——
- *      这类条整体落在画面边缘，切掉它不会伤到内容；
- *   3. 仍然占据候选大半面积的水印/角标：裁不出干净图，直接丢弃。
+ * Use three steps for three observed cases:
+ *   1. Intersect with content bounds to remove black borders and letterboxed margins;
+ *   2. trim exclusions spanning the candidate width (controls, progress bars, subtitle bars) from the nearest edge;
+ *      these bars sit at the frame edge, so trimming them does not remove the content;
+ *   3. discard a candidate if a watermark or badge still covers most of it; a clean crop is not possible.
  *
- * 返回 `dropped` 而不是抛错：单个候选被排除是正常结果，
- * 不是输入错误（输入错误在 normalizeLayout 阶段已经报过了）。
+ * Return `dropped` instead of throwing: excluding one candidate is an expected outcome,
+ * not an input error (invalid input has already been rejected by normalizeLayout).
  */
 function fitRegion(box, context, options) {
   const notes = [];
@@ -462,7 +462,7 @@ function fitRegion(box, context, options) {
       notes.push(`削掉右侧 ${exclusion.kind} 条`);
       continue;
     }
-    // 削不掉的（水印、居中角标）：盖住大半面积就说明这块画面本身不可用。
+    // If an exclusion cannot be trimmed (for example, a watermark or centered badge), discard the candidate when it covers most of the region.
     if (overlapFraction(region, ex) >= options.exclusionRejectRatio) {
       return { region: null, notes: [`${exclusion.kind} 覆盖 ${(overlapFraction(region, ex) * 100).toFixed(0)}%，放弃该区域`] };
     }
@@ -475,17 +475,17 @@ function fitRegion(box, context, options) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 评分                                                                */
+/* Scoring                                                                */
 /* ------------------------------------------------------------------ */
 
 /**
- * 把区域划成四个可解释的分项。
+ * Break the region score into four explainable components.
  *
- * 每个分项都回答一个具体问题，而不是"看起来好不好"：
- *   completeness 完整性：区域把支撑内容包全了吗（内容被切掉是最坏的裁剪）
- *   coverage     覆盖率：区域内真的被内容填满了吗（大片空白等于没裁）
- *   centering    居中：区域中心离画面边缘有多远（贴边多半是控件残片）
- *   area         面积合理性：太小没信息，太大等于没裁
+ * Each component answers a specific question rather than asking whether the crop merely looks good:
+ *   completeness: does the region contain all supporting content? Cutting off content is the worst crop defect.
+ *   coverage: is the region actually filled with content? Large blank areas mean the crop was not useful.
+ *   centering: how far is the region center from the frame edges? Edge-hugging regions are often leftover UI.
+ *   area: is the region a useful size? Too small contains little information; too large is effectively uncropped.
  */
 function scoreRegion(box, support, context, options) {
   const regionArea = areaOf(box);
@@ -537,15 +537,15 @@ function scoreRegion(box, support, context, options) {
 }
 
 /* ------------------------------------------------------------------ */
-/* NMS 与去重                                                          */
+/* NMS and deduplication                                                          */
 /* ------------------------------------------------------------------ */
 
 /**
- * 同类别的高重叠候选只留分数最高的一个。
+ * Keep only the highest-scoring candidate among highly overlapping candidates of the same kind.
  *
- * 为什么只在同 kind 之间做：一道题的文本框和它带来的电路图候选可能天然重叠，
- * 但它们是**两件不同的产物**（整题文字 / 电路局部），互相压掉就丢了一张有用的图。
- * 跨类别的重叠留给完整性判定按"是否误含相邻内容"处理。
+ * Why only within the same kind: a question's text box and its associated circuit-diagram candidate may naturally overlap,
+ * but they are **different outputs** (the full question text and a circuit detail); suppressing one would discard a useful image.
+ * Leave cross-kind overlaps to completeness validation, which checks whether the crop incorrectly includes neighboring content.
  */
 function nonMaximumSuppression(candidates, threshold) {
   const ordered = candidates.slice().sort((a, b) => b.score - a.score
@@ -560,7 +560,7 @@ function nonMaximumSuppression(candidates, threshold) {
   return kept;
 }
 
-/** 同 id 只留分数最高的：不同尺度的浮点结果可能量化到同一个 0.1%，那本来就是同一块区域。 */
+/** For duplicate IDs, keep the highest score. Different scales may quantize to the same 0.1% region, which represents the same crop. */
 function dedupeById(candidates) {
   const byId = new Map();
   for (const candidate of candidates) {
@@ -571,7 +571,7 @@ function dedupeById(candidates) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 主入口                                                              */
+/* Main entry point                                                              */
 /* ------------------------------------------------------------------ */
 
 function pixelSize(region, frameWidth, frameHeight) {
@@ -581,16 +581,16 @@ function pixelSize(region, frameWidth, frameHeight) {
 }
 
 /**
- * 规划一帧的候选区域。
+ * Plan candidate regions for one frame.
  *
  * @param {object} input
- * @param {string} input.frameEvidenceId 原始帧的证据 ID（不是资产哈希）
- * @param {number} input.atMs            该帧的媒体时间（整数毫秒）
- * @param {number|null} [input.frameWidth]  原始帧像素宽
+ * @param {string} input.frameEvidenceId Evidence ID of the original frame (not the asset hash)
+ * @param {number} input.atMs            Media timestamp for the frame, in integer milliseconds
+ * @param {number|null} [input.frameWidth]  Original frame width in pixels
  * @param {number|null} [input.frameHeight]
- * @param {object} [input.layout]       版面线索，见 normalizeLayout
- * @param {object} [input.options]      覆盖 DEFAULTS 的任何一项
- * @returns {Array<object>} 已排序的候选（createCropCandidate 产物）
+ * @param {object} [input.layout]       Layout cues; see normalizeLayout()
+ * @param {object} [input.options]      Any value that overrides DEFAULTS
+ * @returns {Array<object>} Sorted candidates produced by createCropCandidate().
  */
 function planCandidates({
   frameEvidenceId,
@@ -615,8 +615,8 @@ function planCandidates({
     if (!fitted.region) return;
     const region = fitted.region;
 
-    // 短边像素下限：没有帧尺寸时不做这一档过滤（无法判断），
-    // 但会把 frameWidth/Height 留成 null，下游知道"没核对过分辨率"。
+    // Minimum short-side length in pixels. Skip this filter when frame dimensions are unavailable,
+    // but keep frameWidth/frameHeight as null so downstream code knows resolution was not checked.
     const size = pixelSize(region, frameWidth, frameHeight);
     if (size.width !== null && (size.width < opts.minSidePx || size.height < opts.minSidePx)) return;
     const area = areaOf(region);
@@ -648,15 +648,15 @@ function planCandidates({
         ],
       });
     } catch (error) {
-      // 这里不该发生：区域已被 fitRegion 与 area 检查约束过。
-      // 真发生了说明几何计算与契约不一致，宁可让整个规划失败，
-      // 也不能悄悄少给一个候选——调用方会以为"这一帧没有内容"。
+      // This should not happen: fitRegion and the area checks should already constrain the region.
+      // If it does happen, geometry calculations disagree with the contract; fail the entire planning operation
+      // rather than silently omit a candidate and make the caller believe the frame contains no content.
       throw new Error(`候选区域未通过契约校验（${scale}/${kind}）：${error.message}`);
     }
     proposed.push(candidate);
   };
 
-  // ---- 文本块：合并成题目/文本块后多尺度扩展 ----
+  // ---- Text blocks: merge into question/text groups, then expand at multiple scales ----
   const textGroups = mergeTextBlocks(context.textBlocks, {
     gapRatio: opts.mergeGapRatio,
     overlapRatio: opts.mergeOverlapRatio,
@@ -665,13 +665,13 @@ function planCandidates({
     const kind = inferTextKind(group);
     const support = group.blocks.map((block) => block.bbox);
     for (const item of scalesFor(group.box, context, opts)) {
-      // pair 尺度会带上"属于自己的图形块"，支撑内容必须一起并进去，
-      // 否则完整性只看文字、覆盖率把图当空白，配对候选永远排在纯图候选之后。
+      // The pair scale includes its associated figure block; both parts must be included in the supporting content,
+      // or completeness will consider only the text, coverage will treat the figure as blank, and the paired candidate will always rank below the figure-only candidate.
       push(item.box, kind, item.scale, item.support ? support.concat(item.support) : support);
     }
   }
 
-  // ---- 图形块：大面积 + 低文字密度才值得单独裁 ----
+  // ---- Figure blocks: crop separately only when area is large and text density is low ----
   for (const block of context.figureBlocks) {
     if (areaOf(block.bbox) < opts.minFigureArea) continue;
     if (block.textDensity > opts.maxFigureTextDensity) continue;
@@ -689,11 +689,11 @@ function planCandidates({
 }
 
 /**
- * 整帧候选。
+ * Full-frame fallback candidate.
  *
- * 完整性判定给不出可信结果时用它兜底：整帧至少**不会漏掉内容**，
- * 代价是可能带上播放器 UI 与无关区域（那由下游按 alt/来源如实标注）。
- * 分数给 0：它是兜底，不是"和正常候选一样好"。
+ * Use this fallback when completeness validation cannot produce a trustworthy result. The full frame at least **preserves all content**,
+ * at the cost of including player UI or unrelated areas (downstream code must disclose this in alt text and provenance).
+ * Assign a score of 0: this is a fallback, not a candidate of equal quality to normal crops.
  */
 function fullFrameCandidate({ frameEvidenceId, atMs, frameWidth = null, frameHeight = null, kind = VISUAL_KIND.OTHER, reasons = ['整帧回退'] } = {}) {
   const region = createVisualRegion({

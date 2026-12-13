@@ -42,7 +42,7 @@ test('记忆卡每单元一张，输出卡只在有推导/条件/例题时出', 
   const recall = cards.filter((c) => c.kind === 'recall');
   const output = cards.filter((c) => c.kind === 'output');
   assert.equal(recall.length, 4, '四个单元四张记忆卡');
-  // 与运算有推导、公式有条件、例题必出；补集只有定义 → 无输出卡
+  // AND operations with derivations, formulas with conditions, and examples must produce output cards; a complement with only a definition must not.
   assert.equal(output.length, 3);
 });
 
@@ -146,12 +146,12 @@ test('例题问题呈现题目材料并考查求解过程，不在问句和答�
   }]);
   const recall = cards.find((card) => card.kind === 'recall');
   assert.ok(recall);
-  // 题干必须以原文出现且只出现一次：它是材料，不是问题。
+  // The problem statement must appear verbatim and exactly once; it is source material, not the question.
   assert.match(recall.front, /求点电荷的电场强度分布/);
   assert.equal((recall.front.match(/求点电荷的电场强度分布/g) || []).length, 1);
-  // 问句本身要指向"怎么解"，不能只剩材料或让用户复述题目。
+  // The question must ask how to solve the problem; it must not merely repeat the source material or ask the learner to restate the prompt.
   assert.match(recall.front, /独立求解/);
-  // "题目材料："是照抄课本的口语标签，用户明确要求去掉；问句直接从材料进入求解动作。
+  // The legacy "problem material" prefix copied a textbook-style spoken label that the user asked to remove; the question should move directly from the given material to a solving action.
   assert.equal(/题目材料：/.test(recall.front), false, '不得再出现"题目材料："前缀');
   assert.equal(recall.back.includes('题目：'), false);
   assert.match(recall.back, /球对称性/);
@@ -336,10 +336,10 @@ test('牌组按课程/章节使用层级标签，标签切换只影响后续卡�
   const lines = file.split('\n');
   const tags = lines.filter((line) => line.startsWith('#flashcards/'));
 
-  // 课程根标签必须在**文件第一行**。
-  // 真机实测：先前标签放在标题/来源/说明之后（第 7 行），Spaced Repetition 完全不解析
-  // 这份文件——fullDeckTree 里没有本课程牌组，卡片一张都不进复习队列。
-  // 同一个 Vault 里能被识别的旧卡片文件，标签也在第 1 行。
+  // The course-level deck tag must be on the first line of the file.
+  // Real-device test: when the tag appeared after the title, source, and description (around line 7), Spaced Repetition did not parse
+  // the file. The course deck was absent from fullDeckTree and none of its cards entered the review queue.
+  // Existing card files recognized in the same vault also place the tag on line 1.
   assert.equal(lines[0], '#flashcards/电磁场与电磁波',
     '课程根标签必须是第一行，否则 SR 不会把文件解析成卡片');
 
@@ -415,10 +415,10 @@ test('regenerating a reviewed card keeps its exact SM-2/FSRS schedule comments a
 });
 
 test('legacy schedule migration refuses ambiguous duplicate matches and changed questions', () => {
-  // 这个单元必须同时出 recall 与 output 两张卡，否则后面"两份旧副本 = 4 条记录"的
-  // 歧义构造根本不成立：概念单元只有带 conditions/relations/derivation 时才出 output 卡
-  // （见 note/cards.js 的 deservesOutputCard）。缺条件时一份只有 1 张，
-  // 断言 4 条会误报成解析器漏读。
+  // This unit must produce both recall and output cards; otherwise the later scenario involving two old copies and four records
+  // is invalid. A concept unit produces an output card only when conditions, relations, or derivation content exists
+  // (see deservesOutputCard in note/cards.js). Without such content, each copy has only one card, so
+  // expecting four records would falsely report a parser omission.
   const unit = {
     kind: 'concept', name: '电势', definition: '单位正电荷的电势能。',
     conditions: '仅适用于静电场，且取无穷远为零势点。',
@@ -523,17 +523,17 @@ test('legacy example IDs are recovered from the original card marker when metada
 });
 
 /* ------------------------------------------------------------------ */
-/* 同名跨章节：不能合成一条，也不能丢章节归属（#38）                    */
+/* Same concept name in different chapters: do not merge or lose chapter ownership (#38) */
 /* ------------------------------------------------------------------ */
 
 /*
- * 真实场景：同一门课在"静电场"和"电介质"两章各讲一次"电势"。
- * 这曾经被合并成一条，后果是后一章的定义整个消失、卡片也失去章节归属——
- * 而卡片正是靠章节路径决定放进哪个子牌组。修复前重建只产出 1 条，
- * 且 sectionPath 为空；修复后必须是 2 条、各自带自己的章节。
+ * Real scenario: the same course teaches electric potential independently in the Electrostatics and Dielectrics chapters.
+ * These were previously merged into one unit, which erased the later chapter's definition and its chapter ownership.
+ * Chapter paths determine which subdeck receives a card. Before the fix, reconstruction produced only one unit
+ * with an empty sectionPath. The fixed behavior must produce two units, each with its own chapter path.
  *
- * 这里不只断言数量：还要求两章生成**不同**的稳定 ID，
- * 否则重新生成时两张卡会互相覆盖，复习排期照样会丢。
+ * Do not assert only the count; also require distinct stable IDs for the two chapters,
+ * or regeneration could overwrite one card with the other and still lose its review schedule.
  */
 test('同名概念在不同章节各自成卡，且章节归属与稳定身份都不相同', () => {
   const { rebuildFromMarkdown } = require('../domain/course-context');
@@ -582,18 +582,18 @@ test('用 ## 直接分章的笔记也保留章节归属（两种真实写法都�
 });
 
 /* ------------------------------------------------------------------ */
-/* 排期复用的边界：身份变了才重新开始（#38）                            */
+/* Scheduling reuse boundary: restart only when identity changes (#38)          */
 /* ------------------------------------------------------------------ */
 
 /*
- * 这里锁住的是**边界本身**，不是某个实现细节：
- *   - 身份（课程+章节+名字）不变 → 问题面也不变 → 排期必须保留。
- *     即便模型把定义正文改写了，考的还是同一个知识点，不该让用户重学。
- *   - 身份变了（术语改名、换章节）→ 是另一张卡 → 排期不能继承。
+ * This test protects the identity boundary itself rather than a particular implementation detail:
+ * - If identity (course + chapter + name) is unchanged, the card front is unchanged and its schedule must be preserved.
+ *   Even if the model rewrites the definition, the learner is still reviewing the same knowledge point and should not have to start over.
+ * - If identity changes (renamed term or different chapter), it is a different card and must not inherit the old schedule.
  *
- * 之所以值得单列：`card.front` 由身份数据唯一决定，所以 sourceUnitId 命中
- * 就等价于"问题面没变"。曾经设想过再比对一次 front，但那是永远不会触发的死条件。
- * 这条测试防止后人退化——要么改身份规则、要么改 front 规则，二者必须同步。
+ * Keep this as a separate test because card.front is derived entirely from identity data, so a matching sourceUnitId
+ * already means the front is unchanged. An additional front comparison would be a dead condition that can never provide new information.
+ * This prevents regressions: any change to identity rules must be coordinated with changes to the card-front rules.
  */
 test('身份不变则保留排期，身份变（改名/换章节）则重新开始', () => {
   const unit = {
@@ -611,11 +611,11 @@ test('身份不变则保留排期，身份变（改名/换章节）则重新开�
     deck: '电磁场', courseTitle: '电磁场', courseId: 'course-em',
   });
 
-  // 定义正文被模型改写，但术语与章节没变 → 仍是同一个知识点。
+  // The definition text changes, but the term and chapter stay the same; this remains the same knowledge point.
   const rewritten = preserveExistingCardState(render({ ...unit, definition: '改写后的定义正文。' }), file);
   assert.equal(rewritten.preservedScheduleCards, 2, '身份没变就不能让用户重新学同一个知识点');
 
-  // 术语改名 → 不同身份 → 不复用旧排期。
+  // Renaming the term changes identity, so the old review schedule must not be reused.
   const renamed = preserveExistingCardState(
     render({ ...unit, name: '电位', unitId: 'concept-rebuilt-bbbb2222' }),
     file,
@@ -624,12 +624,12 @@ test('身份不变则保留排期，身份变（改名/换章节）则重新开�
 });
 
 /*
- * 问句文案改版必须不丢排期。
+ * Changing question wording must not discard review schedules.
  *
- * 例题卡曾以「题目材料：」开头，用户要求去掉。改文案的直接风险是：
- * 问句变了 → 指纹变了 → 旧卡的 due 注释被当成"这是另一张卡"而丢弃。
- * 好在排期靠 sourceUnitId 关联，不靠问句文本；这条测试把该前提钉住。
- * 若将来有人把 front 也算进身份，这里会立刻红——那正是需要提醒的时刻。
+ * Example cards previously used a legacy problem-material prefix that the user asked to remove. The immediate risk of changing the wording is:
+ * question text changes -> fingerprint changes -> the old due annotation is treated as belonging to a different card and is discarded.
+ * Schedules are linked by sourceUnitId rather than question text; this test protects that contract.
+ * If a future change includes front text in card identity, this test should fail and call attention to the contract change.
  */
 test('去掉「题目材料：」前缀后，旧卡的两张排期都完整保留', () => {
   const unit = {
@@ -640,7 +640,7 @@ test('去掉「题目材料：」前缀后，旧卡的两张排期都完整保�
   const current = renderCards([unit], { deck: 'd', courseTitle: 'd', courseId: 'course-em' }).cards;
   assert.equal(current.length, 2, '前置：例题应出 recall + output 两张');
 
-  // 旧格式：两张卡的问句前面都带「题目材料：」。
+  // Legacy format: both cards used the old problem-material prefix before the question.
   const legacyFile = [
     '#flashcards/d', '',
     '<!-- vm-card:1 id:c:example-rebuilt-x1:recall kind:recall sectionId:sec-1 unitId:example-rebuilt-x1 sourceUnitId:example-rebuilt-x1 -->',
@@ -662,15 +662,15 @@ test('去掉「题目材料：」前缀后，旧卡的两张排期都完整保�
 });
 
 /* ------------------------------------------------------------------ */
-/* 概念卡按"手上有哪份数据"提问，而不是一律问"是什么"（#38）           */
+/* Concept cards ask which evidence is available, not always "what is it?" (#38) */
 /* ------------------------------------------------------------------ */
 
 /*
- * 用户的抱怨是"只问这个概念是什么，没有上下文"。
- * 但"更具体"不能靠编：只有在课堂记录真的给了条件或关系时才能问它们，
- * 否则答案会是空的——那正是"没有答案、没有考查价值的卡"。
+ * User feedback was that the cards asked only what a concept was and provided no context.
+ * Greater specificity must not be invented: ask about conditions or relationships only when the classroom record actually provides them,
+ * or the answer will be empty, producing a card with no answer or assessment value.
  *
- * 这条测试锁的是**分支依据**：问什么由字段存在性决定，不由措辞决定。
+ * This test protects the branch condition: the question type is determined by field presence, not by wording.
  */
 test('概念卡按 conditions / relations 分支提问，都缺时才退回定义题', () => {
   const base = {
@@ -692,31 +692,31 @@ test('概念卡按 conditions / relations 分支提问，都缺时才退回定�
   const plain = ask({});
   assert.match(plain, /定义与物理意义/, '两样都没有时才退回定义题');
 
-  // 三种分支都必须带章节上下文：脱离课程的"X 是什么"正是用户批评的散卡。
+  // All three branches must include chapter context; context-free "What is X?" cards are exactly the disconnected cards the user criticized.
   for (const front of [withConditions, withRelations, plain]) {
     assert.match(front, /静电场/, '每张概念卡都要带所属章节');
   }
 });
 
 /* ------------------------------------------------------------------ */
-/* 短链接图片必须按 Obsidian 规则解析（#38）                            */
+/* Resolve short image links using Obsidian's rules (#38)                        */
 /* ------------------------------------------------------------------ */
 
 /*
- * `![[某图.png]]` 是短链接，不是路径。图片常常放在 assets/ 之类子目录里，
- * 此时 `getAbstractFileByPath('某图.png')` 返回 null。
+ * `![[image.png]]` is a short wiki link, not a vault-relative path. Images are often stored in subdirectories such as assets/,
+ * so getAbstractFileByPath('image.png') returns null in that situation.
  *
- * 真机实测正是这样：笔记里有 `![[vm-test-board.png]]`（真实文件在
- * `assets/vm-test-board.png`），生成的卡片文件里一条嵌入都没有。
- * 之前的实现用 getAbstractFileByPath 过滤，把所有短链接都当成了坏链接。
+ * This matches a real-device case: the note contained `![[vm-test-board.png]]` while the actual file was located at
+ * `assets/vm-test-board.png`, but the generated card file contained no embeds.
+ * The previous implementation filtered with getAbstractFileByPath and treated every short link as invalid.
  *
- * 这条测试锁的是"解析策略"本身，与具体文件名无关：
- *   - 完整路径直接可用；
- *   - 短链接要靠 getFirstLinkpathDest 解析成真实路径；
- *   - 解析不到就丢弃，绝不留一个打不开的链接。
+ * This test protects the link-resolution strategy rather than any particular filename:
+ * - A full path can be used directly.
+ * - Resolve a short link to its actual path with getFirstLinkpathDest.
+ * - Drop unresolved links; never leave a link that cannot be opened.
  */
 test('卡片图片：完整路径直接用，短链接按链接解析，解析不到就丢弃', () => {
-  // 复刻 main.js 里 makeReviewCards 的解析策略（同一判据，避免两处漂移）
+  // Reproduce the makeReviewCards resolution strategy from main.js so the same rule is not duplicated inconsistently.
   const makeResolver = (vaultFiles, linkDest) => (candidate) => {
     const rawPath = String(candidate || '').trim().replace(/\\/g, '/');
     if (!rawPath) return null;
@@ -728,7 +728,7 @@ test('卡片图片：完整路径直接用，短链接按链接解析，解析�
   };
 
   const files = new Set(['assets/board.png', 'courses/diagram.JPG']);
-  // 模拟 Obsidian 的短链接解析：按文件名在库内找唯一匹配
+  // Simulate Obsidian short-link resolution by finding a unique filename match in the vault.
   const linkDest = (linkpath) => {
     const base = linkpath.split('/').pop();
     const hit = [...files].find((p) => p.split('/').pop() === base);
@@ -749,7 +749,7 @@ test('卡片里的图片嵌入写的是可打开的路径，不是裸文件名',
   const card = {
     kind: 'concept', name: '电场强度', definition: '单位正电荷所受的力。',
     sectionPath: ['静电场'], sectionId: 's1', unitId: 'u1',
-    // 已由解析层换成真实相对路径
+    // The resolver has already converted this value to a real vault-relative path.
     imagePaths: ['assets/board.png'],
   };
   const file = buildCardsFile({ cards: [card], deck: 'd', courseTitle: 'd' });

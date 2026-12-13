@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 空 catch 检查：CI 闸门与自测样本。
+ * Empty-catch check: CI gate and self-test fixtures.
  *
- * 为什么需要自测：早期闸门只写了 `catch\s*\([^)]*\)\s*\{\s*\}`，
- * 匹配不到 `.catch(() => {})`，于是 2.0 新架构里四处"吞掉存储异常"的空 catch
- * 一直在 CI 绿的情况下存在。没有自测的检查规则无法证明它有效。
+ * Why a self-test is needed: the original gate checked only `catch\s*\([^)]*\)\s*\{\s*\}`，
+ * It did not match `.catch(() => {})`, leaving four empty catches that swallowed storage errors in the 2.0 architecture
+ * while CI remained green. A check without a self-test cannot demonstrate that it works.
  *
- * 扫描范围：2.0 新架构层（contracts / domain / ai / note / infrastructure / application）。
- * 旧的 main.js、follow.js、capture.js 尚未接线，本轮不改动，也不纳入闸门。
+ * Scan scope: the 2.0 architecture layers (`contracts`, `domain`, `ai`, `note`, `infrastructure`, and `application`).
+ * Legacy `main.js`, `follow.js`, and `capture.js` are not yet wired into this gate; they are not modified or scanned in this change.
  *
- * 用法：
- *   node tools/check-empty-catch.cjs            # 扫描，有命中则退出码 1
- *   node tools/check-empty-catch.cjs --self-test # 只跑正反样本
+ * Usage:
+ *   node tools/check-empty-catch.cjs            # scan and exit with status 1 when a violation is found
+ *   node tools/check-empty-catch.cjs --self-test # run only positive and negative fixtures
  */
 
 const fs = require('node:fs');
@@ -29,17 +29,17 @@ const SCAN_TARGETS = [
   'adapters',
 ];
 
-/** 两种形态都要覆盖：语句式 try/catch 与 Promise 的 .catch()。 */
+/** Cover both forms: statement-style `try/catch` and Promise `.catch()`. */
 const PATTERNS = [
   { label: 'try/catch 空块', re: /\bcatch\s*\([^)]*\)\s*\{\s*\}/g },
   { label: 'Promise .catch 空块', re: /\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*\{\s*\}/g },
 ];
 
 /**
- * 去掉注释但保留换行，使行号与原文对齐。
+ * Remove comments but preserve newlines so reported line numbers remain aligned with the source.
  *
- * 注释不是"错误处理行为"：`catch (e) { /* 可选 *\/ }` 仍然是什么都没做，
- * 因此不提供注释豁免——豁免只能来自真实的处理语句或显式白名单。
+ * A comment is not error handling:`catch (e) { /* optional *\/ }` still performs no action,
+ * so comments are not exempt. An exemption must come from a real handling statement or an explicit allowlist.
  */
 function stripComments(source) {
   return String(source)
@@ -47,7 +47,7 @@ function stripComments(source) {
     .replace(/(^|[^:])\/\/[^\n]*/g, (match, prefix) => prefix + ' '.repeat(match.length - prefix.length));
 }
 
-/** 命中判定抽出来，供扫描与自测共用，避免"自测过的规则"和"实际用的规则"不是同一份。 */
+/** Share the violation predicate between scanning and self-tests so the tested rule is exactly the rule used in production. */
 function findEmptyCatch(source) {
   const clean = stripComments(source);
   const hits = [];

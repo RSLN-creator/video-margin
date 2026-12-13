@@ -33,8 +33,8 @@ function collect(text) {
     if (inCallout) {
       const item = ITEM_RE.exec(trimmed);
       if (item) { items.push(item[1].trim()); continue; }
-      if (!trimmed) continue; // callout 后的空行一并吞掉
-      inCallout = false;      // 遇到正文，callout 结束
+      if (!trimmed) continue; // blank lines after a callout are swallowed too
+      inCallout = false;      // body text ends the callout
     }
     kept.push(line);
   }

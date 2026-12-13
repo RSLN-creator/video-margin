@@ -1,18 +1,23 @@
 'use strict';
 
 /**
- * 运行时调用链的 owner 约定（Issue #19）。
+ * Runtime call-chain ownership contracts (Issue #19).
  *
- * issue 要求"一张真实运行时架构图和一份调用链说明，所有当前生产路径均有明确 owner"。
- * 图写在 `ARCHITECTURE.md §3.4`；这一组把它变成可执行的守门项，
- * 防止后续改动悄悄把职责搬回 main.js 或绕过唯一写入口。
+ * The issue requires a real runtime architecture diagram and a call-chain description
+ * that assign a clear owner to every active production path. The diagram lives in
+ * `ARCHITECTURE.md §3.4`; these tests turn it into executable guardrails so later changes
+ * cannot quietly move responsibilities back into `main.js` or bypass the single write
+ * entry point.
  *
- * 这一组断言的是**层级归属**，不是"某个函数长什么样"。所以每条都用
- * "这个调用必须出现在这一层、不能出现在那一层"来表达，而不是匹配某一行文本。
+ * These assertions protect **layer ownership**, not the shape of individual functions.
+ * Each test states that a call must belong to one layer and must not appear in another,
+ * rather than matching a particular source line.
  *
- * 为什么值得守：本项目已经因为这些接缝出过三次真缺陷——
- * 采集与生成串成一条（模型慢就丢段）、`allMediaViews` 挂错对象（字幕永不重取）、
- * 上下文只取术语名（复习卡答案全空）。三者都是"看起来接上了、实际没接"。
+ * These boundaries have already prevented three real regressions in this project:
+ * coupling capture to generation (slow model calls caused segment loss), attaching
+ * `allMediaViews` to the wrong object (captions were never refetched), and passing only
+ * concept names into context (review-card answers were empty). Each looked connected
+ * while the runtime path was actually broken.
  */
 
 const assert = require('node:assert/strict');
@@ -23,7 +28,7 @@ const { test } = require('node:test');
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/** 去掉注释与字符串字面量里的干扰，只看真实代码。 */
+/** Remove comments and string-literal noise so assertions inspect executable code only. */
 function codeOnly(source) {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -34,7 +39,7 @@ function codeOnly(source) {
 
 test('采集只落盘：main.js 不得在采集回调里直接调模型或提交', () => {
   const main = codeOnly(read('main.js'));
-  // 采集入口是 persistSegment：它只做 toSegment + coordinator.ingest
+  // `persistSegment` is the capture entry point; it only calls `toSegment` and `coordinator.ingest`.
   const persist = main.slice(main.indexOf('async persistSegment('));
   const body = persist.slice(0, persist.indexOf('\n  async pumpGeneration'));
   assert.ok(body.length > 0, 'persistSegment 必须存在');
@@ -54,12 +59,12 @@ test('生成由持久账本驱动：pumpGeneration 存在且走 drain', () => {
 });
 
 test('秒转毫秒只在 captureBridge 一处完成', () => {
-  // 单位换算是本项目踩过的坑：漏乘 1000 会让第 24 秒的画面标成 00:00。
+  // A unit-conversion regression once labeled a frame at 24 seconds as 00:00 when the seconds-to-milliseconds factor of 1,000 was omitted.
   const main = codeOnly(read('main.js'));
   assert.match(main, /captureBridge\.toSegment\(/, 'main.js 必须通过 captureBridge 转换');
   const bridge = codeOnly(read('adapters/capture-bridge.js'));
   assert.match(bridge, /function toMs\(/, '换算函数必须在桥里');
-  // 宿主侧不得自己再乘一次 1000 来构造时间
+  // The host must not apply another factor of 1,000 when constructing timestamps.
   assert.equal(/startMs:\s*Math\.round\([^)]*\*\s*1000/.test(main), false,
     'main.js 不应自行做秒→毫秒换算，否则两处口径会漂移');
 });
@@ -67,7 +72,7 @@ test('秒转毫秒只在 captureBridge 一处完成', () => {
 test('Markdown 写入唯一入口：宿主与 application 都不得直接 vault.modify 正文', () => {
   const main = codeOnly(read('main.js'));
   const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
-  // 允许的写入口是 notes.commit()（适配器内部走 NoteLedger）与 updateNote（宿主编辑辅助）。
+  // The allowed write entry points are `notes.commit()` (which uses `NoteLedger` inside the adapter) and `updateNote` (host-side editing support).
   assert.match(coordinator, /this\.notes\.commit\(/, '提交必须经 notes.commit');
   assert.equal(/vault\.modify\(/.test(coordinator), false, 'application 层不得直接操作 vault');
   assert.equal(/vault\.modify\(/.test(main), false, '宿主也不得绕过 NoteLedger 直接改正文');
@@ -76,13 +81,13 @@ test('Markdown 写入唯一入口：宿主与 application 都不得直接 vault.
 test('输出预算只能来自配置工厂', () => {
   for (const rel of ['adapters/obsidian-pipeline.js', 'main.js']) {
     const code = codeOnly(read(rel));
-    // 探测类例外：ping 档位本身给的值也是从工厂取的，因此这里禁止的是数字字面量
+    // Probe exception: the ping profile also obtains its value from the factory, so this test forbids numeric literals.
     assert.equal(/max_tokens:\s*\d+/.test(code), false, `${rel} 不应再有预算字面量`);
   }
 });
 
 test('domain / ai / note 不得依赖 Obsidian', () => {
-  // 与 IMPLEMENTATION_RULES.md 的自查命令同一判据，但排除注释。
+  // Apply the same criterion as the self-check command in IMPLEMENTATION_RULES.md, excluding comments.
   const dirs = ['domain', 'ai', 'note'];
   for (const dir of dirs) {
     for (const file of fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.js'))) {
@@ -100,7 +105,7 @@ test('domain / ai / note 不得依赖 Obsidian', () => {
 test('上下文每段从正文重建，不维护长驻索引（避免两个事实来源）', () => {
   const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
   assert.match(coordinator, /rebuildFromMarkdown\(/, '生成前必须从正文重建上下文');
-  // 若出现长驻缓存字段，就说明有人引入了第二个事实来源
+  // A long-lived cache field would introduce a second source of truth.
   assert.equal(/this\.courseContext\s*=/.test(coordinator), false,
     'coordinator 不应长期持有 courseContext；索引必须可随时从正文重建');
 });
@@ -108,21 +113,22 @@ test('上下文每段从正文重建，不维护长驻索引（避免两个事�
 test('复习卡由宿主命令触发，不进提交链', () => {
   const main = codeOnly(read('main.js'));
   const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
-  // 卡片是用户主动动作：它写独立文件，不能混进自动跟随的提交路径
+  // Card generation is user-triggered and writes a separate file; it must not enter the automatic follow commit path.
   assert.match(main, /async makeReviewCards\(/, '必须由宿主提供生成命令');
   assert.equal(/study-units|note\/cards/.test(coordinator), false,
     'coordinator 不得生成复习卡：自动链路每 45 秒重写一次卡组会打断复习进度');
 });
 
 /* ------------------------------------------------------------------ */
-/* 主入口按职责收敛（Issue #19）：结构本身成为守门项                    */
+/* Keep the entry point focused on its responsibilities (Issue #19): enforce the structure itself. */
 /* ------------------------------------------------------------------ */
 
 /*
- * 为什么要断言"文件里不该有什么"，而不是只断言"模块存在"：
- * 拆分最常见的退化不是删掉模块，而是**把逻辑又写回宿主**。
- * 一旦回去，main.js 会重新变成什么都做的巨型文件，而所有行为测试仍然全绿——
- * 因为它们测的是功能，不测归属。这组断言就是归属的守门项。
+ * Why assert what a file must not contain instead of only asserting that modules exist?
+ * The most common regression after extraction is not deleting a module; it is **moving
+ * its logic back into the host**. `main.js` then becomes a large file that does everything,
+ * while all behavior tests still pass because they test functionality, not ownership.
+ * These assertions guard that ownership boundary.
  */
 
 test('宿主入口不再承载设置页、预览与适配器实现', () => {
@@ -142,7 +148,7 @@ test('宿主入口不再承载设置页、预览与适配器实现', () => {
 test('设置默认值与提示词只有一份权威定义', () => {
   const main = codeOnly(read('main.js'));
   const schema = codeOnly(read('ui/settings-schema.js'));
-  // 出厂默认只能定义一次；宿主只允许引用
+  // Defaults must have one authoritative definition; the host may only reference it.
   assert.match(schema, /^const DEFAULTS = \{/m, 'DEFAULTS 必须定义在 ui/settings-schema.js');
   assert.equal(/^const DEFAULTS\s*=/m.test(main), false, '宿主不得再定义一份 DEFAULTS');
   assert.equal(/^const DEFAULT_PROMPT\s*=/m.test(main), false, '宿主不得再定义一份出厂提示词');

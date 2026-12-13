@@ -1,18 +1,19 @@
 'use strict';
 /*
- * Video Margin 设置页。
+ * Video Margin settings tab.
  *
- * 职责：把设置 schema 里的字段渲染成控件，并把用户改动写回 data.json。
- * 它**不持有任何业务状态**：链路是否就绪、能否写正式库、当前复习调度器，
- * 全部从宿主（plugin）与设置视图模型（ui/settings-pipeline）读，读不到就如实说读不到。
+ * Responsibility: render fields from the settings schema as controls and persist user changes to data.json.
+ * This class owns no business state. Pipeline readiness, production-vault write eligibility, and the active
+ * review scheduler are read from the host plugin and the settings view model (ui/settings-pipeline). If a value
+ * cannot be read, the UI must say so rather than inventing a status.
  *
- * 为什么与插件壳分开：这一层有 600 余行纯 DOM 装配，是宿主文件里最长的一段；
- * 它与采集/生成/账本毫无关系，把它留在装配入口只会让"哪部分是业务"越来越难辨。
+ * This view is separate from the plugin shell because it contains more than 600 lines of DOM assembly and is
+ * the shell's largest UI section. Keeping it in the entry point would blur the boundary between setup and product logic.
  *
- * 不可违反的约束：
- *   - 不改用户数据模型：所有写入都经 plugin.saveData(plugin.settings)；
- *   - 不显示未实测的能力（"已启用"必须有真实装配依据）；
- *   - 高级分区默认折叠，首页只放日常要用的项。
+ * Invariants:
+ * - Do not change the user's data model; all writes go through plugin.saveData(plugin.settings).
+ * - Do not display capabilities as enabled unless the corresponding integration is actually assembled.
+ * - Advanced groups are collapsed by default; the landing view contains only frequently used settings.
  */
 
 const { PluginSettingTab, Setting, Notice, setIcon } = require('obsidian');
@@ -42,13 +43,13 @@ class VMSettingTab extends PluginSettingTab {
       text: '截图走 webview 的 capturePage（应用内、不暂停播放）；正文由 DeepSeek 官方接口生成。',
     });
 
-    // 每个主题对应独立面板；切换时隐藏其它面板，不让设置页变成无尽长滚动。
+    // Each topic owns a panel. Hide inactive panels on tab changes so the settings view does not become one continuously growing page.
     const settingsNav = el.createDiv({ cls: 'vm-settings-nav', attr: { role: 'tablist', 'aria-label': '设置主题' } });
     let sectionContainer = el;
     const settingsPanels = [];
     const settingsTabs = [];
     const settingsPanelById = new Map();
-    // 当前主题的内容落点。section() 与 subSection() 都会更新它。
+    // Current content target. section() and subSection() both update this reference.
     let sectionHost = null;
     const section = (id, title, advanced = false, iconId = null) => {
       const panel = el.createDiv({ cls: 'vm-settings-panel' });
@@ -65,8 +66,8 @@ class VMSettingTab extends PluginSettingTab {
         target.id = `vm-settings-${id}`;
         sectionContainer = panel;
       }
-      // 换主题时必须重置分组锚点：否则下一个主题的 subSection 会把内容
-      // 追加到上一个主题的分组容器里（DOM 上跨面板，肉眼表现为"设置项消失"）。
+      // Reset the group anchor when switching topics. Otherwise the next subSection would append to the
+      // previous topic's container, making settings appear to disappear across panels.
       sectionHost = sectionContainer;
       const first = settingsPanels.length === 0;
       panel.style.display = first ? '' : 'none';
@@ -74,15 +75,14 @@ class VMSettingTab extends PluginSettingTab {
       panel.setAttribute('role', 'tabpanel');
       panel.setAttribute('aria-hidden', first ? 'false' : 'true');
       panel.tabIndex = 0;
-      /*
-       * 标签带图标（与 S2B 一致）。
+      /**
+       * Use icon-bearing top-level tabs, consistent with the S2B settings design.
        *
-       * 参考对象是正式库里的 Smart Second Brain 2.8.0：它的设置页是 5 个带图标的
-       * 顶级标签（general/search/agents/graph/troubleshooting，图标
-       * settings/search/brain/git-fork/wrench），每个标签内部再按主题分块。
+       * The reference is Smart Second Brain 2.8.0 in the production vault: five icon-bearing tabs organize
+       * general, search, agents, graph, and troubleshooting settings, with topic groups inside each tab.
        *
-       * 图标不是装饰：一排纯文字标签在中文里首字重复度高（"学习…""视觉…"），
-       * 扫读时靠图标定位比靠读字快。
+       * Icons are functional rather than decorative. Text-only labels are difficult to scan when several
+       * Chinese labels share the same initial characters; icons provide a faster visual anchor.
        */
       const tab = settingsNav.createEl('button', {
         cls: `vm-settings-nav-link${first ? ' is-active' : ''}`,
@@ -137,15 +137,16 @@ class VMSettingTab extends PluginSettingTab {
       return target;
     };
 
-    /*
-     * 主题内部的二级分组。
+     /**
+     * Group related settings inside a top-level topic.
      *
-     * 为什么需要它：合并主题后一个面板里会有多组设置（例如"学习笔记"下同时有
-     * 笔记命名与复习卡）。没有二级标题时它们会连成一片，用户分不清哪几项是一组。
+     * This is needed after topics are consolidated: one panel may contain several distinct groups, such as
+     * note naming and review cards under learning notes. Without subheadings, users cannot tell which controls
+     * belong together.
      *
-     * 实现：把 sectionContainer 指向新建的分组容器，后续所有
-     * `new Setting(sectionContainer)` 自动落进这个组——不需要改 24 处调用点，
-     * 也让分组边界在 DOM 上是真实的，而不是只靠一条视觉分隔线。
+     * Point sectionContainer at the new group container so subsequent `new Setting(sectionContainer)` calls
+     * automatically render inside it. This avoids changing dozens of call sites and makes group boundaries
+     * real DOM structure rather than a visual divider only.
      */
     const subSection = (title) => {
       const host = sectionHost || sectionContainer;
@@ -165,12 +166,11 @@ class VMSettingTab extends PluginSettingTab {
       return subSection(title);
     };
 
-    /* ---- 跟随链路：只读状态 + 真实可用操作 ---- */
-    //
-    // 这里曾经是一个「启用 2.0 链路」开关，说明写"关闭时完全走旧链路"。
-    // 旧链路写入口删除后那句话已经不成立：关掉开关不会回到旧做法，
-    // 而是跟随一段都写不进来。产品只有一条写入链路，所以这里不再提供
-    // "是否启用"的选择，只如实显示它现在处于什么状态、能做什么。
+/* ---- Follow pipeline: read-only status and actionable controls ---- */
+    // This used to be an "enable 2.0 pipeline" switch whose description promised that disabling it would
+    // restore the legacy pipeline. That is no longer true because the legacy write entry point was removed:
+    // disabling the feature now prevents follow-mode writes entirely. There is only one production write path,
+    // so show its actual status and capabilities instead of offering a misleading enable/disable choice.
     const linkView = pipelineSettingsView({
       link: this.plugin.pipelineLink,
       vaultName: this.plugin.app?.vault?.getName?.() ?? '',
@@ -217,20 +217,20 @@ class VMSettingTab extends PluginSettingTab {
 
     new Setting(sectionContainer)
       .setName('允许在正式库自动写入')
-      // 授权只在装配时读取，所以必须说清生效时机：否则用户打开开关、
-      // 发现跟随还是不写笔记，会以为开关坏了。
+      // Authorization is read only during assembly. Explain when it takes effect so users do not assume
+      // the setting is broken when enabling it does not immediately change an already assembled pipeline.
       .setDesc('高风险：开启后跟随会直接写你的课程笔记。开启后立即重试装配；关闭需重载插件才停止写入。')
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.pipeline2AllowRealVault === true)
         .onChange(async (value) => {
           this.plugin.settings.pipeline2AllowRealVault = value;
           await this.plugin.saveData(this.plugin.settings);
-          // 未装配时才重试：已装配的链路不在这里拆，避免打断在途写入。
+          // Retry only when the integration is not assembled. Do not tear down a live pipeline or interrupt writes in progress.
           if (value && !this.plugin.pipeline2) await this.plugin.setupPipeline2();
           this.display();
         }));
 
-    /* ---- 密钥：只显示状态，不显示明文 ---- */
+/* ---- Secrets: show status only, never plaintext ---- */
     section('ai', 'AI 与预算', false, 'bot');
     subSection('访问密钥');
 
@@ -301,7 +301,7 @@ class VMSettingTab extends PluginSettingTab {
             return;
           }
           const r = await this.plugin.saveKey(v);
-          inp.value = ''; // 立刻清掉 DOM 里的明文
+          inp.value = ''; // wipe the plaintext from the DOM immediately
           if (r.ok) {
             new Notice(`密钥已保存 · ${L.maskKey(v)}`, 4000);
             renderKey();
@@ -374,7 +374,7 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.linkDailyNotes = value;
         await this.plugin.saveData(this.plugin.settings);
       }));
-    // 跟随自动滚动：只把新写入的末段滚进视野，不切换活动叶子、不抢焦点。
+    // Auto-scroll only the newly written tail into view; do not change the active leaf or steal focus.
     new Setting(sectionContainer).setName('跟随自动滚动')
       .setDesc('每写下一段，就把课程笔记滚到最新内容。仅当这篇笔记正是当前活动窗口且停在底部时生效，不会把光标从你手上夺走。')
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.followScroll !== false).onChange(async (value) => {
@@ -393,14 +393,14 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
 
-    /* ---- 命名规则与多 P 归属（P1 一键跟随） ---- */
+/* ---- Note naming and multi-part ownership (P1 follow action) ---- */
 
     /**
-     * 命名模板与归属策略必须带**实时预览**。
+     * Naming templates and note-destination rules require a live preview.
      *
-     * 文件名是最容易被误解的一项设置：用户写 `{{titel}}` 拼错占位符时，
-     * 如果只显示"已保存"，他会以为规则生效了，实际得到的是按标题兜底的名字。
-     * 预览用同一函数（logic.notePathFor）算给用户看，规则只有一处实现。
+     * File naming is easy to misunderstand. If a user mistypes a placeholder such as `{{titel}}`, showing only
+     * "saved" would imply that the rule worked, while the path builder actually falls back to the note title.
+     * Use the same function (logic.notePathFor) for both preview and production so the rule has one implementation.
      */
     const namePreview = sectionContainer.createDiv({ cls: 'setting-item-description' });
     const renderNamePreview = () => {
@@ -421,8 +421,8 @@ class VMSettingTab extends PluginSettingTab {
       });
       nameTemplate.addButton((button) => button.setButtonText('保存').onClick(async () => {
         const raw = String(input.getValue() || '').trim();
-        // 只认已知占位符：拼错的占位符会被原样留在文件名里，
-        // 与其让用户拿到 "{{titel}}.md" 再回来查，不如保存时就说清楚。
+        // Recognize only supported placeholders. A misspelled token would otherwise remain literal in the filename;
+        // show the resulting path before saving instead of making the user discover it after file creation.
         const unknown = [...raw.matchAll(/\{\{\s*([^}]*)\s*\}\}/g)]
           .map((m) => m[1].trim())
           .filter((name) => !L.NOTE_NAME_PLACEHOLDERS.includes(name));
@@ -454,7 +454,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
     renderNamePreview();
-    // 目录或模板改动后预览要跟着变（目录那条保存按钮已改过 settings，这里补一次刷新）。
+    // Refresh the preview whenever the directory or template changes; the directory control already saves separately.
     folder.addButton((button) => button.setButtonText('刷新预览').onClick(() => renderNamePreview()));
 
     const timestamp = new Setting(sectionContainer).setName('时间插入模板').setDesc('以 **{{time}}** 开头，可插入 {{url}} 和 {{seconds}}。');
@@ -470,22 +470,23 @@ class VMSettingTab extends PluginSettingTab {
       }));
     });
 
-    /* ---- 视觉笔记（Issue #17：能力早就在，长期没有入口） ---- */
+/* ---- Visual notes (Issue #17: existing capability lacked a user-facing entry point) ---- */
 
     /**
-     * 这一段曾经完全没有 UI：`visualAssets` / `imageSearchText` / `imageSearchByImage`
-     * 三个设置项在代码里存在、默认 false，却没有任何地方能打开。
-     * 结果不是"功能没做"，而是"做了但用户永远用不到"——本轮审查把这条列为一等缺陷。
+     * Previously, the visual-assets settings had no UI even though visualAssets, imageSearchText, and
+     * imageSearchByImage existed in the schema and defaulted to false. The result was not a missing capability
+     * but a capability that users could never enable; this review treats that as a first-class product defect.
      *
-     * 这一区必须回答三个问题，缺一个用户就不敢开：
-     *   1. 开了会得到什么（从视频帧里裁出板书/例题图并嵌进笔记）；
-     *   2. Whether text notes are affected (no: submit the text unchanged and record image failures in diagnostics);
-     *   3. 会不会花钱（本地裁图不发额外请求；联网搜图按次计费，默认关）。
+     * This section must answer three questions before users can enable it:
+     * 1. What it produces: crops of board work and example images from video frames, embedded in the note.
+     * 2. Whether text notes change: no; text is submitted unchanged and image failures are retained in diagnostics.
+     * 3. Whether it costs money: local cropping makes no extra request; external image search is billed per request
+     *    and remains disabled by default.
      */
     section('visual', '视觉', false, 'image');
     subSection('截图与配图');
 
-    /** 一行实时状态：让用户看得出"开了但没产出图"与"没开"是两件事。 */
+/** One-line live status distinguishes "enabled but no image was produced" from "disabled". */
     const visualStatus = sectionContainer.createDiv({ cls: 'setting-item-description' });
     const renderVisualStatus = () => {
       const bits = [];
@@ -510,7 +511,7 @@ class VMSettingTab extends PluginSettingTab {
         this.plugin.settings.visualAssets = value;
         await this.plugin.saveData(this.plugin.settings);
         renderVisualStatus();
-        // 视觉桥在 Pipeline 装配时创建；开启和关闭都要重载才能替换已装配的依赖。
+        // The visual bridge is created during pipeline assembly. Enabling or disabling it requires a reload to replace the assembled dependency.
         notifyVisualRuntimeReload();
       }));
 
@@ -751,7 +752,7 @@ class VMSettingTab extends PluginSettingTab {
         });
       });
 
-    /* ---- 上下文 ---- */
+/* ---- Context ---- */
     groupIn('notes', '上下文与篇幅');
 
     new Setting(sectionContainer)
@@ -761,7 +762,7 @@ class VMSettingTab extends PluginSettingTab {
         for (const option of CONTEXT_STRATEGIES) d.addOption(option.id, option.label);
         d.setValue(normalizeContextStrategy(this.plugin.settings.contextStrategy));
         d.onChange(async (v) => {
-          // 只接受已知策略：拼错的值不应把上下文静默清空。
+          // Accept only recognized strategies; an invalid value must not silently clear the context.
           this.plugin.settings.contextStrategy = normalizeContextStrategy(v);
           await this.plugin.saveData(this.plugin.settings);
         });
@@ -849,7 +850,7 @@ class VMSettingTab extends PluginSettingTab {
         }),
       );
 
-    /* ---- 用户写作偏好：输入 + 当前生效预览 ---- */
+/* ---- Writing preferences: input and active-request preview ---- */
     groupIn('notes', '语言与写作偏好');
 
     new Setting(sectionContainer)
@@ -867,20 +868,21 @@ class VMSettingTab extends PluginSettingTab {
       });
 
     /**
-     * 预览区：展示**真正会被注入到 2.0 请求里的那一段**。
+     * Preview the exact preference text injected into a production 2.0 request.
      *
-     * 为什么必须有它（F-02）：偏好曾经只影响评测链路，生产请求里恒为空。
-     * 用户改完设置、重新跟随、输出风格毫无变化，却没有任何手段判断
-     * "是偏好没生效，还是模型没照做"。只读预览把这个判断变成可核对的事实：
-     * 这里显示的段落就是请求里的段落，哈希与 Job 记录里的 preferenceHash 对得上。
+     * This closes the F-02 acceptance gap: preferences previously affected evaluation runs but were empty in
+     * production requests. Users could change a setting and regenerate notes without seeing a style change,
+     * with no way to tell whether the preference was ignored or the model failed to follow it.
+     * The read-only preview makes this inspectable: it is the exact text sent in the request, and its hash must
+     * match preferenceHash in the corresponding Job record.
      *
-     * 只读：它由输入框推导，不是第二个编辑入口。两处都能写必然漂移。
+     * This is read-only and derived from the input controls, not a second editing surface. Two write paths would drift.
      */
     const previewBox = sectionContainer.createDiv({ cls: 'vm-preference-preview' });
 
     const renderPreview = () => {
       previewBox.empty();
-      // 与装配层同一判据、同一实现（模块级纯函数，不依赖插件实例）
+      // Use the same predicate and implementation as the assembly layer; this module-level pure function is plugin-independent.
       const custom = customPromptFrom(this.plugin.settings);
       const section = promptLib.buildPreferenceSection(custom);
       const hash = promptLib.preferenceHash(custom);

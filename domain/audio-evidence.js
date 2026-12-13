@@ -1,37 +1,37 @@
 'use strict';
 
 /**
- * 音频证据：把播放器采集到的 PCM 变成可落盘、可重放、可交给 ASR 的课堂证据。
+ * Convert PCM captured from the player into classroom audio evidence that can be persisted, replayed, and sent to ASR.
  *
- * 这个模块是什么：纯函数集合——PCM 与 WAV 的相互转换、覆盖区间计算、静音判定。
- * 不碰播放器、不碰网络、不碰 Obsidian，因此可以离线穷举测试。
+ * This module contains pure functions for PCM/WAV conversion, interval slicing, and silence detection.
+ * It does not access the player, network, or Obsidian, so it can be tested exhaustively offline.
  *
- * 关键数据流：
- *   capture.js（播放器侧）→ { pcmBase64, sampleRate, startMs, endMs, seconds }
- *     ↓ decodePcmBase64()      Float32Array
- *     ↓ encodeWavPcm16()       WAV 字节 → AssetStore.saveAudio → bundle.audioPath
- *     ↓ model.asr()            文本 → EvidenceBundle.transcripts（带来源与区间）
+ * Data flow:
+ * - capture.js (player layer) returns { pcmBase64, sampleRate, startMs, endMs, seconds }.
+ * - decodePcmBase64() produces a Float32Array.
+ * - encodeWavPcm16() produces WAV bytes, persisted by AssetStore.saveAudio as bundle.audioPath.
+ * - model.asr() returns text stored in EvidenceBundle.transcripts with source and interval metadata.
  *
- * 不可违反的约束：
- *   - 音频**不是**"整段都录下来了"。环形缓冲只保留最近若干秒，所以转写覆盖的区间
- *     必须由实际样本推算（startMs / endMs），不得拿片段区间顶替——否则用户会以为
- *     整段讲解都被转写过，而实际只有末尾十几秒。
- *   - 只输出**区间级**时间戳。ASR 接口不返回词级时间，任何"逐词时间"都是编造的。
- *   - 不做降噪、增益、重采样：改变波形会让转写结果无法与播放位置对应，
- *     而"对应得上"正是这份证据唯一的用途。
- *   - WAV 编码全局只有这一份实现。legacy `logic.encodeWavPcm16` 也委托到这里，
- *     否则两套头部写法迟早漂移，并出现"同一段音频两个时长"的鬼故事。
+ * Invariants:
+ * - Audio does not necessarily cover the entire segment. The ring buffer retains only the most recent samples,
+ *   so transcript coverage must be derived from the actual sample range (startMs/endMs), never the full segment.
+ *   Otherwise the note would imply that the entire lecture interval was transcribed when only its final seconds were.
+ * - Emit interval-level timestamps only. The ASR API does not return word-level timestamps; inventing them is invalid.
+ * - Do not denoise, normalize gain, or resample. Changing the waveform would break alignment with playback time,
+ *   which is the sole purpose of this evidence.
+ * - Keep WAV encoding centralized here. Legacy logic.encodeWavPcm16 delegates to this implementation so header
+ *   differences cannot drift and produce conflicting durations for the same audio.
  */
 
-/** base64 → Float32Array。字节数不是 4 的倍数时截断到整样本，不抛错。 */
+/** Decode base64 PCM into a Float32Array; truncate incomplete trailing bytes instead of throwing. */
 function decodePcmBase64(base64) {
   const text = String(base64 || '');
   if (!text) return new Float32Array(0);
   let bytes;
   if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {
     const buf = Buffer.from(text, 'base64');
-    // 复制到独立 ArrayBuffer：Node 的 Buffer 可能来自共享内存池，
-    // 直接拿 buf.buffer 会连带邻接数据一起读进来。
+    // Copy into an independent ArrayBuffer: Node Buffer instances may reference a shared memory pool,
+    // and using buf.buffer directly could expose adjacent data.
     bytes = new Uint8Array(buf.length);
     bytes.set(buf);
   } else {
@@ -44,17 +44,15 @@ function decodePcmBase64(base64) {
 }
 
 /**
- * Float32 声道 → 16bit PCM WAV。
+ * Encode Float32 PCM channels as a 16-bit PCM WAV.
  *
- * 多声道按最短的那一路对齐：短的那路被读完后停止写入，宁可少几毫秒，
- * 也不用补零造出一段"静音"——静音会被下游当成老师停顿。
+ * Align multiple channels to the shortest channel. Once a channel is exhausted, stop writing rather than padding
+ * with zeros: synthetic silence could be interpreted downstream as an instructor pause.
  *
- * 为什么不用逐样本 `dv.setInt16`（实测依据）：90 秒 16kHz 单声道逐个
- * `DataView.setInt16` 要 24ms，而这一步在跟随结算的同步路径上，
- * 期间整个 Obsidian UI 都在等（页面滚动、工具栏都卡住）。
- * 改为先在 TypedArray 上批量量化、再一次性拷进 DataView，
- * 同一负载降到约 1/4，且代码更短。数值语义完全不变：
- * 负样本 ×0x8000、正样本 ×0x7fff、先 clamp 到 [-1,1]、小端。
+ * The batch conversion is intentional. A measured 90-second, 16 kHz mono buffer took 24 ms with per-sample
+ * DataView.setInt16 calls on the synchronous follow-up path, blocking the Obsidian UI. Quantizing through a
+ * TypedArray and copying once reduced that cost to roughly one quarter without changing numeric semantics:
+ * clamp to [-1, 1], scale negative samples by 0x8000 and positive samples by 0x7fff, then write little-endian data.
  */
 function encodeWavPcm16(channels, sampleRate) {
   const chs = (channels || []).filter((c) => c && c.length);
@@ -82,8 +80,8 @@ function encodeWavPcm16(channels, sampleRate) {
   w(36, 'data');
   dv.setUint32(40, dataBytes, true);
 
-  // 量化在 Int16Array 上做，避免逐样本 DataView 调用。
-  // 单声道可以直接映射到 WAV 的 data 区；多声道需要交织，逐帧写但仍只碰 TypedArray。
+  // Quantize through Int16Array to avoid one DataView call per sample.
+  // Mono data can be copied directly into the WAV data section; multichannel data is interleaved using TypedArray writes.
   const out = new Int16Array(buffer, 44, frames * numCh);
   if (numCh === 1) {
     const src = chs[0];
@@ -105,16 +103,17 @@ function encodeWavPcm16(channels, sampleRate) {
   return new Uint8Array(buffer);
 }
 
-/** 播放器侧传回来的 base64 PCM → 可直接落盘的 WAV 字节。 */
+/** Convert base64 PCM returned by the player into WAV bytes ready for persistence. */
 function wavFromPcmBase64(base64, sampleRate) {
   return encodeWavPcm16([decodePcmBase64(base64)], sampleRate);
 }
 
 /**
- * 将原始单声道 Float32 PCM 按多个未覆盖时间区间切片。
+ * Slice raw mono Float32 PCM into multiple uncovered time intervals.
  *
- * 每个输出片段都重新计算实际样本边界；不拼接不同时间段，也不生成词级时间戳。
- * 时间范围按半开区间 [startMs, endMs) 处理，避免相邻片段重复包含边界样本。
+ * Recalculate the exact sample boundaries for every output slice. Do not concatenate disjoint intervals
+ * or generate word-level timestamps. Treat each range as half-open `[startMs, endMs)` so adjacent slices
+ * cannot both include the same boundary sample.
  */
 function slicePcmBase64(base64, sampleRate, audioStartMs, ranges = []) {
   const rate = Math.max(1, Math.round(Number(sampleRate) || 16000));
@@ -134,7 +133,7 @@ function slicePcmBase64(base64, sampleRate, audioStartMs, ranges = []) {
     const toMs = Math.min(actualEndMs, requestedEnd);
     if (toMs <= fromMs) continue;
 
-    // ceil 将每个样本归入其时间戳所在的半开区间；小 epsilon 仅消除浮点边界误差。
+    // ceil assigns each sample to the half-open interval containing its timestamp; epsilon only removes floating-point boundary noise.
     const epsilon = 1e-9;
     const fromIndex = Math.max(0, Math.min(pcm.length, Math.ceil(((fromMs - origin) * rate) / 1000 - epsilon)));
     const toIndex = Math.max(fromIndex, Math.min(pcm.length, Math.ceil(((toMs - origin) * rate) / 1000 - epsilon)));
@@ -157,10 +156,10 @@ function slicePcmBase64(base64, sampleRate, audioStartMs, ranges = []) {
 }
 
 /**
- * 一段 PCM 是否值得送去转写。
+ * Determine whether a PCM segment contains enough signal to send for transcription.
  *
- * 阈值与 legacy 采集层一致（|x| > 0.012）：低于它基本是播放器静音或
- * 根本没接上音轨，送去只会拿到空文本并白付一次调用费。
+ * The 0.012 amplitude threshold matches the legacy capture layer. Lower levels usually indicate player silence
+ * or a missing audio track; submitting them would return empty text while still consuming an API request.
  */
 function hasAudibleSignal(pcm, threshold = 0.012) {
   if (!pcm || !pcm.length) return false;
@@ -171,10 +170,10 @@ function hasAudibleSignal(pcm, threshold = 0.012) {
 }
 
 /**
- * 校验并规范化"音频覆盖区间"。
+ * Validate and normalize the audio coverage interval.
  *
- * 时长必须由样本数推算得出，不能相信上游报的数字：
- * 样本数 / 采样率才是这段音频**真实**能转写的时长。
+ * Derive duration from the sample count rather than trusting upstream metadata:
+ * sampleCount / sampleRate is the actual amount of audio available for transcription.
  */
 function audioRange({ startMs, endMs, sampleRate, sampleCount }) {
   const rate = Math.max(1, Math.round(Number(sampleRate) || 16000));
@@ -182,7 +181,7 @@ function audioRange({ startMs, endMs, sampleRate, sampleCount }) {
   const derivedSeconds = count / rate;
   const start = Math.max(0, Math.round(Number(startMs) || 0));
   const reported = Math.max(0, Math.round(Number(endMs) || 0));
-  // 上游区间与实际样本长度不一致时，以样本为准收缩：少说不如说错。
+  // When the upstream interval exceeds the available samples, shrink it to the sample-derived range; never claim coverage that was not captured.
   const end = reported > start ? Math.min(reported, start + Math.round(derivedSeconds * 1000)) : start + Math.round(derivedSeconds * 1000);
   return { startMs: start, endMs: Math.max(start, end), durationMs: Math.max(0, end - start), sampleRate: rate };
 }

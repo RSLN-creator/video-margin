@@ -1,18 +1,21 @@
 'use strict';
 
 /**
- * 播放器侧取音函数的可序列化性与行为测试。
+ * Tests for the serializability and behavior of player-side audio capture functions.
  *
- * 为什么需要这一组：`startAudio` 与 `readAudio` 不是普通模块函数，它们会被
- * `toString()` 序列化后通过 executeJavaScript 送进 B 站 webview 的 guest 上下文执行。
- * 在那一边，外层作用域**完全不存在**——任何对外部常量、外部辅助函数的引用
- * 都会变成 ReferenceError，而报错只会表现为"没有声音"，界面看起来一切正常。
+ * Why these tests exist: `startAudio` and `readAudio` are not ordinary module functions.
+ * They are serialized with `toString()` and sent through `executeJavaScript` to run in
+ * the guest context of the Bilibili webview. The outer scope does not exist there, so
+ * references to external constants or helpers become `ReferenceError`s. The only visible
+ * symptom may be silent audio capture failure while the UI appears normal.
  *
- * 因此这里用 `new Function` 从**源码文本**重建这两个函数并真实执行：
- *   - 能跑通 → 证明函数自包含（这比读代码断言"没有外层引用"更可靠）
- *   - 跑不通 → 说明有人引用了外层绑定，CI 立刻红灯
+ * These tests reconstruct and execute both functions from their **source text** with
+ * `new Function`:
+ *   - Passing proves that each function is self-contained, which is stronger than a
+ *     source-level assertion that no outer-scope reference exists.
+ *   - Failing indicates an outer binding was introduced and causes CI to fail.
  *
- * 用假 DOM 与假 AudioContext，不依赖 Electron/Obsidian。
+ * A mock DOM and AudioContext keep the tests independent of Electron and Obsidian.
  */
 
 const assert = require('node:assert/strict');
@@ -22,7 +25,7 @@ const path = require('node:path');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'capture.js'), 'utf8');
 
-/** 从源码里切出某个顶层函数的完整文本。按花括号配对，不靠正则猜。 */
+/** Extract the complete source text of a top-level function by matching braces, not by guessing with a regular expression. */
 function extractFunction(name) {
   const start = SOURCE.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`找不到函数 ${name}`);
@@ -39,22 +42,22 @@ function extractFunction(name) {
   throw new Error(`函数 ${name} 花括号不配对`);
 }
 
-/** 在纯净作用域里重建函数：任何外层引用都会在这里立刻炸掉。 */
+/** Rebuild a function in a clean scope so any outer-scope reference fails immediately. */
 function rebuild(name) {
   const code = extractFunction(name);
-  // 逐个建：一次建两个会让"互相依赖"也蒙混过关
+  // Build each function separately; building both together could hide cross-dependencies.
   return new Function(`return (${code});`)();
 }
 
 /* ------------------------------------------------------------------ */
-/* 假播放器环境                                                        */
+/* Mock player environment                                                        */
 /* ------------------------------------------------------------------ */
 
 /**
- * 造一个可采集的 video + AudioContext。
+ * Create a video element and AudioContext that can be captured.
  *
- * 假 AudioContext 直接暴露 processor，让测试能手动灌样本——
- * 这样不必等真实定时器，也不必依赖音频硬件。
+ * The mock AudioContext exposes its processor so tests can inject samples directly,
+ * without waiting for real timers or depending on audio hardware.
  */
 function makePlayer({ seconds = 0, sampleRate = 16000, audible = true } = {}) {
   const chunks = [];
@@ -83,14 +86,14 @@ function makePlayer({ seconds = 0, sampleRate = 16000, audible = true } = {}) {
     }),
   };
   const root = {
-    // startAudio 用 video.ownerDocument.defaultView 拿全局
+    // `startAudio` obtains globals through `video.ownerDocument.defaultView`
     ownerDocument: { defaultView: { AudioContext: function () { return context; }, MediaStream: function (tracks) { this.tracks = tracks; } } },
   };
   Object.defineProperty(video, 'ownerDocument', { value: root.ownerDocument });
   return { video, root, context, chunks, get processor() { return processor; }, get chunksRef() { return chunks; } };
 }
 
-/** 模拟播放器持续采音：每块 duration 秒。 */
+/** Simulate continuous player audio capture using blocks of `duration` seconds. */
 function feed(player, { from = 0, to = 10, blockSeconds = 0.128, amplitude = 0.5 }) {
   const { video, processor } = player;
   for (let t = from + blockSeconds; t <= to + 1e-9; t += blockSeconds) {
@@ -103,7 +106,7 @@ function feed(player, { from = 0, to = 10, blockSeconds = 0.128, amplitude = 0.5
 }
 
 /* ------------------------------------------------------------------ */
-/* 自包含性：真正跑一遍，而不是读代码                                  */
+/* Self-containment: execute the functions instead of inspecting their source                                  */
 /* ------------------------------------------------------------------ */
 
 test('startAudio 能在纯净作用域里运行（证明它没有外层依赖）', () => {
@@ -117,12 +120,12 @@ test('startAudio 能在纯净作用域里运行（证明它没有外层依赖）
 test('readAudio 能在纯净作用域里运行（证明它没有外层依赖）', () => {
   const readAudio = rebuild('readAudio');
   assert.equal(typeof readAudio, 'function');
-  // 没有缓冲区时必须安静返回 null，而不是抛错
+  // with no buffer it must quietly return null instead of throwing
   assert.equal(readAudio({ defaultView: {} }, 0, 10, false), null);
 });
 
 /* ------------------------------------------------------------------ */
-/* 行为：缓冲区、区间、静音                                            */
+/* Behavior: buffering, intervals, and silence                                            */
 /* ------------------------------------------------------------------ */
 
 test('采到的音频带上真实播放区间，不是采样请求的窗口', () => {
@@ -132,14 +135,14 @@ test('采到的音频带上真实播放区间，不是采样请求的窗口', ()
   startAudio(player.video, player.root);
   feed(player, { from: 0, to: 12 });
 
-  // 请求 [0, 45]，但实际只采到 12 秒
+  // Request [0, 45], although only 12 seconds were actually captured.
   const audio = readAudio(player.root, 0, 45, false);
   assert.ok(audio, '有声音时必须返回音频');
   assert.equal(audio.sampleRate, 16000);
   assert.ok(audio.startMs <= 200, `起点应贴近 0，实得 ${audio.startMs}`);
   assert.ok(audio.endMs >= 11000 && audio.endMs <= 12500, `终点应按真实样本收缩，实得 ${audio.endMs}`);
   assert.ok(audio.pcmBase64.length > 0, 'PCM 必须被编码出来');
-  // 样本数必须与区间一致：这是"区间来自样本"的硬证据
+  // The sample count must match the interval; this verifies that timestamps are derived from captured samples.
   assert.equal(audio.sampleCount, Math.round((audio.endMs - audio.startMs) / 1000 * 16000));
 });
 
@@ -148,7 +151,7 @@ test('缓冲区上限保护：只保留最近 90 秒，不无限增长', () => {
   const readAudio = rebuild('readAudio');
   const player = makePlayer();
   startAudio(player.video, player.root);
-  // 灌 120 秒（虚拟时间，无真实等待）
+  // Inject 120 seconds of samples using virtual time, with no real waiting.
   feed(player, { from: 0, to: 120, blockSeconds: 0.512 });
   const audio = readAudio(player.root, 0, 120, false);
   assert.ok(audio);
@@ -166,7 +169,7 @@ test('全静音不产生音频：避免白付一次 ASR 调用', () => {
   assert.equal(readAudio(player.root, 0, 5, false), null);
 });
 
-test('reset 会关闭采集并清空缓冲区（换分P/跳播时必须这样做）', () => {
+test('`reset` must stop capture and clear the buffer when switching parts or seeking.', () => {
   const startAudio = rebuild('startAudio');
   const readAudio = rebuild('readAudio');
   const player = makePlayer();
@@ -177,7 +180,7 @@ test('reset 会关闭采集并清空缓冲区（换分P/跳播时必须这样做
   assert.equal(readAudio(player.root, 0, 3, false), null, 'reset 之后不应还有旧音频');
 });
 
-test('暂停/跳播期间的块不入缓冲（否则时间轴会被拉长）', () => {
+test('Blocks captured while paused or seeking must not enter the buffer, or the timeline would drift.', () => {
   const startAudio = rebuild('startAudio');
   const readAudio = rebuild('readAudio');
   const player = makePlayer();
@@ -185,7 +188,7 @@ test('暂停/跳播期间的块不入缓冲（否则时间轴会被拉长）', (
   feed(player, { from: 0, to: 4 });
   const before = readAudio(player.root, 0, 4, false);
 
-  // 暂停后继续灌：这些块应被丢弃
+  // Continue injecting samples while paused; these blocks must be discarded.
   player.video.paused = true;
   feed(player, { from: 4, to: 20 });
   player.video.paused = false;
@@ -205,7 +208,7 @@ test('同一 video 重复 startAudio 复用现有采集，不重复建流', () =
   assert.equal(player.processor, processor, '不得重建采样节点');
 });
 
-test('没有音轨时明确返回 no-track，而不是静默空音频', () => {
+test('Return `no-track` explicitly when no audio track exists, rather than silently producing empty audio.', () => {
   const startAudio = rebuild('startAudio');
   const video = {
     paused: false, seeking: false, ended: false, currentTime: 0,
@@ -216,7 +219,7 @@ test('没有音轨时明确返回 no-track，而不是静默空音频', () => {
   assert.equal(startAudio(video, root), 'no-track');
 });
 
-test('captureStream 不可用时返回 unavailable（跨源取音的固有限制）', () => {
+test('Return `unavailable` when `captureStream` is unavailable, an inherent limitation of cross-origin audio capture.', () => {
   const startAudio = rebuild('startAudio');
   const video = { captureStream: undefined };
   const root = { ownerDocument: { defaultView: {} } };

@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 复习卡的**用户入口**（Issue #16）。
+ * User-facing entry points for review cards (issue #16).
  *
- * 真实缺陷：`note/cards.js` 能生成卡片文件，但全仓没有一处生产代码调它，
- * 也没有命令、没有入口。用户无论如何都用不到。这一组断言的是**用户能不能
- * 从这里走到那里**，不是"某个函数返回值对不对"。
+ * Production defect: note/cards.js could generate card files, but no production code called it,
+ * and there was no command or UI entry point. Users therefore had no way to access the feature. These tests verify whether users can
+ * complete the full workflow, not whether an isolated function returns the expected value.
  *
- * 做法：在 vm 里真跑 `main.js` 的插件类，给它一个假 vault，
- * 然后像用户那样调用「生成本课程的复习卡」命令回调，检查：
- *   - 卡片文件真的被创建在笔记同目录；
- *   - 内容能被复习插件识别（#flashcards 标签 + 分隔符数一致）；
- *   - 没有可考内容时如实提示，不产出空文件；
- *   - 「打开复习卡」在文件不存在时说清要先生成，而不是静默失败。
+ * Approach: execute the real plugin class from main.js in a VM with a fake vault,
+ * then invoke the same command callback a user would use to generate review cards for the current course and verify:
+ * - The card file is actually created beside the source note.
+ * - The review plugin can recognize the content (#flashcards tag and matching separator count).
+ * - When no examinable content exists, report that clearly and do not create an empty file.
+ * - If the card file does not exist, the Open Review Cards command must tell the user to generate it first rather than failing silently.
  */
 
 const assert = require('node:assert/strict');
@@ -23,7 +23,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const { installObsidianStub, purgeRepoModules } = require('./helpers/obsidian-stub.cjs');
 
-/** 笔记正文：包含概念、公式、例题，让重建索引有东西可取。 */
+/** Note body containing concepts, formulas, and examples for context-index reconstruction. */
 const NOTE_BODY = [
   '---',
   'video: "https://www.bilibili.com/video/BV1xx411c7mD?p=3"',
@@ -64,9 +64,9 @@ function makeVault(files) {
   const created = [];
   const processed = [];
   /**
-   * 真实 Obsidian 的 `getAbstractFileByPath` 对同一路径返回**同一个 TFile 实例**，
-   * 而插件用引用相等（`getFileByPath(file.path) !== file`）判断"笔记是否已被移走"。
-   * 假 vault 每次 new 一个对象会让那条守卫误判为"已删除"，测出来全是假的失败。
+   * Real Obsidian returns the same TFile instance for repeated getAbstractFileByPath calls on one path,
+   * and the plugin uses reference equality (getFileByPath(file.path) !== file) to detect whether the note has been moved.
+   * If a fake vault creates a new object each time, that guard falsely reports the note as deleted and produces misleading test failures.
    */
   const nodes = new Map();
   const nodeFor = (p) => {
@@ -108,12 +108,12 @@ function makeVault(files) {
 }
 
 /**
- * 加载真实的插件类与媒体适配器，并注入假 Obsidian。
+ * Load the real plugin class and media adapter, injecting only the Obsidian host stub.
  *
- * 旧写法是把整份 main.js 丢进 vm 当脚本跑。按职责拆分后那样做就不再成立：
- * 拆分后的模块各自 require 自己的依赖，vm 里的假 require 只能覆盖一层，
- * 而且会绕过模块缓存，测出来的东西和真实加载路径不一致。
- * 这里改为真实 require + obsidian 替身（test/helpers/obsidian-stub.cjs）。
+ * The earlier approach executed the entire main.js file as a script in the VM. After the module split, that no longer matches production loading:
+ * split modules require their own dependencies, while a fake require inside the VM covers only one layer
+ * and bypasses the module cache, so the tested loading path differs from production.
+ * Use real require with the Obsidian stub from test/helpers/obsidian-stub.cjs instead.
  */
 function loadPlugin({ notes = {} } = {}) {
   const notices = [];
@@ -139,8 +139,8 @@ function loadPlugin({ notes = {} } = {}) {
       activeLeaf: null,
     },
     metadataCache: {
-      // 真机里 frontmatter 是解析出来的；这里按正文首部简单提取 video 字段，
-      // 让 notePathCollision 的"占用者是谁"判断能被真实测到。
+      // Obsidian parses frontmatter in production; this test extracts the video field from the note header
+      // so notePathCollision can be tested against the actual path owner.
       getFileCache: (file) => {
         const text = store.get(file?.path) || '';
         const m = /^---\n([\s\S]*?)\n---/.exec(text);
@@ -196,9 +196,9 @@ test('没有可考内容时如实提示，不产出空卡片文件', async () =>
 });
 
 test('笔记已无可考内容时，删除过期的复习卡（不能让人背错内容）', async () => {
-  // 真机发现的真实缺陷：笔记被整理到不再有可考单元后，旧卡片文件仍留在库里。
-  // 用户看到的是一份"生成成功过"的卡，内容却已经与笔记不一致。
-  // 我在真机上正是靠"删掉旧卡重新生成 → 什么都没产出"才发现它是过期文件。
+  // Real-device defect: after note organization removed all examinable units, the old review-card file remained in the vault.
+  // Users saw a card file that appeared to have been generated successfully, even though it no longer matched the note.
+  // This stale file was discovered on a real device by deleting it and regenerating; the generator correctly produced nothing.
   const { plugin, notices, store } = loadPlugin({
     notes: {
       '课程/空.md': '# 只有标题\n\n手写感想。\n',
@@ -221,7 +221,7 @@ test('重新生成课程卡片时，保留 Spaced Repetition 已写入的到期�
   const original = store.get(cardsPath);
   assert.ok(original, '首次生成必须真正写入复习卡文件');
 
-  // 模拟用户在 Spaced Repetition 中评分后写入的原生到期状态。
+  // Simulate the native due-state metadata written after a user rates a card in Spaced Repetition.
   const reviewed = original.split(/(?=<!-- vm-card:)/).map((chunk) => {
     if (!chunk.includes('<!-- vm-card:')) return chunk;
     return chunk.trimEnd() + '\n<!--SR:!2026-12-18,7,245-->\n';
@@ -266,14 +266,14 @@ test('打开复习卡：存在时打开文件，并说明调度交给外部插�
   await plugin.openReviewCards(plugin.app.vault.getAbstractFileByPath('课程/电磁场.md'));
 
   assert.equal(plugin.__opened, '课程/电磁场 · 复习卡.md', '必须真的打开卡片文件');
-  // 不谎称"FSRS 已启用"：Video Margin 只生成卡，不实现调度。
+  // Do not claim that FSRS is enabled: Video Margin generates cards but does not implement scheduling.
   const text = notices[notices.length - 1];
   assert.match(text, /复习插件|Spaced Repetition|FSRS/, '必须说明评分与排期由外部插件负责');
   assert.equal(/FSRS 已启用|已启用 FSRS/.test(text), false, '不得声称 FSRS 已启用：本插件没有实现调度器');
 });
 
 test('两个命令都真的注册到命令面板', () => {
-  // 上一条验证了方法能跑；这一条验证用户能在面板里找到它们。
+  // The previous test verifies that the command works; this one verifies that users can find it in the command palette.
   const { PluginClass } = (() => {
     const loaded = loadPlugin({ notes: {} });
     return { PluginClass: loaded.plugin.constructor };
@@ -289,13 +289,13 @@ test('两个命令都真的注册到命令面板', () => {
 });
 
 test('命令在「看笔记」时可用，不要求活动视图是播放器', () => {
-  // 真机失败案例：命令用 when() 包装，而 when() 要求当前 leaf 是媒体视图。
-  // 复习卡的真实场景恰好相反——用户打开课程笔记正文来复习，
-  // 此时活动叶子是 markdown，命令于是直接消失（checkCallback 返回 false），
-  // 用户只看到面板里没这一项，无从查起。
+  // Real-device failure: the command was wrapped in when(), which requires the active leaf to be a media view.
+  // The review-card workflow is the opposite: users open the course note itself while reviewing,
+  // so the active leaf is Markdown and the command disappeared because checkCallback returned false.
+  // Users simply could not find the command and had no indication of why it was missing.
   const { plugin } = loadPlugin({ notes: { '课程/电磁场.md': NOTE_BODY } });
   plugin.app.workspace.getActiveFile = () => plugin.app.vault.getAbstractFileByPath('课程/电磁场.md');
-  plugin.activeView = () => null;   // 没有播放器
+  plugin.activeView = () => null;   // no player view
   plugin.media = { ...plugin.media, identity: () => '' };
 
   const file = plugin.reviewTargetFile();
@@ -320,9 +320,9 @@ test('看非 md 文件时不会把它当成课程笔记', () => {
 });
 
 test('活动文件是复习卡时，反查到源笔记而不是对卡片再生成', () => {
-  // 真实场景：用户看完卡片、再点一次「生成复习卡」。
-  // 不拦的话会对卡片文件再生成一张卡，得到「… · 复习卡 · 复习卡.md」，
-  // 而卡里的 `?` 分隔符会被当正文继续放大。
+  // Real scenario: a user opens a generated card file and then invokes Generate Review Cards again.
+  // Without this guard, the generator would treat the card file as a source note and create a nested name such as Review Cards - Review Cards.md,
+  // while the existing question separators could be interpreted as source content and duplicated.
   const { plugin } = loadPlugin({
     notes: {
       '课程/电磁场.md': NOTE_BODY,
@@ -342,28 +342,28 @@ test('复习卡文件名判据只认本插件命名，不误判普通笔记', ()
   const { plugin } = loadPlugin({ notes: {} });
   assert.equal(plugin.isReviewCardsFile({ basename: '电磁场 · 复习卡' }), true);
   assert.equal(plugin.isReviewCardsFile({ basename: '电磁场' }), false);
-  // 用户手写一篇带 #flashcards 标签的笔记，不能因为标签就判成卡片文件
+  // A user may author a regular note containing #flashcards; the tag alone must not classify it as a generated card file.
   assert.equal(plugin.isReviewCardsFile({ basename: '我的闪卡笔记' }), false);
 });
 
 /**
- * 造一个**真实的** MediaAdapter（不是替身），用于测试只依赖 vault 的判断。
+ * Create a real MediaAdapter rather than a substitute to test the vault-only path-ownership check.
  *
- * 用替身测 `notePathCollision` 没有意义：判据本身就在 adapter 里，
- * 换掉它等于把被测对象也换掉了。
+ * Testing notePathCollision with a substitute is meaningless because the rule itself lives in the adapter;
+ * replacing it would replace the object under test.
  */
 function loadMediaAdapter({ notes = {} } = {}) {
   const loaded = loadPlugin({ notes });
-  // 沙箱里 main.js 的模块作用域无法直接访问 MediaAdapter，
-  // 但插件实例上挂了一个真实 adapter（plugin.media），它在 loadPlugin 里被换成了替身。
-  // 因此这里从沙箱重新取一次：让插件自己 new 一个。
+  // The VM sandbox cannot directly access the module-scoped MediaAdapter from main.js,
+  // but the plugin instance exposes a real adapter as plugin.media, which loadPlugin replaces with a stub.
+  // Retrieve it from the sandbox and let the plugin construct its own instance.
   return loaded;
 }
 
 test('没有视图也没有 meta 时 noteFileFor 安全返回 null（真机崩溃过）', async () => {
-  // 真机实测：命令面板/脚本调用 noteFileFor(null, { meta }) 时，
-  // 默认参数 `meta = this.meta(view)` 会去读 null.getViewType 并抛
-  // `Cannot read property 'getViewType' of null`，整条链路中断。
+  // Real-device test: when the command palette or a script calls noteFileFor(null, { meta }),
+  // the default parameter meta = this.meta(view) attempts to read null.getViewType and throws
+  // Cannot read property 'getViewType' of null, aborting the entire command path.
   const { plugin } = loadPlugin({ notes: {} });
   await assert.doesNotReject(
     () => plugin.media.noteFileFor(null, {}),
@@ -373,10 +373,10 @@ test('没有视图也没有 meta 时 noteFileFor 安全返回 null（真机崩�
 });
 
 /**
- * 用**真实的** MediaAdapter 测只依赖 vault 的判断。
+ * Use the real MediaAdapter to test the vault-only ownership check.
  *
- * 用替身测 `notePathCollision` 没有意义：判据本身就在 adapter 里，
- * 换掉被测对象等于什么都没测。
+ * A substitute cannot test notePathCollision because the decision logic lives in the adapter itself;
+ * replacing that adapter would mean the test no longer covers the implementation.
  */
 function realMediaAdapter({ notes = {} } = {}) {
   const loaded = loadPlugin({ notes });
@@ -387,9 +387,9 @@ function realMediaAdapter({ notes = {} } = {}) {
 }
 
 test('分集标题相同不算"撞名"（否则每切一集都弹窗）', () => {
-  // 真机实测：B 站同一门课 P3、P4 标题都是"第三章 恒定电流"，
-  // 于是 P4 的目标路径必然被 P3 占着。若把它当撞名，用户切一集被问一次。
-  // 真正该问的是"这个名字属于另一门课"——那才会写坏别人的笔记。
+  // Real-device case: parts P3 and P4 of the same Bilibili course share the title "Chapter 3: Constant Current",
+  // so P3 necessarily owns the target path that P4 would otherwise use. Treating this as a collision would prompt users every time they switch parts.
+  // Ask for disambiguation only when the name belongs to a different course; that is the case that could overwrite someone else's note.
   const media = realMediaAdapter({
     notes: {
       'Video Notes/第三章 恒定电流.md': '---\nvideo: "https://www.bilibili.com/video/BV1xx411c7mD/?p=3"\n---\n',

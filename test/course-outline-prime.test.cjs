@@ -1,6 +1,6 @@
 'use strict';
 
-/** 大纲预生成：宿主在拿到整门课字幕时提前规划，第一段就能用上。 */
+/** Outline priming: the host plans ahead once it has the whole-course subtitles, so the first segment can use it. */
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { PipelineCoordinator } = require('../application/pipeline-coordinator');

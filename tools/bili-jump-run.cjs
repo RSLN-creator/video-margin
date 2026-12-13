@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * P2.2 第 2 项验收：自动跳集时，媒体身份不得错配。
+ * P2.2 acceptance item 2: media identity must not be misattributed during automatic part switching.
  *
- * 判据（必须全部成立）：
- *   1. 跳集前后产生的事件分属不同 sourceKey（P7 / P8），而不是全记在 P7
- *   2. 跳集不会把新分P的内容写进旧分P的笔记
- *   3. 原片段在跳集时被正确结算（不丢）
+ * Acceptance criteria (all must pass):
+ *   1. Events before and after the switch must use distinct `sourceKey` values (P7 / P8), not all be attributed to P7.
+ *   2. Content from the new part must not be written into the previous part's note.
+ *   3. The previous segment must be settled correctly during the switch without being lost.
  *
- * 做法：启动跟随 → 播放 → 中途点"下一集"（用户本来会做的动作）→ 只观察。
+ * Procedure: start follow mode, play, click "Next episode" during playback (a normal user action), then observe only.
  */
 
 const http = require('node:http');
@@ -78,11 +78,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const guestTarget = targets.find((t) => t.type === 'webview' && /bilibili/i.test(t.title || ''));
   const guest = await connect(guestTarget.webSocketDebuggerUrl);
 
-  // 回到 P7 开头
+  // Seek back to the beginning of P7.
   await guest.evaluate(`(function(){ try { var u=new URL(location.href); u.searchParams.set('p','7'); if(location.href!==u.href){ location.href=u.href; return 'navigated'; } } catch(e){} return 'same'; })()`);
   await sleep(9000);
 
-  // 重载插件加载新构建
+  // Reload the plugin to load the new build.
   await host.evaluate(`(async function(){
     await app.plugins.disablePlugin('video-margin');
     await new Promise(function(r){setTimeout(r,800);});
@@ -92,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   })()`, 30000).then((r) => console.log('插件重载：', r));
   await sleep(2000);
 
-  // 绑定 P8 也指向独立笔记，便于分辨
+  // Bind P8 to its own note so attribution is unambiguous.
   await host.evaluate(`(async function(){
     var p = app.plugins.plugins['video-margin'];
     var b = p.settings.noteBindings;
@@ -101,13 +101,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     return JSON.stringify(b);
   })()`).then((r) => console.log('绑定：', r));
 
-  // 建 P8 笔记
+  // Create the P8 note.
   const p8 = path.join(ISO_VAULT, '课程', 'B站P8 跳集测试.md');
   if (!fs.existsSync(p8)) {
     fs.writeFileSync(p8, '---\nvideo: https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=8\n---\n\n## 随堂笔记\n\n  （手写基线：P8 笔记，AI 不得改动。）\n\n', 'utf8');
   }
 
-  // 启动跟随
+  // Start follow mode.
   const started = await host.evaluate(`(async function(){
     var p = app.plugins.plugins['video-margin'];
     var leaves = Object.values(app.workspace.getLeavesOfType('webviewer'));
@@ -122,7 +122,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const before = readJobs().length;
   console.log(`起跑前 jobs=${before}`);
 
-  // 播 50 秒（至少产生 1 段 P7），然后点下一集
+  // Play for 50 seconds (long enough to create at least one P7 segment), then click Next episode.
   await sleep(50000);
   const afterP7 = readJobs().slice(before);
   console.log(`P7 阶段新增 ${afterP7.length} 段，sourceKey：`, [...new Set(afterP7.map((j) => j.media.sourceKey))]);
@@ -135,7 +135,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   })()`);
   console.log('点下一集：', jumped);
 
-  // 跳集后继续观察 70 秒
+  // Continue observing for 70 seconds after the switch.
   await sleep(70000);
 
   const all = readJobs().slice(before);
@@ -154,7 +154,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
   }
 
-  // 关键判据：是否出现跨分P错配
+  // Key criterion: whether any cross-part attribution occurs.
   const keys = Object.keys(byKey);
   const p7Jobs = byKey['bilibili:BV1Jc6TYoEzQ#p7'] || [];
   const p8Jobs = byKey['bilibili:BV1Jc6TYoEzQ#p8'] || [];

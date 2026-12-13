@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 字幕错取防护。
+ * Protection against captions fetched from the wrong video.
  *
- * 真实故障：B 站字幕 CDN 真机 10 次采样里只有 2–3 次返回正确内容，
- * 其余是"离谱投稿第七集""最近一周的行情""作为科学界小有分量的奖项"
- * "嗨互联网""这位尊敬的委员"等完全无关的字幕。
- * 若不加防护，这些内容会被写进用户的课程笔记。
+ * Observed failure: in 10 real-device samples, Bilibili's caption CDN returned the correct content only 2–3 times.
+ * Other responses contained unrelated material such as an absurd upload's episode 7, recent market trends, and a minor scientific award.
+ * Other unrelated captions included greetings to the internet and references to a respected committee member.
+ * Without validation, these captions would be written into users' course notes.
  */
 
 const assert = require('node:assert/strict');
@@ -44,7 +44,7 @@ test('串台字幕：与标题毫无共现，必须拒绝', () => {
 });
 
 test('时长明显不符也必须拒绝（即使主题词碰巧命中）', () => {
-  const cues = mk(['静电场', '高斯定律'], 300); // 只有 300 秒
+  const cues = mk(['静电场', '高斯定律'], 300); // only 300 seconds
   const r = subtitleBelongsToVideo(cues, { title: TITLE, durationSeconds: 1143 });
   assert.equal(r.ok, false);
   assert.match(r.reason, /不符/);

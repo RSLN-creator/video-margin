@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * S6-D：真实工具栏完整跟随验收。
+ * S6-D: end-to-end follow-mode acceptance through the real toolbar.
  *
- * 与 visual-e2e-probe 的区别（这是本轮的核心区别）：
- *   visual-e2e-probe 直接调 coordinator.enrichVisuals，证明的是"提交路径那一步对"；
- *   本脚本**点真实工具栏按钮**（.vm-rec switch），随后只观察，
- *   采集 → 任务入队 → 模型生成 → 视觉增强 → 资产落盘 → commitDraft
- *   → Markdown 正文嵌入 全部由插件自己完成。
+ * Key distinction from visual-e2e-probe:
+ * visual-e2e-probe calls coordinator.enrichVisuals directly and verifies only that the visual-enrichment step in the commit path works.
+ * This script clicks the actual toolbar control (.vm-rec switch) and then observes the workflow,
+ * while capture -> enqueue -> model generation -> visual enhancement -> asset persistence -> commitDraft
+ * -> Markdown embedding are all performed by the plugin itself.
  *
- * 为什么必须这样：前两轮都栽在"模块对但接线断"上
- * （planned/frames 字段名、externalImages 注入）。直接调内部函数
- * 恰好会绕过这些接缝。
+ * Why this matters: the previous two rounds failed because the modules were correct but the wiring was broken,
+ * including planned/frames field names and externalImages injection. Calling internal functions directly
+ * would bypass exactly those integration seams.
  *
- * 安全边界：只连隔离库 vm-isolated-vault；正式库名不匹配即退出。
+ * Safety boundary: connect only to the isolated vault vm-isolated-vault; exit if the vault name does not match.
  */
 
 const fs = require('node:fs');
@@ -34,7 +34,7 @@ const INITIAL = [
   '',
 ].join('\n');
 
-/** 等一个条件成立，返回最后一次观测值。 */
+/** Wait until a condition is met and return the latest observed value. */
 async function waitUntil(cdp, expression, { timeoutMs = 120000, intervalMs = 1500, label = '' } = {}) {
   const started = Date.now();
   let last = null;
@@ -58,7 +58,7 @@ async function main() {
     console.log(`[${name}]`, JSON.stringify(data));
   };
 
-  // 1. 连接（或启动）隔离库实例
+  // 1. Connect to or start the isolated vault instance.
   let page = pickMainTarget(await listTargets());
   if (!page) {
     console.log('没有实例，启动隔离库…');
@@ -68,7 +68,7 @@ async function main() {
   }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  // 2. 硬边界：必须是隔离库
+  // 2. Hard safety gate: require the isolated vault.
   const vaultName = await cdp.evaluate('app.vault.getName()');
   if (vaultName !== 'vm-isolated-vault') {
     console.error(`当前库 ${vaultName}，拒绝操作`);
@@ -78,7 +78,7 @@ async function main() {
   }
   step('vaultCheck', { vault: vaultName, ok: true });
 
-  // 3. 前置检查：插件、pipeline2、视觉桥、外部来源
+  // 3. Preflight checks: plugin, pipeline2, visual bridge, and external-image provider.
   const pre = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     if (!p) return { error: '插件未加载' };
@@ -99,7 +99,7 @@ async function main() {
   step('preflight', pre);
   if (pre.error) { cdp.close(); process.exitCode = 1; return; }
 
-  // 4. 准备一篇干净的验证笔记 + 绑定
+  // 4. Create a clean verification note and bind it as the target.
   await cdp.evaluate(`(async () => {
     const notePath = ${JSON.stringify(NOTE_PATH)};
     const initial = ${JSON.stringify(INITIAL)};
@@ -110,14 +110,14 @@ async function main() {
   })()`);
   step('prepareNote', { path: NOTE_PATH });
 
-  // 5. 打开播放器视图（真实 ItemView，不是注入的假 view）
+  // 5. Open the player view using a real ItemView rather than an injected fake view.
   //
-  // 两种来源分别验证：
-  //   - 本地视频（默认）：不依赖网络，用来证明"跟随 + 提交"这条主链；
-  //   - B 站板书课（S6D_BILI=1）：画面里有成块板书，用来证明
-  //     "模型会主动请求配图 → 裁图 → 落盘 → 进正文"这条视觉链。
-  // 两者的区别很实质：本地那段是无字幕语音课，纯语音，模型按新提示词
-  // 判定"文字已能还原信息"，本来就不该请求配图。
+  // Validate two media sources separately:
+  // - Local video (default): no network dependency; verifies the core follow-and-commit path.
+  // - Bilibili board-work lesson (S6D_BILI=1): contains substantial board content and verifies
+  //   the visual path in which the model requests an image, the plugin crops and persists it, and the note embeds it.
+  // The distinction matters: the local sample is a speech-only lesson with no subtitles, and under the updated prompt the model
+  // determines that text is sufficient to reconstruct the information, so it should not request an image.
   const useBili = process.env.S6D_BILI === '1';
   const VIDEO_PATH = process.env.S6D_VIDEO || '课程/无字幕语音课.mp4';
   const BILI_URL = process.env.S6D_BILI_URL || 'https://www.bilibili.com/video/BV1Jc6TYoEzQ?p=7';
@@ -142,14 +142,14 @@ async function main() {
         return { opened: true, source: 'vault', path: ${JSON.stringify(VIDEO_PATH)} };
       })()`).catch((e) => ({ error: String(e?.message || e) }));
   step('openPlayer', opened);
-  // B 站要等 webview 加载完视频，本地文件几秒就绪
+  // Wait for the Bilibili webview to load the video; local files become ready within seconds.
   await sleep(useBili ? 18000 : 5000);
 
-  // 6. 让视频真的在播：采集的前提是 frame.playing。
-  //    - 本地视频：直接操作 <video>
-  //    - B 站：画面在 webview guest 里，主文档查不到 <video>。
-  //      guest 是另一个 webContents，这里只能通过插件的采集能力确认，
-  //      所以改成"检查 snapshot 是否拿到 playing"，而不是自己去点 play。
+  // 6. Ensure the video is actually playing; capture requires frame.playing.
+  // - Local video: interact with the video element directly.
+  // - Bilibili: video content lives in the webview guest, so the host document cannot query its video element.
+  //   The guest is a separate webContents; use the plugin's capture path to confirm playback,
+  //   by checking whether the snapshot reports playing rather than trying to click Play from the host document.
   const played = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const v = app.workspace.activeLeaf?.view;
@@ -165,7 +165,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 1500));
       return { mode: 'video', playing: !el.paused, currentTime: el.currentTime, duration: el.duration };
     }
-    // webview 路径：用插件自己的 snapshot 判定"能不能采到正在播的画面"
+    // Webview path: use the plugin's own snapshot to determine whether the currently playing frame can be captured.
     const snap = await p.playerCapture.snapshot(v, {
       frame: true, force: true, audio: false, scene: false, maxWidth: 1280, quality: 86,
     }, p.capture.contentsForCapture(v)).catch((e) => ({ error: String(e?.message || e) }));
@@ -181,7 +181,7 @@ async function main() {
   })()`);
   step('playVideo', played);
 
-  // 7. 等媒体视图就绪并确认它是真实媒体视图
+  // 7. Wait for the media view to become ready and verify that it is a real media view.
   const ready = await waitUntil(cdp, `(() => {
     const p = app.plugins.plugins['video-margin'];
     const v = app.workspace.activeLeaf?.view;
@@ -190,7 +190,7 @@ async function main() {
   })()`, { timeoutMs: 60000, label: 'mediaView' });
   step('mediaView', ready);
 
-  // 8. 绑定目标笔记
+  // 8. Bind the target note.
   const bind = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const v = app.workspace.activeLeaf?.view;
@@ -202,16 +202,16 @@ async function main() {
   step('bindNote', bind);
   await cdp.evaluate('app.plugins.plugins["video-margin"].saveSettings?.() ?? null').catch(() => {});
 
-  // 9. 点真实工具栏按钮（不是调 toggle()，是点 DOM 上的 switch）。
-  //    时间基准必须在点击**之前**取：之后只认这轮新建的任务，
-  //    否则账本里上一轮遗留的 committed 任务会被误判成本轮已完成。
+  // 9. Click the real toolbar control; do not call toggle() directly.
+  //   Capture the timestamp baseline before clicking. Only jobs created after that point belong to this run,
+  //   otherwise a committed job left by a previous run could be mistaken for a result of this run.
   const sinceMs = Date.now() - 1000;
   out.sinceMs = sinceMs;
   const clicked = await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const v = app.workspace.activeLeaf?.view;
     const s = p.sessionFor ? null : null;
-    // 找真实的按钮元素：模拟用户点击
+    // Find the actual button element and simulate a user click.
     const host = v?.containerEl;
     const btn = host?.querySelector('.vm-rec');
     if (!btn) return { error: '工具栏按钮不存在', hostHtml: host ? host.className : null };
@@ -220,7 +220,7 @@ async function main() {
   })()`);
   step('clickToolbar', clicked);
   if (clicked.error) {
-    // 工具栏可能尚未建立，再等一轮
+    // The toolbar may not have mounted yet; wait for another polling cycle.
     await sleep(5000);
     const retry = await cdp.evaluate(`(() => {
       const v = app.workspace.activeLeaf?.view;
@@ -232,7 +232,7 @@ async function main() {
     step('clickToolbarRetry', retry);
   }
 
-  // 10. 观察跟随是否真的启动，等到第一次落笔
+  // 10. Observe whether follow mode actually starts and wait for the first note write.
   const followState = await waitUntil(cdp, `(() => {
     const p = app.plugins.plugins['video-margin'];
     const v = app.workspace.activeLeaf?.view;
@@ -249,20 +249,20 @@ async function main() {
   })()`, { timeoutMs: 90000, label: 'followStarted' });
   step('followStarted', followState);
 
-  // 11. 等任务真正入队并生成：只认**本轮之后新建**的任务
+  // 11. Wait for jobs to be enqueued and generated; count only jobs created after this run's baseline.
   //
-  // 每次轮询都顺手确认视频还在播：采样的前提是 frame.playing，
-  // 一旦暂停，跟随会停在 armed 而不切段。把这一项带进观测结果，
-  // 才能在"没出任务"时区分"链路坏"与"视频停了"。
+  // Check during every poll that playback is still active; sampling requires frame.playing.
+  // When playback pauses, follow mode remains armed and does not create another segment. Include this signal in the observation
+  // so that no new job can be distinguished from a broken pipeline versus paused playback.
   const jobAppeared = await waitUntil(cdp, `(async () => {
     const p = app.plugins.plugins['video-margin'];
     const store = p.pipeline2?.jobStore;
     if (!store) return { done: false, error: '无 jobStore' };
     const v = app.workspace.activeLeaf?.view;
     const el = v?.containerEl?.querySelector('video');
-    // 跟随期间保持播放：这段音频课只有 54 秒，播完会自然暂停。
-    // 循环回 0 秒让跟随能连续切出至少两段——否则第一段切完视频就结束了，
-    // 观察到的只是"播完了"，不是"链路不工作"。
+    // Keep playback active during follow mode; this audio lesson is only 54 seconds long and pauses naturally at the end.
+    // Loop back to zero so follow mode can produce at least two consecutive segments; otherwise the video ends after the first segment,
+    // and the observation would indicate only that playback ended, not that the pipeline failed.
     if (el) {
       if (el.ended || el.currentTime >= (el.duration || 0) - 2) {
         el.currentTime = 5;
@@ -288,7 +288,7 @@ async function main() {
   step('jobQueued', jobAppeared);
   if (!jobAppeared.ok) { step('abort', { reason: '本轮没有产生新任务', last: jobAppeared.last }); }
 
-  // 12. 等**本轮**任务走到 committed
+  // 12. Wait for jobs created in this run to reach committed.
   const committed = await waitUntil(cdp, `(async () => {
     const p = app.plugins.plugins['video-margin'];
     const store = p.pipeline2?.jobStore;
@@ -317,7 +317,7 @@ async function main() {
   })()`, { timeoutMs: 420000, intervalMs: 5000, label: 'jobCommitted' });
   step('jobCommitted', committed);
 
-  // 13. 读笔记，检查图片嵌入与文件存在
+  // 13. Read the note and verify image embeds and persisted files.
   const finalState = await cdp.evaluate(`(async () => {
     const notePath = ${JSON.stringify(NOTE_PATH)};
     const f = app.vault.getAbstractFileByPath(notePath);
@@ -337,7 +337,7 @@ async function main() {
   })()`);
   step('noteAfter', finalState);
 
-  // 14. 停止跟随，避免继续消耗额度
+  // 14. Stop follow mode to avoid further quota usage.
   await cdp.evaluate(`(() => {
     const p = app.plugins.plugins['video-margin'];
     const sessions = [...(p.sessions?.values?.() ?? [])];

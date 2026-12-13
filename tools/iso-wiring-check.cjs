@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 拆分后的真机装配验证（Issue #19）。
+ * Real-device assembly verification after module extraction (Issue #19).
  *
- * 为什么不能只靠 Node 测试：拆分改变的是"模块怎么被 require 与装配"，
- * 而 Node 测试用替身加载模块，只有 Electron 里跑真实插件才能证明
- * 生产构建的模块图是通的、它引用的宿主 API 在这个 Obsidian 版本里真的存在。
+ * Why Node tests alone are insufficient: extraction changes how modules are required and assembled.
+ * Node tests load modules through stubs; only running the real plugin in Electron can prove
+ * that the production module graph is connected and that its host APIs actually exist in this Obsidian version.
  *
- * 判据都是**可观察的运行状态**，不是源码字符串：
- *   - 插件是否 load 成功且 pipeline2 装配完成；
- *   - 四个迁出的适配器是否真的是模块实例且方法可用；
- *   - 设置页能否真的 display() 出控件（走 ui/settings-tab.js）；
- *   - 工具栏能否在真实媒体视图上挂载。
+ * All criteria are **observable runtime states**, not source-code strings:
+ *   - Whether the plugin loads successfully and 'pipeline2' is assembled.
+ *   - Whether the four extracted adapters are actual module instances with callable methods.
+ *   - Whether the settings page actually renders controls through 'ui/settings-tab.js'.
+ *   - Whether the toolbar mounts on a real media view.
  */
 
 const { listTargets, connect } = require('./cdp-real-course.cjs');
@@ -23,13 +23,13 @@ const PROBE = `(async () => {
 
   const out = { loaded: true, version: p.manifest?.version ?? null };
 
-  // 1) 链路装配结果（唯一链路，失败会留下结构化原因）
+  // 1. Pipeline assembly result (single path; failures retain structured reasons).
   out.pipelineLink = p.pipelineLink ?? null;
   out.pipeline2 = Boolean(p.pipeline2);
   out.coordinator = Boolean(p.pipeline2?.coordinator);
   out.jobStore = Boolean(p.pipeline2?.jobStore);
 
-  // 2) 四个迁出的适配器是否真实存在且方法可用
+  // 2. Whether the four extracted adapters exist and expose usable methods.
   out.adapters = {
     capture: {
       present: Boolean(p.capture),
@@ -62,7 +62,7 @@ const PROBE = `(async () => {
     },
   };
 
-  // 3) 设置页能否真的装配出控件（走 ui/settings-tab.js 的 display）
+  // 3. Whether the settings page actually renders controls through 'display' in 'ui/settings-tab.js'.
   let settingTab = null;
   try {
     const tabs = app.setting?.settingTabs ?? [];
@@ -82,7 +82,7 @@ const PROBE = `(async () => {
   }
   out.settingTab = settingTab;
 
-  // 4) Settings schema 单一来源是否生效（出厂默认真的被读到）
+  // 4. Whether the single settings-schema source of truth is active and factory defaults are read.
   out.settings = {
     visualAssets: p.settings?.visualAssets ?? null,
     model: p.settings?.model ?? null,
@@ -90,7 +90,7 @@ const PROBE = `(async () => {
     hasPrompt: typeof p.settings?.prompt === 'string' && p.settings.prompt.length > 0,
   };
 
-  // 5) 工具栏：当前是否有媒体视图，以及它会挂载成什么样
+  // 5. Toolbar: whether a media view is present and how the toolbar mounts.
   try {
     const views = p.media?.allMediaViews?.() ?? [];
     out.mediaViews = views.length;
@@ -109,7 +109,7 @@ const PROBE = `(async () => {
     out.toolbar = { mounted: false, reason: 'threw: ' + (e?.message || e) };
   }
 
-  // 6) 复习卡/命令等宿主职责仍在
+  // 6. Whether host responsibilities such as review cards and commands remain available.
   out.hostMethods = {
     makeReviewCards: typeof p.makeReviewCards === 'function',
     openReviewCards: typeof p.openReviewCards === 'function',

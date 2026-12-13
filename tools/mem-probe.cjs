@@ -1,23 +1,23 @@
 'use strict';
 
 /**
- * Electron 真机内存基线（Issue #18 里 Node 测不了的那一半）。
+ * Real-device Electron memory baseline (the half of Issue #18 that Node cannot measure).
  *
- * 为什么必须单独做：`tools/perf-baseline.cjs` 只能测纯逻辑（队列、扫描、编码），
- * 它显式把"Electron 渲染进程 RSS / V8 heap / ArrayBuffer"列为 notMeasured——
- * 因为 Node 的 process.memoryUsage() 不代表渲染进程，拿它汇报等于编数字。
+ * Why this must be separate: 'tools/perf-baseline.cjs' measures only pure logic (queues, scanning, and encoding).
+ * It explicitly lists Electron renderer RSS, V8 heap, and ArrayBuffer as 'notMeasured',
+ * because Node's 'process.memoryUsage()' does not represent the renderer process. Reporting it as renderer usage would fabricate a measurement.
  *
- * 这里改用**渲染进程自己的真实指标**：
- *   - CDP `Performance.getMetrics`：JSHeapUsedSize / JSHeapTotalSize /
- *     Nodes / Documents 等（Chromium 的真实堆）；
- *   - CDP `Runtime.getHeapUsage`：usedSize / totalSize / embedderHeapUsedSize；
- *   - Electron 的 `process.getProcessMemoryInfo()`：private / shared / resident KB；
- *   - `process.memoryUsage()`：ArrayBuffer 与 external（Electron 里同样有效）。
+ * This probe instead uses **metrics reported by the renderer process itself**:
+ *   - CDP 'Performance.getMetrics'：JSHeapUsedSize / JSHeapTotalSize /
+ *     Nodes, Documents, and other metrics from Chromium's actual heap.
+ *   - CDP 'Runtime.getHeapUsage'：usedSize / totalSize / embedderHeapUsedSize；
+ *   - Electron's 'process.getProcessMemoryInfo()': private, shared, and resident memory in KB.
+ *   - 'process.memoryUsage()': ArrayBuffer and external memory, which are also valid in Electron.
  *
- * 采样时机刻意选在"做过事之后"，因为要回答的是"用起来会涨多少"：
- *   基线 → 跑一轮复习卡生成 → 跑一轮视觉链路 → 各自读数 → 触发 GC 后再读。
+ * Sample deliberately after work has been performed, because the question is how much memory usage grows during actual use:
+ *   Baseline → generate review cards → run the visual pipeline → collect both readings → trigger GC and collect readings again.
  *
- * 用法：node tools/mem-probe.cjs [--cycles 3]
+ * Usage: 'node tools/mem-probe.cjs [--cycles 3]'
  */
 
 const fs = require('node:fs');
@@ -40,16 +40,16 @@ const mb = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10
   if (!page) { console.error('没有可连接实例（先启动隔离库）'); process.exitCode = 2; return; }
   const cdp = await connect(page.webSocketDebuggerUrl);
 
-  /* CDP 侧的原始指标：Performance 域要先启用。 */
+  /* Raw metrics from CDP; enable the Performance domain first. */
   await cdp.send('Performance.enable', {}).catch(() => {});
 
-  /** 采一组指标（渲染进程真实数据）。 */
+  /** Collect one set of metrics from the actual renderer process. */
   async function sample(label) {
     const perf = await cdp.send('Performance.getMetrics', {}).catch(() => null);
     const heap = await cdp.send('Runtime.getHeapUsage', {}).catch(() => null);
     const js = await cdp.evaluate(`(async () => {
-      // 字节 → MB，四舍五入到 0.1。函数必须定义在**被求值的那一侧**，
-      // 不能把宿主的函数注入模板字符串（那会变成 [object Object]）。
+      // Convert bytes to MB and round to one decimal place. The function must be defined **on the side where the expression is evaluated**,
+      // not injected from the host into a template string, where it would become '[object Object]'.
       const toMB = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10 : null);
       const out = {};
       try {
@@ -98,14 +98,14 @@ const mb = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10
 
   const rows = [];
 
-  /* 1. 基线（进程刚起、还没做重活） */
+  /* 1. Baseline (process has started but no substantial work has run) */
   rows.push(await sample('baseline'));
 
-  /* 2. 多轮业务负载：每轮跑一次复习卡生成 + 一次视觉规划 */
+  /* 2. Repeated workload: generate review cards and run visual planning in each cycle */
   const work = await cdp.evaluate(`(async () => {
     const p = app.plugins.plugins['video-margin'];
     const out = { rounds: [], errors: [] };
-    // 找一篇结构化笔记（能真的出卡）
+    // Find a structured note that can actually produce review cards.
     const note = app.vault.getAbstractFileByPath('课程/__e2e_结构化笔记.md')
       || app.vault.getMarkdownFiles().find((f) => /结构化|P3/.test(f.basename));
     if (!note) { out.errors.push('没有可用于生成卡片的笔记'); return out; }
@@ -144,17 +144,17 @@ const mb = (v) => (typeof v === 'number' ? Math.round(v / 1024 / 1024 * 10) / 10
 
   rows.push(await sample(`after-${CYCLES}-rounds`));
 
-  /* 3. 触发 GC 后再采：区分"可回收的峰值"与"真泄漏" */
+  /* 3. Sample again after GC to distinguish reclaimable peaks from real leaks */
   await cdp.send('HeapProfiler.enable', {}).catch(() => {});
   await cdp.send('HeapProfiler.collectGarbage', {}).catch(() => {});
   await sleep(800);
   rows.push(await sample('after-gc'));
 
-  /* 4. 再空转一会儿，看是否继续上涨（时间因素） */
+  /* 4. Idle briefly and check whether memory continues to increase over time */
   await sleep(3000);
   rows.push(await sample('after-idle-3s'));
 
-  /* 输出 */
+  /* Output */
   console.log('=== Electron 真机内存采样 ===');
   console.log(`轮次：${CYCLES}  样本：${rows.length}`);
   if (work?.errors?.length) for (const e of work.errors) console.log('负载错误：' + e);

@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 旧资产保护性迁移的测试。
+ * Tests for protective migration of legacy assets.
  *
- * 这一组守的不是"能不能搬过去"，而是四条不可逆的失败都别发生：
- *   1. dry-run 必须真的什么都不改（否则"先看看"就是谎话）；
- *   2. 复制后哈希必须一致（不一致就中止，源目录保留）；
- *   3. 源目录只能在全部成功之后才删（中途失败必须还能回去）；
- *   4. 第二次执行必须是 noop（幂等，不能重复复制或改名）。
- * 另外还守一条数据完整性：迁移完每个引用都要能解析。
+ * These tests protect against four irreversible failures, not just whether a file can be moved:
+ *   1. A dry run must change nothing; otherwise "preview" is misleading.
+ *   2. The copied file hash must match. Abort on mismatch and preserve the source directory.
+ *   3. Delete the source directory only after the entire migration succeeds; a mid-run failure must remain recoverable.
+ *   4. A second run must be a no-op (idempotent; do not copy or rename again).
+ * Also protect data integrity: every reference must resolve after migration.
  *
- * 全部在临时目录里跑，绝不碰真实库。
+ * Run everything in temporary directories; never touch a real vault.
  */
 
 const assert = require('node:assert/strict');
@@ -24,7 +24,7 @@ const migrator = require('../tools/asset-migrator.cjs');
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 
-/** 造一个最小库：旧资产目录 + 一篇引用它的笔记 + 一个账本。 */
+/** Create a minimal vault with a legacy asset directory, a note that references it, and a ledger. */
 function makeVault({ dirs = {}, noteBody = null, jobStore = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-migrate-'));
   const assets = path.join(root, 'Video Notes', '_assets');
@@ -52,12 +52,12 @@ test('旧目录名能推导出新身份：分P标记的 # 换成下划线', () =
   const d = migrator.legacyKeyFromDirName('bilibili_BV1Jc6TYoEzQ#p7');
   assert.equal(d.target, 'bilibili_BV1Jc6TYoEzQ_p7');
   assert.equal(d.kind, 'part');
-  // 已经合法的名字不该被当成迁移对象
+  // A name that is already valid must not be treated as a migration candidate.
   assert.equal(migrator.legacyKeyFromDirName('bilibili_BV1Jc6TYoEzQ_p7'), null);
 });
 
 test('丢失了原文件名的旧目录（vault_.mp4）只能靠账本反查', () => {
-  // 这种名字里已经不含原文件名，纯字符串推导只能猜，必须从 sourceKey 求
+  // The original filename is no longer present in this name, so string-based inference would be guesswork; derive it from `sourceKey`.
   assert.equal(migrator.legacyKeyFromDirName('vault_.mp4'), null);
   const v = makeVault({
     dirs: { 'vault_.mp4': { 'sha256-aa.jpg': 'x' }, 'vault_课程_无字幕语音课.mp4': {} },
@@ -116,21 +116,21 @@ test('执行后：文件到位、引用被改写、源目录删除、哈希一�
     const result = migrator.apply(planned, { dryRun: false });
 
     assert.deepEqual(result.errors, [], `不该有错误：${JSON.stringify(result.errors)}`);
-    // 1. 文件到位且内容一致
+    // 1. The file exists at the destination and its contents match.
     const newFile = path.join(v.assets, newDir, 'sha256-aa.jpg');
     assert.ok(fs.existsSync(newFile), '新目录里必须有文件');
     assert.equal(sha256(fs.readFileSync(newFile)), sha256(img), '字节必须完全一致');
-    // 2. 源目录已删
+    // 2. The source directory has been removed.
     assert.equal(fs.existsSync(path.join(v.assets, oldDir)), false, '成功后源目录应被删除');
-    // 3. 笔记引用改成新路径，且不再含 #
+    // 3. The note reference uses the new path and no longer contains `#`.
     const after = fs.readFileSync(path.join(v.root, '课程', 'n.md'), 'utf8');
     assert.ok(after.includes(`${newDir}/sha256-aa.jpg`), '引用必须指向新路径');
     assert.equal(after.includes('#p7'), false, '引用里不得残留 #');
     assert.ok(after.includes('正文。'), '正文其他内容不得被改');
-    // 4. 账本路径也改了
+    // 4. The ledger path has also been updated.
     const ledger = fs.readFileSync(v.jobStorePath, 'utf8');
     assert.ok(ledger.includes(`${newDir}/`), '账本路径必须一起改');
-    // 5. 回滚依据落盘
+    // 5. Rollback metadata has been persisted.
     assert.ok(result.manifest.files.length >= 1, 'manifest 必须记录每个文件');
     assert.ok(result.manifest.notes.length >= 1, 'manifest 必须记录被改的笔记');
   } finally { cleanup(v.root); }
@@ -232,8 +232,8 @@ test('迁移后 verify 通过：每个引用可解析、每个文件存在', () 
 });
 
 test('复制校验失败时中止，且源目录保留（不制造不可恢复状态）', () => {
-  // 这一步用"复制函数被替换成写坏内容"来模拟校验失败：
-  // 现实中可能是磁盘故障、权限问题或杀毒软件改字节。
+  // Simulate a verification failure by replacing the copy function with one that writes corrupted content.
+  // Real causes may include disk failure, permission errors, or antivirus software modifying bytes.
   const oldDir = 'bilibili_BV1X#p3';
   const v = makeVault({
     dirs: { [oldDir]: { 'sha256-dd.jpg': 'DDDD' } },
@@ -244,7 +244,7 @@ test('复制校验失败时中止，且源目录保留（不制造不可恢复�
     const realCopy = fs.copyFileSync;
     fs.copyFileSync = (src, dst) => {
       realCopy(src, dst);
-      // 模拟"写进去的字节和源不一致"
+      // Simulate a destination whose written bytes differ from the source.
       fs.writeFileSync(dst, 'CORRUPTED');
     };
     let result;

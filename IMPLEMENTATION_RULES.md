@@ -195,7 +195,7 @@ npm run check:catch
 - 只解释代码无法直接表达的契约、反例、实测阈值与取舍。
 - 不逐行复述实现，不写对话来源、排查日记、重复规范或宣传性说明。
 - 改变实现后同步修改注释；注释不得描述已不存在的链路。
-- 中文用于领域语义；API、协议、字段与宿主契约保留英文原名。
+- All source comments are English. Preserve domain terms, API names, protocol names, and host-contract identifiers as written in code; explain their meaning in English.
 - 详细范式与反例见 [`docs/ai-code-communication.md`](docs/ai-code-communication.md)。
 
 ## 7.2 UI 文案与错误消息
@@ -262,3 +262,4 @@ npm run check:catch
 - Public or non-trivial exported functions should use concise JSDoc with accurate parameter and return types. Update or remove comments in the same change whenever behavior changes.
 - Do not commit commented-out code, stale TODOs without an owner or issue, personal machine paths, local vault names, credentials, or private test data.
 - New documentation must state its scope, date or version when relevant, reproducible evidence, and unresolved limitations. Keep current status in `docs/PROJECT_STATUS.md`; keep historical experiment outcomes in dated evidence documents.
+- Before merging, run `node tools/check-english-comments.cjs`. The same check is part of the `verify` workflow and must report zero non-English comment lines.

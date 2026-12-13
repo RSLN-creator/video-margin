@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * P1 标题树契约：章节层级、条目归属、当前章节与预算裁剪。
+ * P1 title-tree contract: chapter hierarchy, item ownership, current chapter, and budget trimming.
  *
- * 标题树替代原来的三份扁平清单（章节/概念/公式/例题各列一遍），
- * 让模型先看到"这一节写过什么"，再决定续写还是新建。
+ * The title tree replaces three flat lists that repeated chapters, concepts, formulas, and examples.
+ * It lets the model see what has already been covered in the current section before deciding whether to continue or introduce a new topic.
  */
 
 const assert = require('node:assert/strict');

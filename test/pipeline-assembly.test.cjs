@@ -1,10 +1,12 @@
 'use strict';
 
 /**
- * 装配层的测试：只测"开关与就绪判定"，不启动 Obsidian。
+ * Assembly-layer tests cover only feature switches and readiness checks; they do not
+ * start Obsidian.
  *
- * 守的核心是一条：**能力不就绪时必须返回 null，不能半接**。
- * 半接的后果是每段笔记都多一行"待补充图示"——比不接更糟。
+ * The key invariant is that an unavailable capability must return `null`, never a
+ * partially wired bridge. Partial wiring would add a "diagram pending" line to every
+ * note, which is worse than leaving the bridge disconnected.
  */
 
 const assert = require('node:assert/strict');
@@ -12,7 +14,7 @@ const { test } = require('node:test');
 
 const { createVisualBridge, createExternalImageRuntime } = require('../adapters/obsidian-pipeline');
 
-/** 最小依赖替身：只提供被装配代码真正会碰到的成员。 */
+/** Minimal dependency stub exposing only members used by the assembled code. */
 function deps(settings = {}) {
   return {
     settings,
@@ -28,7 +30,7 @@ function deps(settings = {}) {
   };
 }
 
-/* ---------------- 视觉桥：全有或全无 ---------------- */
+/* ---------------- Visual bridge: all-or-nothing ---------------- */
 
 test('未开启视觉素材时不装配，返回 null', () => {
   assert.equal(createVisualBridge(deps({})), null);
@@ -36,9 +38,10 @@ test('未开启视觉素材时不装配，返回 null', () => {
 });
 
 test('开了开关就装配（适配器在装配层创建，不再从 settings 读函数）', () => {
-  // 第一轮审查问题 B：把提取器/裁剪器作为 settings 上的函数引用保存，
-  // 设置对象既无法序列化，读回来也是丢失闭包的空壳。
-  // 现在 settings 只存参数，能力由装配层创建后注入。
+  // Review finding B: storing extractor/cropper function references in settings made
+  // the settings object non-serializable. After loading, those references became empty
+  // shells with lost closures. Settings now store parameters only; assembly creates and
+  // injects the capabilities.
   const bridge = createVisualBridge(deps({ visualAssets: true }));
   assert.ok(bridge, '开关打开且无平台能力时仍要装配：失败原因要能上报，而不是静默不生效');
   assert.equal(bridge.enabled, true);
@@ -170,7 +173,7 @@ test('settings 里的函数引用不再参与装配（避免"看起来接了但�
   withFake.settings.visualCropper = async () => ({ buffer: Buffer.alloc(1) });
   const bridge = createVisualBridge(withFake);
   assert.ok(bridge);
-  // 桥自己的提取器来自适配器层，不是 settings 里那个
+  // The bridge's extractor comes from the adapter layer, not from settings.
   assert.notEqual(bridge.layoutExtractor, withFake.settings.visualLayoutExtractor);
 });
 
@@ -188,16 +191,17 @@ test('配图尝试上限可由设置覆盖，非法值回落到默认', () => {
   assert.equal(make('abc').budget.maxAttempts, 3);
 });
 
-/* ---------------- 两个来源的启用条件必须分开（S6-A） ---------------- */
+/* ---------------- Keep the two source-enable conditions separate (S6-A) ---------------- */
 
 /**
- * 这一组盯的是 S6-A 那个真实缺陷：`createVisualBridge` 的签名里没有
- * `externalImages`，调用方传进来就被丢掉，`VisualPipelineBridge` 拿到的永远是
- * null，于是桥的 externalReady 恒为 false —— Q3 在运行时整条断开。
+ * These tests cover the S6-A regression: `createVisualBridge` did not accept
+ * `externalImages`, so the caller's value was discarded. `VisualPipelineBridge` always
+ * received `null`, leaving `externalReady` false and disconnecting Q3 at runtime.
  *
- * 为什么之前的 20 个单测没发现：它们直接 `new VisualPipelineBridge({...})`，
- * 绕过装配层，证明的只是"桥内部逻辑对"，不是"Obsidian 运行时真的注入了"。
- * 所以这里必须**经过 createVisualBridge**，并且断言注入后的实际效果。
+ * The previous 20 unit tests missed this because they instantiated
+ * `VisualPipelineBridge` directly. They verified the bridge's internal logic, not that
+ * Obsidian's runtime actually injected its dependencies. These tests must therefore go
+ * through **`createVisualBridge`** and assert the effect of the real injection.
  */
 
 function externalStub() {
@@ -217,8 +221,8 @@ test('只开视频视觉：桥装配成功，外部来源为空（不误报缺�
 });
 
 test('只开外部搜图：不裁视频也要装配成功（上一版在这里返回 null）', () => {
-  // 上一版 `if (settings?.visualAssets !== true) return null;` 会把它整个拦掉，
-  // 用户打开搜索开关却一张图也拿不到。
+  // The previous `if (settings?.visualAssets !== true) return null;` blocked this path,
+  // so users could enable image search and still receive no images.
   const external = externalStub();
   const bridge = createVisualBridge({ ...deps({ imageSearchText: true }), externalImages: external });
   assert.ok(bridge, '只开搜图必须能装配');
@@ -234,8 +238,9 @@ test('只开以图搜图也算启用（与文字搜图是同一判据）', () =>
 });
 
 test('只开外部搜图且未传入协调器时仍然装配，但 enabled 为 false 且原因可查', () => {
-  // 结构上"桥该不该造"与"此刻有没有可用来源"是两件事。
-  // 装配层按开关造桥，桥自己按依赖判可用性——两层都判，任一层判错都能被这条抓住。
+  // Whether to construct the bridge and whether a source is currently available are
+  // separate decisions. Assembly constructs it according to the setting; the bridge
+  // checks its dependencies. This test catches an incorrect decision at either layer.
   const bridge = createVisualBridge({ ...deps({ imageSearchText: true }), externalImages: null });
   assert.ok(bridge, '开了开关就要造桥，不能悄悄不生效');
   assert.equal(bridge.enabled, false, '没有可用来源时必须如实说不可用');
@@ -254,7 +259,7 @@ test('两个开关都关时不装配（默认关闭是硬保证）', () => {
   assert.equal(createVisualBridge(deps({ visualAssets: false, imageSearchText: false, imageSearchByImage: false })), null);
 });
 
-/* ---------------- 外部图片运行时 ---------------- */
+/* ---------------- External image runtime ---------------- */
 test('未开启任何联网搜图时返回 null', () => {
   assert.equal(createExternalImageRuntime(deps({})), null);
   assert.equal(createExternalImageRuntime(deps({ imageSearchText: false, imageSearchByImage: false })), null);
@@ -273,7 +278,7 @@ test('只开以图搜图时也能装配', () => {
 });
 
 test('文字搜图未启用时，其 provider 明确报"功能未开"而不是"地址填错"', async () => {
-  // 只开以图搜图 → 文字搜图走占位 provider
+  // With reverse-image search as the only enabled source, text search uses a placeholder provider.
   const runtime = createExternalImageRuntime(deps({ imageSearchByImage: true }));
   const result = await runtime.resolve({
     courseKey: 'c', topicKey: 't', query: '某知识点',
@@ -283,17 +288,17 @@ test('文字搜图未启用时，其 provider 明确报"功能未开"而不是"�
 });
 
 test('个人学习自用开关能被传入（不默认放宽）', () => {
-  // 这里只验证装配不抛错；行为细节在 external-image-coordinator 的测试里
+  // This test only verifies that assembly does not throw; behavior is covered by external-image-coordinator tests.
   assert.ok(createExternalImageRuntime(deps({ imageSearchText: true, imageSearchPersonalStudy: true })));
   assert.ok(createExternalImageRuntime(deps({ imageSearchText: true, imageSearchPersonalStudy: false })));
 });
 
 test('装配本身不发起任何网络请求', () => {
-  // 装配阶段只构造对象；真正的搜索发生在 resolve() 里
+  // Assembly only constructs the object; the actual search happens in `resolve()`.
   const runtime = createExternalImageRuntime(deps({ imageSearchText: true, imageSearchByImage: true }));
   assert.ok(runtime);
   assert.equal(typeof runtime.stats, 'function');
-  // 没有调用过 resolve，统计里不该有任何判定记录
+  // No `resolve()` call has occurred, so the stats must contain no decision records.
   const stats = runtime.stats();
   assert.equal(stats.accepted, 0);
   assert.equal(stats.denied, 0);

@@ -1,20 +1,20 @@
 'use strict';
 
 /**
- * 分P身份与跳集归属的回归测试（P2.2）。
+ * Regression tests for part identity and automatic part switching (P2.2).
  *
- * 真实缺陷（真机时序实测）：B 站自动跳集/点下一集时，**视频先换、URL 后换**。
- * 100ms 采样记录：
+ * Observed real-device regression: during automatic or manual Bilibili part switching, **the video changes before the URL does**.
+ * 100 ms sampling trace:
  *
- *   dt=1248ms  hrefP=7  stateP=7  duration 已是新分P的 1486s
+ *   dt=1248ms  hrefP=7  stateP=7  `duration` already reflects the new part at 1,486 seconds.
  *   dt=1633ms  hrefP=8  stateP=8
  *
- * 约 1.5 秒的窗口里，画面与时长已经是 P8，URL 还写着 p=7。
- * 插件只信 URL，于是这段采样被记进 P7 的身份——这就是
- * "P4 自动跳 P5、笔记仍绑 P4" 的机制。
+ * For roughly 1.5 seconds, the picture and duration belong to P8 while the URL still says `p=7`.
+ * The plugin trusted only the URL, so it attributed this sample to P7. This is the mechanism behind
+ * the bug where playback automatically moves from P4 to P5 but the note remains bound to P4.
  *
- * 修复：采样前刷新"正在播放的 cid"，用 cid 校正分P号；取不到就不猜。
- * 本组测试守的是那套校正与刷新逻辑的契约，不重复真机验证。
+ * Fix: refresh the currently playing `cid` before sampling and use it to correct the part number; do not guess when it is unavailable.
+ * These tests protect the correction and refresh contract; they do not repeat the real-device test.
  */
 
 const assert = require('node:assert/strict');
@@ -26,18 +26,18 @@ const { FollowSession } = require('../follow');
 const { videoKey } = require('../logic');
 
 const ROOT = path.resolve(__dirname, '..');
-// 采样前刷新与 cid 读取的实现在适配器模块里；采样钩子的接线在宿主入口。
+// The adapter owns the pre-sampling refresh and `cid` lookup; the host entry point wires the sampling hook.
 const mediaSrc = fs.readFileSync(path.join(ROOT, 'adapters', 'obsidian-media.js'), 'utf8');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 
 /* ------------------------------------------------------------------ */
-/* videoKey：分P解析本身必须正确                                        */
+/* videoKey: part parsing must be correct                                  */
 /* ------------------------------------------------------------------ */
 
 test('分P号从 URL 正确解析，追踪参数不影响结果', () => {
   assert.equal(videoKey('https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=7'), 'bilibili:BV1Jc6TYoEzQ#p7');
   assert.equal(videoKey('https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=8'), 'bilibili:BV1Jc6TYoEzQ#p8');
-  // vd_source / spm_id_from 这类追踪参数必须被忽略
+  // Ignore tracking parameters such as `vd_source` and `spm_id_from`.
   assert.equal(videoKey('https://www.bilibili.com/video/BV1Jc6TYoEzQ/?vd_source=abc&p=7'), 'bilibili:BV1Jc6TYoEzQ#p7');
   assert.equal(videoKey('https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=7&spm_id_from=x'), 'bilibili:BV1Jc6TYoEzQ#p7');
 });
@@ -49,16 +49,16 @@ test('不同分P得到不同 key——身份必须区分集数', () => {
 });
 
 test('缺 p 参数时不会保持为"任一集"——必须落到确定的 #p1', () => {
-  // identity() 对不带 #p 的 bilibili key 会补 #p1。
-  // 这里锁住 videoKey 的原始行为：不带 p 就不带分P后缀。
+  // `identity()` appends `#p1` to a Bilibili key that has no `#p` suffix.
+  // Lock down the original `videoKey` behavior: no part suffix when the URL has no part number.
   assert.equal(videoKey('https://www.bilibili.com/video/BV1Jc6TYoEzQ/'), 'bilibili:BV1Jc6TYoEzQ');
 });
 
 /* ------------------------------------------------------------------ */
-/* 校正规则：cid 与 URL 不一致时以 cid 为准                             */
+/* Correction rule: prefer `cid` when it disagrees with the URL             */
 /* ------------------------------------------------------------------ */
 
-/** 复现 meta() 里那段校正逻辑：只在"两边都有且不一致"时改写。 */
+/** Reproduce the correction in `meta()`: rewrite only when both values exist and disagree. */
 function correctPart(src, cached) {
   if (!cached?.part || !cached.hrefP || cached.part === cached.hrefP) return src;
   try {
@@ -71,7 +71,7 @@ function correctPart(src, cached) {
 }
 
 test('URL 滞后时用真实分P号校正（跳集窗口的核心修复）', () => {
-  // 实测形态：URL 还是 p=7，播放器已切到 P8
+  // Observed state: the URL still says `p=7`, but the player has switched to P8.
   const src = 'https://www.bilibili.com/video/BV1Jc6TYoEzQ/?p=7';
   const out = correctPart(src, { part: 8, hrefP: 7, cid: 27141344236 });
   assert.equal(videoKey(out), 'bilibili:BV1Jc6TYoEzQ#p8', '必须跟随实际播放的分P，而不是滞后的 URL');
@@ -90,16 +90,16 @@ test('拿不到 cid 或分P号时不猜，保持 URL 原样', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 接线：刷新必须在 identify() 之前                                     */
+/* Wiring: refresh must run before `identify()`                             */
 /* ------------------------------------------------------------------ */
 
 test('采样前钩子存在，且它是真正的刷新入口', () => {
   assert.ok(/onBeforeSample/.test(mainSrc), '宿主必须把刷新接到 onBeforeSample');
   assert.ok(/refreshPlayedPart/.test(mediaSrc), '媒体适配器必须有 refreshPlayedPart');
   assert.ok(/biliPlayedCid/.test(mediaSrc), '媒体适配器必须有读取真实 cid 的实现');
-  // 钩子必须调适配器上的方法：878a436 把 Plugin 上的同名方法删掉后，
-  // 这里写成 this.refreshPlayedPart(view) 会在运行时抛 TypeError，
-  // 而 follow.js 的 catch 把异常吞掉——表现为"刷新从未执行"，很难看出来。
+  // The hook must call the adapter method. Commit `878a436` removed the same-named method from `Plugin`,
+  // so calling `this.refreshPlayedPart(view)` here would throw a runtime `TypeError`.
+  // `follow.js` catches the exception, making it look as though the refresh never ran.
   assert.match(
     mainSrc,
     /onBeforeSample: \(\) => this\.media\.refreshPlayedPart\(view\)/,
@@ -150,9 +150,9 @@ test('采样前钩子失败不阻塞采样（拿不到 cid 时退回只看 URL�
 });
 
 test('跳集时原片段先结算，不丢上一集的内容', async () => {
-  // 用递增时间线构造真实的窗口生长。
-  // 之前用"每拍 +5s 但墙上时钟不动"，会被判成连续跳播，
-  // 每拍只结算宽度 0 的窗口并被丢弃——那是测试构造问题，不是被测逻辑。
+  // Build a growing window with an advancing timeline.
+  // The previous fixture advanced each sample by five seconds without advancing wall-clock time, so it was classified as repeated seeking.
+  // Each sample then settled a zero-width window and was discarded. That was a fixture bug, not a defect in the logic under test.
   const timeline = [
     { t: 0, key: 'p7' }, { t: 2, key: 'p7' }, { t: 4, key: 'p7' }, { t: 6, key: 'p7' },
     { t: 8, key: 'p7' }, { t: 10, key: 'p7' },
@@ -176,7 +176,7 @@ test('跳集时原片段先结算，不丢上一集的内容', async () => {
     intervalSeconds: () => 6,
   });
   for (i = 0; i < timeline.length; i += 1) {
-    // 每拍 2 秒真实流逝
+    // Two seconds of real elapsed time per sample.
     if (follow.previous) follow.previous.wall -= 2000;
     await follow.sample();
   }
@@ -189,9 +189,9 @@ test('跳集时原片段先结算，不丢上一集的内容', async () => {
   const p8 = played.filter((x) => x[0] === 'bilibili:BVx#p8');
   assert.ok(p7.length >= 1, `切集前 P7 的内容必须被结算，实得 ${JSON.stringify(played)}`);
   assert.ok(p8.length >= 1, `切集后 P8 应产生自己的片段，实得 ${JSON.stringify(played)}`);
-  // 每个片段都必须带着它自己的 key，不能混用（这正是分P归属的核心契约）
+  // Each segment must retain its own key; keys must not be mixed. This is the core part-attribution contract.
   for (const [key] of played) assert.ok(key === 'bilibili:BVx#p7' || key === 'bilibili:BVx#p8');
-  // 切集之后产生的片段不得再挂在旧分P上
+  // Segments created after a part switch must not remain attached to the previous part.
   const firstP8 = played.findIndex((x) => x[0] === 'bilibili:BVx#p8');
   const afterP8 = played.slice(firstP8);
   assert.ok(afterP8.every((x) => x[0] === 'bilibili:BVx#p8'),

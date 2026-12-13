@@ -1,13 +1,13 @@
 'use strict';
 
 /*
- * Coverage 对账 Modal：只展示“正文里找不到”的记录；清除必须再确认一次。
+ * Coverage reconciliation modal: shows only records not found in the note body; clearing asks for confirmation again.
  *
- * 边界：
- *   - 不清除 present / unknown；
- *   - 清除只删 coverage 记录，不改笔记；
- *   - 用户确认后才调用 coordinator.clearStaleCoverage；
- *   - 清除后仍需重播对应时间段才能补回正文。
+ * Boundaries:
+ *   - never clear present / unknown;
+ *   - clearing removes coverage records only, never note text;
+ *   - coordinator.clearStaleCoverage is called only after the user confirms;
+ *   - after clearing, that time range must be replayed to restore the body text.
  */
 
 const { Modal, Notice, Setting } = require('obsidian');

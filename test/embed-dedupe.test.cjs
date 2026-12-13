@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 提交前的跨段图片去重（2026-12-11 真机缺陷）。
+ * Cross-segment image deduplication before commit (real-device regression observed on 2026-12-11).
  *
- * 真机样例：一篇 5.7KB 的随堂笔记里 18 处图片引用，只有 11 张唯一图片；
- * 同一张 `sha256-33128c894be8caf0` 出现两次、`sha256-b0383aca98d3261a` 三次。
+ * Real-device sample: a 5.7 KB in-class note contained 18 image references but only 11 unique images.
+ * `sha256-33128c894be8caf0` appeared twice, and `sha256-b0383aca98d3261a` appeared three times.
  *
- * 根因不是程序重复插入，而是**模型照抄了历史正文里的 `![[...]]`**：
- * 这些引用路径合法，能通过白名单校验，但 models 看不到"这张图已经在笔记里"，
- * 于是每段又写一遍。insertImages 的去重只覆盖它自己按 visualRequests 插入的资产。
+ * The cause was not duplicate insertion by the program; the **model copied existing `![[...]]` embeds from the prior note body**.
+ * These paths are valid and pass the allowlist, but the model does not know that the image is already in the note.
+ * It therefore repeats the embed in every segment. `insertImages` deduplicates only assets it inserts from `visualRequests`.
  */
 
 const assert = require('node:assert/strict');

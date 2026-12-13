@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 裁剪适配器测试。
+ * Tests for the crop adapter.
  *
- * 重点不是"能裁出一张图"，而是三条失败语义：
- *   - 解码失败必须报错，不能返回原图（否则整帧会被当成示意图写进笔记）；
- *   - 只能解 PNG 时必须明确说不支持，不能让调用方以为"裁了但没变化"；
- *   - 越界矩形必须夹取，夹完没面积要报错。
+ * The focus is not simply whether an image can be cropped, but three failure semantics:
+ *   - Decoding failure must throw instead of returning the original image; otherwise the full frame may be embedded in the note as if it were a diagram.
+ *   - When only PNG is supported, report unsupported formats explicitly rather than making callers think the crop succeeded without changing the image.
+ *   - Clamp out-of-bounds rectangles and throw if the clamped rectangle has no area.
  */
 
 const assert = require('node:assert/strict');
@@ -22,7 +22,7 @@ const {
 } = require('../adapters/frame-cropper');
 const { sniffImageMime } = require('../infrastructure/asset-store');
 
-/** 造一张宽 8 高 4 的渐变 PNG，像素值可预测以便逐点核对。 */
+/** Create an 8 × 4 gradient PNG with predictable pixel values for point-by-point verification. */
 function samplePng(width = 8, height = 4) {
   const data = Buffer.alloc(width * height * 4);
   for (let y = 0; y < height; y += 1) {
@@ -63,7 +63,7 @@ test('裁剪结果取自正确位置（不是左上角复制）', async () => {
   const out = await cropper.crop({ buffer, mime: 'image/png', rect: { x: 4, y: 2, width: 2, height: 2 } });
   const decoded = decodePng(out.buffer);
 
-  // 原图 (4,2) 的 R 分量 = (4*30)%256 = 120
+  // The red channel at source pixel `(4, 2)` is `(4 * 30) % 256 = 120`.
   assert.equal(decoded.data[0], 120);
   assert.equal(decoded.data[0], data[(2 * 8 + 4) * 4]);
 });
@@ -98,8 +98,8 @@ test('空字节与非法矩形分别给出各自的失败码', async () => {
 });
 
 test('非 PNG 在缺平台解码能力时明确报不支持，而不是返回原图', async () => {
-  // 这条是安全边界：返回原图会让"裁剪失败"伪装成"裁出来是一整帧"，
-  // 最终把整屏截图当成示意图写进笔记，而且调用方无法察觉。
+  // This is a security boundary: returning the original image would disguise a crop failure as a successful full-frame crop,
+  // causing a full-screen screenshot to be embedded as a diagram without the caller noticing.
   const jpegish = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]);
   const cropper = createFrameCropper();
   await assert.rejects(
@@ -126,8 +126,8 @@ test('提供平台解码能力时能裁 JPEG，并走平台编码', async () => 
 });
 
 test('平台解码能力抛错时明确失败，不悄悄退回内置 PNG 解码', async () => {
-  // 退回内置解码会让"canvas 坏了"表现为"只能裁 PNG"，用户遇到 JPEG 帧时
-  // 仍然失败却说不清原因。所以这里必须原地报错。
+  // Falling back to built-in decoding would make a broken canvas appear to mean that only PNG is supported; when users encounter JPEG frames,
+  // the operation would still fail without a clear explanation. Throw at the point of failure instead.
   const cropper = createFrameCropper({
     decodeCrop: async () => { throw new Error('canvas 不可用'); },
   });
@@ -148,11 +148,11 @@ test('平台返回空像素时明确失败', async () => {
 });
 
 test('clampRect 与 cropRgba 的边界行为', () => {
-  // 图 8×4：左侧/上方越界被夹到 0，右侧/下方越界被夹到边界
+  // For an 8 × 4 image, clamp left/top overflow to zero and right/bottom overflow to the image boundary.
   assert.deepEqual(clampRect({ x: -5, y: -5, width: 10, height: 10 }, 8, 4), { x: 0, y: 0, width: 5, height: 4 });
   assert.deepEqual(clampRect({ x: 0, y: 0, width: 0, height: 3 }, 8, 4), null);
   assert.deepEqual(clampRect({ x: 7, y: 3, width: 1, height: 1 }, 8, 4), { x: 7, y: 3, width: 1, height: 1 });
-  // 整个矩形在图片之外：必须 null，不能夹成贴着边界的 1px 条带
+  // If the entire rectangle is outside the image, return `null`; do not clamp it into a one-pixel strip along the edge.
   assert.deepEqual(clampRect({ x: 100, y: 100, width: 10, height: 10 }, 8, 4), null);
   assert.deepEqual(clampRect({ x: -100, y: 0, width: 10, height: 4 }, 8, 4), null);
   assert.deepEqual(clampRect({ x: 0, y: 100, width: 8, height: 4 }, 8, 4), null);

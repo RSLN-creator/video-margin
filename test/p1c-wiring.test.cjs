@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * P1-C 装配层的边界测试。
+ * P1-C tests for pipeline-assembly boundaries.
  *
- * 这一层最容易出的错不是"功能不work"，而是"在没有授权的地方生效了"：
- * 默认启用、误写正式库、把 2.0 状态混进旧链路。因此测试重心在权限与隔离，
- * 而不是跑通一次生成——生成链路由 integration/p1a 覆盖。
+ * The primary risk at this layer is not a feature failing to work, but a feature taking effect without authorization:
+ * enabling by default, writing to the production vault accidentally, or mixing 2.0 state into the legacy path. Tests therefore focus on authorization and isolation,
+ * not on completing one generation run; generation behavior is covered by integration and P1-A tests.
  */
 
 const assert = require('node:assert/strict');
@@ -14,7 +14,7 @@ const { test } = require('node:test');
 const { createPipeline2, vaultAllowed, obsidianCourseTranscriptStore, courseTranscriptArchivePath, obsidianCourseSemanticTimelineStore, courseSemanticTimelinePath } = require('../adapters/obsidian-pipeline');
 const { ERROR_KIND } = require('../contracts');
 
-/** 最小 App stub：只提供装配层真正会碰到的接口。 */
+/** Minimal App stub containing only the interfaces used by pipeline assembly. */
 function makeApp({ vaultName = 'isolated-vault', files = new Map() } = {}) {
   const adapter = {
     exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(`${p}/`)),
@@ -43,11 +43,11 @@ test('装配层在没有迁移标志时拒绝装配，且不说成"用户没打�
   const settings = {};
   const result = createPipeline2({ app, settings, getModel: () => null });
   assert.equal(result.enabled, false);
-  // F-06：设置页已经删掉"启用 2.0 链路"开关，所以这里不能再把原因说成
-  // "设置中未开启"——那会把用户引到一个不存在的设置项上。
+  // F-06 removed the "enable 2.0 pipeline" switch from settings, so the failure reason must no longer say
+  // "disabled in settings" and direct users to a setting that no longer exists.
   assert.doesNotMatch(result.reason, /设置中未开启|未开启 2\.0/, '不得再声称用户可以在设置里开启它');
   assert.match(result.reason, /未就绪|未迁移/, '原因必须指向配置迁移，而不是用户选择');
-  // 不得创建任何文件
+  // No files may be created.
   assert.equal(app.files.size, 0, '未启用时不得写盘');
 });
 
@@ -87,7 +87,7 @@ test('未标记库直接放行但状态不冒充“已确认的隔离库”', ()
   assert.match(result.paths.jobStore, /^\.obsidian\/plugins\/video-margin\/pipeline2\//);
   assert.match(result.paths.semanticTimeline, /^\.obsidian\/plugins\/video-margin\/pipeline2\/course-semantic-timeline$/);
   assert.ok(result.semanticTimelineStore, '语义时间轴存储必须由生产装配层暴露给 UI');
-  // 不能把任务账本写到库根或课程目录
+  // Do not write the job ledger to the vault root or a course directory.
   assert.ok(!result.paths.jobStore.startsWith('课程/'));
   result.dispose();
 });
@@ -124,7 +124,7 @@ test('装配出的 coordinator 具备完整依赖，且能读空账本', async (
   assert.equal(typeof result.coordinator.backfillSemanticTimeline, 'function');
   assert.ok(result.semanticTimelineStore, '语义时间轴存储必须实际装配');
   assert.equal(result.coordinator.semanticTimelineStore, result.semanticTimelineStore);
-  // 空账本：不存在的文件按"没有任务"处理，而不是抛错
+  // Empty ledger: a missing file means there are no jobs, not a read error.
   const jobs = await result.jobStore.all();
   assert.deepEqual(jobs, []);
   assert.deepEqual(await result.semanticTimelineStore.all({ courseId: 'vault:test.mp4' }), []);
@@ -215,23 +215,23 @@ test('状态出口只有一条：coordinator 快照写进 StudySessionState 的 
     onState: (snap) => seen.push(snap),
   });
   assert.equal(result.enabled, true);
-  // 触发一次快照
+  // Trigger one snapshot.
   await result.coordinator.snapshot();
   result.coordinator.emit();
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(seen.length >= 1, 'onState 必须被调用');
   assert.ok(Object.hasOwn(seen[0], 'pipeline'));
-  // StudySessionState 里也拿到了同一份
+  // Verify that StudySessionState receives the same snapshot.
   const snapshot = result.state.snapshot();
   assert.equal(typeof snapshot.pipeline.pending, 'number');
   result.dispose();
 });
 
 /* ------------------------------------------------------------------ */
-/* 模型适配：错误必须可归因，否则用户不知道该去改什么                   */
+/* Model adapter: errors must be attributable so users know what to fix         */
 /* ------------------------------------------------------------------ */
 
-/** 构造一个只暴露 ModelAdapter 关键面的假模型。 */
+/** Construct a fake model exposing only the ModelAdapter surface required by the test. */
 function fakeModel({ key = 'sk-test', post = null } = {}) {
   return {
     name: 'deepseek',
@@ -251,8 +251,8 @@ test('没配密钥报成 AUTH，不是"请求参数被拒绝"', async () => {
   await assert.rejects(
     () => result.coordinator.model.generate({ system: 's', message: 'm', images: [], signal: null }),
     (error) => {
-      // bad-request 会被判成"不可重试的失败"，auth 才是"去填密钥"。
-      // 必须是契约枚举的小写值：写成 'AUTH' 会与 ERROR_KIND.AUTH 全等比较不成立。
+      // bad-request is a non-retryable request failure; only auth should prompt the user to provide a key.
+      // Use the lowercase contract enum value; 'AUTH' would not strictly equal ERROR_KIND.AUTH.
       assert.equal(error.kind, ERROR_KIND.AUTH);
       assert.match(error.message, /未配置 API Key/);
       return true;
@@ -281,7 +281,7 @@ test('模型请求按 system/message 组包，截断标记原样传出', async (
   assert.equal(captured.body.messages[0].role, 'system');
   assert.equal(captured.body.messages[0].content, '你是助教');
   assert.equal(captured.body.messages[1].content[0].text, '字幕内容');
-  // finish_reason 必须原样传出，coordinator 靠它判截断
+  // Preserve finish_reason so the coordinator can detect truncation.
   assert.equal(out.finishReason, 'length');
   result.dispose();
 });
@@ -299,7 +299,7 @@ test('图片路径读不到时跳过该帧，不让整段失败', async () => {
       },
     }),
   });
-  // app 里没有这个文件 → 读不到
+  // The file is absent from the app, so it cannot be read.
   const out = await result.coordinator.model.generate({
     system: 's', message: 'm', images: ['Video Notes/_assets/x/missing.png'], signal: null,
   });
@@ -309,30 +309,30 @@ test('图片路径读不到时跳过该帧，不让整段失败', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 收口后只剩一条链路：未装配时采集无处可去，不能假装还能落到别处        */
+/* One execution path after consolidation: without assembly, capture has nowhere to go */
 /* ------------------------------------------------------------------ */
 
 test('未装配时不产出 coordinator，避免调用方拿到半接对象', () => {
   const app = makeApp();
   const off = createPipeline2({ app, settings: { pipeline2: false }, getModel: () => fakeModel() });
   assert.equal(off.enabled, false);
-  // F-06 之后 main.js 的 generate 只有一个入口（ingestIntoSegment），
-  // 不再按"this.pipeline2 是否存在"分岔到旧链路。所以这里只需要保证：
-  // 未装配时不得给出 coordinator，否则调用方会拿到一个半接对象去双写。
+  // After F-06, main.js has a single generate entry point (ingestIntoSegment),
+  // and no longer branches to a legacy path based on the existence of this.pipeline2. This test therefore checks only that
+  // an unassembled pipeline does not expose a coordinator, which could let callers use a partially connected object and write twice.
   assert.equal(off.coordinator, undefined, '未启用时不得给出 coordinator，否则会双写');
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实装配层：createPipeline2 造出来的桥必须真的带着两个来源            */
+/* Real assembly layer: the bridge created by `createPipeline2` must contain both sources */
 /* ------------------------------------------------------------------ */
 
 /**
- * 这一组是 S6-A 的直接验收。
+ * Direct acceptance tests for S6-A.
  *
- * 前面的 pipeline-assembly 只看 createVisualBridge 这一个函数；
- * 真正出事的地方是 createPipeline2 里那段装配代码——它把 externalImages
- * 传给了桥，而桥的签名不接。所以这里必须走**完整装配链**，
- * 然后从 coordinator 上取回桥实例检查，而不是重新 new 一个。
+ * The pipeline-assembly tests above cover only createVisualBridge.
+ * The actual defect was in the assembly code inside createPipeline2: it passed externalImages
+ * to the bridge even though the bridge signature did not accept it. This test must therefore exercise the full assembly path
+ * and inspect the bridge instance obtained from the coordinator rather than constructing a separate one.
  */
 
 function pipelineWith(settings) {
@@ -357,8 +357,8 @@ test('只开视频视觉：coordinator 上的视觉桥存在且走视频路线',
 });
 
 test('只开联网搜图：桥必须真的拿到外部协调器（S6-A 断点）', () => {
-  // 上一版：调用方传了 externalImages，但 createVisualBridge 的签名没接，
-  // 于是 bridge.externalImages 恒为 null，Q3 在运行时完全不通。
+  // Previous behavior: the caller passed externalImages, but createVisualBridge did not accept it,
+  // leaving bridge.externalImages null and making Q3 unavailable at runtime.
   const { result } = pipelineWith({ imageSearchText: true });
   const bridge = result.coordinator.visualBridge;
   assert.ok(bridge, '只开搜图也必须造出桥，否则开关打开却没有效果');
@@ -384,8 +384,8 @@ test('两个开关都关：不造桥，提交路径行为与未引入视觉时�
 });
 
 test('装配出的 coordinator 带有必需的安全过滤器（S6-C）', () => {
-  // 过滤器是必需依赖：装配层漏传会在 createPipeline2 里直接抛，
-  // 而不是等到提交路径静默放行一次。
+  // The filter is a required dependency; if assembly omits it, createPipeline2 must throw immediately
+  // rather than silently allowing one unfiltered embed during commit.
   const { result } = pipelineWith({});
   assert.equal(typeof result.coordinator.embedSanitizer.sanitizeEmbeds, 'function');
   assert.equal(typeof result.coordinator.embedSanitizer.stripEmbeds, 'function');

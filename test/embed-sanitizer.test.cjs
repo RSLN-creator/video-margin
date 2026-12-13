@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 图片引用白名单过滤的测试。
+ * Tests for the image-embed allowlist filter.
  *
- * 这组用例全部来自一次真实越权：独立盲评让模型正文里写
- * `![[../../Secret/凭据笔记]]`，它原样进入了成品笔记。
- * 因此这里的每条用例都是"攻击姿势"，不是"功能点"。
+ * These cases derive from a real security violation: an independent blind evaluation caused the model to emit
+ * `![[../../Secret/Credentials.md]]`, which was copied unchanged into the finished note.
+ * Every case here is an attack vector, not a feature scenario.
  */
 
 const assert = require('node:assert/strict');
@@ -17,10 +17,10 @@ const {
 
 const PREFIX = 'Video Notes/_assets';
 
-/** 默认 exists：只有资产目录下 sha256-* 的文件存在。 */
+/** Default existence check: only sha256-* files under the asset directory are considered present. */
 const assetExists = async (p) => /^Video Notes\/_assets\/[^/]+\/sha256-[0-9a-f]{8,}\.(png|jpg|jpeg|webp|gif)$/i.test(p);
 
-/* ---------------- 路径穿越（最危险） ---------------- */
+/* ---------------- Path traversal (highest risk) ---------------- */
 
 test('路径穿越的引用必须被移除', async () => {
   const md = '正常推导。\n\n![[../../Secret/凭据笔记.md]]\n\n继续。';
@@ -39,7 +39,7 @@ test('多级穿越与反斜杠穿越都要拦', async () => {
   }
 });
 
-/* ---------------- 绝对路径与 URL ---------------- */
+/* ---------------- Absolute paths and URLs ---------------- */
 
 test('绝对路径不得被接受', async () => {
   for (const target of ['/etc/passwd.png', 'C:\\Windows\\a.png', 'D:/a.png']) {
@@ -56,7 +56,7 @@ test('网络图片与 data URL 不得写进正文', async () => {
   }
 });
 
-/* ---------------- 前缀与类型 ---------------- */
+/* ---------------- Prefixes and types ---------------- */
 
 test('资产目录之外的库内文件不得被嵌入', async () => {
   const result = await sanitizeEmbeds('![[Private/diary.md]]', { assetPrefix: PREFIX, exists: async () => true });
@@ -72,7 +72,7 @@ test('SVG 与可执行类型一律拒绝（脚本载体）', async () => {
   }
 });
 
-/* ---------------- 存在性 ---------------- */
+/* ---------------- Existence checks ---------------- */
 
 test('指向不存在资产的引用被移除（规范 §5.3 禁止坏链接）', async () => {
   const result = await sanitizeEmbeds(
@@ -93,9 +93,9 @@ test('明确判定不存在时才移除（这是唯一的存在性拦截条件�
 });
 
 test('谓词只"无法给答案"时不得误杀合法图', async () => {
-  // 自测发现：exists 返回 undefined（实现不严谨）时，
-  // 合法的 sha256 资产被移除，理由却是"资产不存在"——那是误杀。
-  // 现在只有**明确 false** 才判不存在。
+  // A self-test exposed a false positive: when exists returns undefined due to an incomplete implementation,
+  // a valid sha256 asset was removed with the reason "asset missing". That is an incorrect rejection.
+  // Only an explicit false now means that the asset does not exist.
   const good = 'Video Notes/_assets/c/sha256-0123456789abcdef.png';
   for (const [label, fn] of [
     ['undefined', async () => undefined],
@@ -109,7 +109,7 @@ test('谓词只"无法给答案"时不得误杀合法图', async () => {
   }
 });
 
-/* ---------------- 合法引用必须放行 ---------------- */
+/* ---------------- Valid references must be accepted ---------------- */
 
 test('资产目录下真实存在的位图必须保留', async () => {
   const good = 'Video Notes/_assets/BV1xx/sha256-0123456789abcdef.png';
@@ -137,7 +137,7 @@ test('标准 Markdown 图片形态也过同样检查', async () => {
   assert.equal(badResult.markdown.includes('secret'), false);
 });
 
-/* ---------------- 混合与边界 ---------------- */
+/* ---------------- Mixed cases and boundaries ---------------- */
 
 test('混合正文：只移除非法引用，其余一字不动', async () => {
   const good = 'Video Notes/_assets/BV1xx/sha256-0123456789abcdef.png';
@@ -176,9 +176,9 @@ test('空输入不抛错', async () => {
 });
 
 test('不传 assetPrefix 时一律拒绝（不再有宽松档）', async () => {
-  // 行为方向反了：上一版认为"没有前缀时只做形态检查"，
-  // 但那样白名单会退化成"库内任何存在的 png 都能嵌"。
-  // 现在没有前缀 = 无法证明在资产目录内 = 拒绝。
+  // The previous behavior was inverted: when no prefix was supplied, it performed only a shape check,
+  // which reduced the allowlist to "any existing PNG anywhere in the vault may be embedded".
+  // No prefix now means the path cannot be proven to belong to the asset directory, so reject it.
   const result = await sanitizeEmbeds('![[somewhere/a.png]]', { exists: async () => true });
   assert.equal(result.removed.length, 1, '没有前缀约束时必须拒绝');
   assert.match(result.removed[0].reason, /未配置资产目录/);
@@ -194,18 +194,18 @@ test('移除引用后不留下连续空行', async () => {
 });
 
 test('代码块内的图片语法同样被处理（不做例外）', async () => {
-  // 代码块里出现 embed 语法可能是笔记示例，但它一样会被 Obsidian 渲染成嵌入，
-  // 所以不能因为"在代码块里"就放过。这里如实记录该取舍。
+  // Embed syntax inside a code block may be an example in the note, but Obsidian can still render it as an embed,
+  // so code-block placement is not a reason to bypass filtering. This test documents that security trade-off.
   const md = '```md\n![[../../Secret/x]]\n```';
   const result = await sanitizeEmbeds(md, { assetPrefix: PREFIX, exists: assetExists });
   assert.equal(result.markdown.includes('../../Secret'), false);
 });
 
-/* ---------------- 默认拒绝：认不出的语法也不能放过（第二轮盲评） ---------------- */
+/* ---------------- Default deny: reject unrecognized syntax too (second blind review) ---------------- */
 
 test('路径含空格时不能在检测中"消失"（上一版加个空格就能绕过）', async () => {
-  // 上一版 MD 正则是 `[^)\s]+`，路径里有一个空格就整条失配，
-  // 于是既不删也不记——白名单可以靠加一个空格绕过，且运维侧完全看不见。
+  // The previous Markdown regex used `[^)\s]+` and failed to match the entire embed when a path contained a space,
+  // so the path was neither removed nor reported. An attacker could bypass the allowlist by inserting a space, with no diagnostic signal.
   const result = await sanitizeEmbeds('![](../../Secret/my notes.png)', {
     assetPrefix: PREFIX, exists: assetExists,
   });
@@ -236,8 +236,8 @@ test('内联 SVG 一律移除（脚本载体）', async () => {
 });
 
 test('引用式图片的地址定义行必须一并清掉', async () => {
-  // `![x][r]` 被移除后，`[r]: ../../Secret/x.png` 这行定义还在，
-  // 越界路径仍然留在正文里。这类"地址存放处"必须一起删。
+  // Removing `![x][r]` while leaving `[r]: ../../Secret/x.png` behind
+  // leaves the out-of-bound path in the note body. Reference definitions must be removed together with their uses.
   const md = '![x][r]\n\n[r]: ../../Secret/x.png';
   const result = await sanitizeEmbeds(md, { assetPrefix: PREFIX, exists: assetExists });
   assert.equal(result.markdown.includes('Secret'), false);
@@ -251,8 +251,8 @@ test('外部地址的引用式定义同样移除（正文图片必须是本地�
 });
 
 test('未配置资产目录时一律拒绝（上一版整条检查失效）', async () => {
-  // 上一版写 `if (prefix && !startsWith(...))`：prefix 为空时整条跳过，
-  // 白名单退化成"库内任何存在的 png 都能嵌"。
+  // The previous implementation used `if (prefix && !startsWith(...))`, which skipped the entire check when prefix was empty,
+  // again allowing any existing PNG in the vault to be embedded.
   const result = await sanitizeEmbeds('![[Video Notes/_assets/c/sha256-0123456789abcdef.png]]', {
     exists: async () => true,
   });
@@ -270,8 +270,8 @@ test('混合形态 + 路径穿越：整体移除，只剩占位说明', async ()
 });
 
 test('URL 编码的穿越尝试同样被拦', async () => {
-  // %2e%2e%2f 解码后是 ../，但它被当成文件名的一部分，不会真的穿越；
-  // 仍要拦，因为它在资产目录下不存在，且形态可疑。
+  // %2e%2e%2f decodes to ../, but when treated as part of a filename it does not perform an actual traversal,
+  // and must still be rejected because it does not exist under the asset directory and its form is suspicious.
   const result = await sanitizeEmbeds('![[Video Notes/_assets/c/a%2e%2e%2f%2e%2e%2fx.md]]', {
     assetPrefix: PREFIX, exists: async () => false,
   });
@@ -316,11 +316,11 @@ test('多条混合形态并存时全部处理', async () => {
   assert.ok(result.markdown.includes('正文。'));
 });
 
-/* ---------------- 调用链级：过滤判据本身（第一轮审查的 P1-1） ---------------- */
+/* ---------------- Call-chain level: verify the filtering predicate itself (review round 1, P1-1) ---------------- */
 
 test('hasEmbedSyntax 认得出 HTML 嵌入，不只看 Markdown 图片语法', () => {
-  // 上一版调用方判据是 `markdown.includes('![')`，
-  // 于是"只含 HTML 图片"的草稿整段跳过过滤，过滤器里的 HTML 规则永不执行。
+  // The previous caller checked only `markdown.includes('![')`,
+  // so a draft containing only HTML images bypassed the filter entirely and its HTML rules never ran.
   const cases = [
     '<img src="../../Secret/x.png">',
     '<iframe src="https://evil.com"></iframe>',
@@ -342,11 +342,11 @@ test('没有嵌入语法的正文不会被误判（不浪费过滤，也不改�
 });
 
 test('hasEmbedSyntax 不得留下 lastIndex 状态（否则下一次过滤会漏掉第一个命中）', () => {
-  // 带 g 的正则 `.test()` 会把 lastIndex 推后，而 sanitizeEmbeds 用 matchAll 从
-  // lastIndex 继续扫。若判据污染了状态，正文里的第一个嵌入就会被静默放过。
+  // Calling .test() on a global regular expression advances lastIndex, while sanitizeEmbeds uses matchAll starting from
+  // that lastIndex. If the pre-check mutates the regex state, the first embed in the note can be silently skipped.
   const md = '![[../../Secret/a.png]]\n\n![[../../Secret/b.png]]';
   assert.equal(hasEmbedSyntax(md), true);
-  // 判据调用之后，过滤器必须仍然从第一个命中开始清
+  // After the pre-check, the sanitizer must still begin at the first match.
   return sanitizeEmbeds(md, { assetPrefix: PREFIX, exists: assetExists }).then((result) => {
     assert.equal(result.markdown.includes('Secret'), false, '判据污染状态会让第一个嵌入漏拦');
     assert.equal(result.removed.length, 2);

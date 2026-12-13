@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 字幕补取（P2 Alpha 接手新增）。
+ * Subtitle refetch behavior (added during P2 Alpha).
  *
- * 真实故障：`bindSource` 只取一次字幕。B 站字幕接口偶发返回空/串台/超时，
- * 实测同一门课 5 次里 2 次失败。一次失败就把 binding.cues 永久钉成空，
- * 整节课后续片段全部退化为纯截图——用户以为"插件今天不取字幕了"。
+ * Production defect: `bindSource` fetched subtitles only once. The Bilibili subtitle API intermittently returned empty, unrelated, or timed-out responses,
+ * and failed twice in five attempts for the same course. One failure permanently left binding.cues empty,
+ * causing every later segment in the course to fall back to screenshots only.
  *
- * 本轮真实课程实播就撞上了这个：两段 committed、截图正常，
- * 但 `subtitleStatus: 'error'`、bundle.subtitles 为 0，
- * 而同一实例稍后再问三次，其中三次取到 372 条。
+ * A real course session reproduced this: two segments were committed and screenshots were present,
+ * but subtitleStatus was error and bundle.subtitles contained no cues,
+ * while three later requests from the same instance returned 372 subtitle cues.
  */
 
 const assert = require('node:assert/strict');
@@ -29,10 +29,11 @@ test('存在补取字幕的入口，并且在处理片段前被 await', () => {
 
 test('FollowSession 在生成前 await 补取钩子，而不是并发丢弃', () => {
   const src = fs.readFileSync(path.join(ROOT, 'follow.js'), 'utf8');
-  // 必须出现在 drain 的 generate 之前，并且带 await
+  // The refetch hook must be awaited inside drain before generation begins.
   const drainIdx = src.indexOf('async drain()');
   assert.ok(drainIdx > 0);
-  const drainBody = src.slice(drainIdx, drainIdx + 1200);
+  const drainEnd = src.indexOf('\n  async ', drainIdx + 10);
+  const drainBody = src.slice(drainIdx, drainEnd > drainIdx ? drainEnd : src.length);
   const hookIdx = drainBody.indexOf('onBeforeSettle');
   const genIdx = drainBody.indexOf('this.generate(job');
   assert.ok(hookIdx > 0, 'drain 里要有补取钩子');
@@ -62,25 +63,25 @@ test('补取要清掉失败缓存，否则会命中原来的 15s 空结果', () 
 });
 
 /*
- * 关于"找视图"的那条测试：原先是断言源码里有没有
- * `for (const view of this.media.allMediaViews`。
+ * The view-lookup test previously checked whether the source contained
+ * `for (const view of this.media.allMediaViews`.
  *
- * 它放过了一个真机缺陷：这串文本确实存在于 main.js，但
- * `allMediaViews()` 当时只定义在 **Plugin** 上，不在 `MediaAdapter` 上，
- * 于是 `this.media.allMediaViews?.()` 的可选链静默退化成空数组，
- * 补取永远找不到视图。断言源码字面量证明不了方法真的能被调用。
+ * That allowed a real-device defect: the text existed in main.js, but
+ * allMediaViews() was defined on Plugin rather than MediaAdapter,
+ * so `this.media.allMediaViews?.()` silently returned an empty array,
+ * and subtitle refetch could never locate a view. A source-text assertion did not prove that the method was callable.
  *
- * 现在改为**真正执行** viewOfBinding 的遍历逻辑：用假 media 对象模拟
- * 真实形状，若方法缺失/形状不对，这里会直接失败。
+ * The test now executes the viewOfBinding traversal with a fake media object that matches
+ * the real host shape, so a missing method or incorrect shape fails immediately.
  */
 
-/** 复现 viewOfBinding 的遍历逻辑，用真实形状的假对象。 */
+/** Reproduce the viewOfBinding traversal using a fake object with the real host shape. */
 function findViewByBinding(media, binding) {
-  // 与 main.js viewOfBinding 保持同一套遍历方式
+  // Keep the traversal consistent with main.js viewOfBinding.
   for (const view of media.allMediaViews?.() ?? []) {
     try {
       if (media.identity(media.meta(view)) === binding.key) return view;
-    } catch (_) { /* 视图可能正在销毁 */ }
+    } catch (_) { /* the view may be tearing down */ }
   }
   return null;
 }
@@ -94,7 +95,7 @@ test('按 binding 找视图：allMediaViews 必须挂在 media 上且返回视�
     allMediaViews: () => [other, wanted],
   };
   assert.equal(findViewByBinding(media, { key: 'wanted' }), wanted, '必须能按 key 找到视图');
-  // 形状不对（解构 { view }）时必须找不到——这正是真机踩过的坑
+  // The wrong shape (for example, destructuring { view }) must not match; this caused a real-device failure.
   const broken = {
     identity: (meta) => meta.key,
     meta: (view) => ({ key: view.id }),
@@ -104,21 +105,22 @@ test('按 binding 找视图：allMediaViews 必须挂在 media 上且返回视�
 });
 
 test('allMediaViews 缺失时不得抛错，但调用方必须能察觉"找不到视图"', () => {
-  // 真实缺陷形态：media 上没有这个方法（曾经只在 Plugin 上实现）。
-  // 可选链让它静默返回空数组——不崩，但补取永远无效。
+  // Reproduce the real defect: the method is absent from media and exists only on Plugin.
+  // Optional chaining silently returns an empty array, so the code does not crash but refetch never works.
   const media = { identity: () => 'x', meta: () => ({}) };
   assert.equal(findViewByBinding(media, { key: 'x' }), null, '缺方法时返回 null 而不是抛错');
-  // 因此必须有更硬的保障：media 上必须真的定义了这个方法。
+  // Require a stronger guarantee: media must actually implement the method.
   const adapterIdx = mediaSrc.indexOf('class MediaAdapter');
   assert.ok(adapterIdx > 0, '必须能定位 MediaAdapter 类体（adapters/obsidian-media.js）');
-  const adapterBody = mediaSrc.slice(adapterIdx);
+  const adapterEnd = mediaSrc.indexOf('\n  async ', adapterIdx + 10);
+  const adapterBody = mediaSrc.slice(adapterIdx, adapterEnd > adapterIdx ? adapterEnd : mediaSrc.length);
   assert.ok(/\ballMediaViews\s*\(/.test(adapterBody),
     'MediaAdapter 必须自己实现 allMediaViews：调用方写的是 this.media.allMediaViews()');
 });
 
 test('allMediaViews 能按真实 workspace 形状枚举出媒体视图', () => {
-  // 用假 workspace 真正跑一遍 MediaAdapter.allMediaViews 的逻辑形状：
-  // 同一个视图类型多次出现时不得重复；非媒体视图必须被排除。
+  // Execute the MediaAdapter.allMediaViews traversal against a fake workspace with the actual host shape.
+  // Do not duplicate a view type that appears more than once, and exclude non-media views.
   const adapter = {
     list: [],
     isMediaView(view) { return view.kind === 'media'; },
@@ -137,8 +139,8 @@ test('allMediaViews 能按真实 workspace 形状枚举出媒体视图', () => {
 });
 
 test('needsNoteChoice 不能因配置缺失而抛错，打断启动', () => {
-  // 真机踩过：settings.noteBindings 缺失时 Object.hasOwn(undefined) 抛
-  // TypeError，整个 start() 变成"启动失败"，用户点开始跟随毫无反应。
+  // A real-device failure occurred when settings.noteBindings was missing: Object.hasOwn(undefined) threw
+  // a TypeError and caused start() to fail, leaving the user unable to begin follow mode.
   const idx = mainSrc.indexOf('needsNoteChoice(view, meta)');
   const body = mainSrc.slice(idx, idx + 1400);
   assert.ok(/settings\?\.noteBindings \|\| \{\}/.test(body), '必须给 bindings 默认值');

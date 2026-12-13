@@ -1,19 +1,19 @@
 'use strict';
 
 /**
- * F-06 装配测试：设置页不再提供"关掉链路、回到旧做法"的选择。
+ * F-06 assembly test: the settings view must not offer a switch back to the removed legacy pipeline.
  *
- * 为什么这组测试必须跑真渲染而不是 grep 源码：
- *   在 issue #1 之前，`main.js` 里同时存在"启用 2.0 链路"这个开关、
- *   和"旧链路写入口已删除"这个事实。用正则断言"源码里没有那串中文"
- *   只能证明文本没了，证明不了设置页不再向用户提供关闭能力——
- *   换一种写法（比如改用按钮）照样能骗过 grep。
- *   所以这里用假 DOM 真跑 `VMSettingTab.display()`，然后检查
- *   **用户实际看到的控件列表**里没有可切换的链路开关。
+ * Why this test must render the real settings view instead of grepping source text:
+ * Before issue #1, main.js contained an "enable 2.0 pipeline" switch
+ * even though the legacy write entry point had already been removed. A regular expression asserting that a Chinese phrase
+ * no longer appears proves only that the text is gone; it does not prove the settings view no longer offers a way to disable the pipeline.
+ * Replacing the switch with a button could still pass such a grep.
+ * Use a fake DOM to execute VMSettingTab.display() and inspect
+ * the controls that users would actually see; no pipeline toggle may be present.
  *
- * 假 DOM 只实现 Obsidian 设置页真正用到的那几个方法（createEl/createDiv/empty、
- * Setting 的链式 API、toggle/text/dropdown/button 控件）。它不追求完整，
- * 但足够让 `display()` 真跑一遍——漏渲染或抛错都会立刻暴露。
+ * The fake DOM implements only the methods used by the Obsidian settings view (createEl/createDiv/empty,
+ * the Setting fluent API, and toggle/text/dropdown/button controls). It is intentionally incomplete,
+ * but sufficient to execute display() so missing rendering or thrown errors are exposed immediately.
  */
 
 const assert = require('node:assert/strict');
@@ -29,23 +29,23 @@ const STYLES_SOURCE = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
 const { loadSettingTab, makePlugin, render, FakeEl } = require('./helpers/settings-sandbox.cjs');
 
 /* ------------------------------------------------------------------ */
-/* 判据                                                                */
+/* Acceptance criteria. */
 /* ------------------------------------------------------------------ */
 
-/** 描述里提到"链路/旧链路/新架构"就属于链路区块的设置项。 */
+/** Treat settings whose description mentions the pipeline or architecture as pipeline-related controls. */
 function mentionsPipeline(record) {
   const text = `${record.name} ${record.desc}`;
   return /链路|旧链路|新架构|2\.0/.test(text);
 }
 
 /* ------------------------------------------------------------------ */
-/* 用例                                                                */
+/* Test cases. */
 /* ------------------------------------------------------------------ */
 
 test('设置页不再渲染「可关闭链路」的开关', () => {
   const { records } = render();
 
-  // 1) 整页不存在任何名字带"启用/关闭 + 链路"的开关
+  // 1) No control anywhere on the page may combine an enable/disable action with the pipeline.
   const linkToggles = records.filter((record) => record.controls.some((c) => c.kind === 'toggle')
     && mentionsPipeline(record));
   assert.deepEqual(
@@ -54,7 +54,7 @@ test('设置页不再渲染「可关闭链路」的开关', () => {
     '链路区块里不得再有可切换开关：产品只有一条写入链路，关掉它等于让跟随写不进任何笔记',
   );
 
-  // 2) 旧开关的三段原文都不得出现在用户可见文本里
+  // 2) None of the three legacy-switch descriptions may appear in user-visible text.
   const visibleText = collectText(records);
   assert.equal(visibleText.includes('启用 2.0 链路'), false, '不得再出现「启用 2.0 链路」');
   assert.equal(visibleText.includes('关闭时完全走旧链路'), false, '不得再承诺「关闭时完全走旧链路」');
@@ -64,17 +64,17 @@ test('设置页不再渲染「可关闭链路」的开关', () => {
 test('链路状态以只读形式呈现，并带真实可用的操作按钮', () => {
   const { container } = render();
 
-  // 只读状态块必须存在，且被明确标成"只读"
+  // The read-only status block must exist and be explicitly labeled as read-only.
   const box = container.findAll((el) => el.hasClass('vm-linkbox'))[0];
   assert.ok(box, '必须有链路状态块');
   const labels = box.findAll((el) => el.hasClass('vm-link-label')).map((el) => el.text);
   assert.deepEqual(labels, ['当前状态（只读）'], '状态块必须自报为只读，而不是可切换');
 
-  // 状态块里不能有 input/checkbox —— 只读就是只读
+  // The status block must contain no input or checkbox; read-only must be enforced, not merely labeled.
   const inputs = box.findAll((el) => el.tagName === 'INPUT' || el.hasClass('checkbox-container'));
   assert.deepEqual(inputs, [], '只读状态块里不得出现输入控件');
 
-  // 两个操作按钮必须真挂着回调，而不是纯装饰
+  // Both action buttons must have real callbacks rather than being decorative.
   const buttons = box.findAll((el) => el.tagName === 'BUTTON');
   const texts = buttons.map((b) => b.text);
   assert.deepEqual(texts, ['处理待记录片段', '停止跟随'], '操作必须是排空队列与停止跟随');
@@ -132,17 +132,17 @@ test('停止跟随按钮按真实路数显示，没有跟随时禁用', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 旧配置升级：pipeline2:false 不弹提示，且链路真的装配起来            */
+/* Legacy settings migration: assemble the pipeline without prompting the user. */
 /* ------------------------------------------------------------------ */
 
 /**
- * 这一组直接跑 `setupPipeline2()`，用真实的 `createPipeline2` 装配层。
+ * This group calls setupPipeline2() directly and uses the real createPipeline2 assembly layer.
  *
- * 为什么不能只断言 `settings.pipeline2 = true` 那一行：
- * issue 要求的不是"把字段改掉"，而是"旧配置升级后跟随仍能写笔记"。
- * 字段改了但装配没跑起来，等于把旧配置用户直接推进无写入口状态。
- * 所以这里断言装配**结果**（pipelineLink 是 ready）与**用户可见后果**
- * （没有弹任何提示）。
+ * Why checking only the `settings.pipeline2 = true` assignment is insufficient:
+ * The issue requires an upgraded legacy configuration to keep writing notes in follow mode, not merely to change a field.
+ * Updating the field without running assembly would leave users with old settings and no active write path.
+ * Assert both the assembly result (pipelineLink is ready) and the user-visible outcome
+ * (no prompt is shown).
  */
 function loadPluginForSetup() {
   const { PluginClass, notices } = loadSettingTab();
@@ -167,7 +167,7 @@ function loadPluginForSetup() {
     },
   };
 
-  // 只装 setupPipeline2 真正会碰到的成员：装配层要 getModel，设置页不参与。
+  // Provide only members used by setupPipeline2; assembly needs getModel and the settings view is not involved.
   const plugin = new PluginClass();
   plugin.app = app;
   plugin.settings = { pipeline2: false, pipeline2RealVault: '', pipeline2AllowRealVault: false };
@@ -184,12 +184,12 @@ test('旧配置 pipeline2:false 启动后静默升级并真的装配出链路', 
 
   await plugin.setupPipeline2();
 
-  // 1) 装配层必须真的立起来——否则"升级"只是改了个字段
+  // 1) The assembly must actually become ready; otherwise the upgrade changed only a field.
   assert.ok(plugin.pipeline2, '旧配置升级后链路必须装配成功，跟随才有写入口');
   assert.equal(plugin.pipelineLink.kind, 'ready', '链路状态必须是已就绪');
   assert.equal(plugin.settings.pipeline2, true, '内部装配标志同步为 true，配置与行为一致');
 
-  // 2) 不弹任何提示：这不是用户需要处理的事件
+  // 2) Do not show a prompt; this migration is not an event that requires user action.
   assert.deepEqual(notices, [], '旧配置升级不得弹任何提示');
 
   plugin.pipeline2.dispose();
@@ -204,36 +204,36 @@ test('已经是 true 的配置不会被重复写盘', async () => {
 });
 
 test('迁移是独立的幂等步骤，不再混在装配流程里', async () => {
-  // 为什么单独测：迁移曾经写成 setupPipeline2 里的一段内联 if，
-  // 结果是"装配没问题、只是标志没迁移"这种状态无法单独表达或复用。
-  // 抽成 migratePipelineFlag() 后它有自己的返回值，也能被单测盯住。
+  // Test this separately because migration used to be an inline conditional inside setupPipeline2,
+  // making it impossible to represent or reuse the state where assembly succeeded but the setting flag was not migrated.
+  // Extracting migratePipelineFlag() gives the migration its own return value and an independent test boundary.
   const { plugin, files } = loadPluginForSetup();
 
   assert.equal(await plugin.migratePipelineFlag(), true, '读到旧值时必须报告"确实迁移了"');
   assert.equal(plugin.settings.pipeline2, true);
   assert.ok(files.has('data.json'), '迁移必须落盘，否则下次启动又要重来');
 
-  // 第二次调用不能再写盘（幂等）
+  // A second invocation must not write again; migration is idempotent.
   files.delete('data.json');
   assert.equal(await plugin.migratePipelineFlag(), false, '已经是 true 时报告"无事可做"');
   assert.equal(files.has('data.json'), false, '不得重复写盘');
 });
 
 /* ------------------------------------------------------------------ */
-/* 小工具                                                              */
+/* Test helpers. */
 /* ------------------------------------------------------------------ */
 
-/** 收集设置项表里的全部用户可见文本（名字 + 描述）。 */
+/** Collect all user-visible text from setting rows, including names and descriptions. */
 function collectText(records) {
   return records.map((record) => `${record.name}\n${record.desc}`).join('\n');
 }
 
 /**
- * 收集链路状态块里的全部可见文本。
+ * Collect all user-visible text from the pipeline status block.
  *
- * 为什么不复用 collectText：状态块不是 Setting，它直接挂在容器上。
- * 而"用户看到的状态"只可能出现在这一块里——去整页文本里找会让别的
- * 设置项的描述蒙混过关（比如"关闭后只用字幕…"里也有"关闭"）。
+ * Do not reuse collectText: the status block is not a Setting and is attached directly to its container.
+ * The status shown to users exists only in this block. Searching the entire page would allow descriptions from other
+ * settings to satisfy the assertion accidentally (for example, an unrelated description may also contain the word "disable").
  */
 function linkBoxText(container) {
   const box = container.findAll((el) => el.hasClass('vm-linkbox'))[0];
@@ -255,16 +255,16 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
   const nav = container.findAll((el) => el.hasClass('vm-settings-nav'))[0];
   assert.ok(nav, '必须有主题导航栏');
   const buttons = nav.findAll((el) => el.tagName === 'BUTTON');
-  // 主题数从"12 个零碎分区"收敛为 6 个完整主题（#21）。
-  // 原来的断言按"至少 8 个"写，等于把碎片化的信息架构固化成契约；
-  // 这里改成断言"主题覆盖了用户要的全部能力"，而不是断言碎片数量。
+  // The settings architecture was consolidated from twelve fragmented sections into six complete topics (#21).
+  // The previous assertion required at least eight topics, turning the fragmented architecture into a permanent contract.
+  // Assert that all required capabilities have a topic entry instead of asserting a particular number of fragments.
   assert.equal(buttons.length, 5,
     `MVP 设置必须收敛为 5 个主题（当前 ${buttons.length}）`);
   assert.equal(buttons.every((button) => typeof button.onclick === 'function'), true,
     '每个主题按钮必须绑定真实的定位动作');
-  // 标签文字现在在子 span 里（加图标后按钮本身没有直接文本）。
-  // 用 textOf() 递归汇总而不是 .text：沙箱里的元素可能来自另一个 FakeEl 实例
-  // （插件模块在独立上下文里跑），那个实例未必带我们后加的 textContent getter。
+  // Tab labels now live in child spans because the buttons also contain icons.
+  // Use textOf() recursively instead of .text because sandbox elements may come from a different FakeEl instance
+  // created in an isolated plugin context; that instance may not have the textContent getter added by this test.
   const textOf = (el) => {
     if (!el) return '';
     const own = String(el.text || '');
@@ -272,7 +272,7 @@ test('设置页使用主题按钮导航，并提供用户要求的核心分区',
     return own + kids;
   };
   const labels = buttons.map((button) => textOf(button).trim());
-  // 用户明确要能直接找到的能力，必须各有一个主题入口。
+  // Every capability the user explicitly needs to find must have its own topic entry.
   for (const required of ['通用', 'AI 与预算', '笔记', '视觉', '高级']) {
     assert.ok(labels.includes(required), `缺少主题入口：${required}（当前：${labels.join('、')}）`);
   }
@@ -287,9 +287,9 @@ test('设置主题是真正的独立面板：切换后只显示所选主题', ()
   assert.equal(panels.length, tabs.length, '每个导航主题都必须有独立内容面板');
   assert.equal(panels.filter((panel) => panel.style.display !== 'none').length, 1,
     '首次进入只显示一个主题面板');
-  // "复习"已并入"学习笔记"主题（#21 的信息架构收敛）。
-  // 这里测的是"切换是否真的只显示一个面板"，与主题叫什么无关，
-  // 所以挑一个非首项的真实主题即可，不把具体主题名固化成契约。
+  // Review settings are part of the Learning Notes topic after the #21 information-architecture consolidation.
+  // This checks that switching topics actually displays only one panel; it does not depend on the topic's name,
+  // so use any real non-first topic without making a specific label part of the contract.
   const target = tabs[1];
   assert.ok(target, '至少要有两个主题才能验证切换');
   target.onclick();
@@ -299,18 +299,18 @@ test('设置主题是真正的独立面板：切换后只显示所选主题', ()
 });
 
 /* ------------------------------------------------------------------ */
-/* 信息架构：主题合并后不能退化成碎片分区（#21）                        */
+/* Information architecture: topic consolidation must not recreate fragmented sections (#21). */
 /* ------------------------------------------------------------------ */
 
 /*
- * 真机验收的判据在这里落成回归：
- *   - 主题数量有上限（碎片化的表现就是导航栏一长串）；
- *   - 每个主题都必须有真实内容（不允许只有一段说明的空壳）；
- *   - 合并主题时不能把设置项弄丢（旧结构 24 项，新结构不得少于该数）。
+ * Convert the real-device acceptance criteria into regression checks:
+ * - Limit the number of topics; a long navigation list is a symptom of fragmentation.
+ * - Every topic must contain real controls, not just an explanatory paragraph.
+ * - Consolidation must not lose settings; the new structure must retain at least as many controls as the old one.
  *
- * 为什么值得守：把 12 个分区合并成 6 个主题，最容易出的错是
- * "合并时漏掉某几项"——而它与"重构成功"在界面上看不出区别，
- * 只有逐项对比数量才会暴露。
+ * Why preserve this check: when twelve sections are consolidated into six topics, the easiest mistake is
+ * omitting individual settings during consolidation. The result can look like a successful redesign,
+ * and only a control-count comparison exposes the loss.
  */
 test('设置页主题合并后不碎片化，且没有丢设置项', () => {
   const { container, records } = render();
@@ -320,7 +320,7 @@ test('设置页主题合并后不碎片化，且没有丢设置项', () => {
   assert.equal(tabs.length, 5,
     `MVP 主题必须保持 5 个（当前 ${tabs.length}）`);
 
-  // 每个主题都要有分组标题与真实控件，不能是空壳
+  // Each topic must have a group heading and real controls, not an empty shell.
   const empty = [];
   panels.forEach((panel, index) => {
     const groups = panel.findAll((el) => el.hasClass('vm-settings-group')).length;
@@ -332,7 +332,7 @@ test('设置页主题合并后不碎片化，且没有丢设置项', () => {
   });
   assert.deepEqual(empty, [], `存在空壳主题：${empty.join('、')}`);
 
-  // 设置项不得在合并中丢失：原结构实测 24 项
+  // Consolidation must preserve the original set of settings controls.
   assert.ok(records.length >= 20,
     `设置项过少（${records.length} 项），合并主题时很可能漏掉了内容`);
 });

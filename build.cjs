@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 构建入口：把 main.js 及其本地依赖打成 Obsidian 可加载的单文件。
+ * Build entry point: bundle `main.js` and its local dependencies into a single file loadable by Obsidian.
  *
- * 除了打包，它还做一件容易被忽略但很重要的事：**给产物写上可追溯标识**。
+ * In addition to bundling, it performs another easily overlooked but important task: **write a traceable build identity into the artifact**.
  *
- * 为什么需要（真实踩坑）：正式库安装的插件与仓库构建可以长期分叉，而两边
- * `manifest.json` 的版本号完全相同（都是 0.4.12）。实测过一次：安装的是 169 KB
- * 的 1.x 单文件，仓库构建是 710 KB 的 2.0 —— 光看版本号毫无察觉。
+ * Why this is needed (a real regression): the plugin installed in a production vault can drift from the repository build even when both
+ * have the same `manifest.json` version (0.4.12). One observed installation used a 169 KB
+ * 1.x monolith while the repository built a 710 KB 2.0 bundle; the version number alone did not reveal the mismatch.
  *
- * 于是构建时把 commit、构建时间、产物哈希写进：
- *   - dist.main.js 文件头的注释（打开文件就能看到）
- *   - BUILD.json（给 tools/verify-deploy.cjs 与人工对账用）
- * 安装到库里的 main.js 只要看一眼第一行，就能判断它是不是这份构建。
+ * The build therefore records the commit, build time, and artifact hash in:
+ *   - A comment at the top of `dist/main.js`, visible when the file is opened.
+ *   - `BUILD.json`, used by `tools/verify-deploy.cjs` and manual deployment reconciliation.
+ * The first line of the installed `main.js` is enough to determine whether it matches this build.
  */
 
 const crypto = require('node:crypto');
@@ -24,13 +24,13 @@ const { buildSync } = require('esbuild');
 const ROOT = __dirname;
 const OUT = path.join(ROOT, 'dist.main.js');
 
-/** 当前 commit；无 git 或未提交时如实标注，不假装有值。 */
+/** Current commit; report honestly when Git is unavailable or changes are uncommitted. */
 function currentCommit() {
   try {
     const hash = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-    // 只看已跟踪文件的改动：仓库根目录长期存在 _diag/ _work/ 之类的排查产物，
-    // 用默认的 --porcelain 会把每次构建都标成 -dirty，反而让"这份产物对应哪个提交"
-    // 失去意义。未跟踪文件不影响构建内容，不该参与溯源标记。
+    // Consider only changes to tracked files. Diagnostic artifacts such as `_diag/` and `_work/` persist in the repository root,
+    // so the default `--porcelain` output would mark every build as `-dirty`, making it impossible to tell which commit the artifact corresponds to.
+    // Untracked files do not affect the build output and must not influence the traceability marker.
     const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: ROOT, encoding: 'utf8' }).trim();
     return dirty ? `${hash}-dirty` : hash;
   } catch (_) {
@@ -51,7 +51,7 @@ buildSync({
   logLevel: 'info',
 });
 
-// 打包完成后再写标识：哈希必须覆盖最终字节，写完之后正文不再变动。
+// Write the identity after bundling so the hash covers the final bytes; do not modify the artifact afterward.
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8')).version;
 const commit = currentCommit();
 const builtAt = new Date().toISOString();
@@ -61,7 +61,7 @@ const buildTag = `/* video-margin build ${version} commit=${commit} built=${buil
 const body = fs.readFileSync(OUT, 'utf8');
 fs.writeFileSync(OUT, `${buildTag}\n${body}`, 'utf8');
 
-// 标识写进文件后哈希会变，所以记录的是"安装侧可直接比对"的最终哈希。
+// Adding the identity changes the file hash, so record the final hash that can be compared directly with the installed artifact.
 const finalSha = crypto.createHash('sha256').update(fs.readFileSync(OUT)).digest('hex').toUpperCase();
 const report = { version, commit, builtAt, bodySha256: sha256, fileSha256: finalSha, bytes: fs.statSync(OUT).size };
 fs.writeFileSync(path.join(ROOT, 'BUILD.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');

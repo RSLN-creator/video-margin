@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 在隔离库真实播放器里打开 B 站课程，启动跟随，然后只观察。
+ * Open a Bilibili course in the real player using an isolated vault, start follow mode, and observe the result.
  *
- * 阶段：
- *   1. 用真实命令打开课程 URL（走插件自己的「打开视频」路径）
- *   2. 等视频可播放、字幕就绪
- *   3. 点工具栏真实按钮启动跟随（若没绑定笔记，走 bindSource 的既有绑定）
- *   4. 播放（静音），由插件自己 settle / ingest / 生成 / 写入
- *   5. 轮询账本与笔记，直到达到目标段数或超时
+ * Procedure:
+ *   1. Open the course URL through the plugin's actual "Open video" command.
+ *   2. Wait until playback and captions are ready.
+ *   3. Start follow mode with the real toolbar button. If no note is bound, use the existing `bindSource` flow.
+ *   4. Play muted while the plugin performs settle, ingest, generation, and persistence.
+ *   5. Poll the ledger and note until the target segment count is reached or the run times out.
  *
- * 除了"播放/暂停"这个用户本来就会做的动作，不注入任何东西。
+ * No behavior is injected; the only user-equivalent actions are play and pause.
  */
 
 const fs = require('node:fs');
@@ -26,13 +26,13 @@ const BV = arg('bv', 'BV1Jc6TYoEzQ');
 const PART = arg('p', '3');
 const URL_ = arg('url', `https://www.bilibili.com/video/${BV}/?p=${PART}`);
 const NOTE = arg('note', '');
-const PLAY_MS = Number(arg('play', '200000')); // 最多播多久（毫秒）
+const PLAY_MS = Number(arg('play', '200000')); // max playback time (ms)
 const TARGET_SEGMENTS = Number(arg('segments', '3'));
-const START_AT = Number(arg('at', '0')); // 起播秒数
+const START_AT = Number(arg('at', '0')); // start offset in seconds
 
 const STATE_DIR = path.join(ISO_VAULT, '.obsidian', 'plugins', 'video-margin', 'pipeline2');
 
-/** 直接读账本文件（Obsidian 写到磁盘后这里就能看到），不依赖插件内部对象。 */
+/** Read the ledger file directly after Obsidian persists it; do not depend on plugin internals. */
 function readJobs() {
   const file = path.join(STATE_DIR, 'job-store.json');
   if (!fs.existsSync(file)) return [];
@@ -73,11 +73,11 @@ function snapshotNote(p) {
   const before = { jobs: readJobs().length, coverage: readCoverage().length };
   console.log(`起跑前：jobs=${before.jobs} coverage=${before.coverage}`);
 
-  // 1) 用插件自己的命令打开视频（真实入口，不是直接改 DOM）
+  // 1) Open the video with the plugin's own command, not by mutating the DOM.
   await cdp.evaluate(`
     (async () => {
       const plugin = app.plugins.plugins['video-margin'];
-      // 走插件的 openMedia / 等价入口
+      // Use the plugin's "openMedia" command or its equivalent entry point.
       if (plugin.openUrl) { await plugin.openUrl(${JSON.stringify(URL_)}); return 'openUrl'; }
       if (plugin.open) { await plugin.open(${JSON.stringify(URL_)}); return 'open'; }
       return 'no-entry';
@@ -85,7 +85,7 @@ function snapshotNote(p) {
   `).then((how) => console.log(`打开视频入口：${how}`));
   await sleep(9000);
 
-  // 2) 等播放器就绪
+  // 2) Wait for the player to become ready.
   const ready = await cdp.evaluate(`
     (async () => {
       const out = { views: 0, videos: 0, title: '', duration: 0 };
@@ -101,12 +101,12 @@ function snapshotNote(p) {
   `);
   console.log('播放器状态：', ready);
 
-  // 3) 通过真实命令启动跟随（与用户点击工具栏等价）
+  // 3) Start follow mode through the real command, equivalent to clicking the toolbar.
   const startResult = await cdp.evaluate(`
     (async () => {
       const plugin = app.plugins.plugins['video-margin'];
       const commands = Object.keys(app.commands.commands).filter(k => k.startsWith('video-margin'));
-      // 找"开始跟随"类命令
+      // Find the command that starts follow mode.
       const startCmd = commands.find(k => /follow|start|begin|follow-toggle/i.test(k));
       if (startCmd) { app.commands.executeCommandById(startCmd); return 'cmd:' + startCmd; }
       return 'commands:' + commands.join(',');
@@ -115,8 +115,8 @@ function snapshotNote(p) {
   console.log(`启动跟随：${startResult}`);
   await sleep(3000);
 
-  // 4) 定位 video 并播放（静音）。窗口可见性不足时 Chromium 会暂停无音轨视频，
-  //    这里保持窗口可见（不最小化），只静音。
+  // 4) Find the video element and play it muted. Chromium may pause a video with no audio
+  //    track when the window is not visible, so keep the window visible and mute playback.
   const playResult = await cdp.evaluate(`
     (async () => {
       const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
@@ -133,7 +133,7 @@ function snapshotNote(p) {
   `);
   console.log('播放：', playResult);
 
-  // 5) 只观察：轮询账本与笔记
+  // 5) Observe only: poll the ledger and note.
   const startedAt = Date.now();
   const known = new Set(readJobs().map((j) => j.jobId));
   let lastLine = '';
@@ -146,7 +146,7 @@ function snapshotNote(p) {
     const line = `t+${Math.round((Date.now() - startedAt) / 1000)}s 新增 ${fresh.length} 段 ${JSON.stringify(tally)}`;
     if (line !== lastLine) { console.log(line); lastLine = line; }
 
-    // 时钟是否在推进（用来确认真的在播，不是卡住）
+    // Check whether playback time advances, confirming the player is active rather than stalled.
     const clock = await cdp.evaluate(`
       (() => {
         const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
@@ -163,7 +163,7 @@ function snapshotNote(p) {
     if (committed >= TARGET_SEGMENTS) { console.log(`已达 ${committed} 段 committed，结束观察`); break; }
   }
 
-  // 6) 收尾：暂停播放，避免继续消耗
+  // 6) Stop the run by pausing playback to avoid unnecessary resource usage.
   await cdp.evaluate(`
     (() => {
       const leaves = Object.values(app.workspace.getLeavesOfType('video-margin-player'));
@@ -175,14 +175,14 @@ function snapshotNote(p) {
     })()
   `).catch(() => {});
 
-  // 7) 汇总
+  // 7) Summarize results.
   const jobs = readJobs();
   const fresh = jobs.filter((j) => !known.has(j.jobId));
   const cov = readCoverage();
   console.log('\n=== 结果 ===');
   console.log(`新增任务 ${fresh.length} 段：`);
-  // 三列证据必须分开统计：字幕/转写/截图。之前只有"字幕=N"，
-  // 于是"有转写"和"什么都没有"在汇总里长得一样，看不出语音证据是否真的走通。
+  // Count the three evidence types separately: captions, transcription, and screenshots. Previously the summary only reported "captions=N",
+  // making a transcribed segment indistinguishable from one with no evidence and hiding whether the audio path worked.
   let withAudio = 0;
   let withTranscript = 0;
   let transcriptChars = 0;
@@ -205,7 +205,7 @@ function snapshotNote(p) {
   const notes = [...new Set(fresh.map((j) => j.targetPath).filter(Boolean))];
   for (const p of notes) console.log('笔记：', JSON.stringify(snapshotNote(p)));
 
-  // 落盘证据便于复核
+  // Persist the evidence summary to make the run auditable.
   const outDir = 'D:/9_Code_Workspace/_diag/vm-p2/real-course';
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, `jobs-${Date.now()}.json`), JSON.stringify({ fresh, coverage: cov }, null, 2), 'utf8');

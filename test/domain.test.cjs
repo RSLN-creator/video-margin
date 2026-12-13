@@ -28,7 +28,7 @@ test('分离区间不合并', () => {
 test('覆盖率是并集比例，不是首尾差——拖进度条不能刷覆盖率', () => {
   const ranges = [{ startMs: 0, endMs: 600000 }, { startMs: 2400000, endMs: 3000000 }];
   const duration = 3600000;
-  // 首尾差会算成 3000000/3600000 = 83%，并集只有 1200000/3600000 = 33%
+  // The first-to-last span is 3,000,000 / 3,600,000 = 83%, while the union covers only 1,200,000 / 3,600,000 = 33%.
   assert.equal(coveragePercent(ranges, duration), 33.33);
 });
 
@@ -51,7 +51,7 @@ test('跳播不记录跨越的那一段', () => {
   t.setFingerprint('a');
   t.push({ tMs: 0, playing: true, wallClockMs: 0 });
   t.push({ tMs: 1000, playing: true, wallClockMs: 1000 });
-  // 从 1s 跳到 40min
+  // A seek from 1 second to 40 minutes.
   const result = t.push({ tMs: 2400000, playing: true, wallClockMs: 2000 });
   assert.equal(result.seeked, true);
   assert.equal(totalMs(t.watched), 1000);

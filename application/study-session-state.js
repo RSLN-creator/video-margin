@@ -1,17 +1,17 @@
 'use strict';
 
 /**
- * 学习会话状态：UI 的唯一状态出口。
+ * Study-session state: the single state interface for the UI.
  *
- * 这个模块是什么：把采集、管道、笔记、课程的分散状态汇总成一个只读快照，
- * 通过订阅通知 UI。UI 不直接访问 JobStore / FollowSession / CourseContext。
+ * This module consolidates capture, pipeline, note, and course state into a read-only snapshot
+ * and notifies the UI through subscriptions. The UI does not access `JobStore`, `FollowSession`, or `CourseContext` directly.
  *
- * 关键数据流：各服务调用 update(patch) → 合并 → 通知订阅者 → UI 重绘。
+ * Data flow: services call `update(patch)` → state is merged → subscribers are notified → the UI rerenders.
  *
- * 不可违反的约束：
- *   - 采集状态与生成状态必须分开维护，不能共用一个"正在记录"。
- *   - 快照是深拷贝，订阅者改它不会污染内部状态。
- *   - 通知节流；高频更新不会每帧重建 DOM。
+ * Non-negotiable constraints:
+ *   - Capture state and generation state must be tracked separately; do not collapse them into one "recording" state.
+ *   - Snapshots are deep copies; subscriber mutations must not affect internal state.
+ *   - Notifications are throttled; high-frequency updates must not rebuild the DOM on every frame.
  */
 
 const { WATCH_STATUS, NOTE_STATUS, LEARNING_STATUS } = require('../contracts');
@@ -40,12 +40,12 @@ class StudySessionState {
     this.throttleMs = throttleMs;
     this.timer = null;
     this.pending = false;
-    /** 单个订阅者抛异常不能中断其他订阅者，但必须被记录下来，不能静默吞掉。 */
+    /** An exception from one subscriber must not interrupt other subscribers, but it must be recorded rather than silently swallowed. */
     this.onListenerError = typeof onListenerError === 'function' ? onListenerError : null;
     this.listenerErrors = [];
   }
 
-  /** 浅合并到对应分组。分组不存在即失败，不做自动创建。 */
+  /** Shallow-merge into the specified group. Fail if the group does not exist; do not create it automatically. */
   update(patch) {
     if (!patch || typeof patch !== 'object') return this.snapshot();
     for (const [group, value] of Object.entries(patch)) {
@@ -61,7 +61,7 @@ class StudySessionState {
     return this.snapshot();
   }
 
-  /** 整体替换（会话切换时用），分组结构必须完整。 */
+  /** Replace the entire state (used when switching sessions); all required groups must be present. */
   replace(next) {
     const template = emptyState();
     for (const key of Object.keys(template)) {
@@ -72,7 +72,7 @@ class StudySessionState {
     return this.snapshot();
   }
 
-  /** 深拷贝；订阅者改它不影响内部。 */
+  /** Return a deep copy; subscriber mutations do not affect internal state. */
   snapshot() {
     return JSON.parse(JSON.stringify(this.state));
   }
@@ -103,7 +103,7 @@ class StudySessionState {
       try {
         listener(snap);
       } catch (error) {
-        // 单个订阅者异常不影响其他订阅者，但要留痕（UI 已卸载时最常出现）
+        // An exception from one subscriber must not affect others, but it must be recorded (most commonly when the UI has already unloaded).
         this.listenerErrors.push(error);
         if (this.listenerErrors.length > 20) this.listenerErrors.shift();
         if (this.onListenerError) this.onListenerError(error);
@@ -118,7 +118,7 @@ class StudySessionState {
   }
 }
 
-/** 派生给工具栏的一行文案。避免 UI 自己拼判断。 */
+/** Derive a single-line status message for the toolbar so the UI does not duplicate status logic. */
 function statusLabel(state) {
   const { follow, pipeline, note } = state;
   if (follow.status === 'error') return '需要处理';

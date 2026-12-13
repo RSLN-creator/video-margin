@@ -3,26 +3,27 @@
 const { createHash } = require('node:crypto');
 
 /**
- * 证据构建：把字幕与截图组织成共享同一时间轴的交错序列。
+ * Build evidence by interleaving subtitles and screenshots on a shared media timeline.
  *
- * 这个模块是什么：证据选择（挑哪几帧）与提示词渲染（字幕/截图按时间交错）。
+ * The module selects representative frames and renders timestamped evidence for the model.
  *
- * 关键数据流：原始采样帧 + 字幕区间 → selectFrames → buildSequence
- * → 交错文本 + 图片顺序，交给模型。
+ * Data flow: sampled frames and subtitle intervals -> selectFrames -> buildSequence
+ * -> interleaved text and ordered images -> model request.
  *
- * 不可违反的约束：
- *   - 字幕是连续区间，截图是离散时刻；不要求一一对应，但必须同一条媒体时间轴。
- *   - 关键截图必须先落盘成功才允许出现在返回结果里（frames 只含 path 有效项）。
- *   - 有字幕时**不排除**中间帧——板书推导恰恰在中间。
- *   - 累计变化检测用于识别缓慢板书，不能只看单帧差值。
+ * Invariants:
+ * - Subtitle cues are continuous intervals; frames are discrete moments. They need not pair one-to-one,
+ *   but both must use the same media timeline.
+ * - A key frame is returned only after it has been persisted successfully.
+ * - Keep intermediate frames even when subtitles exist; board work often happens between subtitle cues.
+ * - Use cumulative visual change to detect gradual writing, not only adjacent-frame differences.
  */
 
-/** 首帧 + 关键变化帧 + 末帧。中段帧按累计变化与稳定度挑，不看有没有字幕。 */
+/** Select the first frame, significant changes, and the last frame; score middle frames independently of subtitle presence. */
 const MAX_FRAMES = 5;
 
 /**
- * 帧评分：越靠后权重略高（推导通常在后半段收敛），
- * 但必须有足够变化才入选，避免选到几乎相同的画面。
+ * Score visual change between adjacent frames.
+ * Only sufficiently distinct frames should be selected to avoid near-duplicate imagery.
  */
 function scoreFrame(prev, frame) {
   const changed = Array.isArray(frame?.feature) && Array.isArray(prev?.feature)
@@ -31,7 +32,7 @@ function scoreFrame(prev, frame) {
   return changed;
 }
 
-/** 特征长度不一致时不可比；返回 Infinity 让调用方保留两帧，绝不误合并。 */
+/** Features with different or empty lengths are incomparable; Infinity keeps both frames instead of merging them. */
 function featureDistance(prev, frame) {
   if (!Array.isArray(prev?.feature) || !Array.isArray(frame?.feature)) return Infinity;
   if (!prev.feature.length || prev.feature.length !== frame.feature.length) return Infinity;
@@ -39,11 +40,11 @@ function featureDistance(prev, frame) {
 }
 
 /**
- * @role 合并画面几乎相同的采样帧；字节不同但视觉没变的截图不应占模型名额。
- * @invariant 只合并 feature 长度一致且平均绝对差 <= threshold 的帧；sourceTimes 全部保留，
- *   代表帧取最早时间，后续取证仍能追到每一次真实采样。
- * @boundary 这不是感知哈希：feature 是低分辨率平均亮度，阈值必须用真实课堂帧校准；
- *   没有 feature 的帧一律不合并。
+ * @role Merge sampled frames that are visually near-identical so duplicate imagery does not consume model capacity.
+ * @invariant Merge only frames with equal-length features and mean absolute difference <= threshold.
+ *   Preserve every source timestamp and anchor the representative to the earliest occurrence.
+ * @boundary This is not a perceptual hash: features are low-resolution average luminance values.
+ *   Calibrate the threshold against real classroom footage; never merge frames without features.
  */
 function dedupeSamplesByFeature(samples, { threshold = 1.5 } = {}) {
   const limit = Number.isFinite(threshold) ? Math.max(0, threshold) : 1.5;
@@ -60,9 +61,9 @@ function dedupeSamplesByFeature(samples, { threshold = 1.5 } = {}) {
     if (near) {
       near.sourceTimes = [...new Set([...near.sourceTimes, ...sourceTimes])].sort((a, b) => a - b);
       near.t = near.sourceTimes[0] ?? near.t;
-      // 代表帧取**这一组里最后出现的那张画面**：切换/书写瞬间的采样常常是
-      // 过渡态（淡入、模糊、板书没写完），同一组里越靠后的越接近稳定画面。
-      // 时间锚仍用最早出现时刻，保证"这张图属于哪一段"不漂。
+      // Keep the last image in the group as the representative: captures taken during
+      // a transition or while writing may be blurry or incomplete, while later captures
+      // are more likely to show the stable state. Keep the earliest timestamp as the anchor.
       if (sample.dataUrl) near.dataUrl = sample.dataUrl;
       if (Array.isArray(sample.feature)) near.feature = sample.feature;
       continue;
@@ -141,12 +142,12 @@ function selectedFrame(frame, role) {
 }
 
 /**
- * 挑选要送进模型的帧。
+ * Select representative frames to include in the model request.
  *
- * @param {Array<{t:number,dataUrl?:string,feature?:number[]}>} samples 窗口内全部采样
+ * @param {Array<{t:number,dataUrl?:string,feature?:number[]}>} samples All samples in the time window.
  * @param {object} [options]
  * @param {number} [options.maxFrames]
- * @param {number} [options.minChange] 中段帧的最小变化阈值
+ * @param {number} [options.minChange] Minimum visual-change score for a middle frame.
  * @returns {Array<{t:number,dataUrl?:string,role:'start'|'change'|'end'}>}
  */
 function selectFrames(samples, options = {}) {
@@ -164,7 +165,7 @@ function selectFrames(samples, options = {}) {
   const selected = [selectedFrame(first, 'start')];
 
   if (usable.length > 2 && maxFrames > 2) {
-    // 累计变化：把窗口起点作为参照，识别"缓慢但已显著改变"的板书
+    // Compare each frame with the window's first frame to detect gradual but significant board changes.
     const scored = usable.slice(1, -1).map((frame, index) => ({
       frame,
       index,
@@ -185,7 +186,7 @@ function selectFrames(samples, options = {}) {
   return selected;
 }
 
-/** 毫秒 → mm:ss.d，用于提示词里给模型看的时间标记。 */
+/** Format milliseconds as mm:ss.d for timestamps shown to the model. */
 function stamp(ms) {
   const total = Math.max(0, Math.round(Number(ms) || 0));
   const minutes = Math.floor(total / 60000);
@@ -195,13 +196,12 @@ function stamp(ms) {
 }
 
 /**
- * 按时间交错渲染。截图以占位标记出现，实际图片由调用方按顺序追加，
- * 这样模型能看到"这条字幕之后跟着这张图"的对应关系。
+ * Render evidence in timestamp order. Frames appear as placeholders here; the caller appends
+ * the corresponding images in the same order so the model can associate each image with nearby text.
  *
- * 转写（ASR）与字幕在同一时间轴上交错，但**标注方式必须不同**：
- * 字幕是逐句的（有精确起止），转写是整段的（只有覆盖区间）。
- * 若两者都用 `[mm:ss] 字幕：` 的样子，模型会以为自己拿到的是逐句字幕，
- * 于是编出"某一句在第几秒"。因此转写单独用「语音转写（覆盖 A–B）」表述。
+ * ASR transcripts and subtitles share the same timeline but require distinct labels:
+ * subtitles have per-cue start/end times, while a transcript covers a whole interval.
+ * Labeling both as timestamped subtitles would imply sentence-level timing that the transcript does not provide.
  */
 function buildSequence({ subtitles = [], frames = [], transcripts = [], range }) {
   const items = [
@@ -213,7 +213,7 @@ function buildSequence({ subtitles = [], frames = [], transcripts = [], range })
       sourceTimes: Array.isArray(frame.sourceTimes) && frame.sourceTimes.length
         ? [...new Set(frame.sourceTimes.filter((time) => Number.isSafeInteger(time) && time >= 0))].sort((a, b) => a - b)
         : [frame.atMs],
-      // 证据 ID 按代表时间点，不是资产哈希；其他出现时间保留在 sourceTimes。
+      // Evidence IDs are anchored to representative timestamps, not asset hashes; repeated occurrences stay in sourceTimes.
       id: frame.evidenceId ?? frame.id ?? `evidence-frame-${frame.atMs}`,
       label: `截图 ${frame.evidenceId ?? frame.id ?? frame.atMs}`,
     })),
@@ -237,7 +237,7 @@ function buildSequence({ subtitles = [], frames = [], transcripts = [], range })
   return lines.join('\n');
 }
 
-/** 证据 ID 顺序，与 buildSequence 中 FRAME 出现顺序一致，用于排列图片。 */
+/** Return evidence IDs in the same order as FRAME entries in buildSequence so images can be appended correctly. */
 function frameOrderInSequence({ subtitles = [], frames = [], transcripts = [] }) {
   const items = [
     ...subtitles.map((cue) => ({ kind: 'SUBTITLE', atMs: cue.startMs })),
@@ -248,20 +248,19 @@ function frameOrderInSequence({ subtitles = [], frames = [], transcripts = [] })
 }
 
 /**
- * 按证据边界切分（截断恢复用，不按时间等分）。
+ * Split a segment at an evidence boundary for truncation recovery; do not divide it by elapsed time alone.
  *
- * 返回结构必须恒定：无论有没有字幕/转写，都给出
- * left / right / leftRange / rightRange，且 left/right 里
- * subtitles / transcripts / frames 三个键都存在。
- * 早期版本在无字幕时只返回两个 range，调用方读 split.left.subtitles 直接 TypeError，
- * 无字幕课堂（黑板推导）会因此卡死在 generating。
+ * Always return left, right, leftRange, and rightRange. Both left and right must contain
+ * subtitles, transcripts, and frames, even when one or more evidence types are empty.
+ * Returning only ranges caused callers to throw when reading split.left.subtitles,
+ * which stalled generation for classes without subtitles.
  */
 function splitAtEvidenceBoundary({ subtitles = [], frames = [], transcripts = [], range }) {
   if (!range) return null;
 
-  // 完全没有文本证据（纯板书/纯截图段）：退化为中点切，但**结构必须完整**。
-  // 这里若返回 null，调用方读 split.left.subtitles 会直接 TypeError，
-  // 无字幕课堂会卡死在 generating——这个坑修过一次，不能重新挖回来。
+  // With no text evidence (board-only or screenshot-only segment), split at the midpoint but preserve the full result shape.
+  // Returning null here would make callers throw when accessing split.left.subtitles.
+  // This previously stalled generation for classes without subtitles; keep the complete structure.
   if (!subtitles.length && !transcripts.length) {
     const mid = Math.floor((range.startMs + range.endMs) / 2);
     return {
@@ -272,7 +271,7 @@ function splitAtEvidenceBoundary({ subtitles = [], frames = [], transcripts = []
     };
   }
 
-  // 有文本证据时，切点优先按字幕间隙，其次按转写间隙，都没有就按中点。
+  // Prefer the largest subtitle gap, then the largest transcript gap, and use the midpoint only when neither exists.
   let best = null;
   for (let i = 0; i < subtitles.length - 1; i += 1) {
     const gap = subtitles[i + 1].startMs - subtitles[i].endMs;
@@ -293,9 +292,9 @@ function splitAtEvidenceBoundary({ subtitles = [], frames = [], transcripts = []
   const leftFrames = frames.filter((f) => f.atMs < cut);
   const rightFrames = frames.filter((f) => f.atMs >= cut);
 
-  // 切点两侧都要有文本证据才算"按证据边界切"。
-  // 只有一侧有文本时切开，等于把那侧的内容劈成两半、另一侧退化成纯截图，
-  // 于是本来能写的一段讲解被降级。此时返回 null，由调用方转人工处理。
+  // A split is evidence-based only when both sides retain text evidence.
+  // Splitting when only one side has text would divide that explanation and leave the other side with frames only.
+  // That would degrade a usable explanation, so return null and let the caller route the segment for manual handling.
   const leftHasText = leftSubtitles.length > 0 || leftTranscripts.length > 0;
   const rightHasText = rightSubtitles.length > 0 || rightTranscripts.length > 0;
   if (!leftHasText || !rightHasText) return null;

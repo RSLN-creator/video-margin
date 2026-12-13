@@ -1,15 +1,17 @@
 'use strict';
 
-/*
- * DeepSeek 请求适配器：chat/completions、ASR、TTS 与连通性探针。
+/**
+ * DeepSeek request adapter for chat completions, ASR, TTS, and connectivity probes.
  *
- * 关键数据流：调用方给 path+body → post() 带超时与取消 → 解析 JSON →
- * 用 pricing 记账（addUsage）→ 返回原始响应体。
+ * Data flow: callers provide path and body -> post() applies timeout and cancellation
+ * -> parses JSON -> records usage through pricing/addUsage -> returns the response body.
  *
- * 不可违反的约束：
- *   - 内容请求预算来自 ai/model-request-config；本文件只负责官方能力读取和实际 HTTP 参数执行；
- *   - 官方模型目录请求使用单一 AbortController 合并超时与外部取消；
- *   - 错误消息只带状态码与响应片段，绝不回显密钥。
+ * Invariants:
+ * - Content-generation budgets come from ai/model-request-config. This module reads
+ *   provider capabilities and executes the configured HTTP request.
+ * - Model-catalog requests combine timeout and caller cancellation with one
+ *   AbortController.
+ * - Error messages may include status codes and bounded response snippets, never keys.
  */
 
 const L = require('../logic');
@@ -65,7 +67,7 @@ class ModelAdapter {
   }
 
   key() {
-    // 密钥库优先；data.json 明文只在未迁移时作为回落
+    // Prefer SecretStorage; use the plaintext data.json field only as a legacy fallback.
     const v = this.plugin.secrets?.current?.();
     return String(v || '').trim();
   }
@@ -165,7 +167,7 @@ class ModelAdapter {
 
   async ping() {
     this.requireKey();
-    // 预算与思考开关都来自 ping 档位：探测只要极小响应，写在这里会让两处探针各自漂移。
+    // Resolve the budget and thinking mode from the shared ping profile so both probes use the same request configuration.
     const config = resolveModelRequestConfig({ task: 'ping' });
     const d = await this.post(
       '/chat/completions',
@@ -181,7 +183,7 @@ class ModelAdapter {
   }
 
   /**
-   * 快速连通性探针：比 ping 更短超时，用于「点开始前」的即时预检。
+   * Fast connectivity probe with a shorter timeout than ping, used for immediate preflight before follow starts.
    * @returns {{ok:boolean, code:string, message:string}}
    */
   async probe() {
@@ -193,7 +195,7 @@ class ModelAdapter {
         {
           model: this.plugin.settings?.model || 'deepseek-flash',
           messages: [{ role: 'user', content: 'ping' }],
-          // 探针与 ping 共用同一档位：两者的区别只在超时，不在预算。
+          // The quick probe shares the ping profile; only its timeout differs, not its budget.
           max_tokens: config.maxTokens,
           thinking: config.thinking,
         },

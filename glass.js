@@ -68,14 +68,14 @@ function refractRimPixels(source, width, height, profile = glassRefractionProfil
 }
 
 /**
- * 视频元素里"真实画面"的矩形（考虑 `object-fit: contain` 的黑边）。
+ * Rectangle occupied by the actual video image, accounting for letterboxing from object-fit: contain.
  *
- * 这是本文件里唯一与布局有关的函数，放在这里是因为它和折射是同一件事：
- * 工具栏必须浮在真实画面上，折射才有东西可折。
- * 真机数据：元素 656×680、源 640×360 → 画面 656×369，顶部下移 156px；
- * 工具栏原在 y=84..128，画面在 y=246..615，两者完全不重叠。
+ * This is the only layout-related function in this file. It belongs here because layout and refraction are coupled:
+ * the toolbar must overlap the actual image area for the refraction effect to sample meaningful pixels.
+ * Real-device measurement: a 656x680 element displaying a 640x360 source produces a 656x369 image offset 156 px from the top.
+ * The toolbar originally occupied y=84..128 while the image occupied y=246..615, so they did not overlap at all.
  *
- * 拿不到原始尺寸时返回 null，调用方保持原布局（不猜）。
+ * Return null when intrinsic dimensions are unavailable so the caller keeps the existing layout instead of guessing.
  */
 function naturalPictureRect(video, rect) {
   if (!video || !rect) return null;
@@ -89,7 +89,7 @@ function naturalPictureRect(video, rect) {
   if (fit === 'fill' || fit === 'cover') {
     return { top: rect.top, left: rect.left, width: boxW, height: boxH };
   }
-  // contain（含未设置）：等比缩放后居中，上下或左右留黑边
+  // For contain (including the default), scale proportionally and center the image, leaving letterbox bars on two sides.
   const scale = Math.min(boxW / vw, boxH / vh);
   const w = vw * scale;
   const h = vh * scale;
@@ -97,13 +97,13 @@ function naturalPictureRect(video, rect) {
 }
 
 /**
- * 采样区的平均亮度（0–1，按 Rec.709 加权）。
+ * Average luminance of the sample region (0-1), weighted using Rec.709.
  *
- * 为什么需要：工具栏浮在视频画面上，文字颜色必须按**背后画面**决定，
- * 而不是按 Obsidian 主题。深色画面上用深色文字等于看不见——
- * 真机截图里"未开启"压在深红渐变上就是这样。
+ * Why this is needed: the toolbar overlays video content, so text color must be chosen from the pixels behind it,
+ * not from the Obsidian theme. Dark text over dark footage becomes unreadable;
+ * a real-device screenshot showed the "not enabled" label over a dark red gradient.
  *
- * 只在已经取到像素时算，不额外取帧；跳采样步长以控制成本。
+ * Compute this only when pixels are already available; do not capture another frame, and use a sampling stride to limit cost.
  */
 function averageLuminance(pixels, width, height, { step = 7 } = {}) {
   const w = Math.floor(Number(width));
@@ -173,16 +173,16 @@ async function paintGuestEdges(warp, guest, contents, isCurrent) {
 }
 
 /**
- * 本地 <video> 的折射：直接从视频元素取像素，不需要 Electron 的 capturePage。
+ * Refraction for local video: read pixels directly from the video element without Electron capturePage.
  *
- * 为什么必须有这条路径：`paintGuestEdges` 依赖 webview 的 webContents，
- * 而库内本地视频根本没有 webview。于是本地播放时玻璃层只剩 CSS 的
- * `backdrop-filter: blur()`——那是普通毛玻璃，不是折射。
- * 用户明确说过"不能把普通半透明模糊称作 Liquid Glass"，指的就是这个场景。
+ * This path is required because paintGuestEdges depends on the webview's webContents,
+ * while local vault videos have no webview. Without this path, local playback would use only CSS
+ * backdrop-filter: blur(), which is ordinary frosted glass rather than refraction.
+ * The user explicitly required that ordinary translucent blur not be presented as Liquid Glass; this is the scenario that motivated the requirement.
  *
- * 取像素用 drawImage(video)：同源 `<video>` 允许绘制，且不打断播放。
- * 若视频跨域或浏览器拒绝绘制，getImageData 会抛 SecurityError，
- * 这里如实返回 false，由调用方退化到 CSS 模糊（并保留这一事实，不谎称折射）。
+ * Read pixels with drawImage(video): same-origin video elements can be drawn without interrupting playback.
+ * If the video is cross-origin or the browser blocks drawing, getImageData throws SecurityError,
+ * so return false and let the caller fall back to CSS blur. Preserve this limitation rather than claiming refraction succeeded.
  */
 async function paintVideoEdges(warp, video, isCurrent) {
   if (!video || !warp.isConnected) return false;
@@ -196,12 +196,12 @@ async function paintVideoEdges(warp, video, isCurrent) {
   const height = Math.round(before.height);
   if (width < 4 || height < 4) return false;
 
-  // 玻璃层在视频上的相对位置 → 换算到视频像素坐标（object-fit 按 cover 近似）。
+  // Convert the glass layer's position relative to the video into video-pixel coordinates (approximate object-fit: cover).
   //
-  // 注意：玻璃层通常**跨在视频边缘外**（工具栏浮在视频上方，top 比视频更小），
-  // 所以不能用"采样区必须完全落在视频内"来否决——那会把最常见的形态全部拒掉，
-  // 表现就是玻璃永远是 CSS 模糊。正确做法是把采样区裁到视频可见部分，
-  // 再按裁切后的位置绘制到目标画布上。
+  // The glass layer often extends beyond the video edge because the toolbar floats above the video and has a smaller top offset.
+  // Do not reject a sample just because it is not fully inside the video; that would reject the most common layout,
+  // leaving the glass effect permanently at CSS blur. Instead, clip the sample region to the visible video area
+  // and draw it into the target canvas at the clipped position.
   const scale = Math.max(videoRect.width / video.videoWidth, videoRect.height / video.videoHeight);
   if (!Number.isFinite(scale) || scale <= 0) return false;
   const offsetX = (videoRect.width - video.videoWidth * scale) / 2;
@@ -211,14 +211,14 @@ async function paintVideoEdges(warp, video, isCurrent) {
   const sw = width / scale;
   const sh = height / scale;
 
-  // 与视频有效像素区求交；交集为空说明玻璃层完全在视频外，没有可折射的内容。
+  // Intersect with the valid video-pixel region. An empty intersection means the glass layer is fully outside the video and has nothing to refract.
   const clipX = Math.max(0, sx);
   const clipY = Math.max(0, sy);
   const clipRight = Math.min(video.videoWidth, sx + sw);
   const clipBottom = Math.min(video.videoHeight, sy + sh);
   if (clipRight - clipX < 1 || clipBottom - clipY < 1) return false;
 
-  // 交集在目标画布上的落点（玻璃层坐标）。
+  // Destination position of the intersection on the target canvas (glass-layer coordinates).
   const destX = Math.round((clipX - sx) * scale);
   const destY = Math.round((clipY - sy) * scale);
   const destW = Math.max(1, Math.round((clipRight - clipX) * scale));
@@ -235,8 +235,8 @@ async function paintVideoEdges(warp, video, isCurrent) {
       destX, destY, Math.min(destW, width - destX), Math.min(destH, height - destY));
     var sample = sctx.getImageData(0, 0, width, height);
   } catch (_) {
-    // 跨域视频会触发 SecurityError（画布被污染）。这是可解释的降级，
-    // 不是"折射成功"——返回 false 让上层继续用 CSS 模糊。
+    // Cross-origin video triggers SecurityError because it taints the canvas. This is an expected fallback,
+    // not successful refraction; return false so the caller continues with CSS blur.
     return false;
   }
   if (!warp.isConnected || !isCurrent()) return false;
@@ -252,13 +252,13 @@ async function paintVideoEdges(warp, video, isCurrent) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
   ctx.clearRect(0, 0, width, height);
-  // 先用原始画面算亮度（rim 会把中心清透明，算出来就不代表真实背景了）
+  // Measure luminance from the original frame; the rim pass clears the center to transparency and would no longer represent the real background.
   const luminance = averageLuminance(sample.data, width, height);
   sample.data.set(rim);
   ctx.putImageData(sample, 0, 0);
-  // 返回亮度而不是 true：调用方要用它决定文字深浅。
-  // 返回对象而不是布尔值是有意的——布尔 let 调用方无从判断背景明暗，
-  // 那正是"文字压在深色画面上看不见"的成因。
+  // Return luminance rather than true because the caller uses it to choose text contrast.
+  // Return a value object rather than a boolean so the caller can distinguish light and dark backgrounds;
+  // failing to expose luminance was the cause of unreadable text over dark footage.
   return { painted: true, luminance };
 }
 

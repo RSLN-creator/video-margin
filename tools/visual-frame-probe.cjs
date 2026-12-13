@@ -1,5 +1,5 @@
 'use strict';
-// 探针：视觉桥为什么读到 0 帧 —— 逐层检查 readFrameBytes。
+// Probe: why the visual bridge read 0 frames - inspect readFrameBytes layer by layer.
 const { listTargets, pickMainTarget, connect } = require('./cdp-real-course.cjs');
 
 const CODE = `(async () => {
@@ -23,7 +23,7 @@ const CODE = `(async () => {
   out.readFrameBytesIsBuffer = Buffer.isBuffer(got);
   out.readFrameBytesLen = got && got.length ? got.length : null;
 
-  // 直接调 extractLayouts，看它返回的 notes
+  // Call extractLayouts directly and inspect the notes it returns.
   const res = await bridge.extractLayouts({ frames: [fake] }).catch((e) => ({ error: String(e) }));
   out.layoutKeys = res.layouts ? Object.keys(res.layouts) : null;
   out.notes = res.notes ?? null;

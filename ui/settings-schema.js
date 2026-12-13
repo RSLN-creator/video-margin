@@ -1,16 +1,16 @@
 'use strict';
 /*
- * 设置 schema：默认值与提示词常量。**唯一配置来源**。
+ * Settings schema: default values and prompt constants. This is the single configuration source.
  *
- * 为什么单独成模块：这些值过去和插件壳写在一起，"默认值"于是有多个读者——
- * 装配层读它做 Object.assign、设置页读它做预览、测试按源码切片去找它。
- * 一旦宿主文件按职责拆分，切片写法会静默失效；把值放到有名字的模块里，
- * 让所有读者 require 同一份，而不是各自从某个文件里抠一段。
+ * Keep this in a separate module because these values used to live in the plugin shell, giving the defaults multiple readers:
+ * the assembly layer used Object.assign, the settings view used them for previews, and tests located them by slicing source text.
+ * Once the host file is split by responsibility, source slicing silently breaks. Put the values in a named module
+ * so every reader requires the same definition instead of extracting a fragment from a different file.
  *
- * 三条约束：
- *   - 用户设置只在 data.json 里持久化，本模块只提供出厂默认；
- *   - 提示词常量只用于判断"用户有没有改过"，不参与运行时拼接；
- *   - 新增字段必须同时给出默认值与取值依据，不接受"看起来合理"的数字。
+ * Invariants:
+ * - User settings are persisted only in data.json; this module provides factory defaults only.
+ * - Prompt constants are used only to determine whether the user changed the default; they are not appended at runtime.
+ * - Every new field must include both a default and a rationale for its value; do not add numbers merely because they seem reasonable.
  */
 
 const L = require('../logic');
@@ -101,7 +101,7 @@ const STYLES = [
   { id: 'solid', label: '纯色' },
 ];
 
-/** 策略 id 列表归 domain/follow-context；标签里的段数/整篇是界面文案，改 nearParagraphs 时必须同步。 */
+/** Strategy IDs belong to domain/follow-context. Segment-count and full-note labels are UI text and must be updated when nearParagraphs changes. */
 const CONTEXT_STRATEGY_LABELS = {
   compact: '精简 — 最近 2 段',
   balanced: '平衡 — 最近 5 段',
@@ -119,46 +119,46 @@ const TTS_VOICES = [
 ];
 
 const DEFAULTS = {
-  // 核心
+  // Core settings.
   enabled: false,
   collapseAfterSec: 5,
   recordIntervalSec: recordInterval(),
   model: 'deepseek-flash',
   detail: 'high',
   effort: 'none',
-  // 截图
+  // Screenshots.
   frameMaxWidth: 1280,
   imageQuality: 86,
   withImages: true,
-  // 上下文
+  // Context.
   contextStrategy: DEFAULT_CONTEXT_STRATEGY,
   contextStrategyMigratedFullV1: false,
-  // 百分比是相对于官方可用输入容量/输出上限；输入容量先为最大输出上限留足空间。
+  // Percentages apply to official input capacity and output limits; reserve enough input capacity for the maximum output first.
   inputBudgetPercent: 100,
   outputBudgetPercent: 100,
   modelCatalogCache: null,
   useSubtitles: true,
   asrFallback: false,
-  // 输出
+  // Output.
   outputLanguage: DEFAULT_OUTPUT_LANGUAGE,
   style: 'liquid',
   noteHeading: '## 随堂笔记',
-  // 一键跟随：默认按命名规则自动建笔记。
+  // One-click follow: create notes automatically using the configured naming rule.
   //
-  // 这里从 false 改成 true，是产品决策而不是"放宽安全边界"：
-  // 旧默认下每次开新视频都要在浮层里手选目标，否则跟随根本不启动——
-  // 那不是"谨慎"，那是把实现细节摊给用户。真正的边界仍在两处：
-  // 正式库需要显式授权（pipeline2AllowRealVault）；同一个视频出现多篇候选时仍弹选择器。
+  // Changing this default from false to true is a product decision, not a relaxation of the safety boundary:
+  // with the old default, users had to select a target in a popover for every new video or follow mode would not start.
+  // That exposed an implementation detail rather than providing meaningful caution. The actual safeguards remain:
+  // production-vault writes require explicit authorization (pipeline2AllowRealVault), and multiple candidate notes for one video still trigger a selector.
   autoCreateNotes: true,
   linkDailyNotes: false,
-  // 跟随自动滚动：新段落下笔后把笔记滚到末尾。默认开，但只在
-  // "这篇笔记是活动叶子且视口已在底部"时才动，属于不打扰的默认。
+  // Follow auto-scroll: move the note to the end after a new paragraph is written. Enabled by default, but it runs only
+  // when this note is the active leaf and the viewport is already at the bottom, keeping the default non-disruptive.
   followScroll: true,
   noteBindings: {},
   noteFolder: 'Video Notes',
-  /** 笔记文件名模板。空 = 用视频标题（默认行为）。占位符见 logic.NOTE_NAME_PLACEHOLDERS。 */
+  /** Note filename template. Empty uses the video title by default. See logic.NOTE_NAME_PLACEHOLDERS for supported placeholders. */
   noteNameTemplate: '',
-  /** 多 P 归属：per-part 每集一篇（默认，与既有库一致）/ per-course 同课一篇。 */
+  /** Multipart ownership: per-part creates one note per video part (default, matching existing vaults); per-course uses one note for the whole course. */
   noteGrouping: 'per-part',
   timestampTemplate: L.DEFAULT_TIMESTAMP_TEMPLATE,
   showTimeline: true,
@@ -168,25 +168,25 @@ const DEFAULTS = {
   prompt: DEFAULT_PROMPT,
   ttsEnabled: false,
   ttsVoice: 'stella',
-  // 跟随链路：`pipeline2` 不是用户开关，只是"迁移是否已跑"的内部标志。
-  // 装配入口 setupPipeline2 会先把它静默升为 true（见 migratePipelineFlag），
-  // 这里的 false 只代表"还没迁移过的旧配置"。正式库默认拒写，需显式授权。
+  // Follow pipeline: pipeline2 is not a user-facing toggle; it records internally whether migration has run.
+  // setupPipeline2 silently migrates it to true during assembly (see migratePipelineFlag),
+  // so false here means only that an old configuration has not yet been migrated. Production-vault writes remain disabled until explicitly authorized.
   pipeline2: false,
   pipeline2RealVault: '',
   pipeline2AllowRealVault: false,
-  // 视觉素材（Q2）：默认关闭。开启后每段笔记会尝试从帧里裁出板书/示意图。
-  // 注意这里只放**参数**：版面提取器与裁剪器是运行时能力，
-  // 由 adapters/obsidian-pipeline 创建后注入——函数不能放进设置（无法序列化）。
+  // Visual assets (Q2): disabled by default. When enabled, each note segment may crop board work or diagrams from video frames.
+  // Keep parameters only in settings. Layout extraction and cropping are runtime capabilities
+  // injected by adapters/obsidian-pipeline; functions cannot be stored in settings because they are not serializable.
   visualAssets: false,
-  // 语义选框只在本地裁图开启时运行；默认关闭，避免未经 Golden Set 验证就增加模型调用。
+  // Semantic selection runs only when local cropping is enabled. Keep it off by default to avoid extra model calls before Golden Set validation.
   visualSemanticSelection: false,
   visualMaxAttempts: 3,
-  /** 版面分析栅格宽度。640 的依据见 adapters/frame-layout.js 的 DEFAULT_GRID_WIDTH 注释。 */
+  /** Layout-analysis grid width. See the DEFAULT_GRID_WIDTH comment in adapters/frame-layout.js for the rationale behind 640. */
   visualGridWidth: 640,
-  // 联网搜图（Q3）：默认关闭。文字搜图按次计费，以图搜图免费但只算 token。
+  // External image search (Q3): disabled by default. Text search is billed per request; reverse image search is free apart from token usage.
   imageSearchText: false,
   imageSearchByImage: false,
-  /** 个人学习自用：允许许可未知的图进笔记（强制带来源与待核实标记）。 */
+  /** Personal-study mode: allow images with unknown licenses into notes, but require source attribution and a review marker. */
   imageSearchPersonalStudy: false,
   // Automatically accept external images only from sources with verifiable licenses; personal-study exceptions require an explicit setting.
   externalImagePolicy: 'whitelist',
@@ -202,7 +202,7 @@ const DEFAULTS = {
   autoRollupAtSection: true,
   minSegmentsBeforeSectionRollup: 3,
   noteRollupState: {},
-  // 内部
+  // Internal settings.
 };
 
 module.exports = {

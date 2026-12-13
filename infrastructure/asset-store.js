@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * 资源存储：截图与音频先落盘，Markdown 才能引用。
+ * Asset storage: persist screenshots and audio before Markdown is allowed to reference them.
  *
- * 这个模块是什么：把证据二进制写入库内附件目录，返回路径与 SHA256；
- * 以及存储配额检查。
+ * This module writes evidence bytes to the vault's attachment directory and returns the path and SHA-256 hash;
+ * it also enforces storage quotas.
  *
- * 关键数据流：EvidenceBundle 的 frame.dataUrl → save() → { path, sha256 }
- * → Markdown 引用 ![[path]]。落盘失败则不允许插入图片链接。
+ * Data flow: EvidenceBundle frame.dataUrl -> save() -> { path, sha256 }
+ * -> Markdown link ![[path]]. Do not insert an image link when persistence fails.
  *
- * 不可违反的约束：
- *   - 先写成功再返回；失败抛错，调用方不得使用未落盘的路径。
- *   - 同名文件按内容哈希去重，重复保存不产生副本。
- *   - 配额达到 80% 警告、达到上限停止新增大文件，明确告知，不假装可靠。
+ * Invariants:
+ * - Return only after a successful write; throw on failure and never let callers use a path that was not persisted.
+ * - Deduplicate same-name content by hash; repeated saves must not create copies.
+ * - Warn at 80% quota and reject new large files at the hard limit. Report the condition instead of pretending storage is reliable.
  */
 
 const { createHash } = require('node:crypto');
@@ -39,10 +39,10 @@ const EXT_BY_MIME = Object.freeze({
 });
 
 /**
- * 从字节头判断真实图片格式。
+ * Detect the actual image format from its byte signature.
  *
- * 外部图片的 Content-Type 由服务器给，可以是任意值（包括 image/png 却返回 HTML），
- * 因此格式校验必须看魔数，不能信 header。返回 null 表示"不是我们认识的位图"。
+ * Content-Type for external images is supplied by the server and may be arbitrary (for example, image/png may accompany an HTML body),
+ * so format validation must inspect magic bytes rather than trust the header. Return null for an unsupported bitmap format.
  */
 function sniffImageMime(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
@@ -57,8 +57,8 @@ function sniffImageMime(buffer) {
   if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
     return 'image/webp';
   }
-  // GIF: GIF87a / GIF89a —— 能识别但不支持落盘（EXT_BY_MIME 没有），
-  // 返回出来让调用方给出"格式不支持"而不是"文件损坏"的准确原因。
+  // GIF87a/GIF89a signatures are recognized, but GIF is not persisted because EXT_BY_MIME has no mapping;
+  // return the format so callers can report "unsupported format" rather than incorrectly reporting file corruption.
   if (buffer.toString('latin1', 0, 6) === 'GIF87a' || buffer.toString('latin1', 0, 6) === 'GIF89a') {
     return 'image/gif';
   }
@@ -71,16 +71,16 @@ class AssetStore {
    * @param {(dir:string) => Promise<boolean>} deps.exists
    * @param {(dir:string) => Promise<void>} deps.mkdir
    * @param {(path:string, buffer:Buffer) => Promise<void>} deps.writeBinary
-   * @param {() => Promise<number>} deps.usedBytes 当前占用字节数
-   * @param {string} deps.baseDir 附件根目录（库内相对路径）
+   * @param {() => Promise<number>} deps.usedBytes Callback returning the current number of occupied bytes.
+   * @param {string} deps.baseDir Vault-relative attachment root directory.
    * @param {number} [deps.quotaBytes]
    */
   constructor({ exists, mkdir, writeBinary, readBinary = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES }) {
     this.exists = exists;
     this.mkdir = mkdir;
     this.writeBinary = writeBinary;
-    // 读二进制是转写用的：音频落盘之后要能被读回来送去 ASR。
-    // 不给也行——那时转写会明确报"读不到音频"，而不是假装转过。
+    // Binary reads support transcription: persisted audio must be readable again before it can be sent to ASR.
+    // The read function is optional; without it, transcription must report that audio is unavailable rather than pretending it ran.
     this.readBinary = readBinary;
     this.usedBytes = usedBytes;
     this.baseDir = String(baseDir || 'Video Notes/_assets').replace(/\/+$/, '');
@@ -90,10 +90,10 @@ class AssetStore {
   }
 
   /**
-   * 按库内路径读回二进制。
+   * Read persisted bytes back using a vault-relative path.
    *
-   * 只用于"已落盘的证据"（音频转写、重试时回读帧），不做存在性兜底：
-   * 文件不在就返回 null，让调用方去判断是"证据缺失"还是"还没生成"。
+   * Use only for persisted evidence (audio transcription or re-reading a frame during retry); do not synthesize a fallback:
+   * return null when the file is absent so the caller can distinguish missing evidence from evidence that has not been generated.
    */
   async readBytes(path) {
     if (typeof this.readBinary !== 'function') return null;
@@ -101,7 +101,7 @@ class AssetStore {
     return this.readBinary(path);
   }
 
-  /** 证据文件是否仍在磁盘上。恢复流程用它确认 bundle 未失效。 */
+  /** Check whether an evidence file still exists on disk; recovery uses this to confirm that the bundle remains valid. */
   async has(path) {
     return Boolean(await this.exists(path));
   }
@@ -116,12 +116,12 @@ class AssetStore {
   }
 
   /**
-   * 写入一帧。返回库内相对路径、资产 ID 与证据事件 ID。
+   * Persist one frame and return its vault-relative path, asset ID, and evidence-event ID.
    *
-   * 两种身份必须分开（不可合并）：
-   *   - assetId 由内容哈希决定，同一画面复用同一个文件；
-   *   - evidenceId 由时间点决定，同一画面在 02:00 和 02:30 是两次不同的课堂证据。
-   * 合并两者会导致复习时跳到错误时间点、模型看到的时间与图片不对应。
+   * Keep the two identities separate; they must not be merged:
+   * - assetId is content-hash based, so the same image reuses one file.
+   * - evidenceId is timestamp based; the same image at 02:00 and 02:30 represents two different classroom observations.
+   * Merging them would make review links jump to the wrong time and desynchronize timestamps from the images shown to the model.
    */
   async saveFrame({ courseKey, atMs, dataUrl }) {
     const { mime, buffer } = decodeDataUrl(dataUrl);
@@ -132,7 +132,7 @@ class AssetStore {
     const assetId = `sha256-${digest.slice(0, 16)}`;
     const evidenceId = `evidence-frame-${atMs}`;
     const assetKey = `${courseKey}:${digest}`;
-    // 同一课程 + 同一内容 + 同一时间点，重复保存直接复用
+    // Reuse an existing file when course, content, and timestamp are all identical.
     const memoKey = `${assetKey}:${atMs}`;
     if (this.written.has(memoKey)) return this.written.get(memoKey);
 
@@ -145,7 +145,7 @@ class AssetStore {
 
     const dir = `${this.baseDir}/${courseKey}`;
     await this.ensureDir(dir);
-    // 文件名按内容哈希命名：同画面不同时间点复用同一文件，不产生副本
+    // Name files by content hash so the same image at different timestamps reuses one file without creating duplicates.
     const path = `${dir}/${assetId}.${ext}`;
     if (!this.savedAssets.has(path)) {
       await this.writeBinary(path, buffer);
@@ -158,13 +158,13 @@ class AssetStore {
   }
 
   /**
-   * 写入一段音频。
+   * Persist one audio segment.
    *
-   * 命名带时间区间而不是内容哈希：同一段重播会得到几乎相同但毫秒不同的音频，
-   * 按哈希命名会堆积几乎一样的文件；按区间命名则天然对齐"这段是哪个播放位置"，
-   * 也让用户能一眼看出附件对应视频的哪一分钟。
+   * Use the time interval rather than the content hash in the filename. Replaying the same segment produces nearly identical audio with slightly different sample boundaries,
+   * so hash-based names would accumulate near-duplicate files. Interval-based names preserve the playback location,
+   * and let users see which part of the video an attachment belongs to.
    *
-   * 同一路径重复写入直接跳过：崩溃后重试不该产生第二份同区间音频。
+   * Skip a repeated write to the same path; retrying after a crash must not create a second audio file for the same interval.
    */
   async saveAudio({ courseKey, startMs, endMs, buffer, mime = 'audio/wav' }) {
     const ext = EXT_BY_MIME[mime] || 'wav';
@@ -186,20 +186,20 @@ class AssetStore {
   }
 
   /**
-   * 写入一张"已裁好的图片"（Q2 视频裁切 / Q3 外部图片）。
+   * Persist an already-cropped image (Q2 video crop or Q3 external image).
    *
-   * 与 saveFrame 的区别只在身份：
-   *   - saveFrame 的 evidenceId 由时间点决定，一个时间点只可能有一张图（整帧）；
-   *   - 这里同一个时间点可以有多张图（同一帧的不同裁剪），所以必须带 visualId，
-   *     并且资产名不能只用时间，否则互相覆盖。
+   * The difference from saveFrame is the identity model:
+   * - saveFrame derives evidenceId from the timestamp, so only one full-frame image exists at a given time.
+   * - Multiple crops may exist at the same timestamp, so this method requires visualId,
+   *   and filenames cannot use only the timestamp or the crops would overwrite one another.
    *
-   * 文件仍按内容哈希命名：两张裁剪结果碰巧相同（例如同一张板书截两次）只存一份，
-   * 但它们的 visualId 不同、在笔记里的位置也不同，因此身份不能合并。
+   * Files are still named by content hash. Identical crop results (for example, the same board region cropped twice) are stored once,
+   * but their visualIds and note positions remain distinct, so their asset identities must not be merged.
    *
    * @param {object} input
-   * @param {string} input.courseKey 库内子目录，与整帧截图同体系
-   * @param {string} input.visualId 裁剪/图片来源的稳定身份
-   * @param {Buffer} input.buffer 已裁好的图片字节
+   * @param {string} input.courseKey Vault-relative subdirectory, using the same scheme as full-frame captures.
+   * @param {string} input.visualId Stable identity for the crop or image source.
+   * @param {Buffer} input.buffer Cropped image bytes.
    * @param {string} input.mime image/png | image/jpeg | image/webp
    * @returns {Promise<{assetId:string,path:string,sha256:string,bytes:number,reused:boolean}>}
    */
@@ -214,7 +214,7 @@ class AssetStore {
     const assetId = `sha256-${digest.slice(0, 16)}`;
     const dir = `${this.baseDir}/${courseKey}`;
     const path = `${dir}/${assetId}.${ext}`;
-    // memo 键必须含 visualId：同一份字节被两个 candidtate 引用时要各自拿到结果
+    // Include visualId in the memo key so two candidates referencing identical bytes still receive distinct results.
     const memoKey = `visual:${courseKey}:${visualId}:${digest}`;
     if (this.written.has(memoKey)) return this.written.get(memoKey);
 
@@ -238,7 +238,7 @@ class AssetStore {
     return result;
   }
 
-  /** 配额状态：给 UI 用。ratio >= 0.8 时提示，>= 1 时拒绝新增。 */
+  /** Quota status for the UI: warn at ratio >= 0.8 and reject new writes at ratio >= 1. */
   async quotaStatus() {
     const used = await this.usedBytes();
     const ratio = this.quotaBytes > 0 ? used / this.quotaBytes : 0;

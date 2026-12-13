@@ -1,20 +1,20 @@
 'use strict';
 
 /**
- * 课程上下文 → 复习单元的转换（Issue #16 的缺失环节）。
+ * Convert course context into review units (the missing step identified in issue #16).
  *
- * 真实缺陷：`note/cards.js` 一直能"输入现成单元、输出卡片文件"，但**没有任何生产
- * 路径给它喂单元**——它接收的 `units` 只有测试构造过。于是"复习卡"在仓库里的
- * 表现是：代码存在、测试通过、用户永远碰不到。
+ * Production defect: note/cards.js could accept existing units and generate card files, but no production
+ * path supplied those units; its units input was populated only by tests. As a result, review cards existed in the repository as
+ * code that passed tests but could never be reached by users.
  *
- * 这一组守的是补上的那一环：把 `course-context` 已校验的概念/公式/例题翻译成单元，
- * 且不许为了"让每类都能出卡"而编造定义、条件、推导。
+ * These tests protect the missing production step: convert concepts, formulas, and examples already validated by course-context into study units,
+ * without inventing definitions, conditions, or derivations merely to make every category produce a card.
  *
- * 判据：
- *   1. 三个来源都能转，字段映射正确；
- *   2. 只有名字、没有内容的条目被丢掉（它产出的卡答案为空，下游必然丢弃）；
- *   3. 同一概念/公式跨片段只出一个单元（否则重播会让卡组膨胀）；
- *   4. 截断时优先保例题与公式，不因顺序靠后整类砍掉。
+ * Acceptance criteria:
+ * 1. All three source types convert successfully with correct field mapping.
+ * 2. Entries with a name but no content are discarded because they would produce empty answers that downstream code must reject.
+ * 3. The same concept or formula produces only one unit across segments; otherwise replay would inflate the deck.
+ * 4. Truncation prioritizes examples and formulas rather than dropping an entire category because it appears later.
  */
 
 const assert = require('node:assert/strict');
@@ -23,7 +23,7 @@ const { test } = require('node:test');
 const { toStudyUnits, deckNameFor, conceptUnit, formulaUnit, exampleUnit } = require('../note/study-units');
 const { emptyContext } = require('../domain/course-context');
 
-/** 一份贴近真实的课程索引：概念、公式、例题各若干。 */
+/** A representative course index containing several concepts, formulas, and examples. */
 function sampleContext() {
   const context = emptyContext();
   context.concepts.push(
@@ -96,7 +96,7 @@ test('概念映射：定义与条件原样带过去，不做语义加工', () =>
   assert.equal(unit.name, '电通量');
   assert.equal(unit.definition, '电场强度在某个面上的面积分');
   assert.equal(unit.conditions, '需明确面法向方向');
-  // 没有 relation/derivation 就留空，不能凭空写"与 XX 的关系"
+  // Leave relation/derivation empty when absent; do not invent a relationship to another concept.
   assert.equal(unit.relations, '');
   assert.equal(unit.derivation, '');
 });
@@ -133,7 +133,7 @@ test('例题缺少课堂步骤时不生成卡；有步骤时标记完整性', ()
 
 test('同一概念跨片段只出一个单元（重播不让卡组膨胀）', () => {
   const context = emptyContext();
-  // 同一概念在两段里各出现一次（课件重复讲定义是常态）
+  // The same concept appears once in each of two segments, as repeated definitions are common in lecture slides.
   for (const seg of ['seg-1', 'seg-2']) {
     context.concepts.push({
       conceptId: `concept-${seg}`,
@@ -150,8 +150,8 @@ test('同一概念跨片段只出一个单元（重播不让卡组膨胀）', ()
 
 test('名字只差空白的同一概念也被去重', () => {
   const context = emptyContext();
-  // 定义要用"像定义"的句子：太短的残句会被质量门槛拦掉（见 conceptUnit 的注释），
-  // 那样测的就不是去重而是"内容够不够"了。
+  // Use a complete definition-like sentence. Short fragments are rejected by the quality gate (see the conceptUnit comments);
+  // otherwise this test would measure content sufficiency rather than deduplication.
   context.concepts.push(
     { name: '电 通 量', definitionSummary: '电场强度在某个面上的面积分', evidenceRefs: ['s'], firstSeen: 'a', lastSeen: 'a' },
     { name: '电通量', definitionSummary: '电场强度对某个面的面积分', evidenceRefs: ['s'], firstSeen: 'b', lastSeen: 'b' },
@@ -162,7 +162,7 @@ test('名字只差空白的同一概念也被去重', () => {
 test('截断时优先保留例题与公式，不因顺序靠后整类砍掉', () => {
   const units = toStudyUnits(sampleContext(), { maxUnits: 2 });
   assert.equal(units.length, 2);
-  // 例题权重最高 → 必须留下至少一个
+  // Examples have the highest priority, so at least one must survive truncation.
   assert.ok(units.some((u) => u.kind === 'example'), `截断后必须保留例题，实得 ${JSON.stringify(units.map((u) => u.kind))}`);
 });
 
@@ -181,7 +181,7 @@ test('牌组名不含路径分隔符（否则 SR 会拆成嵌套牌组）', () =
 });
 
 test('转出的单元能被 cards.renderCards 直接渲染出卡', () => {
-  // 这是"补上缺失环节"的最终判据：两端真的接得上。
+  // This is the final acceptance criterion for the missing integration step: both ends of the production path are connected.
   const { renderCards } = require('../note/cards');
   const units = toStudyUnits(sampleContext());
   const built = renderCards(units, { deck: 'test' });
@@ -193,21 +193,21 @@ test('转出的单元能被 cards.renderCards 直接渲染出卡', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 真机数据校正：什么样的内容不该出卡                                    */
+/* Real-device data corrections: content that should not produce cards        */
 /* ------------------------------------------------------------------ */
 
 /**
- * 这一组全部来自隔离库真实课程笔记的实测（E1 首次播放、真实课程P3 验证、
- * 最终验证 P6、B站P7 无字幕ASR 等 17 篇）。
+ * These checks are based on real course notes from an isolated vault, including the first E1 playback, P3 course validation,
+ * final P6 validation, and a Bilibili P7 case without subtitle/ASR text, across 17 notes.
  *
- * 首版在这些笔记上产出 10 张卡里有 8 张是垃圾：
- *   「例题1 是什么？→ 求…的镜像」            （题干重述）
- *   「余弦定理 是什么？→ 把 R 和 R' 表示出来」 （动作指令）
- *   「…中各项的含义是什么？→ 同一个公式」      （问答同向）
- *   「只有 方向的分量 是什么？→ 据此按高斯定律…」（被公式切断的残片）
+ * The first version produced ten cards from these notes, eight of which were unusable:
+ * - An example-label question answered by the problem statement itself (repeated prompt material).
+ * - A concept question answered by a solution instruction (an action step, not a definition).
+ * - A question about symbol meanings answered with the same formula (question and answer point in the same direction).
+ * - A fragment split by a formula boundary and therefore unable to answer the question.
  *
- * 判据只有一个方向：**宁可少一张卡，也不出一张答非所问的卡**。
- * 卡片是拿来背的，错一张就误导一次，而且用户无从发现。
+ * The governing rule is simple: prefer one fewer card over a card that does not answer its question.
+ * Cards are for memorization; each incorrect card teaches a false association that users may not notice.
  */
 
 test('例题这类容器名不出概念卡（内容由例题单元承载）', () => {
@@ -221,7 +221,7 @@ test('题干不是定义：以「求/已知/设/解」开头的内容不出卡',
 });
 
 test('动作指令不是定义：以「把/将/令/代入」开头的内容不出卡', () => {
-  // 真机原句：`**余弦定理**` 后面是"把 R 和 R' 表示出来"
+  // Real-note example: the sentence after the bolded cosine-law term was an instruction to express R and R'.
   assert.equal(conceptUnit({ name: '余弦定理', definitionSummary: "把 R 和 R' 表示出来" }), null);
   assert.equal(conceptUnit({ name: '边界条件', definitionSummary: '代入上式即可得到结果' }), null);
 });
@@ -246,10 +246,10 @@ test('像定义的内容照常出卡（不能因为收紧而把正常内容也�
 });
 
 test('公式缺符号与条件时不出卡：否则问答同向', () => {
-  // 真机现象：「\varphi=… 中各项的含义是什么？→ \varphi=…」，
-  // 问题问含义、答案还是那个公式，考不出任何东西。
+  // Real-note example: a question asking for the meaning of the terms was answered by repeating the same formula,
+  // so it did not test any retrievable knowledge.
   assert.equal(formulaUnit({ expression: 'E=mc^2' }), null, '没有符号/条件/推导的公式不该出卡');
-  // 有任一可解释内容就可以出
+  // Any meaningful explanatory content is sufficient to create the unit.
   assert.ok(formulaUnit({ expression: 'E=mc^2', conditions: '静止质量参照系' }), '有适用条件应出卡');
   assert.ok(formulaUnit({ expression: 'E=mc^2', symbols: 'E 能量，m 质量' }), '有符号说明应出卡');
 });
@@ -267,8 +267,8 @@ test('公式记忆卡在缺符号时不问「各项含义」', () => {
   const units = [formulaUnit({ expression: 'F=ma', conditions: '惯性系' })].filter(Boolean);
   const built = renderCards(units, { deck: 't' });
   assert.ok(built.cards.length >= 1, '应至少出一张卡');
-  // 记忆卡（kind=recall）是"问含义/问条件"的那张；输出卡是"请推导"的那张。
-  // 这里只拦记忆卡：缺符号说明时问"各项含义"必然问答同向。
+  // A recall card asks for meaning or conditions; an output card asks the learner to derive or reproduce the result.
+  // Filter only recall cards here: without symbol definitions, asking for term meanings would necessarily produce a same-direction question and answer.
   const recall = built.cards.filter((c) => c.kind === 'recall');
   assert.ok(recall.length >= 1, '应当有记忆卡');
   for (const card of recall) {
@@ -496,23 +496,23 @@ test('the same full example question repeated in a chapter is still deduplicated
 });
 
 /* ------------------------------------------------------------------ */
-/* 真实课程笔记的卡片质量门（#38）                                      */
+/* Card-quality gate for real course notes (#38)                               */
 /* ------------------------------------------------------------------ */
 
 /*
- * 下面三条判据都来自隔离库里**真实课程运行**产生的笔记
- * （`课程/E1 首次播放.md`，7257 字符）。改前它生成 18 张卡，
- * 其中 6 张是"没有答案"或"答案是字幕注记"的废卡。
+ * The following three criteria come from notes generated during real course sessions in an isolated vault
+ * (the E1 first-playback note, 7,257 characters). Before the fix, it generated 18 cards,
+ * including six unusable cards with no answer or with subtitle annotations as the answer.
  *
- * 判据一句话：**没有答案就不该有卡**。
+ * The rule is concise: no answer means no card.
  */
 test('没有答案内容的概念不出卡（真实笔记里的"极性相反""总的电荷量"）', () => {
   const context = emptyContext();
   context.concepts.push(
-    // 正文里被强调的词，但后面没有定义句——就是真机里那 17 个空壳
+    // These are emphasized terms with no definition sentence afterward, matching the 17 empty concept shells found on the real device.
     { conceptId: 'j1', name: '极性相反', definitionSummary: '', conditions: '', sectionPath: ['远场近似'] },
     { conceptId: 'j2', name: '总的电荷量', definitionSummary: '', conditions: '', sectionPath: ['高斯定律'] },
-    // 有定义的照常出卡
+    // Concepts with actual definitions still produce cards.
     { conceptId: 'ok', name: '电偶极矩', definitionSummary: '$\\vec{p}=q\\vec{l}$', sectionPath: ['远场近似'] },
   );
   const units = toStudyUnits(context, { courseTitle: '电磁场' });
@@ -522,7 +522,7 @@ test('没有答案内容的概念不出卡（真实笔记里的"极性相反""�
 
 test('章节标题的去重键忽略编号与副标题，显示名保持原文', () => {
   const { rebuildFromMarkdown } = require('../domain/course-context');
-  // 转录会把同一节写成两个变体；显示名要保留原文（用户按编号找原文）
+  // Transcription may render the same chapter title in two variants; preserve the original display label because users locate source notes by their numbering.
   const context = rebuildFromMarkdown([
     '## 随堂笔记',
     '### 2.3 标量电位和电偶极子',
@@ -532,7 +532,7 @@ test('章节标题的去重键忽略编号与副标题，显示名保持原文',
     '**电偶极子**是对极性相反、相距很近的等量电荷。',
   ].join('\n'), { courseId: 'c' });
   const paths = context.concepts.map((c) => c.sectionPath.join('/'));
-  // 显示名保留编号
+  // Keep the section number in the display label.
   assert.ok(paths.every((p) => p.startsWith('2.3 标量电位和电偶极子')),
     `显示名应保留笔记原文，实得 ${JSON.stringify(paths)}`);
 });
@@ -540,10 +540,10 @@ test('章节标题的去重键忽略编号与副标题，显示名保持原文',
 test('同名同答案且同章节只出一张，跨章节各留一张', () => {
   const context = emptyContext();
   context.concepts.push(
-    // 同一节被转录两次 → 合并
+    // Two transcriptions of the same section should be merged.
     { conceptId: 'a1', name: '电偶极子', definitionSummary: '是一对极性相反、相距很近的等量电荷', sectionPath: ['2.3 标量电位和电偶极子'] },
     { conceptId: 'a2', name: '电偶极子', definitionSummary: '为一对极性相反、相距很近的等量电荷', sectionPath: ['2.3 标量电位和电偶极子：电偶极子的定义与远场近似'] },
-    // 不同章节的同名概念是真两处教学 → 各留一张
+    // The same concept taught in different chapters represents two distinct teaching contexts; retain both cards.
     { conceptId: 'b1', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['静电场'] },
     { conceptId: 'b2', name: '电势', definitionSummary: '电场中某点单位正电荷的电势能', sectionPath: ['电介质'] },
   );
@@ -554,9 +554,9 @@ test('同名同答案且同章节只出一张，跨章节各留一张', () => {
 });
 
 test('答案差异明显的同名概念不当成重复（不同章节）', () => {
-  // 同名 + 同章节本来就被既有去重合并成一条（key = kind:章节:名称），
-  // 所以这条用**不同章节**来验证相似度判据本身：
-  // 两段答案内容毫不相干时，即便名字相同也不能合并。
+  // Same-name units within one chapter are already merged by the existing key (kind:chapter:name),
+  // so this case uses different chapters to exercise the answer-similarity rule itself:
+  // when the answers are unrelated, matching names alone must not cause a merge.
   const context = emptyContext();
   context.concepts.push(
     { conceptId: 'x1', name: '场强', definitionSummary: '单位正电荷在电场中受到的力，方向与电场方向一致', sectionPath: ['静电场'] },

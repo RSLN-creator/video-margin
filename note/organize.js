@@ -1,27 +1,27 @@
 'use strict';
 
 /**
- * 安全整理：模型只能提议"删哪句、怎么分章"，正文由本地搬移。
+ * Safe note organization: the model may propose which sentences to remove and how to split chapters; local code moves the original text.
  *
- * 这个模块是什么：整理建议的解析、唯一性校验、应用与校验门。
+ * This module parses organization plans, verifies uniqueness, applies approved changes, and validates the result.
  *
- * 关键数据流：原文 → buildOrganizeRequest → 模型返回 JSON 建议
- * → parseOrganizePlan → 精确子串定位（必须唯一）→ applyOrganizePlan
- * → validateOrganize → 通过才写回。
+ * Data flow: source text -> buildOrganizeRequest() -> model returns a JSON plan
+ * -> parseOrganizePlan() -> locate exact substrings (each must be unique) -> applyOrganizePlan()
+ * -> validateOrganize() -> write back only when validation succeeds.
  *
- * 不可违反的约束：
- *   - 模型不产出任何新正文。只允许 deletions 与 chapters。
- *   - deletions.exact 必须在原文中**唯一出现**；出现 0 次或多次都拒绝该条。
- *     只判断 includes() 是不够的——两处相同定义时无法知道该删哪一处。
- *   - 任一校验门失败即整批拒绝，原文不动。
- *   - 用户手写段落（不归本插件所有）永不参与删除。
+ * Invariants:
+ * - The model must not generate new body text. Only deletions and chapters are allowed.
+ * - deletions.exact must occur exactly once in the source; reject the deletion when it occurs zero or multiple times.
+ *   A simple includes() check is insufficient because identical definitions may appear in more than one location.
+ * - Reject the entire batch if any validation gate fails; leave the original text unchanged.
+ * - Never delete user-authored paragraphs that are not owned by this plugin.
  */
 
 const { createHash } = require('node:crypto');
 
 const digestOf = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
 
-/** 统计精确出现次数。用于唯一性校验，不能用 indexOf 代替。 */
+/** Count exact occurrences for uniqueness checks; do not replace this with indexOf(). */
 function countOccurrences(haystack, needle) {
   if (!needle) return 0;
   let count = 0;
@@ -35,7 +35,7 @@ function countOccurrences(haystack, needle) {
 }
 
 /**
- * 校验整理建议。
+ * Validate an organization plan.
  * @returns {{ok:boolean, accepted:Array, rejected:Array<{field:string,reason:string}>}}
  */
 function validatePlan(raw, plan, { ownedText = null } = {}) {
@@ -55,7 +55,7 @@ function validatePlan(raw, plan, { ownedText = null } = {}) {
     const hits = countOccurrences(raw, exact);
     if (hits === 0) { rejected.push({ field, reason: 'MATCH_NOT_FOUND' }); continue; }
     if (hits > 1) { rejected.push({ field, reason: 'MATCH_NOT_UNIQUE' }); continue; }
-    // 用户手写内容不做删除；所有权不明时保留
+    // Never delete user-authored content; preserve text whenever ownership is uncertain.
     if (ownedText && !ownedText.includes(exact)) {
       rejected.push({ field, reason: 'NOT_OWNED_BY_PLUGIN' });
       continue;
@@ -77,7 +77,7 @@ function validatePlan(raw, plan, { ownedText = null } = {}) {
     accepted.push({ title: title.slice(0, 80), sections });
   }
 
-  // 没有任何可执行建议时不算成功，避免"看起来整理过"
+  // A plan with no executable changes is not a success; avoid reporting that organization happened when nothing changed.
   if (!accepted.length) {
     return { ok: false, accepted, rejected: [...rejected, { field: 'plan', reason: 'NO_ACTIONABLE_SUGGESTION' }] };
   }
@@ -85,8 +85,8 @@ function validatePlan(raw, plan, { ownedText = null } = {}) {
 }
 
 /**
- * 应用已校验的删除项。从后往前删，避免索引失效。
- * 只接受经 validatePlan 放行的 exact 字符串。
+ * Apply validated deletions from the end of the text toward the beginning so earlier indices remain valid.
+ * Accept only exact strings approved by validatePlan().
  */
 function applyDeletions(text, deletions) {
   let out = String(text);
@@ -94,23 +94,23 @@ function applyDeletions(text, deletions) {
   for (const deletion of ordered) {
     const index = out.indexOf(deletion.exact);
     if (index < 0) continue;
-    // 二次确认唯一性：应用前再查一次
+    // Recheck uniqueness immediately before applying the deletion.
     if (countOccurrences(out, deletion.exact) !== 1) continue;
-    // 连同该句独占的整行一起清理，避免残留孤立的空行
+    // Remove the full line when it contains only the target sentence to avoid leaving an isolated blank line.
     let start = index;
     while (start > 0 && out[start - 1] !== '\n') start -= 1;
     let end = index + deletion.exact.length;
     while (end < out.length && out[end] !== '\n') end += 1;
     const lineHadOnlyThis = out.slice(start, index).trim() === '' && out.slice(index + deletion.exact.length, end).trim() === '';
-    if (lineHadOnlyThis) end += 1; // 吃掉行尾换行
+    if (lineHadOnlyThis) end += 1; // consume the trailing newline
     out = out.slice(0, start) + out.slice(end);
   }
   return out.replace(/\n{3,}/g, '\n\n');
 }
 
 /**
- * 整理结果校验门。数值只是门槛，不是充分条件——
- * 最终仍需人工在差异预览里确认。
+ * Validation gate for the organization result. Numeric thresholds are necessary but not sufficient;
+ * the user must still approve the diff preview.
  */
 function validateOrganize(before, after, { maxCharDeltaRatio = 0.1 } = {}) {
   const beforeText = String(before || '');
@@ -135,7 +135,7 @@ function validateOrganize(before, after, { maxCharDeltaRatio = 0.1 } = {}) {
   const mathAfter = count(afterText, /\$\$/g);
   if (mathAfter !== mathBefore) reasons.push(`公式块数量从 ${mathBefore} 变为 ${mathAfter}`);
 
-  // 历史行序不得被改写
+  // Preserve the order of all historical lines.
   const beforeLines = beforeText.split('\n').filter((l) => l.trim());
   const afterLines = afterText.split('\n').filter((l) => l.trim());
   let cursor = 0;
@@ -148,7 +148,7 @@ function validateOrganize(before, after, { maxCharDeltaRatio = 0.1 } = {}) {
   return { ok: reasons.length === 0, reasons, preservedRatio: preserved, beforeDigest: digestOf(beforeText), afterDigest: digestOf(afterText) };
 }
 
-/** 差异预览：给用户看的"准备删什么"。 */
+/** Diff preview showing users exactly what will be removed. */
 function buildDiffPreview(before, deletions) {
   return deletions.map((deletion) => {
     const index = String(before).indexOf(deletion.exact);

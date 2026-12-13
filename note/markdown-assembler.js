@@ -7,47 +7,43 @@ const sectionTitle = require('../domain/section-title');
 
 
 /**
- * Markdown 组装：决定章节标题由谁写。
+ * Assemble generated Markdown and decide which layer owns section headings.
  *
- * 这个模块是什么：把 NoteDraft 合并进现有正文，管理章节连续性，
- * 保证同一概念不会重复建标题；并把 draft.uncertainClaims 渲染成紧跟本段正文的
- * "待核实"区块。
+ * This module merges a NoteDraft into existing note content, preserves section continuity, avoids duplicate
+ * headings for the same concept, and renders draft.uncertainClaims as a callout immediately after the segment body.
  *
- * 关键数据流：
- *   draft.section.action → start 时写入新标题，continue 时只追加正文；
- *   draft.uncertainClaims → uncertainClaimsCallout() → 追加到该段正文之后。
+ * Data flow:
+ * - draft.section.action: create a heading for `start`; append only body text for `continue`.
+ * - draft.uncertainClaims: uncertainClaimsCallout() renders a review callout after the segment body.
  *
- * 不可违反的约束：
- *   - 跟随阶段只允许新增段落，绝不允许重写历史正文。
- *   - 同一 sectionId 只出现一次标题。
- *   - 用户已手工改过的段落不在本模块的职责范围（由 NoteLedger 哈希校验把关）。
- *   - 待核实区块只承载"需要人回看"的信息，不重复正文里已经说明过的降级记录。
- *   - 不依赖 Obsidian；纯字符串处理，可离线测试。
+ * Invariants:
+ * - Follow mode may append new paragraphs only; it must never rewrite historical body text.
+ * - A sectionId may appear only once as a heading.
+ * - User-edited paragraphs are protected by NoteLedger hash validation and are outside this module's scope.
+ * - The review callout contains only information that needs human inspection; it must not repeat downgrade notes
+ *   already explained inline in the body.
+ * - This module is independent of Obsidian and uses pure string transformations that can be tested offline.
  */
 
 const { SECTION_ACTION, INLINE_CLAIM_ID_PREFIX } = require('../contracts');
 
 const NOTE_HEADING = '## 随堂笔记';
 
-/** 待核实区块的 callout 标题。用折叠形态（`-`）让它默认收起，不占版面。 */
+/** Collapsed callout title used for generated review items. The `-` marker keeps it out of the reading flow by default. */
 const UNCERTAIN_CALLOUT_TITLE = '待核实';
 
 /**
- * 把 uncertainClaims 渲染成 Obsidian callout。
+ * Render uncertainClaims as an Obsidian callout.
  *
- * 为什么选 Markdown callout 而不是"只在 UI 面板里显示"：
- *   笔记的主要价值是离开插件也能读（用户会导出、同步、给别人看）。
- *   只放在 UI 里的信息在关掉插件后就消失了，等于没记。
- *   callout 是 Obsidian 原生语法，纯文本编辑器里也能读成一段引用，
- *   移植到别的 Markdown 工具只是一个普通引用块。
+ * Use Markdown rather than a plugin-only panel because notes must remain readable after the plugin is closed,
+ * exported, synchronized, or shared. Obsidian renders callouts natively; other Markdown editors can still show
+ * the content as a regular quote block.
  *
- * 为什么用 `[!question]-`（默认折叠）：
- *   待核实项是**检索用**信息，不是正文知识。展开着会每段都把读者从知识里拽出来，
- *   而折叠后标题本身仍在，需要核对时点开即可——信息没丢，也没有打断阅读。
+ * Use the collapsed `[!question]-` form because review items are retrieval metadata, not core lesson content.
+ * The heading remains visible and can be expanded when needed without interrupting every section's reading flow.
  *
- * 为什么带 id 前缀的条目要跳过：
- *   公式护栏（ai/formula-guard）已经把"公式被改写"的说明写在那段正文末尾原位，
- *   再汇总一遍会让同一件事在笔记里出现两次，且末尾这份对不上具体哪条公式。
+ * Skip entries with the guard marker prefix: ai/formula-guard has already placed the rewrite explanation inline
+ * beside the affected passage. Repeating it in a trailing callout would duplicate the note and lose its exact context.
  */
 function uncertainClaimsCallout(claims) {
   const items = (Array.isArray(claims) ? claims : []).filter((c) => {
@@ -59,8 +55,8 @@ function uncertainClaimsCallout(claims) {
   if (!items.length) return '';
 
   const lines = items.map((c) => {
-    // 结构化字段按"是什么 → 影响什么 → 怎么核对"排，缺哪个就省哪个，
-    // 不写"未知""无"这类占位词——那会让区块看起来像填表。
+     // Order structured fields by claim, impact, and verification hint. Omit missing fields rather than
+     // inserting placeholder values that would make the callout look like a rigid form.
     const bits = [];
     if (String(c.impact || '').trim()) bits.push(`影响：${String(c.impact).trim()}`);
     if (String(c.verificationHint || '').trim()) bits.push(`核对：${String(c.verificationHint).trim()}`);
@@ -120,8 +116,8 @@ function withoutUncertainCalloutLines(markdown) {
 }
 
 /**
- * 从正文里找出所有已有章节标题（3–4 级，随堂笔记之下）。
- * 实战笔记的标题常带列表缩进（"  ### 2.1 …"），必须允许前导空白。
+ * Find all existing section headings (levels 3–4) under the managed lesson-note section.
+ * Real notes may indent headings as list content (for example, `  ### 2.1 ...`), so allow leading whitespace.
  */
 function existingSections(markdown) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -129,7 +125,7 @@ function existingSections(markdown) {
   const lines = text.split('\n');
   let inSection = false;
   for (const line of lines) {
-    // 遇到二级标题：随堂笔记则进入，其他二级标题则离开
+     // Enter the managed section at its level-two heading and leave when another level-two heading begins.
     const h2 = /^\s*##(?!#)\s+(.+)$/.exec(line);
     if (h2) {
       inSection = h2[1].trim() === '随堂笔记';
@@ -142,7 +138,7 @@ function existingSections(markdown) {
   return out;
 }
 
-/** 归一化标题用于比较：去编号、去空白、去标点。 */
+/** Normalize section titles for comparison by removing numbering, whitespace, and punctuation. */
 function titleKey(title) {
   return String(title || '')
     .replace(/^\s*\d+(\.\d+)*[\s.、]*/, '')
@@ -151,39 +147,37 @@ function titleKey(title) {
 }
 
 /**
- * 章节标题去重：若有既有章节与模型想建的是"同一节"，强制改为 continue。
- * 这是"重复章节标题"缺陷的确定性拦截，不指望模型自觉。
+ * Prevent the model from creating a new heading when an existing section already represents the same topic.
+ * This deterministic guard catches duplicate-section defects instead of relying on the model to avoid them.
  *
- * 只做三类**可解释、可复现**的判断，不做模糊相似度：
+ * Use only three explainable, reproducible checks:
+ * 1. Exact equality after title normalization.
+ * 2. Continuation suffixes such as `(continued)`: the wording differs, but the title explicitly resumes an existing section.
+ * 3. Containment: a sufficiently long short title is fully contained in a longer title, indicating a subtopic.
  *
- *   1. 归一化后完全相同 —— 原本就有的规则。
- *   2. 续写后缀：`电场的高斯定律（续）`/`…续`/`…接上`。这类标题字面上不同，
- *      但语义明确是接着写，没有任何理由另起一节。
- *   3. 包含关系：短标题（≥4 字）被长标题完整包含，如
- *      `高斯定律` ⊂ `高斯定律的积分形式`。此时长标题是短标题的一个子话题。
- *
- * **刻意不做**的事：不比较"共同词多不多"。`电场的高斯定律` 与
- * `恒定磁场的高斯定律` 共享 `高斯定律`，却是两节；用词面相似度必然把它们并掉，
- * 那是丢内容。判断"是不是同一节"在语义层，确定性代码只拦得住明显重复的那些。
- * 剩下的交给提示词里的章节清单（见 domain/course-context 的 sections 视图）。
+ * Deliberately do not compare generic shared-word similarity. Two distinct topics may share a phrase such as
+ * "Gauss's law"; merging them based on lexical overlap would discard content. Semantic equivalence belongs in
+ * the model's section plan (see the sections view in domain/course-context), while deterministic code blocks
+ * only obvious duplicates.
  */
 
-/** 表示"接着上一节"的后缀。命中即必须并入既有章节。 */
+/** Suffixes that explicitly indicate continuation of an existing section. */
 const CONTINUATION_SUFFIXES = ['续', '续写', '接上', '接续', '续一', '续二', '续上', 'continued'];
 
 /**
- * 去掉续写后缀后的标题主体。返回 null 表示没有可识别的续写后缀。
+ * Remove one recognized continuation suffix from a heading.
+ * Return null when no supported continuation suffix is present.
  *
- * 只削一次最外层后缀：`xxx（续）` → `xxx`，`xxx 续` → `xxx`。
- * 不做反复剥离，否则 `继续` 之类的正常词会被吃掉。
+ * Remove only the outermost suffix once, such as `Topic (continued)` or `Topic continued`.
+ * Repeated stripping could consume ordinary words such as "continuation".
  */
 function stripContinuationSuffix(title) {
   const text = String(title || '').trim();
   if (!text) return null;
-  // 括号包裹的形态：（续）（续写）(续)［续］
+  // Parenthesized variants include full-width, ASCII, and square-bracket forms.
   const bracketed = /^(.*?)\s*[（(［[]\s*(?:续|续写|接上|接续|continued)\s*[)）］\]]\s*$/i.exec(text);
   if (bracketed && bracketed[1].trim()) return bracketed[1].trim();
-  // 直接跟在后面的形态：xxx 续 / xxx续写
+  // Also accept suffixes written directly after the title, with or without a separating space.
   for (const suffix of CONTINUATION_SUFFIXES) {
     if (!suffix) continue;
     if (text.length > suffix.length && text.toLowerCase().endsWith(suffix.toLowerCase())) {
@@ -195,7 +189,7 @@ function stripContinuationSuffix(title) {
 }
 
 function normalizeSection(draft, { sections = [], currentSectionId = null } = {}) {
-  // 标题没有信息量时用正文补：连续三版提示词都没能稳定改掉"复习导入"这类弱标题。
+  // Use the body as a fallback when the title carries no useful information; repeated prompt revisions did not reliably fix weak generic titles.
   const titled = sectionTitle.improveSectionTitle(draft);
   if (titled.replaced) draft = titled.draft;
   const section = draft.section || {};
@@ -211,14 +205,12 @@ function normalizeSection(draft, { sections = [], currentSectionId = null } = {}
     mergeReason: reason,
   });
 
-  // 1. 完全相同
+  // 1. Exact match after normalization.
   const exact = sections.find((s) => titleKey(s.title) === key);
   if (exact) return merge(exact.title, 'same-title');
 
-  // 2. 续写后缀：把后缀剥掉再找。
-  //    剥离后的主体同样要参与第 3 步的包含判断，否则
-  //    `电场的高斯定律（续）` 在既有章节是 `电荷密度与电场的高斯定律` 时会漏掉——
-  //    而那正是最需要拦住的形态。
+   // The stripped title must also participate in the containment check. Otherwise a continued heading such as
+   // "Electric-field Gauss law (continued)" may evade a matching existing parent heading.
   const base = stripContinuationSuffix(section.title);
   const baseKey = base ? titleKey(base) : '';
   if (baseKey) {
@@ -226,12 +218,12 @@ function normalizeSection(draft, { sections = [], currentSectionId = null } = {}
     if (found) return merge(found.title, 'continuation-suffix');
   }
 
-  // 3. 包含关系。短标题必须够长（≥4 字），否则 `总` 会并掉一切。
+  // 3. Containment. The shorter title must be long enough to avoid broad matches such as a single generic word.
   const MIN_CONTAIN = 4;
   const contained = sections.find((s) => {
     const other = titleKey(s.title);
     if (!other) return false;
-    // 候选：完整标题 与 剥掉续写后缀的主体，两者任一被包含都算
+     // Check both the full title and the title without its continuation suffix; either containment match is sufficient.
     for (const candidate of [key, baseKey]) {
       if (!candidate || other === candidate) continue;
       if (candidate.length >= MIN_CONTAIN && other.includes(candidate)) return true;
@@ -241,7 +233,7 @@ function normalizeSection(draft, { sections = [], currentSectionId = null } = {}
   });
   if (contained) return merge(contained.title, 'contained-title');
 
-  // sectionId 复用也视为继续，避免同一 ID 建两次标题
+   // Reusing an existing sectionId also means continue, preventing the same ID from creating a second heading.
   if (currentSectionId && section.sectionId === currentSectionId) {
     return { ...draft, section: { action: SECTION_ACTION.CONTINUE, sectionId: currentSectionId } };
   }
@@ -285,7 +277,7 @@ function demoteManagedHeadings(markdown, minimumDepth = 3) {
 }
 
 /**
- * 组装要插入笔记的文本块。
+ * Assemble the text block to insert into the note.
  * @returns {{ text:string, sectionStarted:boolean }}
  */
 function assembleBlock(draft, options = {}) {
@@ -310,8 +302,8 @@ function assembleBlock(draft, options = {}) {
 }
 
 /**
- * 合并进随堂笔记章节。已有章节则追加到末尾，没有则创建。
- * 只追加，不修改任何既有行的内容。
+ * Merge the new block into the managed lesson-note section.
+ * Append to an existing section or create it when absent; never modify the content of existing lines.
  */
 function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
   const text = String(markdown || '').replace(/\r\n/g, '\n');
@@ -333,7 +325,7 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
 
   const head = lines.slice(0, end);
   const tailArr = lines.slice(end);
-  // 去掉章节尾部的空行再追加，保持单一空行分隔
+   // Trim trailing blank lines and append with exactly one blank-line separator.
   while (head.length > start + 1 && !head[head.length - 1].trim()) head.pop();
   const merged = [...head, '', block.text.trimEnd()];
   const tail = tailArr.length ? ['', ...tailArr] : [''];
@@ -341,8 +333,9 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
 }
 
 /**
- * 校验组装结果：不允许出现重复章节标题，不允许章节数减少。
- * 失败即整批拒绝，不用半成品覆盖。
+ * Validate the assembled result.
+ * Reject duplicate section headings or a reduction in the number of existing sections.
+ * Any failure rejects the entire batch rather than writing a partial result.
  */
 function validateAssembly(before, after) {
   const beforeSections = existingSections(before);
@@ -360,14 +353,14 @@ function validateAssembly(before, after) {
     if (seen.has(key)) return { ok: false, reason: `章节标题重复：${key}` };
     seen.add(key);
   }
-  // 历史章节必须全部保留且顺序不变
+   // Preserve every historical section and keep their original order.
   let cursor = 0;
   for (const key of beforeKeys) {
     const found = afterKeys.indexOf(key, cursor);
     if (found < 0) return { ok: false, reason: `历史章节丢失：${key}` };
     cursor = found + 1;
   }
-  // 既有行不得被改写：检查 before 的每一行在 after 中按序存在
+   // Existing lines must remain unchanged and appear in the same order in the result.
   const beforeLines = withoutUncertainCalloutLines(before).filter((l) => l.trim());
   const afterLines = withoutUncertainCalloutLines(after).filter((l) => l.trim());
   let index = 0;
@@ -378,7 +371,7 @@ function validateAssembly(before, after) {
     return { ok: false, reason: '既有正文行被改动或删除' };
   }
 
-  // Moving callouts is allowed, losing a claim is not.
+   // Moving callouts is allowed; losing an uncertainty claim is not.
   const afterItems = new Set(uncertainCalloutItems(after));
   for (const item of new Set(uncertainCalloutItems(before))) {
     if (!afterItems.has(item)) return { ok: false, reason: '既有待核实条目被删除或改写' };

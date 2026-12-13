@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 图片嵌入的测试。
+ * Tests for image embedding.
  *
- * 这些用例守的是"图不会被写坏"：不存在的文件不许引用、模型给的字符串不许当路径、
- * 同图不许重复插入、插入不许碰既有行。
+ * These tests ensure images are not corrupted during embedding: never reference a missing file, never treat model-provided strings as file paths,
+ * never insert the same image twice, and never modify existing lines during insertion.
  */
 
 const assert = require('node:assert/strict');
@@ -42,13 +42,13 @@ function asset(overrides = {}) {
   };
 }
 
-/* ---------------- 引用格式 ---------------- */
+/* ---------------- Reference formats ---------------- */
 
 test('embed 使用 Obsidian wiki 链接，而不是相对路径 Markdown', () => {
   assert.equal(toEmbed('Video Notes/_assets/a/b.png'), '![[Video Notes/_assets/a/b.png]]');
-  // 反斜杠必须归一，Windows 路径直接拼会断
+  // Normalize backslashes; concatenating Windows paths directly would break the reference.
   assert.equal(toEmbed('Video Notes\\_assets\\a\\b.png'), '![[Video Notes/_assets/a/b.png]]');
-  // 前导斜杠必须去掉，否则 Obsidian 解析成根路径
+  // Remove leading slashes; otherwise Obsidian interprets the path as rooted.
   assert.equal(toEmbed('/Video Notes/a.png'), '![[Video Notes/a.png]]');
   assert.equal(toEmbed(''), '');
 });
@@ -61,7 +61,7 @@ test('只接受 Obsidian 能渲染的图片类型', () => {
   assert.equal(isRenderableImage('a/b.pdf'), false);
 });
 
-/* ---------------- 需求匹配 ---------------- */
+/* ---------------- Request matching ---------------- */
 
 test('证据 ID 精确命中优先于主题词匹配', () => {
   const exact = asset({ visualId: 'exact', evidenceId: 'evidence-frame-120000', alt: '不相关的说明' });
@@ -117,7 +117,7 @@ test('sourceInterval 内没有资产时给出时间窗原因，不静默错配',
   assert.match(unmatched[0].reason, /时间窗/);
 });
 
-/* ---------------- 插入与安全 ---------------- */
+/* ---------------- Insertion and safety ---------------- */
 
 test('图片不在磁盘上时拒绝引用，改为报告跳过', async () => {
   const result = await insertImages(
@@ -189,7 +189,7 @@ test('同一 assetId 不重复插入（幂等）', async () => {
   );
   assert.equal(result.inserted.length, 0);
   assert.match(result.skipped[0].reason, /已在本段插入过/);
-  // 正文里的引用数量不变
+  // The number of references in the body must remain unchanged.
   assert.equal((result.markdown.match(/!\[\[/g) || []).length, 1);
 });
 
@@ -218,7 +218,7 @@ test('没有需求时原样返回，不产生空行噪音', async () => {
   assert.equal(result.inserted.length, 0);
 });
 
-/* ---------------- 缺图标记 ---------------- */
+/* ---------------- Missing-image markers ---------------- */
 
 test('缺图必须在正文里标出来，不能让读者以为漏看', () => {
   const note = pendingVisualNote([
@@ -230,7 +230,7 @@ test('缺图必须在正文里标出来，不能让读者以为漏看', () => {
   assert.equal(pendingVisualNote([]), '');
 });
 
-/* ---------------- 跨段落去重 ---------------- */
+/* ---------------- Cross-paragraph deduplication ---------------- */
 
 test('能从既有正文反推 assetId，用于跨段去重', () => {
   const md = 'a\n\n![[Video Notes/_assets/x/sha256-0123456789abcdef.png]]\n\nb\n\n![[other/photo.png]]';
@@ -238,7 +238,7 @@ test('能从既有正文反推 assetId，用于跨段去重', () => {
   assert.deepEqual(ids, ['sha256-0123456789abcdef']);
 });
 
-/* ---------------- 与只追加通道的兼容 ---------------- */
+/* ---------------- Compatibility with append-only mode ---------------- */
 
 test('图片插入后的正文仍能通过组装校验，不破坏既有行', async () => {
   const before = '## 随堂笔记\n\n### 第一节\n\n原有内容。\n';
@@ -262,7 +262,7 @@ test('embedVisuals 只吃 video_crop 来源，不把外部图片混进来', asyn
   );
   assert.equal(result.inserted.length, 0);
   assert.equal(result.unmatched.length, 1);
-  // 外部图片混进来会让"这张图哪来的"变成不可判定
+  // Mixing in external images would make the origin of an image impossible to determine.
   assert.ok(result.draft.markdown.includes('待补充图示'), '缺图要标出来');
 });
 
@@ -333,7 +333,7 @@ test('没有视觉需求时正文一字不改', async () => {
   assert.equal(result.pendingNote, '');
 });
 
-/* ---------------- 外部图片进正文（Q3 链路闭合） ---------------- */
+/* ---------------- Insert external images into the body (complete the Q3 path) ---------------- */
 
 function externalAsset(overrides = {}) {
   return {

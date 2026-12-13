@@ -1,16 +1,16 @@
 'use strict';
 
 /**
- * 真实 ASR 冒烟：验证 domain/audio-evidence → AssetStore → 转写适配器这条链
- * 在**真实 DeepSeek 接口**上能产出文本，而不是只在假模型下通过。
+ * Live ASR smoke test: verify that the `domain/audio-evidence` → `AssetStore` → transcription-adapter path
+ * produces text through the **real DeepSeek API**, rather than passing only with a mock model.
  *
- * 音频来源必须是真实人声。本脚本取 macOS/Windows 自带的 TTS 不可靠，
- * 因此接受一个外部 WAV：VM_ASR_SAMPLE=/path/to/speech.wav。
- * 没给样本时**不伪造音频**，直接报告 skipped —— 编一段正弦波送去转写，
- * 拿回来的空文本会被误读成"链路坏了"。
+ * The audio source must contain real speech. Built-in TTS on macOS and Windows is not reliable for this test,
+ * so provide an external WAV file through `VM_ASR_SAMPLE=/path/to/speech.wav`.
+ * When no sample is supplied, **do not fabricate audio**; report `skipped`. Sending a generated sine wave to transcription
+ * would produce empty text that could be misinterpreted as a broken pipeline.
  *
- * 用法：
- *   $env:DEEPSEEK_API_KEY = ...（或已写入 ~/.dsh/.credentials.yaml）
+ * Usage:
+ *   $env:DEEPSEEK_API_KEY = ...(or store it in `~/.dsh/credentials.yaml`)
  *   node tools/asr-smoke.cjs [--sample path.wav]
  */
 
@@ -25,7 +25,7 @@ const { speechAdapter } = require(path.join(ROOT, 'adapters/obsidian-pipeline'))
 
 const API_BASE = 'https://api.deepseek.com';
 
-/** 从 ~/.dsh/.credentials.yaml 取一个密钥；不打印、不落盘。 */
+/** Read the API key from `~/.dsh/credentials.yaml`; never print or persist it. */
 function loadKey() {
   if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY;
   const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
@@ -36,7 +36,7 @@ function loadKey() {
   return m[1].trim().replace(/^["']|["']$/g, '');
 }
 
-/** 最小模型适配器：只提供 speechAdapter 需要的 key() 与 asr()。 */
+/** Minimal model adapter exposing only the `key()` and `asr()` methods required by `speechAdapter`. */
 function makeModel(key) {
   return {
     key: () => key,
@@ -88,7 +88,7 @@ async function main() {
   const wav = fs.readFileSync(samplePath);
   console.log(`样本：${path.basename(samplePath)}（${wav.length} 字节）`);
 
-  // 1. AssetStore 落盘（用真实文件系统，临时目录）
+  // 1. Persist through `AssetStore` using the real filesystem in a temporary directory.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-asr-'));
   const fsp = fs.promises;
   const store = new AssetStore({
@@ -106,7 +106,7 @@ async function main() {
   const saved = await store.saveAudio({ courseKey: 'smoke', startMs: 0, endMs: 15000, buffer: wav });
   console.log(`落盘：${saved.path}（sha256 ${saved.sha256.slice(0, 16)}…）`);
 
-  // 2. 读回并转写（走真实适配器）
+  // 2. Read the file back and transcribe it through the real adapter.
   const adapter = speechAdapter(() => makeModel(key), (p) => store.readBytes(p));
   const buffer = await store.readBytes(saved.path);
   if (!buffer) throw new Error('音频读不回：落盘与读取不一致');
@@ -124,7 +124,7 @@ async function main() {
   console.log(`字数：${Array.from(text).length}`);
   console.log(`区间：${result.startMs}–${result.endMs}（来自音频，不是猜的）`);
 
-  // 3. 编解码往返：真实 WAV 必须能被解析回 PCM
+  // 3. Verify codec round-trip: the real WAV must decode back into PCM.
   const pcm = audioEvidence.decodePcmBase64(
     fs.readFileSync(path.join(root, saved.path)).subarray(44).toString('base64'),
   );

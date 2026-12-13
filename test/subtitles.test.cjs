@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installObsidianStub } = require('./helpers/obsidian-stub.cjs');
 
-// 媒体适配器已按职责独立成模块，直接加载它，不再把 main.js 丢进 vm 再抠出类。
+// The media adapter is now a dedicated module; load it directly instead of loading `main.js` in a VM and extracting the class.
 installObsidianStub();
 const { MediaAdapter } = require('../adapters/obsidian-media.js');
 test('B站缺少选定分P的cid时拒绝查询字幕接口', async () => {
@@ -37,10 +37,10 @@ test('拒绝字幕 URL 内与所选 cid 不一致的轨，不请求其正文', a
 });
 
 test('AI 字幕 URL 不带 cid 时照常取正文，不误判为串集', async () => {
-  // 真实缺陷：B 站 AI 字幕地址形如
+  // Observed defect: Bilibili AI caption URLs have a form
   //   //aisubtitle.hdslb.com/bfs/ai_subtitle/prod/xxx?auth_key=...
-  // 路径与参数都不含 cid。旧规则要求 pathname 必须包含所选 cid，于是判为 error，
-  // 导致所有 AI 字幕静默取不到。无法核对不等于核对不一致。
+  // where neither the path nor the query contains `cid`. The old rule required the pathname to contain the selected `cid`, so it classified these URLs as errors,
+  // silently preventing all AI captions from being retrieved. An unverifiable URL is not the same as a mismatched URL.
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
   const requests = [];
   adapter.fetchJson = async (_wc, url) => {
@@ -65,13 +65,13 @@ test('AI 字幕 URL 不带 cid 时照常取正文，不误判为串集', async (
 });
 
 test('字幕跨度与视频时长明显不符时判定为错取（防串台）', async () => {
-  // 真机实测：B 站字幕 CDN 5 次里 3 次返回别的视频的字幕
-  // （拿到过"离谱投稿第七集""敲重点 投降 包村 拥 威信 扫"），
-  // 这类错误 URL 里的 cid 查不出来，但时长跨度会明显不符。
+  // Real-device observation: in five requests, Bilibili's caption CDN returned captions from a different video three times.
+  // Examples included unrelated titles and caption text such as "Episode 7 of an absurd upload".
+  // The `cid` cannot be recovered from these incorrect URLs, but their caption duration differs substantially.
   const adapter = new MediaAdapter({ capture: { webContentsFor: () => ({}), remote: null } });
   adapter.fetchJson = async (_wc, url) => {
     if (url.includes('/x/web-interface/view?')) {
-      // 视频真实时长 1143 秒
+      // The video's actual duration is 1,143 seconds.
       return { code: 0, data: { bvid: 'BV1Jc6TYoEzQ', title: '电磁场与电磁波课程', pages: [{ page: 3, cid: 27141342967, part: '静电场', duration: 1143 }] } };
     }
     if (url.includes('/x/player/v2')) {
@@ -80,7 +80,7 @@ test('字幕跨度与视频时长明显不符时判定为错取（防串台）',
         subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/abc?auth_key=1-2-0-3',
       }] } } };
     }
-    // 返回一段只有 361 秒的他人字幕
+    // The returned captions belong to another video and cover only 361 seconds.
     return { body: [{ from: 0.1, to: 4, content: 'OK啊离谱投稿第七集' }, { from: 359.8, to: 361.3, content: '赶紧抢购吧' }] };
   };
   const view = { containerEl: { querySelector: () => null } };

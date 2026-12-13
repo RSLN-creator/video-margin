@@ -1,67 +1,65 @@
 'use strict';
 
 /**
- * 课程覆盖索引：判断"这段视频的这个时间范围，是不是已经记过了"。
+ * Index committed course coverage to determine whether a media interval has already been recorded.
  *
- * 这个模块是什么：**纯判定逻辑**。不读盘、不发请求、不碰 Obsidian。
- * 它只回答一个问题：给定一个新片段和一组已提交的覆盖记录，
- * 这段内容属于「已覆盖」「部分重叠」还是「全新」。
+ * This module contains pure decision logic. It performs no disk access, network requests, or Obsidian operations.
+ * Given a new segment and previously committed coverage records, it classifies the segment as covered, partially
+ * overlapping, or new.
  *
- * 关键数据流：
- *   已提交任务 commit 成功后 → 写入 coverage 记录（courseId + targetPath + range）
- *   新片段 ingest 时        → findCovering() 查重叠 → 决定 skip / merge / create
+ * Data flow:
+ * - After a job commits successfully, record its courseId, targetPath, and media range.
+ * - When a new segment is ingested, findCovering() checks overlap and selects skip, merge, or create behavior.
  *
- * 不可违反的约束：
- *   - 任务幂等与课程覆盖去重是两件事：
- *       幂等 = 同一个 jobId 重放不重复写（由 jobStore 的 jobId 命中保证）
- *       覆盖 = 不同 session 采到同一段课程不重复追加（由本模块保证）
- *   - 只认「已提交」的记录。失败 / BLOCKED / 未提交的任务绝不能提前算作已覆盖，
- *     否则用户会永久丢掉那一段。
- *   - 媒体身份与目标笔记都必须相同才可能判重；不同分P、不同笔记永不判重。
- *   - 相邻但不同的片段不能判重（接缝处两段本身重叠率为 0，靠这个自然分开）。
- *   - 不改写原始时间：覆盖记录只存原始毫秒，匹配容差只用于判定，不写回。
+ * Invariants:
+ * - Job idempotency and course coverage deduplication are different concerns:
+ *   idempotency prevents replaying the same jobId from writing twice; coverage prevents distinct sessions from
+ *   appending the same course interval more than once.
+ * - Only committed records count as coverage. Failed, BLOCKED, or uncommitted jobs must not suppress new work,
+ *   or the user could permanently lose that segment.
+ * - Both media identity and target note must match. Different video parts or notes are never deduplicated.
+ * - Adjacent but non-overlapping segments remain distinct.
+ * - Preserve original integer-millisecond ranges. Matching tolerance is used only for decisions and is never stored.
  */
 
 /**
- * 判定阈值。
+ * Coverage thresholds.
  *
- * 依据 `docs/p2-replay-measurement.md` 的实测：
- *   - 同一逻辑位置跨轮重叠率 95.75%–100%，均值 98.14%
- *   - 跨轮起点偏差 P95 = 2299ms，最大 2382ms
+ * Measured evidence from `docs/p2-replay-measurement.md`:
+ * - Overlap across replays of the same logical location: 95.75%–100%, mean 98.14%.
+ * - Replay start-time deviation: P95 2299 ms, maximum 2382 ms.
  *
- * 取 0.90 而不是把阈值钉在实测最大值上：
- * 实测抖动主要来自起播相位，换机器或换负载就可能超；
- * 0.90 低于实测最小值 0.9575，留出余量，同时远高于任意"相邻但不同"片段的重叠率（0）。
+ * Use 0.90 rather than setting the threshold to the observed maximum. Most measured jitter came from playback
+ * start phase and may increase under different devices or load. A 0.90 threshold remains below the observed
+ * minimum (0.9575), leaves margin for variation, and stays well above the zero overlap of distinct adjacent segments.
  */
 const DEFAULT_THRESHOLD = 0.9;
 
-/** 相邻段判定：两段之间间隔小于这个值，视为连续而非重复。 */
+/** Treat two segments as continuous rather than duplicates when their gap is below this threshold. */
 const ADJACENT_GAP_MS = 1000;
 
 /**
- * 单段允许被"忽略"的未覆盖毫秒上限。
+ * Maximum number of uncovered milliseconds that may be ignored for a single segment.
  *
- * 为什么单独加这一条，而不是只靠 0.90 的重叠率：
- * 重叠率是**归一化**的（intersection / min(duration)），它会把"绝对新增量"藏起来。
- * 对一个 30 秒窗口来说，重叠率 0.90 意味着整整 3 秒的内容可以被判成"已覆盖"而丢掉。
- * 实测重播抖动最大 2382ms（见 docs/p2-replay-measurement.md），
- * 所以 3 秒的新增内容与抖动处在同一量级，只看比例无法区分"抖了一下"和"多了三秒"。
+ * This is separate from the 0.90 overlap ratio because a normalized ratio hides absolute missing duration.
+ * For a 30-second window, 0.90 overlap could classify three seconds of new content as already covered.
+ * The measured maximum replay jitter was 2382 ms (P95 2299 ms), so a ratio alone cannot distinguish start jitter
+ * from a genuinely new three-second explanation.
  *
- * 取值 2500ms 的依据：
- *   - 覆盖实测最大抖动 2382ms（P95 = 2299ms），留 ~120ms 余量即可覆盖真实重播；
- *   - 低于 3000ms，使"回拖 3 秒而多讲 3 秒"这种情况落入 partial，
- *     走增量写作而不是被判定为已覆盖。
+ * The 2500 ms limit slightly exceeds the measured maximum to cover observed replay variation, but remains below
+ * 3000 ms. A three-second backward seek that captures three new seconds therefore remains partial and is handled
+ * through incremental writing rather than being discarded as covered.
  *
- * 这条不能替代重叠率：两者是"比例像不像同一段"和"到底少写多少内容"两个不同维度，
- * 任何一条不满足都退回 partial，宁可多生成一次也不丢内容。
+ * This threshold does not replace the overlap ratio: one measures similarity as a proportion, the other measures
+ * the absolute amount of new content. Both must pass; otherwise prefer an extra generation over lost lesson content.
  */
 const MAX_UNCOVERED_MS = 2500;
 
 /**
- * 两段的重叠率。
+ * Calculate overlap ratio between two intervals.
  *
- * 用 `intersection / min(durationA, durationB)` 而不是并集：
- * 短片段完全落在长片段内时，这正是"被覆盖"的语义，并集算法会低估。
+ * Use `intersection / min(durationA, durationB)` instead of union. When a short segment is fully contained by
+ * a longer one, it is covered by definition; a union-based ratio would underestimate that relationship.
  */
 function overlapRatio(a, b) {
   if (!a || !b) return 0;
@@ -77,7 +75,7 @@ function overlapRatio(a, b) {
   return inter / Math.min(durA, durB);
 }
 
-/** 两段是否相邻（同一轮播放里的连续片段）。 */
+/** Check whether two intervals are adjacent segments from the same playback session. */
 function isAdjacent(a, b) {
   if (!a || !b) return false;
   const gap1 = Math.abs(Number(b.startMs) - Number(a.endMs));
@@ -85,7 +83,7 @@ function isAdjacent(a, b) {
   return gap1 <= ADJACENT_GAP_MS || gap2 <= ADJACENT_GAP_MS;
 }
 
-/** 覆盖记录的稳定键：媒体身份 + 目标笔记。两者都相同才可能互相覆盖。 */
+/** Build a stable coverage key from media identity and target note; both must match before deduplication. */
 function coverageKey({ media, targetPath }) {
   const sourceKey = String(media?.sourceKey || '');
   const path = String(targetPath || '');
@@ -95,11 +93,11 @@ function coverageKey({ media, targetPath }) {
 }
 
 /**
- * 新片段里**没有被任何已提交记录覆盖**的毫秒数。
+ * Count milliseconds in a new segment that are not covered by any committed record.
  *
- * 按并集计算：两段已提交记录若首尾相接，它们之间不该算成缺口。
- * 这是与 overlapRatio 并列的第二个判据——比例告诉你"像不像同一段"，
- * 这个告诉你"到底有多少内容是新的"。
+ * Calculate the union of committed intervals so contiguous or overlapping records do not create false gaps.
+ * This complements overlapRatio: the ratio measures whether intervals look like the same segment, while this
+ * function measures how much new content would otherwise be lost.
  */
 function uncoveredRanges(range, records = []) {
   const start = Number(range?.startMs);
@@ -113,7 +111,7 @@ function uncoveredRanges(range, records = []) {
     .filter(([s, e]) => e > s)
     .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-  // 合并并集，避免重复/嵌套/首尾相接的历史记录制造虚假缺口。
+  // Merge the union so duplicate, nested, or contiguous historical records do not create artificial gaps.
   const merged = [];
   for (const [from, to] of spans) {
     const last = merged[merged.length - 1];
@@ -131,20 +129,20 @@ function uncoveredRanges(range, records = []) {
   return gaps.filter((gap) => gap.endMs > gap.startMs);
 }
 
-/** 返回新片段中未被任何已提交记录覆盖的毫秒数。 */
+/** Return the number of milliseconds in the new segment not covered by committed records. */
 function uncoveredMs(range, records = []) {
   return uncoveredRanges(range, records)
     .reduce((sum, gap) => sum + gap.endMs - gap.startMs, 0);
 }
 
 /**
- * 查询新片段是否已被覆盖。
+ * Determine whether a new segment is already covered.
  *
  * @param {object} args
- * @param {object} args.segment    { media, targetPath, range }
- * @param {Array}  args.records    已提交的覆盖记录 [{ key, startMs, endMs, jobId, committedAtMs }]
- * @param {number} [args.threshold]
- * @param {number} [args.maxUncoveredMs]
+ * @param {object} args.segment Segment descriptor containing { media, targetPath, range }.
+ * @param {Array} args.records Committed coverage records: { key, startMs, endMs, jobId, committedAtMs }.
+ * @param {number} [args.threshold] Minimum overlap ratio required for a covered decision.
+ * @param {number} [args.maxUncoveredMs] Maximum uncovered duration accepted as covered.
  * @returns {{status:'new'|'covered'|'partial', best:object|null, ratio:number, reason:string, uncoveredMs:number}}
  */
 function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, maxUncoveredMs = MAX_UNCOVERED_MS }) {
@@ -156,11 +154,11 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
   try {
     key = coverageKey(segment);
   } catch (e) {
-    // 缺身份就不判重：宁可重复一次，也不能把不同课程错判成同一段
+    // Without stable identity, do not deduplicate. A repeated capture is safer than merging different courses.
     return { status: 'new', best: null, ratio: 0, reason: e.message, uncoveredMs: 0, uncoveredRanges: [] };
   }
 
-  // 同一键下的全部记录，参与"未覆盖量"的并集计算
+  // Use every record for this key when computing the union of uncovered time.
   const sameKey = records.filter((rec) => rec && rec.key === key);
   const uncovered = uncoveredRanges(range, sameKey);
   const gap = uncovered.reduce((sum, span) => sum + span.endMs - span.startMs, 0);
@@ -171,8 +169,8 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
     const recRange = { startMs: Number(rec.startMs), endMs: Number(rec.endMs) };
     if (!Number.isFinite(recRange.startMs) || !Number.isFinite(recRange.endMs)) continue;
     const ratio = overlapRatio(range, recRange);
-    // 仅当两段完全不相交时，才把首尾相邻视作正常连续播放。
-    // 有实际交集的记录仍必须参与并集覆盖判定（例如两条相邻记录合起来覆盖全段）。
+     // Treat adjacent intervals as continuous playback only when they do not actually overlap.
+     // Overlapping records must still contribute to union coverage (for example, when two records jointly cover the query).
     if (ratio === 0 && isAdjacent(range, recRange)) continue;
     if (ratio > bestRatio) {
       bestRatio = ratio;
@@ -183,12 +181,12 @@ function findCovering({ segment, records = [], threshold = DEFAULT_THRESHOLD, ma
   if (!best) {
     return { status: 'new', best: null, ratio: 0, reason: '没有同课程同笔记的已提交记录', uncoveredMs: gap, uncoveredRanges: uncovered };
   }
-  // 两个条件同时满足才算"这一遍不用写"：
-  //   1. 比例上像同一段（ratio >= threshold）
-  //   2. 实际没有可写的新内容（gap <= maxUncoveredMs）
-  // 只有 1 成立时仍然有内容会丢，必须退回 partial 走增量写作。
-  // 多条已提交记录的区间并集可能完整覆盖查询，但单条记录都达不到比例阈值。
-  // gap===0 是更强的事实证明：没有任何新时间片，不应误判成 partial。
+  // Both conditions must hold before this pass can be skipped:
+  // 1. The intervals are proportionally similar (ratio >= threshold).
+  // 2. There is no meaningful new content to write (gap <= maxUncoveredMs).
+  // If only the ratio passes, content could still be lost; return partial and write incrementally.
+  // Several committed records may jointly cover the query even when no individual record meets the ratio.
+  // gap === 0 is stronger evidence: there is no new time interval, so do not report partial.
   if (gap === 0 || (bestRatio >= threshold && gap <= maxUncoveredMs)) {
     return {
       status: 'covered',
@@ -290,10 +288,10 @@ function findInFlightCovering({
 }
 
 /**
- * 把一次提交写入覆盖记录（纯函数，返回新数组）。
+ * Add a committed segment to the coverage index and return a new array.
  *
- * 只在**提交成功之后**调用。失败、BLOCKED、未提交一律不写——
- * 否则那一段会被误判为已覆盖，用户永久丢掉内容。
+ * Call this only after the note commit succeeds. Failed, BLOCKED, or uncommitted jobs must never be recorded;
+ * otherwise a segment could be classified as covered and permanently omitted from the user's notes.
  */
 function appendCoverage(records = [], { media, targetPath, range, jobId, parentJobId = null, committedAtMs = 0 }) {
   const key = coverageKey({ media, targetPath });
@@ -302,16 +300,16 @@ function appendCoverage(records = [], { media, targetPath, range, jobId, parentJ
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     throw new Error('覆盖记录的时间范围非法');
   }
-  // 同一媒体 + 目标笔记键下的同一 jobId 只记一次。
-  // jobId 本身表示媒体区间，不含目标路径；同一片段写入另一篇笔记时
-  // 必须能为新 coverageKey 单独认账。
+  // Record a jobId only once for the same media and target-note key.
+  // A jobId identifies a media interval but does not include the target path, so writing the same interval
+  // to another note must create a separate entry under its own coverage key.
   if (records.some((record) => record.key === key && record.jobId === jobId)) {
     return records.slice();
   }
   return records.concat([{ key, startMs, endMs, jobId, ...(parentJobId ? { parentJobId } : {}), committedAtMs }]).sort((a, b) => a.startMs - b.startMs);
 }
 
-/** 覆盖记录里该键的全部区间，供 UI/诊断展示。 */
+/** Return all intervals for a coverage key for display in the UI and diagnostics. */
 function coveredRanges(records = [], { media, targetPath }) {
   let key;
   try { key = coverageKey({ media, targetPath }); } catch (e) { return []; }

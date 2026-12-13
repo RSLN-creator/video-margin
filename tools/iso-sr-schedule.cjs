@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * 排期保持的真机验证（#38 的最后一块代码级证据）。
+ * Real-device verification that scheduling data survives regeneration (the final code-level evidence for #38).
  *
- * 前几轮的排期验证都在本地构造的卡片文件上做。这次在真实 SR 插件里：
- *   1. 生成卡片 → 让 SR 收录；
- *   2. 用 SR 自己的评分入口给一张卡打分（产生真实 due 注释）；
- *   3. 重新生成卡片（产品命令）；
- *   4. 再让 SR 收录，确认 SR 仍认这张卡、且它的排期数据没被清掉。
+ * Earlier scheduling checks used locally constructed card files. This probe uses the real SR plugin:
+ *   1. Generate cards and let SR ingest them.
+ *   2. Rate one card through SR's own review entry point, creating a real due annotation.
+ *   3. Regenerate the cards through the product command.
+ *   4. Let SR ingest the file again and confirm that the card is still recognized and its scheduling data remains intact.
  *
- * 不伪造：评分走 SR 的 API，due 注释由 SR 写进文件。
+ * No fabricated state: rating uses the SR API, and SR itself writes the due annotation into the file.
  */
 
 const { listTargets, connect, pickMainTarget, sleep } = require('./cdp-real-course.cjs');
@@ -35,7 +35,7 @@ const RUN = `(async () => {
   const core = dm._osrCore;
   const out = { steps: [] };
 
-  // 1) 建笔记 + 生成卡片
+  // 1) Create the note and generate cards.
   const ex = app.vault.getAbstractFileByPath(${JSON.stringify(NOTE)});
   if (ex) await app.vault.modify(ex, ${JSON.stringify(BODY)});
   else await app.vault.create(${JSON.stringify(NOTE)}, ${JSON.stringify(BODY)});
@@ -49,11 +49,11 @@ const RUN = `(async () => {
   const before = await app.vault.read(app.vault.getAbstractFileByPath(cardsPath));
   out.steps.push({ step: 'generate', markers: (before.match(/<!-- vm-card:/g) || []).length, srComments: (before.match(/<!--SR:/g) || []).length });
 
-  // 2) 用 SR 的评分入口给第一张卡打分
-  //    SR 1.15 通过 _osrCore 的卡片对象与调度器打分；这里用它对外的 review 入口。
+  // 2) Rate the first card through SR's review entry point.
+  //    SR 1.15 rates cards through the card object and scheduler in '_osrCore'; this probe uses its public review entry point.
   let scored = null;
   try {
-    // 找到本 deck 的第一张卡
+    // Find the first card in this deck.
     const walk = (node, depth = 0, acc = []) => {
       if (!node || depth > 6) return acc;
       for (const item of (node.newRepItems || [])) acc.push(item);
@@ -65,7 +65,7 @@ const RUN = `(async () => {
     if (items.length) {
       const card = items[0];
       out.cardShape = Object.keys(card).slice(0, 10);
-      // SR 的调度器：core.scheduler / card.scheduleInfo / nextDue
+      // SR scheduling data: 'core.scheduler', 'card.scheduleInfo', and 'nextDue'.
       const sched = core.scheduler || core._scheduler;
       if (sched && typeof sched.schedule === 'function') {
         await sched.schedule(card, 'good');
@@ -81,7 +81,7 @@ const RUN = `(async () => {
   } catch (e) { scored = 'threw: ' + (e?.message || e); }
   out.steps.push({ step: 'score', via: scored });
 
-  // 3) 重新生成（产品命令），看 SR 注释是否被保留
+  // 3) Regenerate through the product command and verify that SR annotations are preserved.
   await new Promise((r) => setTimeout(r, 600));
   await p.makeReviewCards(file);
   await new Promise((r) => setTimeout(r, 900));
@@ -93,7 +93,7 @@ const RUN = `(async () => {
     srLines: (after.match(/<!--SR:[^>]*-->/g) || []).slice(0, 4),
   });
 
-  // 4) 再同步 SR，确认仍收录
+  // 4) Synchronize SR again and confirm that the card remains indexed.
   await dm.sync();
   await new Promise((r) => setTimeout(r, 1200));
   const walk2 = (node, depth = 0, acc = []) => {

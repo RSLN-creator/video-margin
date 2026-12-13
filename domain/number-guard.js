@@ -1,24 +1,29 @@
 'use strict';
 
 /**
- * 数字兜底：把笔记里"证据没有的数字/年份/计数"标成待核实。
+ * Numeric safeguard: flag numbers, years, and counts that the evidence does not support.
  *
- * 这个模块是什么：**纯函数**。输入草稿与证据文本，输出"哪些数字没有出处"，
- * 并把它们追加进 `uncertainClaims`（不改正文、不改结构）。
+ * This module is a pure function. It accepts a draft and evidence text, reports which
+ * numeric claims have no supporting source, and appends them to `uncertainClaims`
+ * without changing the body or its structure.
  *
- * 为什么需要：提示词要求"不写没证据的数据"，但实测仍会从"两年×三套"推算出
- * "6 道"、把一个场次的年份张冠李戴。措辞管不住，只能按"证据里出现过没有"核对。
+ * Why this exists: the prompt forbids unsupported data, but testing showed the model
+ * still inferred "six problems" from "two years x three sets" and carried a year from
+ * one session into another. Wording alone cannot prevent this; verify each value
+ * against the evidence.
  *
- * 不可违反的约束：
- *   - 只处理**有单位的中文计数与年份**，不碰裸数字（公式里的数字大多合理）；
- *   - 跳过行内代码与 `$…$` 公式，避免把数学内容当成事实断言；
- *   - 只追加待核实项，绝不删除或改写正文；找不到证据就当作"没出处"。
+ * Non-negotiable constraints:
+ *   - Process only Chinese counts with units and years; leave bare numbers alone
+ *     because most numbers in formulas are valid.
+ *   - Skip inline code and formulas so mathematical content is not mistaken for facts.
+ *   - Only append verification claims; never delete or rewrite note content. Values
+ *     with no matching evidence are treated as unsupported.
  */
 
 const YEAR_RE = /((?:19|20)\d{2})\s*年/g;
 const COUNT_RE = /(\d+|[一二三四五六七八九十两]+)\s*(道|套|篇|个|次|年|个月|月|小时|分钟|倍|%)/g;
 
-/** 去掉代码块、行内代码与公式，避免误判。 */
+/** Remove code blocks, inline code, and formulas to avoid false positives. */
 function stripNonProse(markdown) {
   return String(markdown || '')
     .replace(/```[\s\S]*?```/g, '')
@@ -44,7 +49,7 @@ function findNumbers(markdown) {
     found.push({ raw: raw.replace(/\s+/g, ''), kind, context });
   };
   for (const match of prose.matchAll(YEAR_RE)) push(match[1], 'year', match.index || 0);
-  // "2024 年"会被计数规则再抓一次：四位年份已经按年份处理，跳过以免重复。
+  // A four-digit year such as `2024` would also match the count rule; skip it because it has already been processed as a year.
   const isYearCount = (numeral, unit) => unit === '年' && /^(?:19|20)\d{2}$/.test(numeral);
   for (const match of prose.matchAll(COUNT_RE)) {
     if (isYearCount(match[1], match[2])) continue;
@@ -54,8 +59,8 @@ function findNumbers(markdown) {
 }
 
 /**
- * 证据里有没有这个数字：年份看四位数字，计数看数字本身（中文数字原样比对）。
- * 证据里的"四五个月前"这类模糊表达不算出处——它们对不上确定的计数。
+ * Check whether the value appears in the evidence: match years as four-digit numbers and counts by their exact numeric text (including Chinese numerals).
+ * Vague evidence such as "four or five months ago" does not establish a source because it cannot support a definite count.
  */
 function evidenceHas(evidenceText, item) {
   const text = String(evidenceText || '');
@@ -66,8 +71,8 @@ function evidenceHas(evidenceText, item) {
 }
 
 /**
- * @param {object} draft 解析后的草稿（含 markdown 与 uncertainClaims）
- * @param {string} evidenceText 本段证据原文（字幕/转写）
+ * @param {object} draft Parsed draft, including Markdown and `uncertainClaims`.
+ * @param {string} evidenceText Original evidence text for this segment (captions/transcription).
  * @param {{maxClaims?:number}} [options]
  * @returns {{draft:object, flagged:Array, added:number}}
  */
@@ -92,6 +97,15 @@ function annotateUnsupportedNumbers(draft, evidenceText, { maxClaims = 5 } = {})
     });
     added += 1;
   }
-  // 文末标签不够：正文里那句确定性结论仍在。给每个未核实的数字加内联标记，  // 让读者在原句上就看到"这个数没有出处"，而不是读到结尾才发现。  let marked = markdown;  for (const item of unsupported) {    const parts = /^(\d+|[一二三四五六七八九十两]+)(.*)$/.exec(item.raw);    const pattern = parts ? new RegExp(parts[1] + '\\s*' + parts[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') : null;    marked = pattern ? marked.replace(pattern, (hit) => `${hit}〔未核实〕`) : marked.split(item.raw).join(`${item.raw}〔未核实〕`);  }  return { draft: { ...draft, markdown: marked, uncertainClaims: claims }, flagged: unsupported, added };}
+  // The end-of-note list is not sufficient because the unsupported assertion remains in the body. Add an inline marker to each unverified number,
+  // so readers see that the value is unsupported at the original sentence instead of discovering it only at the end.
+  let marked = markdown;
+  for (const item of unsupported) {
+    const parts = /^(\d+|[一二三四五六七八九十两]+)(.*)$/.exec(item.raw);
+    const pattern = parts ? new RegExp(parts[1] + '\\s*' + parts[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') : null;
+    marked = pattern ? marked.replace(pattern, (hit) => `${hit}〔未核实〕`) : marked.split(item.raw).join(`${item.raw}〔未核实〕`);
+  }
+  return { draft: { ...draft, markdown: marked, uncertainClaims: claims }, flagged: unsupported, added };
+}
 
 module.exports = { findNumbers, evidenceHas, annotateUnsupportedNumbers, stripNonProse };

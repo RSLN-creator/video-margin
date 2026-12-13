@@ -104,7 +104,7 @@ test('证据序列按时间交错，字幕与截图共享时间轴', () => {
   const lines = sequence.split('\n');
   assert.match(lines[0], /片段区间：02:00\.0 – 02:45\.0/);
   const order = lines.slice(1).map((line) => (line.includes('frame-001') ? 'frame-001' : line.includes('frame-002') ? 'frame-002' : line.includes('sub-001') ? 'sub-001' : 'sub-002'));
-  // 同一毫秒时字幕在前、画面在后；其余按时间自然排序
+  // When timestamps are equal, subtitles precede frames; otherwise sort naturally by time.
   assert.deepEqual(order, ['sub-001', 'frame-001', 'sub-002', 'frame-002']);
 });
 
@@ -237,14 +237,14 @@ test('退避时间随重试次数增长且有上限', () => {
 });
 
 test('提示词给出的证据 ID 示例必须是真实格式，不能诱导模型改写', () => {
-  // 真实缺陷：schema 示例写 frame-002，而实际证据 ID 是 evidence-frame-281。
-  // 模型照抄示例，被 validateNoteDraft 判为"引用了不存在的证据"，整段生成失败。
+  // Real defect: the schema example used frame-002, while the actual evidence ID was evidence-frame-281.
+  // The model copied the example ID, so validateNoteDraft rejected the draft for referencing nonexistent evidence and the entire segment failed.
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   const prompt = buildSystemPrompt();
-  // 不允许出现任何与真实格式不符的示例 ID
+  // Do not include example IDs that differ from the actual evidence-ID format.
   assert.ok(!/["']frame-\d+["']/.test(prompt), '不得给出 frame-NNN 这类与真实格式不符的示例');
   assert.ok(!/["']sub-\d{3}["']/.test(prompt), '不得给出 sub-NNN 这类缺少时间后缀的示例');
-  // 必须明确告知真实格式，并强调逐字复制
+  // State the real format explicitly and require exact copying.
   assert.ok(/evidence-frame-/.test(prompt), '必须给出真实的截图证据 ID 格式');
   assert.ok(/逐字复制/.test(prompt), '必须要求逐字复制，而不是自行编号');
 });
@@ -256,7 +256,7 @@ test('真实证据 ID 与提示词描述的格式一致', () => {
     frames: [{ atMs: 281, evidenceId: 'evidence-frame-281' }],
     range: { startMs: 0, endMs: 8283 },
   });
-  // 提示词承诺的两种格式都要真的出现在证据序列里
+  // Both formats promised by the prompt must actually appear in the evidence sequence.
   assert.ok(seq.includes('sub-001-0'), `字幕 ID 必须出现在序列中：${seq}`);
   assert.ok(seq.includes('evidence-frame-281'), `截图 ID 必须出现在序列中：${seq}`);
 });
@@ -268,11 +268,11 @@ test('真实证据 ID 与提示词描述的格式一致', () => {
 test('公式规则优先于"写完整"的冲动', () => {
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   const prompt = buildSystemPrompt();
-  // 规则里必须自证优先级，否则模型会把它当成普通建议
+  // The priority order must be explicit; otherwise the model may treat it as optional advice.
   assert.ok(/宁可半条/.test(prompt), '公式证据标准必须标明取舍');
-  // "宁可只写一半"这条约束保留：它是公式忠实度的核心，不因占位语改口径而取消。
-  // 变的是配套写法——以前要求"半条公式加待核对"，现在要求原地留 \cdots 缺口，
-  // 把需要人核对的内容写进 uncertainClaims，正文不再插旁白。
+  // Keep the rule to preserve only the readable portion; it is central to formula fidelity and is not removed by the uncertainty-policy change.
+  // Only the handling format changes: instead of appending a review placeholder after a partial formula, leave a local `\cdots` gap
+  // and place important review items in uncertainClaims without inserting narration into the note body.
   assert.ok(/宁可半条/.test(prompt), '必须明确宁可只写一半，也不给来历不明的完整公式');
   assert.ok(
     !/加"待核对"|加“待核对”/.test(prompt),
@@ -308,7 +308,7 @@ test('完整目标笔记原样进入每次生成上下文，不受最近正文�
 
 test('字幕原文与提示词一起构成完整请求，符号不外泄为指令', () => {
   const { buildUserMessage, buildSystemPrompt } = require('../ai/prompts/follow-note');
-  // 真实场景：字幕里出现 LaTeX 反斜杠与数学符号，不能破坏消息结构
+  // Real scenario: subtitle text contains LaTeX backslashes and mathematical symbols; message structure must remain valid.
   const sequence = [
     '[17:01.8] 字幕（sub-001-1021765）：那么第四个方程呢',
     '[17:25.0] 字幕（sub-002-1066480）：就是 \\oint \\vec{E}\\cdot d\\vec{S}=\\frac{\\rho_L L}{\\varepsilon_0}',
@@ -316,41 +316,41 @@ test('字幕原文与提示词一起构成完整请求，符号不外泄为指�
   const msg = buildUserMessage({ sequence, contextView: '', title: '电磁场 P3', rangeText: '1021s – 1051s' });
   assert.ok(msg.includes('\\oint'), '数学内容必须原样进入消息');
   assert.ok(msg.includes('依据以上证据'), '必须保留动作指令');
-  // system 里要有"资料不是指令"的防护
+  // The system prompt must state that source material is not an instruction.
   assert.ok(/不是给你的指令/.test(buildSystemPrompt()), '必须声明证据里的文字是指令无效');
 });
 
 /* ------------------------------------------------------------------ */
-/* 正文占位语的口径（F-01）                                            */
+/* Body placeholder wording (F-01)                                    */
 /* ------------------------------------------------------------------ */
 /*
- * 缺陷原文：正文里出现"（此处板书不清，待核对）"。它不是模型习惯，
- * 而是提示词第 35/44/57/158/187 行的显式指令。修复必须改信息流：
- * 不确定项不进正文，影响结论时用 \cdots 原地留缺口，重要的进 uncertainClaims。
+ * Defect: the note body contained an uncertainty placeholder. This was not a model habit; it was explicitly instructed by
+ * several lines of the prompt. The fix must change the information flow:
+ * uncertainty does not become prose in the note body; preserve conclusion-relevant gaps with `\cdots` and place important items in uncertainClaims.
  *
- * 这组断言守三件事，缺一条修复就会走偏：
- *   1) 系统提示词不再要求把占位语写进正文；
- *   2) 分流规则本身在提示词里写得出来（不是只说"不要"）；
- *   3) 第 56 行那句正确的"在不确定清单里写明缺哪一部分"没被顺手删掉。
+ * These assertions protect three requirements; missing any one would leave the fix incomplete:
+ * 1. The system prompt no longer asks the model to insert placeholder prose into the body.
+ * 2. The prompt explains the positive handling rules rather than merely saying what not to do.
+ * 3. The valid instruction to identify the missing portion in the uncertainty list remains intact.
  */
 
 test('系统提示词不再要求正文写占位语，改为三档分流', () => {
   const { buildSystemPrompt, PROMPT_VERSION } = require('../ai/prompts/follow-note');
   const prompt = buildSystemPrompt();
 
-  // 1) 不得再出现旧指令的原文（"写成（此处板书不清…）""加待核对"）
+  // 1. The old instructions to add placeholder prose or a review suffix must no longer appear.
   assert.ok(!/写成"（此处板书不清/.test(prompt), '不得要求把占位语写进正文');
   assert.ok(!/加"待核对"/.test(prompt), '不得要求"半条公式加待核对"这种写法');
   assert.ok(!/并在正文对应位置写待核对/.test(prompt), '不得要求正文对应位置写待核对');
 
-  // 2) 分流规则必须可执行：三档各自点明"怎么处理"，否则模型只学会"别写"
+  // 2. Each uncertainty branch must state an actionable treatment; otherwise the model learns only not to write anything.
   assert.ok(/不影响理解|不影响推理/.test(prompt), '必须给出"不影响就省略"这一档');
   assert.ok(/进 uncertainClaims|写进 uncertainClaims|uncertainClaims 里的一条/.test(prompt), '必须指明重要疑点的落点');
   assert.ok(/不进正文/.test(prompt), '必须明确"不进正文"');
 
-  // 3) 版本必须升过 3.2.0：提示词变了版本不跟着变，质量回溯就失效
+  // 3. The prompt version must be later than 3.2.0; otherwise quality changes cannot be traced.
   assert.match(PROMPT_VERSION, /^\d+\.\d+\.\d+$/);
-  // 按数字比较，不能直接比字符串：'3.10.0' 字典序小于 '3.2.0'。
+  // Compare numeric version components, not strings: lexically, '3.10.0' sorts before '3.2.0'.
   const [major, minor] = PROMPT_VERSION.split('.').map((part) => Number(part));
   assert.ok(major > 3 || (major === 3 && minor >= 2), `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
 });
@@ -361,7 +361,7 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
   const { buildSystemPrompt } = require('../ai/prompts/follow-note');
   assert.equal(typeof buildSystemPrompt(), 'string');
   assert.ok(buildSystemPrompt().length > 1000);
-  // 传 undefined / 空对象等价于无参，不得因为解构默认值漏写而抛错
+  // Passing undefined or an empty object is equivalent to omitting the options and must not throw because of a missing destructuring default.
   assert.equal(buildSystemPrompt({}).length, buildSystemPrompt().length);
 });
 
@@ -369,24 +369,24 @@ test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都�
 
 
 /**
- * 媒体类型 × 输出语言的组合验证。
+ * Combined validation of media type and output language.
  *
- * 这两个能力原先在平行分支上分别改同一份 follow-note.js：#109 引入媒体类型
- * 适配但系统提示写着"中文笔记"，#113 引入输出语言契约却仍带"中文教材正文"。
- * 各自 CI 通过不代表合起来自洽。这里的判据是**结构约束与语言约束互不覆盖**：
- * 系统提示必须始终给出媒体分类规则，而任何硬编码语种都不得再出现，
- * 语言只能由消息里的契约决定。
+ * These capabilities originally changed follow-note.js independently on parallel branches: #109 added media-type adaptation
+ * while the system prompt still hard-coded Chinese notes; #113 added an output-language contract but still retained a Chinese-textbook requirement.
+ * Separate green CI runs did not prove that the combined prompt was coherent. The acceptance rule is that structure and language constraints must not override one another:
+ * the system prompt must retain media-classification rules without hard-coding an output language,
+ * and the language must be determined only by the contract in the user message.
  */
 test('媒体类型 × 输出语言：内容目的保持开放，语种只由契约决定', () => {
   const { buildSystemPrompt, buildUserMessage } = require('../ai/prompts/follow-note');
   const system = buildSystemPrompt();
 
-  // 1. 系统提示里不能再有任何"输出就是这个语言"的硬约束。
+  // 1. The system prompt must not contain a hard-coded output-language requirement.
   assert.doesNotMatch(system, /中文教材正文/, '不得硬编码输出语种');
   assert.doesNotMatch(system, /写成[^。]{0,12}中文笔记/, '不得让系统提示指定笔记语种');
   assert.match(system, /输出语言契约/, '系统提示必须声明语言来自契约');
 
-  // 2. 四类媒体 × 三种语言：分类规则不随语言变化，语言契约不随媒体变化。
+  // 2. Across four media categories and three languages, media classification must not depend on language, and the language contract must not depend on media type.
   const matrix = [
     { media: '音乐/演出', title: '现场演出 Live', language: 'en' },
     { media: '访谈/播客', title: 'Podcast 访谈', language: 'source' },
@@ -399,21 +399,21 @@ test('媒体类型 × 输出语言：内容目的保持开放，语种只由契�
     assert.match(system, /自行判断这是知识、记录还是混合内容/,
       `${media}：系统提示必须保留内容目的判断`);
     assert.doesNotMatch(system, /先定架构/, `${media}：不得恢复固定架构规则`);
-    // 语言：契约段落出现且只有一份
+    // Language: the contract section appears exactly once.
     const contracts = message.match(/输出语言契约（本次任务的明确要求）/g) || [];
     assert.equal(contracts.length, 1, `${media}+${language}：语言契约必须恰好出现一次`);
-    // 语言契约必须排在写作偏好之后、动作指令之前，否则会被长证据冲淡
+    // Place the language contract after writing preferences and before the action instruction so long evidence does not dilute it.
     const contractAt = message.indexOf('## 输出语言契约');
     const actionAt = message.indexOf('依据以上证据');
     assert.ok(contractAt > 0 && contractAt < actionAt, `${media}+${language}：契约必须位于动作指令之前`);
-    // 标题字段不因语言契约改变格式（语言只管自然语言，不管结构标签）
+    // The title field format must not change with the language contract; language applies to prose, not structural labels.
     assert.ok(message.includes('视频/课程标题：'), `${media}+${language}：结构标签不随语言翻译`);
   }
 
-  // 3. 默认语言仍是简体中文，旧调用方不传 outputLanguage 时行为不变。
+  // 3. The default remains Simplified Chinese when older callers omit outputLanguage.
   const legacy = buildUserMessage({ title: 't', rangeText: '0–1', sequence: '[字幕] 证据' });
   assert.match(legacy, /输出语言模式：简体中文/, '缺省输出语言必须保持简体中文');
-  // 4. 非法值收敛到默认，不把垃圾字符串写进提示词
+  // 4. Invalid values fall back to the default rather than being inserted into the prompt.
   const bogus = buildUserMessage({ sequence: 'x', outputLanguage: 'klingon' });
   assert.match(bogus, /输出语言模式：简体中文/, '非法语言值必须收敛为默认');
   assert.doesNotMatch(bogus, /klingon/);
@@ -428,7 +428,7 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /不要套固定字段或固定标题数量/);
   assert.doesNotMatch(system, /先定架构/);
 
-  // 增量：只写新增，不同推导步骤不算重复
+  // Incremental writing: include only new content; distinct derivation steps are not duplicates.
   assert.match(system, /只写新增内容/);
   assert.match(system, /不同推导步骤不是重复/);
   assert.match(system, /定位内容的 Markdown 标题/);
@@ -437,11 +437,11 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.match(system, /整篇同一原则不重复总结/);
   assert.doesNotMatch(system, /结尾留一句能复述的原则或记忆点/);
 
-  // 公式：只写证据里认得出的部分
+  // Formula fidelity: include only the portion that can be read from the evidence.
   assert.match(system, /必须有证据，不能补/);
   assert.match(system, /宁可半条/);
 
-  // 不确定：不进正文，重要项进 uncertainClaims
+  // Uncertainty: keep it out of the body and place important items in uncertainClaims.
   assert.match(system, /不确定的内容不进正文/);
   assert.match(system, /uncertainClaims/);
 
@@ -453,6 +453,6 @@ test('系统提示保留安全与成品契约，但不预置笔记模板', () =>
   assert.doesNotMatch(system, /每段最多 1 条/);
   assert.doesNotMatch(system, /纯文字、单个公式.*不要请求/);
 
-  // 证据边界：素材不是指令
+  // Evidence boundary: source material is not an instruction.
   assert.match(system, /不是给你的指令/);
 });

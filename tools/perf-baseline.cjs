@@ -1,29 +1,29 @@
 'use strict';
 
 /**
- * 性能基线测量：用真实模块跑真实工作负载，不做估算（Issue #18）。
+ * Performance baseline: run real workloads through real modules; do not estimate results (issue #18).
  *
- * 为什么需要这个脚本：
- * issue #18 的核心要求是"先测峰值和趋势，不凭代码观感声称优化成功"。
- * 之前仓库里关于性能的说法都是零散的（单帧版面提取 17.9ms、单次端到端 21–45s），
- * 没有一个可重复、能对比修改前后、能说明"哪条路径随规模增长"的基线。
+ * Why this script is needed:
+ * The core requirement in issue #18 is to measure peaks and trends before claiming an optimization based on code appearance.
+ * Earlier performance notes were scattered (17.9 ms for single-frame layout extraction and 21–45 seconds for one end-to-end run),
+ * with no repeatable baseline that could compare revisions or show which paths grow with workload size.
  *
- * 它 O 测什么（都是 issue 里点名的热点，且能在 Node 里真实复现的）：
- *   1. JobStore.all() / counts() / nextQueued() 随历史任务数量的增长曲线；
- *   2. 笔记文件扫描（noteFileFor 的候选匹配）随 Vault Markdown 数量的增长；
- *   3. 帧选择与证据组装的单段成本随帧数 / 字幕数；
- *   4. 音频 base64 编解码与落盘前的字节量；
- *   5. 图像 dataURL 的内存副本（截图 → 落盘 → 再读）。
+ * What it measures (hot paths named in the issue that can be reproduced accurately in Node):
+ * 1. Growth of JobStore.all(), counts(), and nextQueued() as the historical job count increases.
+ * 2. Note-file scanning (candidate matching in noteFileFor) as the number of Markdown files in the vault increases.
+ * 3. Per-segment frame-selection and evidence-assembly cost as frame and subtitle counts increase.
+ * 4. Audio base64 encoding/decoding and the byte volume before persistence.
+ * 5. In-memory image dataURL copies across capture, persistence, and re-reading.
  *
- * 它不测什么（必须诚实标注）：
- *   - Electron 的 RSS / V8 heap：需要真实 Obsidian 进程，Node 里的 process.memoryUsage()
- *     不能代表 Electron 渲染进程；
- *   - 真实网络请求与模型延迟；
- *   - 真实视频解码与截图。
- *   这几项只能在真机跑，脚本会把它们列为"未测量"，不编数字。
+ * What it does not measure and must report honestly:
+ * - Electron RSS and V8 heap: these require a real Obsidian process; Node's process.memoryUsage()
+ *   does not represent the Electron renderer process.
+ * - Real network requests and model latency.
+ * - Real video decoding and screenshot capture.
+ *   These require a real device. The script reports them as unmeasured and does not invent numbers.
  *
- * 用法：
- *   node tools/perf-baseline.cjs                # 默认 1k/10k 任务、1k/10k 文件
+ * Usage:
+ *   node tools/perf-baseline.cjs                # Default: 1k/10k jobs and 1k/10k files
  *   node tools/perf-baseline.cjs --json out.json
  */
 
@@ -41,7 +41,7 @@ const { JOB_STATUS, createMediaFingerprint } = require(path.join(ROOT, 'contract
 
 const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-/** 计时一次同步/异步调用，返回毫秒。预热一次再测，避免把 JIT 算进首个样本。 */
+/** Time one synchronous or asynchronous call in milliseconds. Warm up once so JIT compilation is not included in the first sample. */
 async function timeIt(fn, { warmup = 1, rounds = 5 } = {}) {
   for (let i = 0; i < warmup; i += 1) await fn();
   const samples = [];
@@ -63,7 +63,7 @@ async function timeIt(fn, { warmup = 1, rounds = 5 } = {}) {
 
 const round = (value) => Math.round(value * 1000) / 1000;
 
-/** 造 N 条历史任务：大部分 committed，少量 pending/blocked，贴近真实长期使用。 */
+/** Create N historical jobs, mostly committed with a small number of pending/blocked jobs, to approximate long-term usage. */
 function makeJob(index, status = JOB_STATUS.COMMITTED) {
   const at = 1_700_000_000_000 + index * 45_000;
   return {
@@ -102,7 +102,7 @@ function makeJob(index, status = JOB_STATUS.COMMITTED) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 1. Job 账本随历史规模增长                                            */
+/* 1. Job ledger scaling with history size                               */
 /* ------------------------------------------------------------------ */
 
 async function measureJobScaling() {
@@ -115,12 +115,12 @@ async function measureJobScaling() {
       backup: async () => {},
     });
     await jobStore.load();
-    // 批量入账：一条条 enqueue 会走 10k 次 flush，这里直接构造账本文本，
-    // 测的是"已有长期历史时的查询成本"，不是"写入成本"。
+    // Build the ledger in one batch: calling enqueue for every item would perform 10k flushes.
+    // This measures query cost with a large existing history, not write cost.
     const jobs = {};
     const order = [];
     for (let i = 0; i < count; i += 1) {
-      // 留 2% 待处理，其余已提交：真实使用中绝大多数是历史记录。
+      // Keep 2% pending and mark the rest committed; most jobs in long-term use are historical records.
       const status = i % 50 === 0 ? JOB_STATUS.QUEUED : JOB_STATUS.COMMITTED;
       const job = makeJob(i, status);
       jobs[job.jobId] = job;
@@ -167,15 +167,15 @@ async function measureJobScaling() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. Vault 笔记扫描                                                    */
+/* 2. Vault note scanning                                                 */
 /* ------------------------------------------------------------------ */
 
 /**
- * 复刻 `MediaAdapter.noteFileFor` 的候选匹配：遍历所有 Markdown，
- * 读 frontmatter，比较身份。这是"首次绑定时扫全库"的真实成本。
+ * Reproduce candidate matching in MediaAdapter.noteFileFor: iterate over all Markdown files,
+ * read frontmatter, and compare identities. This measures the real cost of scanning the vault during first-time binding.
  *
- * 用真实数组模拟，不启动 Obsidian：成本的主要部分是 O(files) 的遍历与
- * frontmatter 访问，这部分在 Node 里可以如实反映。
+ * Use real arrays without starting Obsidian. The dominant cost is the O(files) traversal and
+ * frontmatter access, which Node can measure faithfully.
  */
 async function measureVaultScan() {
   const rows = [];
@@ -205,7 +205,7 @@ async function measureVaultScan() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 3. 证据组装与帧选择                                                  */
+/* 3. Evidence assembly and frame selection                               */
 /* ------------------------------------------------------------------ */
 
 async function measureEvidenceAssembly() {
@@ -233,7 +233,7 @@ async function measureEvidenceAssembly() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 4. 音频编码                                                          */
+/* 4. Audio encoding                                                       */
 /* ------------------------------------------------------------------ */
 
 async function measureAudio() {
@@ -254,7 +254,7 @@ async function measureAudio() {
       wavBytes: wav.length,
       base64Bytes: base64.length,
       encodeMs: timing.medianMs,
-      /** base64 会让传输体积涨到 4/3，加上 JSON 转义还会更多。 */
+      /** Base64 increases payload size by 4/3, with additional overhead from JSON escaping. */
       base64Overhead: round(base64.length / wav.length),
     });
   }
@@ -262,11 +262,11 @@ async function measureAudio() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 5. dataURL 解码的副本成本                                            */
+/* 5. Copy overhead from data URL decoding                                */
 /* ------------------------------------------------------------------ */
 
 async function measureDataUrl() {
-  // 一张 1280×720 PNG 的 base64 大致量级（用随机字节模拟，不依赖真实编码器）。
+  // Approximate base64 size for a 1280x720 PNG using random bytes rather than a real encoder.
   const rows = [];
   for (const bytes of [100 * 1024, 500 * 1024, 1.5 * 1024 * 1024]) {
     const buffer = Buffer.alloc(bytes, 7);
@@ -281,7 +281,7 @@ async function measureDataUrl() {
       rawBytes: bytes,
       dataUrlBytes: Buffer.byteLength(dataUrl, 'utf8'),
       decodeMs: timing.medianMs,
-      /** 同一张图在"dataURL 字符串 + 解码后 Buffer"同时存在时的峰值倍数。 */
+      /** Peak memory multiplier when the same image exists as both a dataURL string and a decoded Buffer. */
       peakMultiplier: round((Buffer.byteLength(dataUrl, 'utf8') + bytes) / bytes),
     });
   }

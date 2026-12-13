@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 分段边界证据：只判断切点形态，不修改分段。
+ * Segment-boundary evidence: classify the cut shape only; never modify segmentation.
  */
 
 const assert = require('node:assert/strict');

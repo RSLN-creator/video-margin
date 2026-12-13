@@ -1,21 +1,21 @@
 'use strict';
 
 /**
- * 视觉裁切的**多帧批量验收**（Issue #17 的 20 样本要求的第一步）。
+ * **Multi-frame batch acceptance** for visual cropping (the first step toward Issue #17's 20-sample requirement).
  *
- * issue 要求「至少 20 个真实课程帧样本覆盖数学推导 / 物理例题+图 / 电路题 /
- * 坐标图 / 板书课件 / 播放器 UI 遮挡」，并人工确认完整性。
+ * The issue requires at least 20 real course-frame samples covering mathematical derivations, physics examples with figures, circuit problems,
+ * coordinate plots, board/course slides, and player UI occlusion, followed by manual completeness review.
  *
- * 这个脚本做它能在程序里做的那一半：
- *   - 批量跑真实帧（隔离库 _assets 里已有的真实截图）；
- *   - 对每个结果记录：候选数、选中尺度、裁切尺寸、像素面积占比、
- *     是否回退整帧、是否被 UI 遮挡判定拒绝；
- *   - 把裁切图落到诊断目录，供人工逐张判读（人工那一步不能自动化）。
+ * This script performs the part that can be automated:
+ *   - Run real frames in batches, using screenshots already stored under '_assets' in the isolated vault.
+ *   - For each result, record the candidate count, selected scale, crop dimensions, pixel-area ratio,
+ *     whether the full-frame fallback was used, and whether UI-occlusion checks rejected the candidate.
+ *   - Write crops to a diagnostic directory for individual human review; this review step cannot be automated.
  *
- * 不做：不声称"通过完整性验收"。程序只能给出可判读的材料与客观指标，
- * 「题干和图是否都在」必须人看。
+ * Limitation: do not claim that the crops have passed completeness acceptance. The program can provide reviewable artifacts and objective measurements,
+ * but a person must verify whether both the problem statement and its figure are present.
  *
- * 用法：node tools/visual-batch-probe.cjs [--limit 24]
+ * Usage: 'node tools/visual-batch-probe.cjs [--limit 24]'
  */
 
 const fs = require('node:fs');
@@ -41,10 +41,10 @@ const LIMIT = (() => {
     const bridge = plugin.pipeline2?.coordinator?.visualBridge;
     const coord = bridge?.visualCoordinator;
     const out = { bridgeEnabled: bridge?.enabled ?? null, rows: [], errors: [] };
-    // 接口签名以真实协调器为准（与 visual-chain-probe 一致）：
-    //   bridge.layoutExtractor({ buffer, mime, evidenceId }) → 版面
-    //   coord.plan({}, { frames }, { layouts, evidence })  → 候选
-    //   coord.cropper.crop({ buffer, rect, mime })        → 像素
+    // Use the real coordinator's API signatures (consistent with 'visual-chain-probe'):
+    //   'bridge.layoutExtractor({ buffer, mime, evidenceId })' → layout data.
+    //   'coord.plan({}, { frames }, { layouts, evidence })' → candidates.
+    //   'coord.cropper.crop({ buffer, rect, mime })' → image pixels.
     if (typeof bridge?.layoutExtractor !== 'function') { out.errors.push('缺少 layoutExtractor'); return out; }
     if (typeof coord?.plan !== 'function') { out.errors.push('缺少 visualCoordinator.plan'); return out; }
     if (typeof coord?.cropper?.crop !== 'function') { out.errors.push('缺少 cropper.crop'); return out; }
@@ -60,7 +60,7 @@ const LIMIT = (() => {
       try {
         const buffer = Buffer.from(await app.vault.readBinary(f));
         const mime = 'image/' + (f.extension === 'jpg' ? 'jpeg' : f.extension);
-        // 1) 版面提取（真实 canvas 解码 + 版面分析）
+        // 1) Layout extraction (real canvas decoding and layout analysis).
         const extracted = await bridge.layoutExtractor({ buffer, mime, evidenceId: f.path });
         const layout = extracted?.layout ?? extracted;
         row.layout = layout ? {
@@ -72,7 +72,7 @@ const LIMIT = (() => {
         } : null;
         if (!layout) { row.skipped = '版面提取返回空'; out.rows.push(row); continue; }
 
-        // 2) 候选规划（含本轮新增的 pair 尺度）
+        // 2) Candidate planning (including the new pair scale).
         const planInfo = await coord.plan({}, {
           frames: [{ evidenceId: 'probe', atMs: 0, path: f.path, sha256: null }],
         }, {
@@ -89,7 +89,7 @@ const LIMIT = (() => {
         row.topScore = top?.score ?? null;
         if (!top?.region) { row.skipped = '无候选区域'; out.rows.push(row); continue; }
 
-        // 3) 真实裁切（rect 由归一化坐标 × 帧尺寸得来）
+        // 3) Perform the actual crop ('rect' is derived from normalized coordinates multiplied by frame dimensions).
         const region = top.region;
         const rect = {
           x: Math.round(region.x * region.frameWidth),
