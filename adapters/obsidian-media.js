@@ -420,7 +420,7 @@ class MediaAdapter {
         title = wv.getTitle() || '';
       } catch (error) {
         // Continue to the next title source when this read fails; retain diagnostics to distinguish a genuinely missing title from a metadata-read failure.
-        a failed read, which may indicate a host-version compatibility issue.
+        // a failed read, which may indicate a host-version compatibility issue.
         this.recordDiagnostic('metaWarnings', { field: 'title', error });
       }
     }
