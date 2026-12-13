@@ -350,7 +350,7 @@ function detectPlayerBars(rows, rowLuma, width, height, contentBox, options) {
 
   /** Whether the row spans nearly the full frame; banners and controls have high horizontal coverage. */
   const spansWidth = (y) => {
-    // 用Row edge strength与内容区的差异近似：横幅行与内容行的强度分布不同，
+    // Approximate this by comparing row edge strength with the content area; banner rows and content rows have different strength distributions.
     // but a more robust criterion is a sustained difference between the row's overall luminance and the content area.
     return Math.abs(rowLuma[y] - contentLuma) >= lumaGap;
   };
