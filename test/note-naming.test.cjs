@@ -62,7 +62,7 @@ test('模板占位符都能替换，{{part}} 只对分 P 视频有值', () => {
 });
 
 test('模板里写错占位符时回退到标题，不产出语义不明的文件名', () => {
-  // Blindly replacing `{{titel}} 课` would produce only `课`, which is not identifiable
+  // Blindly replacing `{{titel}} lesson` would produce only `lesson`, which is not identifiable
   // and looks like a plugin failure. Falling back to the title is predictable.
   assert.equal(
     noteNameFor({ key: `${BV}#p3`, title: TITLE }, { template: '{{titel}} 课' }),
@@ -150,7 +150,7 @@ test('库内视频在 per-course 下不追加课程号（它本来就没有分�
 
 /**
  * Parts in the same Bilibili course often share an identical title; for example, P3 and
- * P4 may both be named `第三章 恒定电流`. Title-only naming creates a collision, and the
+ * P4 may both be named `Chapter 3: Constant Current`. Title-only naming creates a collision, and the
  * second file receives `(2)`, leaving users unable to tell which part each note belongs to.
  *
  * Add the part number only when a real collision occurs. Existing notes keep their names
