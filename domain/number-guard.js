@@ -105,6 +105,15 @@ function annotateUnsupportedNumbers(draft, evidenceText, { maxClaims = 5 } = {})
     });
     added += 1;
   }
-  // The end-of-note list is not sufficient because the unsupported assertion remains in the body. Add an inline marker to each unverified number,  // so readers see that the value is unsupported at the original sentence instead of discovering it only at the end.  let marked = markdown;  for (const item of unsupported) {    const parts = /^(\d+|[一二三四五六七八九十两]+)(.*)$/.exec(item.raw);    const pattern = parts ? new RegExp(parts[1] + '\\s*' + parts[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') : null;    marked = pattern ? marked.replace(pattern, (hit) => `${hit}〔未核实〕`) : marked.split(item.raw).join(`${item.raw}〔未核实〕`);  }  return { draft: { ...draft, markdown: marked, uncertainClaims: claims }, flagged: unsupported, added };}
+  // The end-of-note list is not sufficient because the unsupported assertion remains in the body. Add an inline marker to each unverified number,
+  // so readers see that the value is unsupported at the original sentence instead of discovering it only at the end.
+  let marked = markdown;
+  for (const item of unsupported) {
+    const parts = /^(\d+|[一二三四五六七八九十两]+)(.*)$/.exec(item.raw);
+    const pattern = parts ? new RegExp(parts[1] + '\\s*' + parts[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g') : null;
+    marked = pattern ? marked.replace(pattern, (hit) => `${hit}〔未核实〕`) : marked.split(item.raw).join(`${item.raw}〔未核实〕`);
+  }
+  return { draft: { ...draft, markdown: marked, uncertainClaims: claims }, flagged: unsupported, added };
+}
 
 module.exports = { findNumbers, evidenceHas, annotateUnsupportedNumbers, stripNonProse };
