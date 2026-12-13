@@ -30,15 +30,15 @@ const {
   normalizeTranscripts,
 } = require('../contracts');
 
-/** 笔记内容摘要：用于确认"生成前的正文"与"提交时的正文"是同一份。 */
+/** Hash the note body to verify that the pre-generation snapshot still matches at commit time. */
 const digest = (text) => createHash('sha256').update(String(text ?? '').replace(/\r\n/g, '\n')).digest('hex');
-/** 半开区间判断：只保留与某个真实新增时间片相交的证据。 */
+/** Test interval overlap using half-open ranges so only evidence intersecting a new content slice is retained. */
 function intersectsRanges(startMs, endMs, ranges) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return false;
   return ranges.some((range) => startMs < range.endMs && endMs > range.startMs);
 }
 
-/** 同图多次出现时，仅保留落在本次新增时间片中的原始出现时间。 */
+/** Keep original timestamps for repeated image appearances only when they fall inside the newly added time slice. */
 function samplesInRanges(samples, ranges) {
   return (Array.isArray(samples) ? samples : []).flatMap((sample) => {
     if (!sample || !Number.isSafeInteger(sample.t) || sample.t < 0) return [];
@@ -53,13 +53,13 @@ function samplesInRanges(samples, ranges) {
   }).sort((a, b) => a.t - b.t);
 }
 
-/** 字幕/ASR 只保留与新增区间相交的整条证据；跨边界 cue 保留原文与原始时间。 */
+/** Keep subtitle/ASR cues that overlap the new range; preserve original text and timestamps for cues crossing a boundary. */
 function timedEvidenceInRanges(items, ranges) {
   return (Array.isArray(items) ? items : []).filter((item) =>
     intersectsRanges(Number(item?.startMs), Number(item?.endMs), ranges));
 }
 
-/** 持久化树不允许共享对象引用；为每个字段建立独立的纯数据快照。 */
+/** Clone each field into a plain-data snapshot because the persisted tree rejects shared object references. */
 function copyMediaRanges(ranges) {
   return (Array.isArray(ranges) ? ranges : []).map((range) => ({
     startMs: range.startMs,
@@ -82,7 +82,7 @@ function copyAudioSegments(segments) {
 const DEFAULT_RETRY_BACKOFF_MS = 800;
 const MAX_RETRY_BACKOFF_MS = 30_000;
 
-/** 证据缺失：不是"暂时读不到"，而是记录里的引用已经对不上磁盘。 */
+/** Missing evidence means a referenced asset no longer exists on disk, not merely that it is temporarily unavailable. */
 class EvidenceUnavailable extends Error {
   constructor(message, blockReason = BLOCK_REASON.EVIDENCE_MISSING) {
     super(message);
@@ -92,11 +92,11 @@ class EvidenceUnavailable extends Error {
 }
 
 /**
- * 属于"环境暂时不可用"的错误种类：任务本身没坏，重试可能成功。
+ * This error represents a temporarily unavailable environment; the job is intact and may succeed on retry.
  *
- * 与 AUTH/BALANCE（配置错，重试无用）和 BAD_REQUEST（请求错，重试无用）分开：
- * 前两者要用户改配置，后者说明代码有问题，都该停在原状等人工判断；
- * 这一组只需等环境恢复，因此耗尽自动重试后进 BLOCKED 而不是 FAILED。
+ * Keep it separate from AUTH/BALANCE (configuration problems) and BAD_REQUEST (invalid requests or code defects):
+ * Configuration/request errors require user or code changes; environment failures may recover without changing the job.
+ * After automatic retries are exhausted, retain these jobs as BLOCKED rather than FAILED.
  */
 const RETRYABLE_KINDS = new Set([
   ERROR_KIND.NETWORK,
@@ -106,7 +106,7 @@ const RETRYABLE_KINDS = new Set([
   ERROR_KIND.EMPTY,
 ]);
 
-/** 收集证据 ID，用于校验模型返回的 evidenceRefs。 */
+/** Collect valid evidence IDs used to validate evidenceRefs returned by the model. */
 function evidenceIdsOf(bundle) {
   const ids = new Set();
   for (const cue of bundle?.subtitles ?? []) ids.add(cue.id);
@@ -116,11 +116,11 @@ function evidenceIdsOf(bundle) {
 }
 
 /**
- * 从媒体指纹里取一个可读的课程标识，作为提示词"课程："的兜底。
+ * Derive a readable course identifier from the media fingerprint as a fallback for the prompt's course context.
  *
- * 只用指纹里已有的字段（videoId / pageId / sourceKey），不额外请求接口：
- * 这里的目标是"让模型知道自己在整理哪个视频的哪一集"，
- * 不是拿到人类可读的完整标题（那需要网络，不能放在提交路径上）。
+ * Use only fields already present in the fingerprint (videoId, pageId, sourceKey); do not make another network request.
+ * The goal is to identify the current video and part for the model, not to retrieve a human-readable title.
+ * A full title would require network access and must not be fetched from the commit path.
  */
 function transcriptArchiveCourseId(job) {
   if (job?.media?.provider === 'bilibili' && job?.media?.videoId) {
@@ -132,19 +132,19 @@ function transcriptArchiveCourseId(job) {
 function titleFromMedia(media) {
   if (!media) return '';
   const sourceKey = String(media.sourceKey || '');
-  // 指纹里的 videoId 不是必填（只有 capture-bridge 会从 sourceKey 解析）。
-  // 这里同时对 sourceKey 做一次解析，避免上游没填时退化成空串。
+  // videoId is optional in the fingerprint; capture-bridge may derive it from sourceKey.
+  // Parse sourceKey as a fallback so a missing upstream videoId does not become an empty identifier.
   const fromKey = /^(?:bilibili:)?(BV[0-9A-Za-z]{10})(?:#(.+))?$/.exec(sourceKey);
   const videoId = media.videoId || fromKey?.[1] || '';
   const pageId = media.pageId || fromKey?.[2] || '';
   if (videoId) return pageId ? `${videoId} P${pageId}` : String(videoId);
-  // vault:课程/a.mp4 这种本地视频，用文件名当标识
+  // For local files such as vault:course/video.mp4, use the filename as the readable identifier.
   const tail = sourceKey.split(/[\\/:]/).filter(Boolean).pop() || '';
   return tail;
 }
 
 /**
- * @role Return existing body from the "随堂笔记" section as no-rewrite context.
+ @role Return the existing body from the managed lesson-notes section as no-rewrite context.
  * @scope Exclude frontmatter and unrelated user-authored sections from the prompt budget.
  * @owner domain/follow-context.js; kept here as a compatibility export for existing callers/tests.
  */
@@ -153,28 +153,28 @@ const previousBody = followContext.noteBody;
 class PipelineCoordinator {
   /**
    * @param {object} deps
-   * @param {object} deps.jobStore         JobStore 实例（唯一）
-   * @param {object} deps.assetStore       AssetStore 实例
+   @param {object} deps.jobStore JobStore instance (the single source of persisted jobs)
+   @param {object} deps.assetStore AssetStore instance
    * @param {object} deps.model            { generate(request) → {raw, finishReason, usage} }
    * @param {object} deps.assembler        { normalizeSection, assembleBlock, mergeIntoNote, validateAssembly }
    * @param {object} deps.context          { applyDelta, buildContextView }
-   * @param {object} deps.notes            { read(file), commit(file, raw, text) } 笔记提交接口
+   @param {object} deps.notes Note persistence adapter: { read(file), commit(file, raw, text) }
    * @param {object} deps.evidence         { selectFrames, buildSequence, frameOrderInSequence, splitAtEvidenceBoundary }
    * @param {object} deps.parser           { parseDraft }
    * @param {object} deps.retry            { classifyError, nextAction }
    * @param {object} deps.prompt           { buildSystemPrompt, buildUserMessage, PROMPT_VERSION, preferenceHash }
    * @param {() => (string|{customPrompt?:string})} [deps.getPreferences]
-   *   用户写作偏好来源。**本模块不读 settings**：偏好属于插件配置，
-   *   由装配层（adapters/obsidian-pipeline.js）从 settings 取出后注入。
-   *   缺省时视为"用户没有设置偏好"，请求里就没有偏好段落——
-   *   这与"偏好为空"是同一件事，不会变成"悄悄用了别的默认值"。
-   *   返回值允许是字符串或 { customPrompt }：settings 里存的是字符串，
-   *   而偏好来源将来可能扩成多个维度（语气、详略……），这里两种形状都收，
+   * User writing-preference provider. This module does not read settings directly;
+   * the composition layer (adapters/obsidian-pipeline.js) reads settings and injects the provider.
+   * When no provider is configured, no preference section is added to the request.
+   * A missing preference source is equivalent to an empty custom preference, not an implicit fallback.
+   * Accept a string or { customPrompt }; settings currently store a string but the provider may later expose multiple preference dimensions.
+   * Supporting both shapes avoids silent failures caused by mismatched field names.
    *   避免又出现"字段名对不上导致静默不生效"的接缝错误。
-   * @param {() => string} [deps.getOutputLanguage] 独立输出语言配置来源
-   * @param {() => string} [deps.getContextStrategy] 上下文策略来源（compact / balanced / full）
-   * @param {(state:object) => void} [deps.onState]  状态快照回调（给 UI）
-   * @param {(error:Error) => void} [deps.onStateError] 状态快照失败回调
+   @param {() => string} [deps.getOutputLanguage] Independent output-language provider
+   @param {() => string} [deps.getContextStrategy] Context strategy provider (compact / balanced / full)
+   @param {(state:object) => void} [deps.onState] State snapshot callback for the UI
+   @param {(error:Error) => void} [deps.onStateError] Callback for snapshot errors
    * @param {(ms:number) => Promise<void>} [deps.sleep]
    */
   constructor(deps) {
@@ -197,43 +197,43 @@ class PipelineCoordinator {
     // Serialize ingest decisions through enqueue so simultaneous seek/replay events
     // cannot both miss an in-flight job before either one reaches the job store.
     this.ingestTail = Promise.resolve();
-    /** 课程大纲缓存：一门课只规划一次，失败也缓存空串避免反复付费。 */
+    /** Cache one course outline per course; cache an empty result after failure to avoid repeated model charges. */
     this.outlineCache = new Map();
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
     this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
-    /** 单任务处理中（drain 循环的互斥标志）。 */
+    /** Mutex flag indicating that one drain task is currently processing. */
     this.running = false;
-    /** 正在请求模型的段数，供 UI 显示"生成中"。 */
+    /** Number of segments currently waiting on a model request; used by the UI's generating state. */
     this.generating = 0;
-    /** dispose 之后不再取新任务；与"用户取消某个任务"是两件事。 */
+    /** Stop dequeuing after dispose; this is distinct from cancelling an individual job. */
     this.stopped = false;
-    /** 当前排空循环的 promise，保证单并发。 */
+    /** Promise for the active drain loop, enforcing single concurrency. */
     this.draining = null;
-    /** 生命周期信号：dispose 时终止在途请求，任务保留在队列。 */
+    /** Lifecycle signal used to abort in-flight requests during dispose while keeping jobs queued for recovery. */
     this.abort = new AbortController();
-    /** 当前正在处理的任务，用于把用户取消精确投递给它。 */
+    /** Job currently being processed so user cancellation can target the correct request. */
     this.active = null;
-    /** 用户明确取消的 jobId；与卸载中断分开处理。 */
+    /** Job IDs explicitly cancelled by the user; keep them separate from unload interruptions. */
     this.cancelRequested = new Set();
     this.stateErrors = [];
     /**
-     * 被移除的非法图片引用。这是"模型试图越界"的证据，供诊断与 UI 提示。
-     * 上限 50 条：它是排查线索，不是审计日志，不占无界内存。
+     * Invalid image references removed from model output. Keep these as diagnostic evidence of attempted path escape.
+     * Cap the diagnostic list at 50 entries; it is troubleshooting metadata, not an unbounded audit log.
      */
     this.embedViolations = [];
   }
 
   /**
-   * 读取用户写作偏好文本（规范化后的字符串）。
+   * Read and normalize the user's writing-preference text.
    *
-   * 三条设计约束：
-   *   1. **不吞异常**：偏好读不到就如实记进 stateErrors 并返回空串。
-   *      静默当成"没有偏好"会让用户改完设置发现毫无变化，又查不到原因——
-   *      那正是 F-02 在界面上表现出的形态。
-   *   2. **每次生成时现读**：用户改完偏好保存、重新跟随，这一段就该生效；
-   *      构造时缓存一份会让"重启插件才生效"变成一个没人预期的行为。
-   *   3. 本模块不碰 settings，来源由装配层注入。
+   * Design constraints:
+   * 1. Do not swallow errors. Record preference-read failures in stateErrors and return an empty string.
+   * Treating a read error as no preference would make saved settings appear ineffective without any diagnostic.
+   * This was the user-visible failure mode tracked by F-02.
+   * 2. Read the preference for every generation so newly saved changes apply to the next segment.
+   * Caching it during construction would unexpectedly require a plugin restart.
+   * 3. This module never reads settings; the composition layer injects the preference source.
    */
   readPreferences() {
     const source = this.getPreferences;
@@ -246,7 +246,7 @@ class PipelineCoordinator {
       if (this.stateErrors.length > 20) this.stateErrors.shift();
       return '';
     }
-    // 两种形状都收：settings.prompt 是字符串，未来可能扩展成对象
+    // Accept both supported shapes: settings.prompt is currently a string but may later become an object.
     const text = raw && typeof raw === 'object' ? raw.customPrompt : raw;
     return this.prompt.normalizePreference
       ? this.prompt.normalizePreference(text)
@@ -254,7 +254,7 @@ class PipelineCoordinator {
   }
 
   /**
-   * 当前输出语言独立于写作偏好；读取异常时记录并安全回退到默认语言。
+   * Output language is independent of writing preferences; record read failures and safely fall back to the default language.
    */
   readOutputLanguage() {
     let value;
@@ -290,15 +290,15 @@ class PipelineCoordinator {
   }
 
   /**
-   * 当前生效写作规则的只读快照，供设置页预览。
+   * Return a read-only snapshot of the currently effective writing preferences for the settings preview.
    *
-   * 存在的理由：用户改完偏好、保存、重新跟随，如果输出风格没变，
-   * 他没有任何手段判断"是我的偏好没生效，还是模型没照做"。
-   * 这里返回**真正会被注入的段落**（与请求里那份同一实现），
-   * 让"生效与否"从猜测变成可核对。
+   * This makes it possible to distinguish an unapplied preference from a model that did not follow it.
+   * Return the exact preference section injected into the request so the preview matches production behavior.
+   * The value shown here is generated by the same implementation used by the request builder.
+   * This turns preference application into a verifiable state rather than a guess.
    *
-   * 同时给出哈希：与 Job 记录里的 preferenceHash 对得上，
-   * 就能确认"这条笔记确实是用这版偏好生成的"。
+   * Return the hash as well so it can be compared with preferenceHash in the Job ledger.
+   * This confirms which preference version produced a given note.
    */
   describePreferences() {
     const customPrompt = this.readPreferences();
@@ -317,15 +317,15 @@ class PipelineCoordinator {
       preferenceHash: this.prompt.preferenceHash
         ? this.prompt.preferenceHash(customPrompt)
         : null,
-      /** 实际注入到用户消息里的那一段（空偏好时为空串）。 */
+      /** Exact preference text injected into the user message (empty when no custom preference is set). */
       section,
-      /** system 提示词长度：恒定才能说明缓存键不随偏好变化。 */
+      /** System-prompt length; it should remain stable so preference edits do not invalidate the shared cache key. */
       systemChars: this.prompt.buildSystemPrompt().length,
     };
   }
 
   /* ------------------------------------------------------------------ */
-  /* 采集                                                                */
+  /* Capture and evidence ingestion */
   /* ------------------------------------------------------------------ */
 
   /**
