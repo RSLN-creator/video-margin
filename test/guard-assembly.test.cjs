@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * 生产链路组合验证：标题兜底 + 数字兜底 + 组装，必须在真实装配路径上生效。
+ * Production-path integration test: title fallback, numeric safeguards, and assembly must work together through the real assembly path.
  *
- * 单测各自覆盖过，但"三个模块串起来还能用"没有证据：
- * 标题兜底改的是 section.title，数字兜底改的是 markdown 与 uncertainClaims，
- * 组装会把标题渲染成 ### 并把待核实渲染成 callout——三处任何一处没接上，用户就看不到。
+ * Each module has unit tests, but there was no evidence that all three still work when connected:
+ * Title fallback changes `section.title`; numeric safeguards update Markdown and `uncertainClaims`.
+ * Assembly renders titles as `###` headings and verification items as callouts. If any stage is disconnected, users will not see the result.
  */
 
 const assert = require('node:assert/strict');
