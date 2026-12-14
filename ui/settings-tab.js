@@ -226,8 +226,6 @@ class VMSettingTab extends PluginSettingTab {
         .onChange(async (value) => {
           this.plugin.settings.pipeline2AllowRealVault = value;
           await this.plugin.saveData(this.plugin.settings);
-          // Retry only when the integration is not assembled. Do not tear down a live pipeline or interrupt writes in progress.
-          if (value && !this.plugin.pipeline2) await this.plugin.setupPipeline2();
           this.display();
         }));
 
