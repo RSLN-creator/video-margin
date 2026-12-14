@@ -119,7 +119,7 @@ test('CourseFlowAI adapter drives the engine end to end with JSON-only model res
   const ended = await engine.handleNaturalEnd({ nowMs: now });
   assert.equal(ended.ok, true, JSON.stringify(ended));
   const raw = files.get('Video Notes/反馈.md').raw;
-  assert.match(raw, /## 全课总结/);
+  assert.match(raw, /## 全课重点/);
   assert.match(raw, /\*\*正式正文\*\*/);
   assert.doesNotMatch(raw, /这门课的资料在评论区/);
   assert.ok(seen.length >= 4);
@@ -149,4 +149,43 @@ test('CourseFlowAI works with production ModelAdapter.post() contract', async ()
   assert.ok(result.cost > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].hasSignal, false);
+});
+
+test('smart pacing preflight upper bound includes up to twice the fixed-interval checkpoint calls', () => {
+  const ai = new CourseFlowAI({ getModel: () => ({}) });
+  const minutes = 40;
+  const cues = Array.from({ length: minutes * 2 }, (_, index) => ({ startMs: index * 30000, endMs: (index + 1) * 30000, text: '反馈放大器近似条件推导' }));
+  const fixed = ai.estimate({ cues, intervalSec: 45, smartPacing: false });
+  const smart = ai.estimate({ cues, intervalSec: 45, smartPacing: true });
+  assert.equal(fixed.assumptions.checkpointCalls, fixed.assumptions.baseCheckpointCalls);
+  assert.ok(smart.assumptions.checkpointCalls <= smart.assumptions.baseCheckpointCalls * 2);
+  assert.ok(smart.assumptions.checkpointCalls > smart.assumptions.baseCheckpointCalls);
+  assert.ok(smart.checkpoint.high > fixed.checkpoint.high);
+  assert.ok(smart.high <= smart.low * 1.5 + 0.02);
+  const fast = ai.estimate({ cues, intervalSec: 15, smartPacing: true });
+  assert.equal(fast.assumptions.checkpointCalls, fast.assumptions.baseCheckpointCalls);
+  const short = ai.estimate({ cues, intervalSec: 10, smartPacing: true });
+  assert.equal(short.assumptions.checkpointCalls, short.assumptions.baseCheckpointCalls, 'short custom intervals never undercount the fixed cadence');
+});
+
+test('summary receives partial-view scope so the model summarizes only watched content', async () => {
+  const requests = [];
+  const model = {
+    name: 'deepseek-flash',
+    async generate(request) {
+      requests.push(request);
+      return { raw: '{"markdown":"- 只总结已观看部分","keyTakeaways":[]}', usage: { prompt_tokens: 100, completion_tokens: 20 } };
+    },
+  };
+  const ai = new CourseFlowAI({ getModel: () => model });
+  const result = await ai.summary({
+    noteTitle: '反馈',
+    points: [{ pointId: 'kp-2', title: '深度负反馈', keyTakeaways: ['近似条件'] }],
+    fullWatched: false,
+    scopeLine: '已观看 00:20–00:40；未观看开头。',
+  });
+  assert.match(result.markdown, /只总结已观看部分/);
+  assert.match(requests[0].message, /观看范围：已观看 00:20–00:40；未观看开头。/);
+  assert.match(requests[0].message, /选编顶部本轮重点总结/);
+  assert.doesNotMatch(requests[0].message, /选编顶部全课重点总结/);
 });

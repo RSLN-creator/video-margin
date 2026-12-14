@@ -298,7 +298,8 @@ function parsePointResult(raw) {
 }
 
 const SUMMARY_SYSTEM = `你负责从各知识点定稿后的结论选编顶部重点总结。只输出 JSON：{"markdown":"简洁的重点总结 Markdown（可用分组小标题/列表），不超过一屏","keyTakeaways":[]}
-只能压缩、改写已有权威正文和 keyTakeaways 中的结论，不引入正文没有的新公式、数字、事实；不写寒暄、广告、素材旁白；被用户修改的 authoritativeMarkdown 是权威版本，优先准确概括它，不沿用旧结论。`;
+只能压缩、改写已有权威正文和 keyTakeaways 中的结论，不引入正文没有的新公式、数字、事实；不写寒暄、广告、素材旁白；被用户修改的 authoritativeMarkdown 是权威版本，优先准确概括它，不沿用旧结论。
+若输入标明本轮只观看了一部分，只总结已观看内容，不把局部说成整门课，不补写未观看部分。`;
 
 const ROUTE_SYSTEM = `你是新版课程跟随的证据归属器。给定已有知识点列表和一批新到的字幕证据，只输出 JSON：
 {"assignments":{"<evidenceId>":{"pointId":"kp-1"} 或 {"type":"non_teaching","reason":"寒暄/广告"} 或 {"type":"gap","reason":"听不清"}}}
@@ -330,12 +331,12 @@ function parseRouteResult(raw, points, evidenceIds) {
   return { assignments };
 }
 
-function buildSummaryMessage({ title = '', points = [] }) {
+function buildSummaryMessage({ title = '', points = [], fullWatched = true, scopeLine = '' } = {}) {
   const lines = points.map((point) => {
     const source = point.authoritativeMarkdown ? `用户权威正文：\n${String(point.authoritativeMarkdown).slice(0, 4000)}` : `结论：${(point.keyTakeaways || []).join('；') || '（无，依据知识点标题概括）'}`;
     return `### ${point.title}\n${source}`;
   });
-  return `# 课程：${title}\n${lines.join('\n\n')}\n\n请只从以上内容选编顶部重点总结，输出 JSON。`;
+  return `# 课程：${title}\n${scopeLine ? `观看范围：${scopeLine}\n` : ''}${lines.join('\n\n')}\n\n请只从以上内容选编顶部${fullWatched === false ? '本轮' : '全课'}重点总结，输出 JSON。`;
 }
 
 function parseSummaryResult(raw) {
@@ -400,11 +401,19 @@ class CourseFlowAI {
     };
   }
 
-  estimate({ cues = [], intervalSec = 45 } = {}) {
+  estimate({ cues = [], intervalSec = 45, smartPacing = true } = {}) {
     const totalChars = cues.reduce((sum, cue) => sum + String(cue.text || '').length, 0);
     const totalMs = cues.length ? Math.max(...cues.map((cue) => cue.endMs)) : 0;
     const chunks = Math.max(1, Math.ceil(totalChars / Math.max(4000, this.maxChunkChars)));
-    const checkpointCalls = Math.min(999, Math.ceil((totalMs / 1000) / Math.max(5, intervalSec)));
+    const safeInterval = Math.max(5, Number(intervalSec) || 45);
+    const baseCheckpointCalls = Math.min(999, Math.ceil((totalMs / 1000) / safeInterval));
+    // Smart pacing may settle a completed point at a stable boundary. The
+    // preflight upper bound includes that earlier cadence so the approved cap
+    // cannot be surprised by up to twice the fixed-interval checkpoint calls.
+    const earlyInterval = Math.min(safeInterval, Math.max(15, safeInterval / 2));
+    const checkpointCalls = smartPacing === false
+      ? baseCheckpointCalls
+      : Math.min(999, baseCheckpointCalls * 2, Math.ceil((totalMs / 1000) / earlyInterval));
     const pointEstimate = Math.max(2, Math.min(24, Math.round(totalMs / 240000) + 4));
     const rates = { inputPerM: 1.2, outputPerM: 4.8 }; // CNY, intentionally conservative for deepseek-flash class.
     const outlineTokens = { input: totalChars + chunks * 900, output: chunks * 1800 + 1200 };
@@ -426,7 +435,10 @@ class CourseFlowAI {
       writePoint: finalize.high / (pointEstimate + 1),
       summary: finalize.high / (pointEstimate + 1),
     };
-    return { currency: 'CNY', outline, checkpoint, finalize, low, high, reserveForFinalize: finalize.high, assumptions: { chunks, checkpointCalls, pointEstimate, intervalSec, model: this.modelName } };
+    return {
+      currency: 'CNY', outline, checkpoint, finalize, low, high, reserveForFinalize: finalize.high,
+      assumptions: { chunks, baseCheckpointCalls, checkpointCalls, pointEstimate, intervalSec: safeInterval, smartPacing: smartPacing !== false, model: this.modelName },
+    };
   }
 
   async outline({ episodeId, title = '', cues = [], signal = null } = {}) {
@@ -498,10 +510,10 @@ class CourseFlowAI {
     return { ...parsePointResult(response.raw), cost: response.cost };
   }
 
-  async summary({ noteTitle = '', points = [], signal = null }) {
+  async summary({ noteTitle = '', points = [], fullWatched = true, scopeLine = '', signal = null }) {
     const response = await this._generate({
       system: SUMMARY_SYSTEM,
-      message: buildSummaryMessage({ title: noteTitle, points }),
+      message: buildSummaryMessage({ title: noteTitle, points, fullWatched, scopeLine }),
       signal, maxTokensCap: 2500,
     });
     return { ...parseSummaryResult(response.raw), cost: response.cost };

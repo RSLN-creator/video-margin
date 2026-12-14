@@ -54,6 +54,14 @@ function midpointWatched(entry, ranges) {
   return ranges.some((range) => mid >= range.startMs && mid <= range.endMs);
 }
 
+function formatScopeClock(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}` : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 function emptyState(episodeId) {
   return {
     schemaVersion: 1,
@@ -76,6 +84,7 @@ function emptyState(episodeId) {
     pendingUpdate: [],
     watchedRangesAll: [],
     coverageReport: null,
+    reviewScope: null,
     budgetDegraded: false,
     finalizedAtMs: null,
     lastError: null,
@@ -118,6 +127,10 @@ class CourseFlowEngine {
     if (!this.state) throw new Error('engine not loaded');
   }
 
+  _isFinalized() {
+    return this.state?.finalizedAtMs !== null && this.state?.finalizedAtMs !== undefined;
+  }
+
   _syncDomain() {
     if (this.map) this.state.map = this.map.toSnapshot();
     if (this.ledger) this.state.evidence = this.ledger.toSnapshot();
@@ -152,7 +165,10 @@ class CourseFlowEngine {
     const totalMs = validCues.reduce((sum, cue) => sum + Math.max(0, cue.endMs - cue.startMs), 0);
     let estimate = null;
     if (typeof this.ai.estimate === 'function') {
-      estimate = await this.ai.estimate({ episodeId: this.episodeId, title, cues: validCues, intervalSec, softCap });
+      estimate = await this.ai.estimate({
+        episodeId: this.episodeId, title, cues: validCues, intervalSec, softCap,
+        smartPacing: (this.state?.config?.smartPointInterval ?? true) !== false,
+      });
     }
     return {
       episodeId: this.episodeId,
@@ -319,12 +335,12 @@ class CourseFlowEngine {
         id: `session-${this.idSeq++}`,
         startedAtMs: now, activePlayMs: 0, lastTickMs: now, lastAutoRequestPlayMs: 0,
         checkpointedEvidenceIds: [], watchedRanges: [], finalizedEvidenceIds: [],
-        playing: false, positionMs: 0, durationMs: 0, endArmed: false, lastPublishedHash: null,
+        playing: false, positionMs: 0, durationMs: 0, endArmed: false, positionSeen: false, forwardMs: 0, playingForward: false, lastPublishedHash: null,
       };
       this.state.phase = 'following';
       this.state.pendingUpdate = [];
       // A published note stays frozen during a later follow session; drafts stay internal.
-      if (!this.state.finalizedAtMs) await this._publishDraft();
+      if (!this._isFinalized()) await this._publishDraft();
       await this._save();
       return { ok: true, status: this.getStatus() };
     } catch (error) {
@@ -371,28 +387,82 @@ class CourseFlowEngine {
     return true;
   }
 
-  reportPlayback({ positionMs, durationMs, playing = false, ended = false } = {}) {
+  reportPlayback({ positionMs, durationMs, playing = false, ended = false, seeking = false, nowMs = null } = {}) {
     this._ensureLoaded();
     const session = this.state.session;
     if (!session) return { ended: false };
     const prev = Number(session.positionMs) || 0;
     const next = Number(positionMs) || 0;
-    const prevDuration = Number(session.durationMs) || 0;
-    if (playing && next > prev && next - prev <= 5000) {
-      session.watchedRanges = mergeRanges([...session.watchedRanges, { startMs: prev, endMs: next }]);
-      this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), { startMs: prev, endMs: next }]);
+    const wasSeen = Boolean(session.positionSeen);
+    const reportNow = nowMs !== null && nowMs !== undefined && Number.isFinite(Number(nowMs)) ? Number(nowMs) : null;
+    const hasLastReport = session.lastReportAtMs !== null && session.lastReportAtMs !== undefined && Number.isFinite(Number(session.lastReportAtMs));
+    const wallDelta = reportNow !== null && hasLastReport ? reportNow - Number(session.lastReportAtMs) : null;
+    const plausibleAdvance = (distanceMs, elapsedMs) => {
+      if (distanceMs < 0) return false;
+      if (elapsedMs === null || elapsedMs === undefined) return distanceMs <= 5000;
+      if (elapsedMs <= 0 || elapsedMs > 22000) return false;
+      return distanceMs <= elapsedMs * 2.5 + 1500;
+    };
+    session.positionSeen = true;
+    session.durationMs = Number(durationMs) || session.durationMs || 0;
+    if (seeking) {
+      // A user scrub disarms completion and is never counted as watched playback.
+      session.positionMs = next;
+      session.playing = false;
+      session.endArmed = false;
+      session.forwardMs = 0;
+      session.playingForward = false;
+      session.lastForwardPosition = null;
+      if (reportNow !== null) session.lastReportAtMs = reportNow;
+      return { ended: false, seeking: true };
+    }
+    // Wall-clock evidence distinguishes sparse background samples from a fast scrub.
+    const forward = Boolean(playing) && next > prev && plausibleAdvance(next - prev, wallDelta);
+    if (forward) {
+      // The first sample has no trustworthy origin. Keep only a short lead-in
+      // so starting mid-video is not misreported as watching from zero.
+      const from = wasSeen ? prev : Math.max(0, next - 2000);
+      if (next > from) {
+        session.watchedRanges = mergeRanges([...session.watchedRanges, { startMs: from, endMs: next }]);
+        this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), { startMs: from, endMs: next }]);
+      }
+      session.forwardMs = (Number(session.forwardMs) || 0) + (next - prev);
+      session.lastForwardPosition = next;
+      if (session.durationMs > 0 && next >= session.durationMs - 3000) session.endArmed = true;
     }
     session.positionMs = next;
-    session.durationMs = Number(durationMs) || session.durationMs || 0;
     session.playing = Boolean(playing);
-    if (ended) session.endArmed = true;
-    if (playing && session.durationMs > 0 && next >= session.durationMs - 1000) session.endArmed = true;
-    const loopedBack = Boolean(playing) && session.endArmed && session.durationMs > 0
-      && prev >= session.durationMs * 0.9 && next <= 2000 && next < prev;
-    const reachedEnd = Boolean(playing) && session.durationMs > 0 && next >= session.durationMs;
-    const natural = Boolean(ended) || loopedBack || reachedEnd;
+    const reachedForward = session.lastForwardPosition === prev;
+    const endedAtTail = Boolean(ended) && wasSeen && session.durationMs > 0 && next >= session.durationMs - 1500
+      && next >= prev && reachedForward && plausibleAdvance(session.durationMs - prev, wallDelta);
+    const endedNaturally = Boolean(ended) && (session.endArmed || endedAtTail);
+    const loopedBack = Boolean(playing) && session.durationMs > 0
+      && prev >= session.durationMs * 0.9 && next <= 2000 && next < prev
+      && (session.endArmed || session.lastForwardPosition === prev);
+    const reachedEnd = forward && session.durationMs > 0 && next >= session.durationMs;
+    session.playingForward = forward;
+    if (reportNow !== null) session.lastReportAtMs = reportNow;
+    const natural = endedNaturally || loopedBack || reachedEnd;
+    if (endedNaturally && session.durationMs > prev && plausibleAdvance(session.durationMs - prev, wallDelta)) {
+      const tail = { startMs: prev, endMs: session.durationMs };
+      session.watchedRanges = mergeRanges([...session.watchedRanges, tail]);
+      this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), tail]);
+    }
     if (natural) session.endArmed = false;
     return { ended: natural };
+  }
+
+  async updateConfig({ intervalSec, smartPointInterval, showDraft, autoFinalize } = {}) {
+    this._ensureLoaded();
+    if (intervalSec !== undefined && Number.isFinite(Number(intervalSec))) {
+      this.state.config.recordIntervalSec = Math.max(5, Math.min(300, Math.round(Number(intervalSec))));
+    }
+    if (smartPointInterval !== undefined) this.state.config.smartPointInterval = smartPointInterval !== false;
+    if (showDraft !== undefined) this.state.config.showDraft = showDraft !== false;
+    if (autoFinalize !== undefined) this.state.config.autoFinalize = autoFinalize !== false;
+    if (this.state.config.showDraft && this.state.phase === 'following' && !this._isFinalized()) await this._publishDraft();
+    await this._save();
+    return this.getStatus();
   }
 
   _eligibleEvidence() {
@@ -564,7 +634,7 @@ class CourseFlowEngine {
         session.checkpointedEvidenceIds = [...new Set([...session.checkpointedEvidenceIds, ...processedIds])];
         this.state.processedEvidenceIds = [...new Set([...(this.state.processedEvidenceIds || []), ...processedIds])];
         if (processedIds.length) {
-          if (this.state.finalizedAtMs || this.state.phase !== 'following') {
+          if (this._isFinalized() || this.state.phase !== 'following') {
             // A published note stays frozen while a later follow session keeps drafts internal.
           } else {
             await this._publishDraft();
@@ -598,11 +668,66 @@ class CourseFlowEngine {
       });
   }
 
+  /**
+   * Derive human-readable viewing scope from actual playback ranges. Full
+   * wording is allowed only when every active teaching evidence midpoint was
+   * watched and playback started at the course beginning.
+   */
+  _reviewScope() {
+    const session = this.state.session;
+    const rawRanges = this.state.watchedRangesAll?.length ? this.state.watchedRangesAll : (session?.watchedRanges || []);
+    const ranges = mergeRanges(rawRanges || []);
+    const allEvidence = this.ledger?.activeEntries().filter((entry) => entry.kind === 'cue' || entry.kind === 'transcript') || [];
+    const pointEntries = allEvidence.filter((entry) => {
+      const disposition = this.ledger.dispositionFor(entry.id);
+      return disposition?.type === 'point' && this.map?.getPoint(this.map.resolvePointId(disposition.pointId))?.status === 'active';
+    });
+    const maxEvidenceMs = allEvidence.reduce((max, entry) => Math.max(max, Number(entry.endMs) || 0), 0);
+    const totalMs = Math.max(Number(session?.durationMs) || 0, maxEvidenceMs);
+    const clipped = ranges
+      .map((range) => ({ startMs: Math.max(0, range.startMs), endMs: totalMs > 0 ? Math.min(totalMs, range.endMs) : range.endMs }))
+      .filter((range) => range.endMs - range.startMs >= 500);
+    const pointIds = new Set(pointEntries.map((entry) => this.map.resolvePointId(this.ledger.dispositionFor(entry.id).pointId)));
+    const watchedIds = new Set(pointEntries.filter((entry) => midpointWatched(entry, ranges))
+      .map((entry) => this.map.resolvePointId(this.ledger.dispositionFor(entry.id).pointId)));
+    const missing = [];
+    if (!clipped.length) {
+      missing.push('尚未记录到有效观看片段');
+    } else {
+      if (ranges[0].startMs > 2000) missing.push('未观看开头');
+      for (let index = 1; index < clipped.length; index += 1) {
+        if (clipped[index].startMs - clipped[index - 1].endMs > 2000) {
+          missing.push(`跳过 ${formatScopeClock(clipped[index - 1].endMs)}–${formatScopeClock(clipped[index].startMs)}`);
+        }
+      }
+      if (totalMs > 0 && clipped[clipped.length - 1].endMs < totalMs - 2000) missing.push('未观看结尾');
+    }
+    const fullWatched = missing.length === 0 && pointEntries.length > 0
+      && pointEntries.every((entry) => midpointWatched(entry, ranges))
+      && ranges.length > 0 && ranges[0].startMs <= 2000;
+    const shown = clipped.length ? clipped.map((range) => `${formatScopeClock(range.startMs)}–${formatScopeClock(range.endMs)}`).join('、') : '无';
+    const line = fullWatched
+      ? `已观看 ${shown}；本课知识点均已覆盖。`
+      : `已观看 ${shown}${missing.length ? `；${missing.join('，')}` : ''}。`;
+    return { fullWatched, ranges: clipped, totalMs, watchedPoints: watchedIds.size, totalPoints: pointIds.size, line };
+  }
+
+  _summaryBlock(summary) {
+    const heading = summary.heading || (summary.fullWatched ? '全课重点' : '本轮重点');
+    const scopeLine = summary.scopeLine ? `> [!info] 观看范围\n> ${summary.scopeLine}\n\n` : '';
+    return `## ${heading}\n\n${scopeLine}${summary.markdown}`;
+  }
+
   _pointNeedsWrite(point) {
     const localHash = this.map.localDependencyHash(point.id);
     const evidence = this._watchedPointEvidence(point.id);
     const evidenceKey = this._evidenceWatermark(evidence);
     const pipeline = this._pipelineKey();
+    if (!evidence.length) {
+      // Partial viewing: unwatched points stay mapped for a later session but
+      // are never sent to the model with empty evidence.
+      return { needs: false, skipped: true, evidence, localHash, evidenceKey, pipeline };
+    }
     const staged = this.state.staged[point.id];
     if (staged && staged.localHash === localHash && staged.evidenceWatermark === evidenceKey && staged.pipeline === pipeline) return { needs: false, useStaged: true, staged, localHash, evidenceKey, evidence, pipeline };
     const record = this.state.records[point.id];
@@ -633,12 +758,12 @@ class CourseFlowEngine {
     this._ensureLoaded();
     if (!['following', 'stopped', 'pending_update'].includes(this.state.phase)) return { ok: false, reason: 'not-active' };
     if (this.state.session) { this.state.session.playing = false; this.state.session.lastTickMs = nowMs; }
-    if (this.state.config.autoFinalize === false && !this.state.finalizedAtMs) {
+    if (this.state.config.autoFinalize === false && !this._isFinalized()) {
       this.state.phase = 'stopped';
       await this._save();
       return { ok: true, autoFinalize: false, status: this.getStatus() };
     }
-    if (this.state.finalizedAtMs) return this._handleNaturalEndOnFinalized();
+    if (this._isFinalized()) return this._handleNaturalEndOnFinalized();
     return this.finalize({ trigger: 'ended' });
   }
 
@@ -656,7 +781,7 @@ class CourseFlowEngine {
     if (!['following', 'stopped', 'error', 'finalized', 'pending_update', 'pending_confirm'].includes(this.state.phase)) {
       return Promise.resolve({ ok: false, reason: 'invalid-state' });
     }
-    if (this.state.finalizedAtMs && trigger === 'ended') return this._handleNaturalEndOnFinalized();
+    if (this._isFinalized() && trigger === 'ended') return this._handleNaturalEndOnFinalized();
     this.finalizeTask = this._runFinalize({ trigger, signal }).finally(() => { this.finalizeTask = null; });
     return this.finalizeTask;
   }
@@ -679,6 +804,13 @@ class CourseFlowEngine {
       // map/evidence snapshot for finalization. Its draft publish is suppressed
       // because the phase is already finalizing.
       if (this.inflight) await this.inflight;
+      const watchedPointCount = this.map.activePoints().filter((point) => this._watchedPointEvidence(point.id).length > 0).length;
+      if (!watchedPointCount) {
+        this.state.phase = trigger === 'ended' ? 'stopped' : previousPhase === 'following' ? 'following' : previousPhase;
+        this.state.lastTransient = '';
+        await this._save();
+        return { ok: false, reason: 'no-watched-content', status: this.getStatus() };
+      }
       this.map.finalize();
       await this._save();
       const failed = [];
@@ -733,7 +865,7 @@ class CourseFlowEngine {
         if (staged) effective.push({ point, record: staged });
         else if (record?.status === 'final') effective.push({ point, record });
       }
-      if (effective.length !== this.map.activePoints().length) {
+      if (effective.length !== watchedPointCount) {
         this.state.phase = 'error';
         this.state.lastError = { stage: 'finalize', reason: 'points-missing', failed: [] };
         await this._save();
@@ -761,6 +893,8 @@ class CourseFlowEngine {
           status: 'final',
         })),
       };
+      const reviewScope = this._reviewScope();
+      this.state.reviewScope = reviewScope;
 
       const readBeforeSummary = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
       const currentRaw = readBeforeSummary?.raw ?? '';
@@ -793,6 +927,7 @@ class CourseFlowEngine {
             authoritativeHash: ownedNow.get(point.id) ? hashContent(authoritativeBlocks.get(point.id) || '') : null,
           })),
           title: this.state.title,
+          scope: { fullWatched: reviewScope.fullWatched, line: reviewScope.line },
         });
         const cachedSummary = this.state.summary && this.state.summary.sourceHash === summarySourceHash
           ? this.state.summary : null;
@@ -806,7 +941,10 @@ class CourseFlowEngine {
             await this._save();
             return { ok: false, reason: 'budget', status: this.getStatus() };
           }
-          const summaryResult = await this.ai.summary({ episodeId: this.episodeId, noteTitle: this.state.title, points: summaryInputs, signal: controller.signal });
+      const summaryResult = await this.ai.summary({
+        episodeId: this.episodeId, noteTitle: this.state.title, points: summaryInputs,
+        fullWatched: reviewScope.fullWatched, scopeLine: reviewScope.line, signal: controller.signal,
+      });
           if (controller.signal.aborted) throw Object.assign(new Error('finalize cancelled'), { name: 'AbortError' });
           summaryMarkdown = String(summaryResult?.markdown || '').trim();
           if (!summaryMarkdown) {
@@ -816,23 +954,34 @@ class CourseFlowEngine {
             return { ok: false, reason: 'empty-summary', status: this.getStatus() };
           }
           this.state.budget.spent += this._cost('summary', summaryResult);
-          this.state.stagedSummary = { markdown: summaryMarkdown, keyTakeaways: (summaryResult.keyTakeaways || []).map(String), generatedAtMs: this.clock(), sourceHash: summarySourceHash };
+          this.state.stagedSummary = {
+            markdown: summaryMarkdown, keyTakeaways: (summaryResult.keyTakeaways || []).map(String),
+            generatedAtMs: this.clock(), sourceHash: summarySourceHash,
+            fullWatched: reviewScope.fullWatched, heading: reviewScope.fullWatched ? '全课重点' : '本轮重点', scopeLine: reviewScope.line,
+          };
         }
       }
       if (controller.signal.aborted) throw Object.assign(new Error('finalize cancelled'), { name: 'AbortError' });
 
       const targetBlocks = {};
-      if (summaryMarkdown) targetBlocks.summary = `## 全课总结\n\n${summaryMarkdown}`;
+      if (summaryMarkdown) {
+        const summaryMeta = this.state.stagedSummary || this.state.summary || {};
+        targetBlocks.summary = this._summaryBlock({ ...summaryMeta, markdown: summaryMarkdown });
+      }
       for (const { point, record } of effective) targetBlocks[point.id] = `### ${point.title}\n\n${record.markdown}`;
       const composed = composeNote({
         raw: currentRaw, targetBlocks, ledger: this.state.noteLedger || readBeforeSummary?.ledger || null,
         notePath: this.state.notePath, stage: 'final', allowReplaceUserOwned: [],
       });
-      const committed = await this.notes.commit({
-        episodeId: this.episodeId, notePath: this.state.notePath, fileId: this.state.fileId,
-        expectedRaw: readBeforeSummary?.raw ?? null, exists: Boolean(readBeforeSummary?.exists), text: composed.text, reason: 'final',
-      });
-      if (committed?.fileId) this.state.fileId = committed.fileId;
+      if (composed.changed || !readBeforeSummary?.exists) {
+        const committed = await this.notes.commit({
+          episodeId: this.episodeId, notePath: this.state.notePath, fileId: this.state.fileId,
+          expectedRaw: readBeforeSummary?.raw ?? null, exists: Boolean(readBeforeSummary?.exists), text: composed.text, reason: 'final',
+        });
+        if (committed?.fileId) this.state.fileId = committed.fileId;
+      } else if (!this.state.fileId && readBeforeSummary?.fileId) {
+        this.state.fileId = readBeforeSummary.fileId;
+      }
       this.state.noteLedger = composed.ledger;
       const pendingSet = new Set(composed.pendingConfirm);
       for (const { point } of effective) {
@@ -901,7 +1050,7 @@ class CourseFlowEngine {
     if (!staged?.markdown) return { ok: false, reason: 'no-staged-final' };
     const read = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
     const targetBlocks = {};
-    if (this.state.summary) targetBlocks.summary = `## 全课总结\n\n${this.state.summary.markdown}`;
+    if (this.state.summary) targetBlocks.summary = this._summaryBlock(this.state.summary);
     for (const point of this.map.activePoints()) {
       const record = point.id === id ? staged : (this.state.records[point.id] || this.state.staged[point.id]);
       if (record?.markdown) targetBlocks[point.id] = `### ${point.title}\n\n${record.markdown}`;

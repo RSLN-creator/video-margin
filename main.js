@@ -48,7 +48,7 @@ const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
 const { ModelAdapter } = require('./adapters/obsidian-model');
-const { ObsidianCourseFlow, cleanupLegacyArtifacts } = require('./adapters/obsidian-course-flow');
+const { ObsidianCourseFlow, cleanupLegacyArtifacts, safeKey, ensureFolder } = require('./adapters/obsidian-course-flow');
 const {
   DEFAULT_PROMPT, LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT,
   customPromptFrom, DEFAULTS, STYLES,
@@ -165,7 +165,12 @@ class VideoMarginPlugin extends Plugin {
     // Single-pipeline settings whitelist. Legacy keys are intentionally ignored
     // and dropped on the next save; there is no old-pipeline migration path.
     const freshSettings = {};
-    for (const key of ['pipeline2RealVault', 'pipeline2AllowRealVault', 'recordIntervalSec', 'courseFlowSmartPacing', 'courseFlowShowDraft', 'courseFlowAutoFinalize', 'courseFlowSoftCap', 'model', 'noteFolder', 'noteBindings', 'style']) {
+    for (const key of [
+      'pipeline2RealVault', 'pipeline2AllowRealVault', 'recordIntervalSec', 'courseFlowSmartPacing',
+      'courseFlowShowDraft', 'courseFlowAutoFinalize', 'courseFlowSoftCap', 'model', 'noteFolder',
+      'noteBindings', 'style', 'noteHeading', 'useSubtitles', 'autoCreateNotes', 'noteNameTemplate',
+      'noteGrouping', 'collapseAfterSec', 'collapseMode', 'showTimeline', 'apiKey',
+    ]) {
       freshSettings[key] = saved && Object.hasOwn(saved, key) ? saved[key] : DEFAULTS[key];
     }
     this.settings = freshSettings;
@@ -220,7 +225,7 @@ class VideoMarginPlugin extends Plugin {
     this.secrets = new Secrets(this);
     await this.migrateKey();
     if (!saved) await this.saveData(this.settings);
-    else if (legacyPrompt || !saved.noteHeading || migratedWholeNoteContext || prunedBindings) await this.saveData(this.settings);
+    else if (legacyPrompt || !saved.noteHeading || prunedBindings) await this.saveData(this.settings);
 
     this.capture = new CaptureAdapter(this);
     this.playerCapture = new PlayerCapture();
@@ -286,7 +291,8 @@ class VideoMarginPlugin extends Plugin {
     // If settings opens before assembly finishes, report assembly in progress instead of blank or falsely enabled.
     this.pipelineLink = { kind: LINK_KIND.PENDING };
 
-    this.addSettingTab(new VMSettingTab(this));
+    this.settingTab = new VMSettingTab(this);
+    this.addSettingTab(this.settingTab);
     this.registerObsidianProtocolHandler('video-margin', (params) => this.openLocalTimestamp(params));
     this.registerCommands();
 
@@ -294,11 +300,34 @@ class VideoMarginPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('layout-change', () => this.sync()));
     this.viewerListeners = new Map();
     this.register(() => { for (const remove of this.viewerListeners.values()) remove(); });
-    this.registerInterval(window.setInterval(() => this.tick(), 500));
+    this.registerInterval(window.setInterval(() => this.tick(), 2000));
     this.registerEvent(this.app.workspace.on('css-change', () => this.reapplyStyle()));
     this.app.workspace.onLayoutReady(() => {
       this.sync();
     });
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+    await this.courseFlow?.applyLiveConfig?.(this.settings);
+  }
+
+  openPluginSettings(target = 'general') {
+    if (this.settingTab) {
+      this.settingTab.activeTabId = target.startsWith('ai') ? 'ai'
+        : target.startsWith('general') ? 'general'
+          : target.startsWith('notes') ? 'notes'
+            : target === 'visual' ? 'visual' : 'advanced';
+      this.settingTab.focusTarget = /\-(key|budget|vault)$/.test(target) ? target : null;
+    }
+    this.app.setting.open();
+    this.app.setting.openTabById('video-margin');
+    const active = this.app.setting.activeTab;
+    if (active && active !== this.settingTab && typeof active.display === 'function') {
+      active.activeTabId = this.settingTab.activeTabId;
+      active.focusTarget = this.settingTab.focusTarget;
+      active.display();
+    }
   }
 
   /**
@@ -803,7 +832,7 @@ class VideoMarginPlugin extends Plugin {
       // The store already has a key: the plaintext is a redundant copy, delete it
       if (legacy) {
         this.settings.apiKey = '';
-        await this.saveData(this.settings);
+        await this.saveSettings();
       }
       return;
     }
@@ -812,7 +841,7 @@ class VideoMarginPlugin extends Plugin {
     const r = await this.secrets.set(legacy);
     if (r.ok && r.storage === 'secret-storage') {
       this.settings.apiKey = '';
-      await this.saveData(this.settings);
+      await this.saveSettings();
       console.log('[VM] 明文密钥已迁入 SecretStorage 并清除');
     } else if (!r.ok) {
       console.warn('[VM] 密钥迁移失败，暂留明文：', r.error);
@@ -1349,7 +1378,7 @@ class VideoMarginPlugin extends Plugin {
         const next = recordInterval(v);
         this.settings.recordIntervalSec = next;
         val.textContent = `${next}s`;
-        await this.saveData(this.settings);
+        await this.saveSettings();
       };
       val.onclick = async (e) => {
         e.stopPropagation();
@@ -1979,6 +2008,12 @@ class VideoMarginPlugin extends Plugin {
     }
     if (s.courseFlow?.active) return;
     if (s.enabled || s.follow?.draining || s.choosingNote) return;
+    const vaultAuth = this.courseFlow?.vaultAuthorization?.();
+    if (vaultAuth && !vaultAuth.ok) {
+      new Notice(vaultAuth.message, 9000);
+      this.openPluginSettings('general-vault');
+      return;
+    }
     const token = s.runToken = (s.runToken || 0) + 1;
     s.phase = 'checking';
     s.phaseAt = Date.now();
@@ -2281,29 +2316,6 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
-  confirmCourseFlow(preflight) {
-    const view = courseFlowModel.preflightView(preflight);
-    return new Promise((resolve) => {
-      let answered = false;
-      const modal = new Modal(this.app);
-      modal.onOpen = () => {
-        const root = modal.contentEl;
-        root.empty?.();
-        root.createEl('h3', { text: view.title });
-        root.createEl('p', { text: view.capText });
-        for (const line of view.lines) root.createEl('div', { text: `${line.label}：${line.range}` });
-        root.createEl('p', { text: view.note, cls: 'setting-item-description' });
-        const actions = root.createDiv();
-        const start = actions.createEl('button', { text: view.primaryAction, cls: 'mod-cta' });
-        start.onclick = () => { answered = true; resolve(true); modal.close(); };
-        const cancel = actions.createEl('button', { text: view.cancelAction });
-        cancel.onclick = () => modal.close();
-      };
-      modal.onClose = () => { if (!answered) resolve(false); };
-      modal.open();
-    });
-  }
-
   askCourseFlow(title, lines, choices) {
     return new Promise((resolve) => {
       let answered = false;
@@ -2331,6 +2343,7 @@ class VideoMarginPlugin extends Plugin {
     const lastError = engine.state.lastError;
     if (status.budgetDegraded) {
       new Notice('随堂草稿预算已用完，仍在保存证据；成稿预留未动。请到 设置 → AI 与预算 调整本课费用上限。');
+      this.openPluginSettings('ai-budget');
       return;
     }
     if (status.phase === 'pending_confirm') {
@@ -2350,7 +2363,7 @@ class VideoMarginPlugin extends Plugin {
       const view = courseFlowModel.failureView(lastError) || { title: '整理未完成', detail: '已保留草稿与证据。', primaryAction: '继续整理' };
       new Notice(`${view.title}：${view.detail}`);
       if (view.target === 'budget') return;
-      if (view.target === 'ai-budget') return;
+      if (view.target === 'ai-budget') { this.openPluginSettings('ai-budget'); return; }
       if (view.target === 'retry') {
         if (lastError?.stage === 'prepare') await this.start(s);
         else await this.manualCourseFlow(s);
@@ -2408,15 +2421,7 @@ class VideoMarginPlugin extends Plugin {
       if (!Array.isArray(binding.cues) || !binding.cues.length) return this.rejectStart(s, { message: '当前视频没有可用字幕，暂不能按知识点成稿' });
       const preflight = await this.courseFlow.preflightBinding({ binding, file: binding.file, intervalSec: this.settings.recordIntervalSec });
       if (token !== s.runToken) return;
-      s.label = '确认费用';
-      this.paint(s);
-      const accepted = await this.confirmCourseFlow(preflight);
-      if (!accepted || token !== s.runToken) {
-        s.runToken = (s.runToken || 0) + 1;
-        s.phase = 'idle'; s.label = ''; s.enabled = false;
-        this.paint(s);
-        return;
-      }
+      this.lastPreflight = preflight;
       s.phase = 'preparing'; s.label = '准备中';
       this.paint(s);
       const engine = await this.courseFlow.engine(preflight.episodeId);
@@ -2463,18 +2468,22 @@ class VideoMarginPlugin extends Plugin {
     if (this.courseFlowSampling?.has(s)) return;
     this.courseFlowSampling ||= new Set();
     this.courseFlowSampling.add(s);
+    s.lastCourseFlowSampleAt = Date.now();
     try {
       const snap = await this.playerCapture.snapshot(s.view, { frame: false, force: false, audio: false, scene: false }, null);
+      const playing = Boolean(snap?.playing);
+      s.lastCourseFlowPlaying = playing;
       const positionMs = Math.max(0, Math.round((Number(snap?.t) || 0) * 1000));
       const durationMs = Math.max(0, Math.round((Number(snap?.duration) || 0) * 1000));
       const result = await this.courseFlow.onPlaybackSample(active.episodeId, {
-        positionMs, durationMs, playing: Boolean(snap?.playing), ended: Boolean(snap?.ended), nowMs: Date.now(),
+        positionMs, durationMs, playing, ended: Boolean(snap?.ended), seeking: Boolean(snap?.seeking), nowMs: Date.now(),
       });
+      if (result.finish) this.watchCourseFlowFinish(s, result.finish);
       const status = result.status || active.engine.getStatus();
       s.courseFlowStatus = status;
       s.label = courseFlowModel.shortStatusLabel(status);
       if (status.phase === 'following') {
-        s.phase = snap?.playing ? 'following' : 'paused';
+        s.phase = playing ? 'following' : 'paused';
       } else {
         s.phase = status.phase;
         if (!['preparing', 'finalizing'].includes(status.phase)) {
@@ -2494,26 +2503,70 @@ class VideoMarginPlugin extends Plugin {
     }
   }
 
+  watchCourseFlowFinish(s, finish) {
+    if (!finish || typeof finish.then !== 'function') return;
+    if (s.courseFlowFinish === finish) return;
+    s.courseFlowFinish = finish;
+    finish.then((result) => {
+      if (s.courseFlowFinish !== finish) return;
+      s.courseFlowFinish = null;
+      const engine = s.courseFlow?.engine;
+      if (!engine) return;
+      const status = result?.status || engine.getStatus();
+      s.courseFlowStatus = status;
+      s.phase = status.phase;
+      s.label = courseFlowModel.shortStatusLabel(status);
+      if (status.phase === 'stopped') {
+        if (s.courseFlow) s.courseFlow.active = false;
+        s.enabled = false;
+        this.paint(s);
+        new Notice(result?.reason === 'no-watched-content'
+          ? '本轮没有已观看的知识点可供成稿，草稿与记录已保留。'
+          : '本轮已停止，草稿已保留；需要时点“整理本课”手动成稿。', 7000);
+        return;
+      }
+      if (!['preparing', 'finalizing'].includes(status.phase)) {
+        if (s.courseFlow) s.courseFlow.active = false;
+        s.enabled = status.phase === 'following';
+      }
+      this.paint(s);
+      if (status.phase === 'pending_confirm' || status.phase === 'error') void this.onCourseFlowStatus(s);
+      else if (status.phase === 'finalized') new Notice('已保存本轮成稿与总结。', 5000);
+      else if (status.phase === 'pending_update') new Notice('本轮已记录到新证据；成稿保持原样，可手动更新。', 7000);
+    }).catch((error) => {
+      if (s.courseFlowFinish === finish) s.courseFlowFinish = null;
+      console.warn('[video-margin] course-flow finalize task failed', error);
+      if (!this.unloading) new Notice(`整理中断：${error?.message || error}`, 8000);
+    });
+  }
+
   tick() {
     const now = Date.now();
-    if (now - (this.lastSurfaceProbeAt || 0) >= 2000) {
-      this.lastSurfaceProbeAt = now;
-      void this.refreshWebviewSurfaces();
-    }
-    // On first open of a webviewer the <webview> may appear after the workspace event;
-    // relying on active-leaf-change/layout-change would miss it and the page would show no orb.
-    // A bounded rescan every 1.5 s closes the gap and costs nothing once the toolbar exists.
-    if (Date.now() - (this.lastWebviewRescanAt || 0) > 1500) {
-      this.lastWebviewRescanAt = Date.now();
-      const mediaViews = this.allMediaViews();
-      if (mediaViews.some((view) => !this.sessionFor(view).bar?.isConnected)) this.sync();
+    if (this.unloading) return;
+    const visible = !document.hidden;
+    if (visible) {
+      if (now - (this.lastSurfaceProbeAt || 0) >= 2000) {
+        this.lastSurfaceProbeAt = now;
+        void this.refreshWebviewSurfaces();
+      }
+      // On first open of a webviewer the <webview> may appear after the workspace event;
+      // relying on active-leaf-change/layout-change would miss it and the page would show no orb.
+      // A bounded rescan every 1.5 s closes the gap and costs nothing once the toolbar exists.
+      if (now - (this.lastWebviewRescanAt || 0) > 1500) {
+        this.lastWebviewRescanAt = now;
+        const mediaViews = this.allMediaViews();
+        if (mediaViews.some((view) => !this.sessionFor(view).bar?.isConnected)) this.sync();
+      }
     }
     for (const s of this.sessions.values()) {
       if (!s.enabled) continue;
       if (s.courseFlow?.active) {
-        void this.sampleCourseFlow(s);
+        const focused = document.hasFocus();
+        const gap = !visible ? 15000 : !focused ? 10000 : s.lastCourseFlowPlaying ? 2000 : 4000;
+        if (now - (s.lastCourseFlowSampleAt || 0) >= gap) void this.sampleCourseFlow(s);
         continue;
       }
+      if (!visible) continue;
       const idle = Number(this.settings.collapseAfterSec) * 1000;
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
       if (!s.follow) {
@@ -4000,6 +4053,142 @@ ${payload}`;
     return result;
   }
 
+  /* ---------------- Single-pipeline diagnostics & backups ---------------- */
+
+  async diagnosticSnapshot() {
+    const engines = [];
+    for (const engine of this.courseFlow?.engines?.values?.() || []) {
+      if (!engine?.state) continue;
+      const status = engine.getStatus();
+      engines.push({
+        episodeId: engine.episodeId, phase: status.phase, label: status.label,
+        spent: status.spent, softCap: status.softCap,
+        points: engine.map?.activePoints?.().length || 0,
+        reviewScope: engine.state.reviewScope || null,
+        lastError: engine.state.lastError ? { stage: engine.state.lastError.stage, reason: String(engine.state.lastError.reason || '').slice(0, 120) } : null,
+      });
+    }
+    const auth = this.courseFlow?.vaultAuthorization?.() || { ok: true, scope: 'unmarked' };
+    return {
+      at: new Date().toISOString(), version: this.manifest?.version || 'unknown',
+      model: this.settings.model, keySaved: Boolean(this.secrets.current()),
+      vaultAuthorization: auth, engines, media: this.media.diagnostics(),
+    };
+  }
+
+  async showDiagnostics() {
+    let data;
+    try { data = await this.diagnosticSnapshot(); }
+    catch (error) { new Notice(`读取诊断失败：${error?.message || error}`, 8000); return; }
+    const modal = new Modal(this.app);
+    modal.onOpen = () => {
+      const root = modal.contentEl;
+      root.empty?.();
+      root.addClass?.('vm-soft-modal');
+      root.createEl('h2', { text: '运行诊断', cls: 'vm-soft-title' });
+      root.createEl('p', { text: `Video Margin ${data.version} · 新课程知识地图引擎`, cls: 'vm-soft-muted' });
+      root.createEl('p', { text: data.engines.length ? `当前已加载 ${data.engines.length} 个课程会话。` : '当前还没有已加载的课程会话。', cls: 'vm-soft-muted' });
+      const code = root.createEl('pre', { cls: 'vm-diagnostics-json' });
+      code.textContent = JSON.stringify(data, null, 2);
+      const actions = root.createDiv({ cls: 'vm-soft-actions' });
+      const copy = actions.createEl('button', { text: '复制诊断', cls: 'mod-cta vm-soft-primary' });
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(JSON.stringify(data, null, 2)); new Notice('诊断信息已复制'); }
+        catch (error) { new Notice(`复制失败：${error?.message || error}`); }
+      };
+      const close = actions.createEl('button', { text: '关闭', cls: 'vm-soft-secondary' });
+      close.onclick = () => modal.close();
+    };
+    modal.open();
+  }
+
+  async listBackups() {
+    const adapter = this.app.vault.adapter;
+    const base = `${this.app.vault.configDir}/plugins/video-margin/course-flow/backups`;
+    if (!(await adapter.exists(base))) return [];
+    const noteByKey = new Map();
+    try {
+      const indexPath = `${base}/notes-index.json`;
+      if (await adapter.exists(indexPath)) {
+        const indexed = JSON.parse(await adapter.read(indexPath))?.notes || {};
+        for (const [key, notePath] of Object.entries(indexed)) {
+          if (typeof notePath === 'string' && notePath.trim()) noteByKey.set(key, notePath.trim());
+        }
+      }
+    } catch (error) {
+      console.warn('[video-margin] backup note index unreadable; falling back to current sessions', error?.message || error);
+    }
+    for (const engine of await (this.courseFlow?._allEngines?.() || [])) {
+      const notePath = String(engine?.state?.notePath || '').trim();
+      if (notePath && !noteByKey.has(safeKey(notePath))) noteByKey.set(safeKey(notePath), notePath);
+    }
+    const out = [];
+    const listing = await adapter.list(base);
+    for (const folder of listing?.folders || []) {
+      const notePath = noteByKey.get(folder.split('/').pop()) || '';
+      const inner = await adapter.list(folder);
+      for (const path of (inner?.files || []).filter((item) => item.endsWith('.md'))) {
+        const name = path.split('/').pop().replace(/\.md$/, '');
+        const parsed = /^(\d+)-(\d+)-(.+)$/.exec(name);
+        const stamp = Number(parsed?.[1]);
+        out.push({
+          path, name, notePath,
+          title: notePath ? notePath.split('/').pop().replace(/\.md$/, '') : '未知笔记',
+          reason: parsed?.[3] || 'edit',
+          updatedAtMs: Number.isFinite(stamp) ? stamp : 0,
+        });
+      }
+    }
+    return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.path.localeCompare(b.path));
+  }
+
+  async showBackups() {
+    let backups;
+    try { backups = await this.listBackups(); }
+    catch (error) { new Notice(`读取备份失败：${error?.message || error}`, 8000); return; }
+    const modal = new Modal(this.app);
+    modal.onOpen = () => {
+      const root = modal.contentEl;
+      root.empty?.();
+      root.addClass?.('vm-soft-modal');
+      root.createEl('h2', { text: '恢复备份副本', cls: 'vm-soft-title' });
+      root.createEl('p', { text: '每次成稿覆盖或确认替换前自动备份上一版，每篇笔记保留最近 3 版。恢复不会覆盖当前笔记，而是新建一份 Markdown 副本。', cls: 'vm-soft-muted' });
+      if (!backups.length) root.createEl('p', { text: '还没有可用备份。首次成稿或确认替换时才会产生备份。', cls: 'vm-soft-note-label' });
+      for (const backup of backups) {
+        const row = root.createDiv({ cls: 'vm-backup-row' });
+        const when = backup.updatedAtMs ? new Date(backup.updatedAtMs).toLocaleString('zh-CN', { hour12: false }) : '时间未知';
+        const reason = backup.reason === 'final' ? '成稿前' : backup.reason === 'confirm-replace' ? '替换前' : '编辑前';
+        row.createSpan({ text: `${backup.title} · ${when} · ${reason}` });
+        const button = row.createEl('button', { text: '恢复为副本', cls: 'vm-soft-secondary' });
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            const adapter = this.app.vault.adapter;
+            const raw = await adapter.read(backup.path);
+            const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+            const noteFolder = backup.notePath ? backup.notePath.split('/').slice(0, -1).join('/') : L.resolveNoteFolderPath(this.settings.noteFolder || '', '恢复课程');
+            const baseName = backup.notePath ? backup.notePath.split('/').pop().replace(/\.md$/, '') : '恢复副本';
+            const target = `${noteFolder ? `${noteFolder}/` : ''}${baseName}（恢复 ${stamp}）.md`;
+            let finalPath = target;
+            let seq = 1;
+            while (await adapter.exists(finalPath)) finalPath = target.replace(/\.md$/, ` (${++seq}).md`);
+            const folder = finalPath.split('/').slice(0, -1).join('/');
+            if (folder) await ensureFolder(adapter, folder);
+            const file = await this.app.vault.create(finalPath, raw);
+            await this.app.workspace.getLeaf('tab').openFile(file, { active: true });
+            new Notice(`已恢复为副本：${file.path}`, 7000);
+            modal.close();
+          } catch (error) { new Notice(`恢复失败：${error?.message || error}`, 8000); button.disabled = false; }
+        };
+        row.appendChild(button);
+      }
+      const actions = root.createDiv({ cls: 'vm-soft-actions' });
+      const close = actions.createEl('button', { text: '关闭', cls: 'vm-soft-secondary' });
+      close.onclick = () => modal.close();
+    };
+    modal.open();
+  }
+
   /* ---------------- Tests ---------------- */
   async debugDump() {
     const view = this.activeView();
@@ -4211,7 +4400,7 @@ ${payload}`;
     const add = (name) => new Setting(content).setName(name);
     const refresh = async () => {
       this.paint(s);
-      await this.saveData(this.settings);
+      await this.saveSettings();
     };
     add('记录间隔').setDesc('只在视频实际播放时计时；与悬浮窗共用同一组预设').addDropdown((dropdown) => {
       for (const seconds of courseFlowModel.RECORD_INTERVAL_PRESETS) dropdown.addOption(String(seconds), `${seconds} 秒`);

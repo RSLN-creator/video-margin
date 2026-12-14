@@ -80,10 +80,11 @@ test('experimental course-flow: binding preflight -> playback -> auto finalize t
   assert.match(vault.files.get(notePath), /### 反馈的定义/);
   const base = Date.now();
   let result;
-  for (let step = 0; step <= 8; step += 1) {
-    const position = step * 5000;
+  const positions = [0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 39500, 40000];
+  for (let step = 0; step < positions.length; step += 1) {
+    const position = positions[step];
     result = await flow.onPlaybackSample(binding.key, {
-      positionMs: position, durationMs: 40000, playing: step < 8, ended: step === 8, nowMs: base + step * 6000,
+      positionMs: position, durationMs: 40000, playing: step < positions.length - 1, ended: step === positions.length - 1, nowMs: base + step * 6000,
     });
     if (step === 0) await new Promise((resolve) => setTimeout(resolve, 600));
   }
@@ -91,7 +92,7 @@ test('experimental course-flow: binding preflight -> playback -> auto finalize t
   const finalized = await result.finish;
   assert.equal(finalized.ok, true, JSON.stringify(finalized));
   const raw = vault.files.get(notePath);
-  assert.match(raw, /## 全课总结/);
+  assert.match(raw, /## 全课重点/);
   assert.match(raw, /反馈定义与深度负反馈近似/);
   assert.match(raw, /按证据整理的正式讲解/);
   assert.match(raw, /反馈的定义/);

@@ -13,11 +13,13 @@ function makeNotes() {
   let seq = 1;
   return {
     files,
+    commits: 0,
     async read({ notePath }) {
       const file = files.get(notePath);
       return file ? { exists: true, raw: file.raw, fileId: file.fileId } : { exists: false, raw: '', fileId: null };
     },
     async commit({ notePath, expectedRaw, exists, text }) {
+      this.commits += 1;
       const file = files.get(notePath);
       if (exists) {
         if (!file || file.raw !== expectedRaw) throw new Error('note changed during commit');
@@ -234,7 +236,8 @@ test('engine follows interval, writes knowledge-point draft, and finalizes witho
   assert.equal(ai.calls.writePoint.length, 2);
   assert.equal(ai.calls.summary.length, 1);
   const finalRaw = notes.files.get(notePath).raw;
-  assert.match(finalRaw, /## 全课总结/);
+  assert.match(finalRaw, /## 全课重点/);
+  assert.match(finalRaw, /> \[!info\] 观看范围\n> 已观看 00:00–00:40；本课知识点均已覆盖。/);
   assert.match(finalRaw, /正文：反馈的定义/);
   assert.match(finalRaw, /正文：深度负反馈/);
   assert.doesNotMatch(finalRaw, /要点：反馈的定义/);
@@ -455,4 +458,178 @@ test('course-flow store skips byte-identical snapshots while state is unchanged'
   await store.save('ep', state);
   assert.equal(writes.length, 2);
   assert.ok(writes[1].bytes <= writes[0].bytes + 10);
+});
+
+test('partial viewing finalizes only watched points with 本轮重点 and an explicit scope line', async () => {
+  const nowRef = { now: 0 };
+  const ai = makeAi();
+  const { engine, notes } = await startEngine({ ai, nowRef });
+  await engine.markWatched(20000, 40000);
+  const ended = await engine.handleNaturalEnd({ nowMs: 1000 });
+  assert.equal(ended.ok, true, JSON.stringify(ended));
+  assert.equal(ai.calls.writePoint.length, 1, 'the unwatched point is never sent to the model');
+  assert.equal(ai.calls.writePoint[0].pointId, 'kp-2');
+  assert.deepEqual(ai.calls.summary[0], ['kp-2']);
+  const raw = notes.files.get('Video Notes/反馈.md').raw;
+  assert.match(raw, /### 深度负反馈/);
+  assert.doesNotMatch(raw, /### 反馈的定义/);
+  assert.match(raw, /## 本轮重点/);
+  assert.match(raw, /> \[!info\] 观看范围\n> 已观看 00:20–00:40；未观看开头。/);
+  assert.equal(engine.state.reviewScope.fullWatched, false);
+  assert.equal(engine.state.reviewScope.watchedPoints, 1);
+  assert.equal(engine.state.reviewScope.totalPoints, 2);
+});
+
+test('re-following a finalized course parks new evidence in 待更新 without overwriting; manual update fills unwatched points', async () => {
+  const nowRef = { now: 0 };
+  const ai = makeAi();
+  const { engine, notes } = await startEngine({ ai, nowRef });
+  await engine.markWatched(20000, 40000);
+  assert.equal((await engine.handleNaturalEnd({ nowMs: 1000 })).ok, true);
+  const before = notes.files.get('Video Notes/反馈.md').raw;
+  const resumed = await engine.start({ title: '反馈', cues: cueCues(), notePath: 'Video Notes/反馈.md', intervalSec: 45, budget: { softCap: 1000, reserveForFinalize: 100 } });
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await engine.markWatched(0, 20000);
+  const natural = await engine.handleNaturalEnd({ nowMs: 2000 });
+  assert.equal(natural.updatedNeeded, 1, JSON.stringify(natural));
+  assert.equal(natural.status.phase, 'pending_update');
+  assert.equal(natural.status.label, '待更新');
+  assert.equal(notes.files.get('Video Notes/反馈.md').raw, before, 're-follow must not call the model or touch the final note');
+  assert.equal(ai.calls.writePoint.length, 1);
+  const updated = await engine.finalize({ trigger: 'manual' });
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+  assert.equal(ai.calls.writePoint.length, 2, 'only the previously unwatched point is written');
+  const raw = notes.files.get('Video Notes/反馈.md').raw;
+  assert.match(raw, /### 反馈的定义/);
+  assert.match(raw, /### 深度负反馈/);
+  assert.match(raw, /## 全课重点/);
+  assert.doesNotMatch(raw, /本轮重点/);
+  assert.match(raw, /本课知识点均已覆盖/);
+  const commitsBefore = notes.commits;
+  const pointsBefore = ai.calls.writePoint.length;
+  assert.equal((await engine.finalize({ trigger: 'manual' })).ok, true);
+  assert.equal(ai.calls.writePoint.length, pointsBefore);
+  assert.equal(notes.commits, commitsBefore);
+});
+
+test('user drag-back clears the near-end arm and ended after a seek never auto-finalizes', async () => {
+  const { engine } = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  for (const position of [5000, 10000, 15000, 20000, 25000, 30000, 35000]) engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true });
+  assert.equal(engine.reportPlayback({ positionMs: 39500, durationMs: 40000, playing: true }).ended, false);
+  const seeking = engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: false, seeking: true });
+  assert.equal(seeking.ended, false);
+  assert.equal(engine.state.session.endArmed, false);
+  assert.equal(engine.reportPlayback({ positionMs: 500, durationMs: 40000, playing: true }).ended, false);
+  assert.equal(engine.reportPlayback({ positionMs: 1000, durationMs: 40000, playing: false, ended: true }).ended, false);
+});
+
+test('auto-finalize off keeps draft only, and live config updates interval, smart pacing and draft projection', async () => {
+  const nowRef = { now: 0 };
+  const ai = makeAi();
+  const { engine, notes } = await startEngine({ ai, nowRef });
+  await engine.updateConfig({ intervalSec: 60, smartPointInterval: false, autoFinalize: false });
+  assert.equal(engine.state.config.recordIntervalSec, 60);
+  assert.equal(engine.state.config.smartPointInterval, false);
+  await engine.markWatched(0, 40000);
+  const natural = await engine.handleNaturalEnd({ nowMs: 1000 });
+  assert.equal(natural.ok, true);
+  assert.equal(natural.autoFinalize, false);
+  assert.equal(natural.status.phase, 'stopped');
+  assert.equal(natural.status.label, '未开启');
+  assert.equal(natural.status.clickable, false);
+  assert.equal(ai.calls.writePoint.length, 0);
+  assert.doesNotMatch(notes.files.get('Video Notes/反馈.md').raw, /## 全课重点/);
+  await engine.updateConfig({ autoFinalize: true, showDraft: false });
+  assert.equal(engine.state.config.autoFinalize, true);
+  assert.equal(engine.state.config.showDraft, false);
+  const finished = await engine.finalize({ trigger: 'manual' });
+  assert.equal(finished.ok, true);
+});
+
+test('ended at the tail is still natural after a sparse sampling gap', async () => {
+  const { engine } = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  engine.reportPlayback({ positionMs: 0, durationMs: 20000, playing: true, nowMs: 1000 });
+  engine.reportPlayback({ positionMs: 10000, durationMs: 20000, playing: true, nowMs: 11000 });
+  const ended = engine.reportPlayback({ positionMs: 20000, durationMs: 20000, playing: false, ended: true, nowMs: 21000 });
+  assert.equal(ended.ended, true);
+  assert.deepEqual(engine.state.watchedRangesAll, [{ startMs: 0, endMs: 20000 }], 'the final unsampled tail is credited after natural ended');
+});
+
+test('rewatching continuously after a drag-back rearms completion, but a fast scrub to the tail is rejected', async () => {
+  const first = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  first.engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  for (const position of [5000, 10000, 15000, 20000, 25000, 30000, 35000]) first.engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true });
+  assert.equal(first.engine.reportPlayback({ positionMs: 1000, durationMs: 40000, playing: false, seeking: true }).ended, false);
+  for (const position of [5000, 10000, 15000, 20000, 25000, 30000, 35000]) first.engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true });
+  assert.equal(first.engine.reportPlayback({ positionMs: 39500, durationMs: 40000, playing: true }).ended, false);
+  assert.equal(first.engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true }).ended, true);
+  const second = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  second.engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  second.engine.reportPlayback({ positionMs: 2000, durationMs: 40000, playing: true });
+  assert.equal(second.engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true }).ended, false, 'a missed seek transient must not turn a direct jump to the tail into completion');
+  const third = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  third.engine.markWatched(0, 15000);
+  third.engine.reportPlayback({ positionMs: 39500, durationMs: 40000, playing: false, seeking: true });
+  assert.equal(third.engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true }).ended, false, 'seek landing near the tail is not forward playback');
+  const fourth = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  fourth.engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true, nowMs: 1000 });
+  fourth.engine.reportPlayback({ positionMs: 10000, durationMs: 40000, playing: true, nowMs: 11000 });
+  assert.equal(fourth.engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true, nowMs: 13000 }).ended, false, 'wall time rejects a hidden drag jump to the tail');
+});
+
+test('paused or buffering sample before natural ended does not lose completion', async () => {
+  const { engine } = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  for (const position of [0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 38500]) {
+    engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true, nowMs: 1000 + position });
+  }
+  assert.equal(engine.reportPlayback({ positionMs: 38500, durationMs: 40000, playing: false, nowMs: 39500 }).ended, false);
+  const ended = engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true, nowMs: 40500 });
+  assert.equal(ended.ended, true, 'the paused sample is not a seek and playback resumed to the end');
+  assert.deepEqual(engine.state.watchedRangesAll, [{ startMs: 0, endMs: 40000 }]);
+});
+
+test('hidden fallback samples tolerate tick jitter and credit the final tail', async () => {
+  const { engine } = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true, nowMs: 1000 });
+  engine.reportPlayback({ positionMs: 16050, durationMs: 40000, playing: true, nowMs: 17050 });
+  engine.reportPlayback({ positionMs: 32100, durationMs: 40000, playing: true, nowMs: 33100 });
+  const ended = engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: false, ended: true, nowMs: 41100 });
+  assert.equal(ended.ended, true);
+  assert.deepEqual(engine.state.watchedRangesAll, [{ startMs: 0, endMs: 40000 }]);
+});
+
+test('native loop-back without an ended event is recognized when the final sampled position is near the end', async () => {
+  const { engine } = await startEngine({ ai: makeAi(), nowRef: { now: 0 } });
+  for (let position = 0; position <= 38000; position += 2000) {
+    engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true, nowMs: 1000 + position });
+  }
+  assert.equal(engine.state.session.lastForwardPosition, 38000);
+  const loop = engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true, nowMs: 41000 });
+  assert.equal(loop.ended, true);
+});
+
+test('skipped middle ranges remain partial and never claim 全课重点', async () => {
+  const ai = makeAi();
+  const { engine, notes } = await startEngine({ ai, nowRef: { now: 0 } });
+  await engine.markWatched(0, 15000);
+  await engine.markWatched(25000, 40000);
+  const ended = await engine.handleNaturalEnd({ nowMs: 1000 });
+  assert.equal(ended.ok, true, JSON.stringify(ended));
+  assert.equal(engine.state.reviewScope.fullWatched, false);
+  const raw = notes.files.get('Video Notes/反馈.md').raw;
+  assert.match(raw, /## 本轮重点/);
+  assert.doesNotMatch(raw, /## 全课重点/);
+  assert.match(raw, /跳过 00:15–00:25/);
+});
+
+test('natural end with no watched teaching point stops cleanly instead of restoring following', async () => {
+  const ai = makeAi();
+  const { engine } = await startEngine({ ai, nowRef: { now: 0 } });
+  await engine.markWatched(31000, 40000);
+  const ended = await engine.handleNaturalEnd({ nowMs: 1000 });
+  assert.equal(ended.ok, false);
+  assert.equal(ended.reason, 'no-watched-content');
+  assert.equal(ended.status.phase, 'stopped');
+  assert.equal(ai.calls.writePoint.length, 0);
 });

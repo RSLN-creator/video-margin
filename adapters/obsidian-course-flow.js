@@ -36,6 +36,7 @@ function createNotesPort({ vault, backupDir = '', backupLimit = 3 } = {}) {
   if (!vault || typeof vault.getAbstractFileByPath !== 'function') throw new TypeError('notes port requires a vault');
   const adapter = vault.adapter || vault;
   const ensureDir = async (dir) => ensureFolder(adapter, dir);
+  let indexTail = Promise.resolve();
 
   async function backup(file, raw, reason) {
     if (!backupDir || !raw) return null;
@@ -51,6 +52,19 @@ function createNotesPort({ vault, backupDir = '', backupLimit = 3 } = {}) {
         await adapter.remove(stale);
       }
     }
+    const indexPath = `${backupDir}/notes-index.json`;
+    const indexTask = indexTail.catch((error) => console.warn('[video-margin] previous backup index update failed', error?.message || error)).then(async () => {
+      let noteIndex = {};
+      try {
+        if (await adapter.exists(indexPath)) noteIndex = JSON.parse(await adapter.read(indexPath))?.notes || {};
+      } catch (error) {
+        console.warn('[video-margin] backup note index unreadable; rebuilding entry', error?.message || error);
+      }
+      noteIndex[safeKey(file.path)] = file.path;
+      await adapter.write(indexPath, JSON.stringify({ schemaVersion: 1, notes: noteIndex }));
+    });
+    indexTail = indexTask;
+    await indexTask;
     return `${dir}/${stamp}.md`;
   }
 
@@ -90,7 +104,16 @@ class ObsidianCourseFlow {
     this.baseDir = `${plugin.app.vault.configDir}/plugins/video-margin/course-flow`;
     this.episodesDir = `${this.baseDir}/episodes`;
     this.backupDir = `${this.baseDir}/backups`;
-    this.notes = createNotesPort({ vault: plugin.app.vault, backupDir: this.backupDir, backupLimit: 3 });
+    this.autoCaps = new Map();
+    const notes = createNotesPort({ vault: plugin.app.vault, backupDir: this.backupDir, backupLimit: 3 });
+    this.notes = {
+      read: notes.read,
+      backup: notes.backup,
+      commit: async (args) => {
+        this._requireWritableVault();
+        return notes.commit(args);
+      },
+    };
   }
 
   _store() {
@@ -114,6 +137,50 @@ class ObsidianCourseFlow {
       getModel: () => this.plugin.model,
       modelName: settings.model || 'deepseek-flash',
     });
+  }
+
+  /** Formal-vault protection: an unmarked or explicitly allowed vault is writable. */
+  vaultAuthorization() {
+    const name = String(this.plugin.app?.vault?.getName?.() || '').trim();
+    const realName = String(this.plugin.settings?.pipeline2RealVault || '').trim();
+    if (!realName || name !== realName) return { ok: true, scope: realName ? 'other' : 'unmarked' };
+    if (this.plugin.settings?.pipeline2AllowRealVault === true) return { ok: true, scope: 'real', explicit: true };
+    return {
+      ok: false, scope: 'real', code: 'vault-unauthorized', target: 'general-vault',
+      message: `当前库「${name}」被标记为正式库；未允许自动写入课程笔记。请到 设置 → 通用 确认库授权。`,
+    };
+  }
+
+  _requireWritableVault() {
+    const authorization = this.vaultAuthorization();
+    if (!authorization.ok) throw Object.assign(new Error(authorization.message), { code: authorization.code });
+  }
+
+  setModelName(name) {
+    const modelName = String(name || '').trim();
+    if (!modelName) return;
+    for (const engine of this.engines.values()) {
+      if (engine.ai) engine.ai.modelName = modelName;
+    }
+  }
+
+  /** Apply experience settings to loaded sessions without reloading their state. */
+  async applyLiveConfig(settings = this.plugin.settings || {}) {
+    const authorized = this.vaultAuthorization().ok;
+    for (const engine of this.engines.values()) {
+      if (!engine.state?.session) continue;
+      await engine.updateConfig({
+        intervalSec: settings.recordIntervalSec,
+        smartPointInterval: settings.courseFlowSmartPacing !== false,
+        showDraft: authorized && settings.courseFlowShowDraft !== false,
+        autoFinalize: settings.courseFlowAutoFinalize !== false,
+      });
+      const configured = Number(settings.courseFlowSoftCap);
+      const cap = Number.isFinite(configured) && configured > 0
+        ? configured
+        : this.autoCaps.get(engine.episodeId) ?? engine.state.budget.softCap;
+      if (cap !== null && cap !== undefined) await engine.updateBudget({ softCap: cap });
+    }
   }
 
   async engine(episodeId) {
@@ -156,16 +223,19 @@ class ObsidianCourseFlow {
 
   /** First paid call preflight; pure estimate, never calls the model. */
   async preflightBinding({ binding, file, intervalSec = 45 } = {}) {
+    this._requireWritableVault();
     const { episodeId, title } = this._episodeForBinding(binding, file);
     const cues = this._cuesFromBinding(binding);
     if (!cues.length) throw new Error('当前视频没有可用字幕，不能开始按知识点成稿');
     const engine = await this.engine(episodeId);
     engine.state.config.smartPointInterval = (this.plugin.settings?.courseFlowSmartPacing ?? true) !== false;
     const preflight = await engine.preflight({ title, cues, intervalSec: Math.max(5, Math.min(300, Math.round(Number(intervalSec) || 45))) });
+    if (Number.isFinite(Number(preflight.defaultSoftCap))) this.autoCaps.set(episodeId, Number(preflight.defaultSoftCap));
     return { ...preflight, episodeId, title, cuesCount: cues.length, existingStatus: engine.getStatus() };
   }
 
   async startBinding({ binding, file, intervalSec = 45, softCap = null, reserveForFinalize = null } = {}) {
+    this._requireWritableVault();
     const { episodeId, title, notePath } = this._episodeForBinding(binding, file);
     const cues = this._cuesFromBinding(binding);
     if (!cues.length) return { ok: false, reason: 'no-cues' };
@@ -175,8 +245,9 @@ class ObsidianCourseFlow {
     engine.state.config.autoFinalize = (this.plugin.settings?.courseFlowAutoFinalize ?? true) !== false;
     let effectiveCap = softCap;
     let effectiveReserve = reserveForFinalize;
-    if (effectiveCap === null || effectiveReserve === null) {
+    if (!this.autoCaps.has(episodeId) || effectiveCap === null || effectiveReserve === null) {
       const quote = await engine.preflight({ title, cues, intervalSec });
+      if (Number.isFinite(Number(quote.defaultSoftCap))) this.autoCaps.set(episodeId, Number(quote.defaultSoftCap));
       if (effectiveCap === null) effectiveCap = quote.defaultSoftCap;
       if (effectiveReserve === null) effectiveReserve = quote.reserveForFinalize;
     }
@@ -200,10 +271,10 @@ class ObsidianCourseFlow {
    * marks the actually played interval, advances interval pacing, and on a
    * natural end triggers the engine's own finalize/pending-update rules.
    */
-  async onPlaybackSample(episodeId, { positionMs = 0, durationMs = 0, playing = false, ended = false, nowMs = Date.now() } = {}) {
+  async onPlaybackSample(episodeId, { positionMs = 0, durationMs = 0, playing = false, ended = false, seeking = false, nowMs = Date.now() } = {}) {
     const engine = await this.engine(episodeId);
     if (!engine.state?.session) return { ok: false, reason: 'not-following', status: engine.getStatus() };
-    const reported = engine.reportPlayback({ positionMs, durationMs, playing, ended });
+    const reported = engine.reportPlayback({ positionMs, durationMs, playing, ended, seeking, nowMs });
     const tickResult = await engine.tick({ nowMs, playing });
     let finish = null;
     if (reported.ended && ['following', 'stopped', 'pending_update'].includes(engine.state.phase)) {

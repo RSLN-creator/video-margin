@@ -146,13 +146,62 @@ test('playback bridge reports watched intervals, ticks pacing and finalizes only
   const mid = await flow.onPlaybackSample('ep-sample', { positionMs: 30000, durationMs: 60000, playing: true, nowMs: 1000 });
   assert.equal(mid.ok, true);
   assert.equal(mid.finish, null);
-  assert.deepEqual(log, [['report', { positionMs: 30000, durationMs: 60000, playing: true, ended: false }], ['tick', true]]);
+  assert.deepEqual(log, [['report', { positionMs: 30000, durationMs: 60000, playing: true, ended: false, seeking: false, nowMs: 1000 }], ['tick', true]]);
   log.length = 0;
   const ended = await flow.onPlaybackSample('ep-sample', { positionMs: 60000, durationMs: 60000, playing: false, ended: true, nowMs: 2000 });
   assert.equal(ended.finish && typeof ended.finish.then, 'function', 'natural finalize must be backgrounded, not awaited by sampler');
   assert.equal((await ended.finish).ok, true);
   assert.deepEqual(log.map((item) => item[0]), ['report', 'tick', 'end']);
   assert.equal(ended.status.phase, 'finalized');
+});
+
+test('playback bridge forwards seeking so drag-back disarms automatic completion', async () => {
+  const { vault } = fakeVault();
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: {} };
+  const flow = new ObsidianCourseFlow(plugin);
+  const seen = [];
+  const fakeEngine = {
+    state: { session: { id: 's' }, phase: 'following' },
+    getStatus: () => ({ phase: 'following', label: '跟随中' }),
+    reportPlayback: (sample) => { seen.push(sample); return { ended: false }; },
+    tick: async () => ({ ok: true }),
+  };
+  flow.engines.set('ep-seek', fakeEngine);
+  await flow.onPlaybackSample('ep-seek', { positionMs: 1000, durationMs: 60000, playing: false, ended: true, seeking: true, nowMs: 1000 });
+  assert.equal(seen[0].seeking, true);
+  assert.equal(seen[0].ended, true);
+});
+
+test('live settings apply record cadence and raise or restore the active session budget', async () => {
+  const { vault } = fakeVault();
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: {} };
+  const flow = new ObsidianCourseFlow(plugin);
+  const calls = [];
+  const fakeEngine = {
+    episodeId: 'ep-live', state: { session: { id: 's' }, budget: { softCap: 0.09 } },
+    async updateConfig(config) { calls.push(['config', config]); },
+    async updateBudget(patch) { calls.push(['budget', patch]); this.state.budget.softCap = patch.softCap; },
+  };
+  flow.engines.set('ep-live', fakeEngine);
+  flow.autoCaps.set('ep-live', 0.09);
+  await flow.applyLiveConfig({ recordIntervalSec: 30, courseFlowSmartPacing: false, courseFlowShowDraft: true, courseFlowAutoFinalize: true, courseFlowSoftCap: 2 });
+  assert.equal(calls[0][1].intervalSec, 30);
+  assert.equal(calls[0][1].smartPointInterval, false);
+  assert.deepEqual(calls[1], ['budget', { softCap: 2 }]);
+  calls.length = 0;
+  await flow.applyLiveConfig({ recordIntervalSec: 30, courseFlowSoftCap: 0 });
+  assert.deepEqual(calls[1], ['budget', { softCap: 0.09 }]);
+});
+
+test('concurrent backups keep every note path in the persistent backup index', async () => {
+  const { vault, adapter } = fakeVault();
+  const notes = createNotesPort({ vault, backupDir: '.obsidian/plugins/video-margin/course-flow/backups', backupLimit: 3 });
+  await Promise.all([
+    notes.backup({ path: 'Video Notes/反馈.md' }, '版本甲', 'final'),
+    notes.backup({ path: 'Video Notes/时序.md' }, '版本乙', 'confirm-replace'),
+  ]);
+  const index = JSON.parse(await adapter.read('.obsidian/plugins/video-margin/course-flow/backups/notes-index.json'));
+  assert.deepEqual(Object.values(index.notes).sort(), ['Video Notes/反馈.md', 'Video Notes/时序.md']);
 });
 
 test('legacy cleanup removes old plugin state recursively but never touches user markdown', async () => {
@@ -168,4 +217,20 @@ test('legacy cleanup removes old plugin state recursively but never touches user
   assert.equal(files.has('.obsidian/plugins/video-margin/note-ledger.json'), false);
   assert.equal(files.has('.obsidian/plugins/video-margin/_backup/old.md'), false);
   assert.equal(files.get('Video Notes/user.md'), 'keep me');
+});
+
+test('formal vault protection rejects preflight and start until explicitly authorized', async () => {
+  const { vault } = fakeVault();
+  vault.getName = () => '0-Obsidian';
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash', pipeline2RealVault: '0-Obsidian', pipeline2AllowRealVault: false }, model: {} };
+  const flow = new ObsidianCourseFlow(plugin);
+  assert.equal(flow.vaultAuthorization().ok, false);
+  const binding = { key: 'ep-vault', meta: { title: '反馈' }, cues: [{ start: 0, end: 10, text: '反馈定义' }] };
+  const file = { path: 'Video Notes/反馈.md', basename: '反馈' };
+  await assert.rejects(() => flow.preflightBinding({ binding, file, intervalSec: 45 }), (error) => error.code === 'vault-unauthorized');
+  await assert.rejects(() => flow.startBinding({ binding, file, intervalSec: 45 }), (error) => error.code === 'vault-unauthorized');
+  plugin.settings.pipeline2AllowRealVault = true;
+  assert.equal(flow.vaultAuthorization().ok, true);
+  const preflight = await flow.preflightBinding({ binding, file, intervalSec: 45 });
+  assert.equal(preflight.episodeId, 'ep-vault');
 });
