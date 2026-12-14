@@ -48,7 +48,7 @@ const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
 const { ModelAdapter } = require('./adapters/obsidian-model');
-const { ObsidianCourseFlow } = require('./adapters/obsidian-course-flow');
+const { ObsidianCourseFlow, cleanupLegacyArtifacts } = require('./adapters/obsidian-course-flow');
 const {
   DEFAULT_PROMPT, LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT,
   customPromptFrom, DEFAULTS, STYLES,
@@ -162,17 +162,13 @@ class VideoMarginPlugin extends Plugin {
     const saved = await this.loadData();
     // Expose to diagnostic commands and device probes: external image, subtitle, and similar requests use the host network stack.
     this.requestUrl = requestUrl;
-    this.settings = Object.assign({}, DEFAULTS, saved || {});
-    // Existing installations stored `balanced` before whole-note context became
-    // the product default. Migrate that legacy value once; a later user choice
-    // is preserved because the migration marker stays on disk.
-    const migratedWholeNoteContext = Boolean(saved
-      && saved.contextStrategyMigratedFullV1 !== true
-      && saved.contextStrategy === 'balanced');
-    if (migratedWholeNoteContext) {
-      this.settings.contextStrategy = 'full';
-      this.settings.contextStrategyMigratedFullV1 = true;
+    // Single-pipeline settings whitelist. Legacy keys are intentionally ignored
+    // and dropped on the next save; there is no old-pipeline migration path.
+    const freshSettings = {};
+    for (const key of ['pipeline2RealVault', 'pipeline2AllowRealVault', 'recordIntervalSec', 'courseFlowSmartPacing', 'courseFlowShowDraft', 'courseFlowAutoFinalize', 'courseFlowSoftCap', 'model', 'noteFolder', 'noteBindings', 'style']) {
+      freshSettings[key] = saved && Object.hasOwn(saved, key) ? saved[key] : DEFAULTS[key];
     }
+    this.settings = freshSettings;
     this.settings.noteBindings = Object.assign(Object.create(null), this.settings.noteBindings);
     let prunedBindings = false;
     for (const key of Object.keys(this.settings.noteBindings)) {
@@ -191,6 +187,11 @@ class VideoMarginPlugin extends Plugin {
     if (legacyPrompt) this.settings.prompt = DEFAULT_PROMPT;
     if (!this.settings.noteHeading) this.settings.noteHeading = DEFAULTS.noteHeading;
     const adapter = this.app.vault.adapter;
+    try {
+      await cleanupLegacyArtifacts(this);
+    } catch (error) {
+      console.warn('[video-margin] legacy pipeline state cleanup failed', error);
+    }
     const ledgerPath = `${this.app.vault.configDir}/plugins/video-margin/note-ledger.json`;
     this.noteLedger = new NoteLedger(
       async () => await adapter.exists(ledgerPath) ? JSON.parse(await adapter.read(ledgerPath)) : { version: 1, notes: Object.create(null) },

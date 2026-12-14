@@ -252,4 +252,37 @@ class ObsidianCourseFlow {
   }
 }
 
-module.exports = { ObsidianCourseFlow, createNotesPort, safeKey, ensureFolder };
+/**
+ * Remove legacy pipeline data from this plugin's private config directory.
+ * Only plugin-owned state is touched; user Markdown notes are never deleted.
+ */
+async function cleanupLegacyArtifacts(plugin) {
+  const adapter = plugin?.app?.vault?.adapter;
+  if (!adapter) return [];
+  const base = `${plugin.app.vault.configDir}/plugins/video-margin`;
+  const removed = [];
+  async function removePath(path) {
+    if (!(await adapter.exists(path))) return;
+    if (typeof adapter.list === 'function') {
+      let listing = null;
+      try { listing = await adapter.list(path); } catch (error) { listing = null; }
+      if (listing) {
+        for (const child of listing.files || []) await removePath(child);
+        for (const child of listing.folders || []) await removePath(child);
+        if (typeof adapter.rmdir === 'function') await adapter.rmdir(path, true);
+        else if (typeof adapter.remove === 'function') await adapter.remove(path);
+        removed.push(path);
+        return;
+      }
+    }
+    await adapter.remove(path);
+    removed.push(path);
+  }
+  for (const name of ['pipeline2', '_backup', 'note-ledger.json', 'playback-checkpoint.json']) {
+    const path = `${base}/${name}`;
+    if (await adapter.exists(path)) await removePath(path);
+  }
+  return removed;
+}
+
+module.exports = { ObsidianCourseFlow, createNotesPort, safeKey, ensureFolder, cleanupLegacyArtifacts };
