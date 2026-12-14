@@ -191,6 +191,23 @@ class ObsidianCourseFlow {
     return results;
   }
 
+  /**
+   * Playback bridge used by the host toolbar tick. One sample reports position,
+   * marks the actually played interval, advances interval pacing, and on a
+   * natural end triggers the engine's own finalize/pending-update rules.
+   */
+  async onPlaybackSample(episodeId, { positionMs = 0, durationMs = 0, playing = false, ended = false, nowMs = Date.now() } = {}) {
+    const engine = await this.engine(episodeId);
+    if (!engine.state?.session) return { ok: false, reason: 'not-following', status: engine.getStatus() };
+    const reported = engine.reportPlayback({ positionMs, durationMs, playing, ended });
+    const tickResult = await engine.tick({ nowMs, playing });
+    let finish = null;
+    if (reported.ended && ['following', 'stopped', 'pending_update'].includes(engine.state.phase)) {
+      finish = await engine.handleNaturalEnd({ nowMs });
+    }
+    return { ok: true, tick: tickResult, finish, status: engine.getStatus() };
+  }
+
   async _allEngines() {
     const adapter = this.plugin.app.vault.adapter;
     if (await adapter.exists(this.episodesDir)) {

@@ -129,3 +129,27 @@ test('rename and delete lifecycle reach persisted episodes after the plugin rest
   assert.equal(afterDelete.state.fileId, null);
   assert.equal(afterDelete.state.phase, 'stopped');
 });
+
+test('playback bridge reports watched intervals, ticks pacing and finalizes only on natural end', async () => {
+  const { vault } = fakeVault();
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: {} };
+  const flow = new ObsidianCourseFlow(plugin);
+  const log = [];
+  const fakeEngine = {
+    state: { session: { id: 's1' }, phase: 'following' },
+    getStatus: () => ({ phase: fakeEngine.state.phase, label: '跟随中' }),
+    reportPlayback: (sample) => { log.push(['report', sample]); return { ended: Boolean(sample.ended) }; },
+    tick: async ({ playing }) => { log.push(['tick', playing]); return { ok: true }; },
+    handleNaturalEnd: async () => { log.push(['end']); fakeEngine.state.phase = 'finalized'; return { ok: true }; },
+  };
+  flow.engines.set('ep-sample', fakeEngine);
+  const mid = await flow.onPlaybackSample('ep-sample', { positionMs: 30000, durationMs: 60000, playing: true, nowMs: 1000 });
+  assert.equal(mid.ok, true);
+  assert.equal(mid.finish, null);
+  assert.deepEqual(log, [['report', { positionMs: 30000, durationMs: 60000, playing: true, ended: false }], ['tick', true]]);
+  log.length = 0;
+  const ended = await flow.onPlaybackSample('ep-sample', { positionMs: 60000, durationMs: 60000, playing: false, ended: true, nowMs: 2000 });
+  assert.equal(ended.finish.ok, true);
+  assert.deepEqual(log.map((item) => item[0]), ['report', 'tick', 'end']);
+  assert.equal(ended.status.phase, 'finalized');
+});
