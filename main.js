@@ -53,7 +53,7 @@ const {
   DEFAULT_PROMPT, LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT,
   customPromptFrom, DEFAULTS, STYLES,
 } = require('./ui/settings-schema');
-const { VMSettingTab } = require('./ui/settings-tab');
+const { VMSettingTab } = require('./ui/settings-tab-v2');
 const { NotePreview } = require('./ui/note-preview');
 const { NoteRollupService } = require('./application/note-rollup-service');
 const { flushFollowersBeforeDispose } = require('./application/follow-shutdown');
@@ -2422,7 +2422,8 @@ class VideoMarginPlugin extends Plugin {
       s.courseFlow = { active: true, episodeId: preflight.episodeId, engine, binding };
       const started = await this.courseFlow.startBinding({
         binding, file: binding.file, intervalSec: this.settings.recordIntervalSec,
-        softCap: preflight.defaultSoftCap, reserveForFinalize: preflight.reserveForFinalize,
+        softCap: Number(this.settings.courseFlowSoftCap) > 0 ? Number(this.settings.courseFlowSoftCap) : preflight.defaultSoftCap,
+        reserveForFinalize: preflight.reserveForFinalize,
       });
       if (token !== s.runToken) {
         if (engine.state?.phase === 'following') await engine.stop().catch((error) => { console.warn('[video-margin] course-flow late start cleanup failed', error); });

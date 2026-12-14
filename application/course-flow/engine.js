@@ -237,6 +237,7 @@ class CourseFlowEngine {
 
   async _publishDraft() {
     if (!this.state.notePath) return null;
+    if (this.state.config.showDraft === false) return null;
     const read = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
     const raw = read?.raw ?? '';
     const composed = composeNote({
@@ -632,6 +633,11 @@ class CourseFlowEngine {
     this._ensureLoaded();
     if (!['following', 'stopped', 'pending_update'].includes(this.state.phase)) return { ok: false, reason: 'not-active' };
     if (this.state.session) { this.state.session.playing = false; this.state.session.lastTickMs = nowMs; }
+    if (this.state.config.autoFinalize === false && !this.state.finalizedAtMs) {
+      this.state.phase = 'stopped';
+      await this._save();
+      return { ok: true, autoFinalize: false, status: this.getStatus() };
+    }
     if (this.state.finalizedAtMs) return this._handleNaturalEndOnFinalized();
     return this.finalize({ trigger: 'ended' });
   }

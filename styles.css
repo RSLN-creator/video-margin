@@ -1397,6 +1397,29 @@ button.vm-mini-switch::after {
 .vm-glass-warp > canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; opacity: .42; }
 /* Refraction is sampled continuously while playing, not only while hovered. */
 .vm-bar .vm-glass-warp > canvas { visibility: visible; }
+
+/* Single-pipeline settings: centered soft cards with aligned controls. */
+.vm-settings-v2 { max-width: 820px; margin: 0 auto; padding: 20px 18px 48px; }
+.vm-settings-v2 .vm-v2-title { text-align: center; margin: 4px 0 18px; font-weight: 650; }
+.vm-settings-v2 .vm-v2-tabs { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.vm-settings-v2 .vm-v2-tab { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; border: 1px solid transparent; background: var(--background-secondary); color: var(--text-muted); cursor: pointer; }
+.vm-settings-v2 .vm-v2-tab.is-active { color: var(--text-normal); background: var(--background-modifier-hover); border-color: var(--background-modifier-border); font-weight: 600; }
+.vm-settings-v2 .vm-v2-tab-icon { display: inline-flex; }
+.vm-settings-v2 .vm-v2-panel { display: flex; flex-direction: column; gap: 16px; }
+.vm-settings-v2 .vm-v2-card { padding: 14px 18px 6px; border-radius: 16px; background: var(--background-secondary); }
+.vm-settings-v2 .vm-v2-card-title { margin: 0 0 4px; font-size: 1.02em; font-weight: 650; }
+.vm-settings-v2 .vm-v2-card-desc { margin: 0 0 8px; color: var(--text-muted); line-height: 1.55; }
+.vm-settings-v2 .setting-item { align-items: center; border-top-color: transparent; padding: 12px 0; }
+.vm-settings-v2 .setting-item-info { min-width: 0; padding-right: 18px; }
+.vm-settings-v2 .setting-item-control { flex: 0 0 auto; justify-content: flex-end; max-width: 46%; }
+.vm-settings-v2 .setting-item-name { font-weight: 550; }
+.vm-settings-v2 .setting-item-description { color: var(--text-muted); line-height: 1.55; }
+.vm-settings-v2 .vm-v2-note { color: var(--text-muted); line-height: 1.65; margin: 0 0 12px; }
+@media (max-width: 620px) {
+  .vm-settings-v2 .setting-item { align-items: stretch; flex-direction: column; gap: 8px; }
+  .vm-settings-v2 .setting-item-info { padding-right: 0; }
+  .vm-settings-v2 .setting-item-control { max-width: 100%; justify-content: flex-start; }
+}
 /* Each surface filters the pixels already behind it. Keep controls above the optical layer. */
 :is(.vm-bar, .vm-panel)[data-style="liquid"] { background: transparent; }
 :is(.vm-bar, .vm-panel)[data-style="liquid"] > .vm-glass-warp {

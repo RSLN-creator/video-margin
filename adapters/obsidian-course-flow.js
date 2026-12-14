@@ -171,6 +171,8 @@ class ObsidianCourseFlow {
     if (!cues.length) return { ok: false, reason: 'no-cues' };
     const engine = await this.engine(episodeId);
     engine.state.config.smartPointInterval = (this.plugin.settings?.courseFlowSmartPacing ?? true) !== false;
+    engine.state.config.showDraft = (this.plugin.settings?.courseFlowShowDraft ?? true) !== false;
+    engine.state.config.autoFinalize = (this.plugin.settings?.courseFlowAutoFinalize ?? true) !== false;
     let effectiveCap = softCap;
     let effectiveReserve = reserveForFinalize;
     if (effectiveCap === null || effectiveReserve === null) {
