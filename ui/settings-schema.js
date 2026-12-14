@@ -172,7 +172,6 @@ const DEFAULTS = {
   // setupPipeline2 silently migrates it to true during assembly (see migratePipelineFlag),
   // so false here means only that an old configuration has not yet been migrated. Production-vault writes remain disabled until explicitly authorized.
     pipeline2: false,
-    courseFlowV3: false,
   pipeline2RealVault: '',
   pipeline2AllowRealVault: false,
   // Visual assets (Q2): disabled by default. When enabled, each note segment may crop board work or diagrams from video frames.

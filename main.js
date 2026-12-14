@@ -297,7 +297,6 @@ class VideoMarginPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('css-change', () => this.reapplyStyle()));
     this.app.workspace.onLayoutReady(() => {
       this.sync();
-      void this.setupPipeline2();
     });
   }
 
@@ -1368,7 +1367,7 @@ class VideoMarginPlugin extends Plugin {
       sep(),
       group(
         icon(ICONS.capture, '立即记一条', () => this.step(s, { force: true })),
-        ...(this.settings.courseFlowV3 ? [icon(ICONS.tidy, '整理本课', () => { void this.manualCourseFlow(s); })] : []),
+        icon(ICONS.tidy, '整理本课', () => { void this.manualCourseFlow(s); }),
         icon(ICONS.settings, '设置', () => this.togglePanel(s)),
       ),
     );
@@ -1895,7 +1894,7 @@ class VideoMarginPlugin extends Plugin {
 
     if (s.stepperEl) s.stepperEl.textContent = `${recordInterval(this.settings.recordIntervalSec)}s`;
     this.paintStatus(s);
-    if (this.settings.courseFlowV3 && s.statusEl) {
+    if (s.statusEl) {
       if (s.courseFlowStatusHandler) s.statusEl.removeEventListener('click', s.courseFlowStatusHandler);
       s.courseFlowStatusHandler = (event) => {
         if (s.collapsed || !s.courseFlowStatus?.clickable) return;
@@ -2046,9 +2045,7 @@ class VideoMarginPlugin extends Plugin {
         this.paint(s);
         return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
       }
-      if (this.settings.courseFlowV3) {
-        return await this.startCourseFlow(s, { binding, token });
-      }
+      return await this.startCourseFlow(s, { binding, token });
       // Each start click is a new viewing session.
       //
       // The binding is shared across segments and may still hold a sessionId from the previous run.
@@ -2544,7 +2541,7 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async step(s) {
-    if (this.settings.courseFlowV3) {
+    if (this.courseFlow) {
       if (s.courseFlow?.active) {
         const phase = s.courseFlow.engine?.state?.phase;
         if (phase !== 'following' && phase !== 'stopped') return;
