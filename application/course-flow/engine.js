@@ -71,7 +71,7 @@ function emptyState(episodeId) {
     noteLedger: null,
     session: null,
     budget: { softCap: null, spent: 0, reserveForFinalize: 0 },
-    config: { recordIntervalSec: 45, maxBatchChars: 12000 },
+    config: { recordIntervalSec: 45, maxBatchChars: 12000, smartPointInterval: true },
     pendingConfirm: [],
     pendingUpdate: [],
     watchedRangesAll: [],
@@ -316,9 +316,9 @@ class CourseFlowEngine {
       const now = this.clock();
       this.state.session = {
         id: `session-${this.idSeq++}`,
-        startedAtMs: now, activePlayMs: 0, lastTickMs: now, lastAutoRequestPlayMs: -1,
+        startedAtMs: now, activePlayMs: 0, lastTickMs: now, lastAutoRequestPlayMs: 0,
         checkpointedEvidenceIds: [], watchedRanges: [], finalizedEvidenceIds: [],
-        playing: false, positionMs: 0, durationMs: 0, lastPublishedHash: null,
+        playing: false, positionMs: 0, durationMs: 0, endArmed: false, lastPublishedHash: null,
       };
       this.state.phase = 'following';
       this.state.pendingUpdate = [];
@@ -376,6 +376,7 @@ class CourseFlowEngine {
     if (!session) return { ended: false };
     const prev = Number(session.positionMs) || 0;
     const next = Number(positionMs) || 0;
+    const prevDuration = Number(session.durationMs) || 0;
     if (playing && next > prev && next - prev <= 5000) {
       session.watchedRanges = mergeRanges([...session.watchedRanges, { startMs: prev, endMs: next }]);
       this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), { startMs: prev, endMs: next }]);
@@ -383,7 +384,13 @@ class CourseFlowEngine {
     session.positionMs = next;
     session.durationMs = Number(durationMs) || session.durationMs || 0;
     session.playing = Boolean(playing);
-    const natural = Boolean(ended) || (playing && session.durationMs > 0 && next >= session.durationMs - 1000);
+    if (ended) session.endArmed = true;
+    if (playing && session.durationMs > 0 && next >= session.durationMs - 1000) session.endArmed = true;
+    const loopedBack = Boolean(playing) && session.endArmed && session.durationMs > 0
+      && prev >= session.durationMs * 0.9 && next <= 2000 && next < prev;
+    const reachedEnd = Boolean(playing) && session.durationMs > 0 && next >= session.durationMs;
+    const natural = Boolean(ended) || loopedBack || reachedEnd;
+    if (natural) session.endArmed = false;
     return { ended: natural };
   }
 
@@ -413,6 +420,23 @@ class CourseFlowEngine {
       used += size;
     }
     return batch;
+  }
+
+  /**
+   * Smart cadence: when chronological pending evidence crosses into a new
+   * knowledge point, return the completed-point runs only. The new point's
+   * evidence stays pending for its own later checkpoint.
+   */
+  _earlyBoundaryBatch(pending) {
+    if (!pending.length) return [];
+    const runs = [];
+    for (const entry of pending) {
+      const pointId = this.map.resolvePointId(this.ledger.dispositionFor(entry.id).pointId);
+      if (!runs.length || runs[runs.length - 1].pointId !== pointId) runs.push({ pointId, entries: [entry] });
+      else runs[runs.length - 1].entries.push(entry);
+    }
+    if (runs.length < 2) return [];
+    return runs.slice(0, -1).flatMap((run) => run.entries);
   }
 
   _spendableForCheckpoint(estimate) {
@@ -453,7 +477,6 @@ class CourseFlowEngine {
     if (this.state.phase === 'following' && isPlaying) session.activePlayMs += delta;
     if (this.state.phase !== 'following' || !isPlaying || this.inflight || this.state.phase === 'finalizing') return { ok: true, idle: true };
     const intervalMs = this.state.config.recordIntervalSec * 1000;
-    if (session.activePlayMs - session.lastAutoRequestPlayMs < intervalMs) return { ok: true, waiting: true };
     const pending = this._eligibleEvidence();
     if (!pending.length) return { ok: true, empty: true };
     const estimate = Number(this.configCosts.checkpoint) || 0;
@@ -464,7 +487,17 @@ class CourseFlowEngine {
       }
       return { ok: false, reason: 'budget', degraded: true, status: this.getStatus() };
     }
-    return this._checkpoint({ auto: true, estimate });
+    if (session.activePlayMs - session.lastAutoRequestPlayMs >= intervalMs) {
+      return this._checkpoint({ auto: true, estimate });
+    }
+    if (this.state.config.smartPointInterval) {
+      const minEarly = Math.max(15000, Math.floor(intervalMs / 2));
+      if (session.activePlayMs - session.lastAutoRequestPlayMs >= minEarly) {
+        const early = this._earlyBoundaryBatch(pending);
+        if (early.length) return this._checkpoint({ auto: true, estimate, entries: early });
+      }
+    }
+    return { ok: true, waiting: true };
   }
 
   async checkpointNow() {
@@ -480,11 +513,11 @@ class CourseFlowEngine {
     return this._checkpoint({ auto: false, estimate });
   }
 
-  _checkpoint({ auto, estimate = 0 }) {
+  _checkpoint({ auto, estimate = 0, entries = null }) {
     if (this.inflight) return this.inflight;
     const task = (async () => {
       try {
-        const pending = this._eligibleEvidence();
+        const pending = Array.isArray(entries) && entries.length ? entries : this._eligibleEvidence();
         const batch = this._takeBatch(pending);
         if (!batch.length) return { ok: false, reason: 'empty' };
         const session = this.state.session;

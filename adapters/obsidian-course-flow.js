@@ -160,6 +160,7 @@ class ObsidianCourseFlow {
     const cues = this._cuesFromBinding(binding);
     if (!cues.length) throw new Error('当前视频没有可用字幕，不能开始按知识点成稿');
     const engine = await this.engine(episodeId);
+    engine.state.config.smartPointInterval = (this.plugin.settings?.courseFlowSmartPacing ?? true) !== false;
     const preflight = await engine.preflight({ title, cues, intervalSec: Math.max(5, Math.min(300, Math.round(Number(intervalSec) || 45))) });
     return { ...preflight, episodeId, title, cuesCount: cues.length, existingStatus: engine.getStatus() };
   }
@@ -169,6 +170,7 @@ class ObsidianCourseFlow {
     const cues = this._cuesFromBinding(binding);
     if (!cues.length) return { ok: false, reason: 'no-cues' };
     const engine = await this.engine(episodeId);
+    engine.state.config.smartPointInterval = (this.plugin.settings?.courseFlowSmartPacing ?? true) !== false;
     let effectiveCap = softCap;
     let effectiveReserve = reserveForFinalize;
     if (effectiveCap === null || effectiveReserve === null) {

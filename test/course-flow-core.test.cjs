@@ -395,3 +395,46 @@ test('pending confirmation replace promotes model final and regenerates summary 
   assert.match(engine.state.summary.markdown, /反馈的定义的核心结论/, 'summary is regenerated from the replacement final');
   assert.equal((finalRaw.match(/### 反馈的定义/g) || []).length, 1);
 });
+
+test('smart pacing settles only the completed point early while keeping the new point pending', async () => {
+  const nowRef = { now: 0 };
+  const ai = makeAi();
+  const { engine } = await startEngine({ ai, nowRef });
+  await engine.markWatched(0, 40000);
+  nowRef.now = 25000;
+  const early = await engine.tick({ nowMs: nowRef.now, playing: true });
+  assert.equal(early.ok, true);
+  assert.equal(ai.calls.checkpoint.length, 1);
+  assert.equal(ai.calls.checkpoint[0].pointId, 'kp-1');
+  assert.deepEqual(ai.calls.checkpoint[0].evidenceIds.length, 2, 'only the two cues of completed point kp-1 are settled');
+  assert.equal(engine.state.records['kp-1'].facts.length, 2);
+  assert.equal((engine.state.records['kp-2']?.facts || []).length, 0);
+  engine.state.config.smartPointInterval = false;
+  nowRef.now = 35000;
+  const wait = await engine.tick({ nowMs: nowRef.now, playing: true });
+  assert.equal(wait.waiting, true, 'with smart pacing off a boundary does not trigger early');
+});
+
+test('loop-back from an armed near-end playback reports natural end; user drag-back before end does not', async () => {
+  const nowRef = { now: 0 };
+  const { engine } = await startEngine({ ai: makeAi(), nowRef });
+  const drag = engine.reportPlayback({ positionMs: 20000, durationMs: 40000, playing: true });
+  assert.equal(drag.ended, false);
+  const back = engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  assert.equal(back.ended, false, 'a drag back before reaching the end must not finalize');
+  engine.reportPlayback({ positionMs: 1000, durationMs: 40000, playing: true });
+  engine.reportPlayback({ positionMs: 6000, durationMs: 40000, playing: true });
+  engine.reportPlayback({ positionMs: 11000, durationMs: 40000, playing: true });
+  for (let position = 16000; position <= 40000; position += 5000) engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true });
+  const ended = engine.reportPlayback({ positionMs: 40000, durationMs: 40000, playing: true });
+  assert.equal(ended.ended, true);
+  // A fresh session that reaches the end, then the page auto-loops to zero.
+  await engine.stop();
+  await engine.start({ title: '反馈', cues: cueCues(), notePath: 'Video Notes/反馈.md', intervalSec: 45, budget: { softCap: 1000, reserveForFinalize: 100 } });
+  engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  for (let position = 5000; position <= 35000; position += 5000) engine.reportPlayback({ positionMs: position, durationMs: 40000, playing: true });
+  const armed = engine.reportPlayback({ positionMs: 39500, durationMs: 40000, playing: true });
+  assert.equal(armed.ended, false, 'reaching near-end arms completion without firing on a mid-sample');
+  const loop = engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
+  assert.equal(loop.ended, true, 'near-end armed playback jumping back to zero is a loop completion');
+});

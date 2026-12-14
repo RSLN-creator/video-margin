@@ -122,7 +122,8 @@ const DEFAULTS = {
   // Core settings.
   enabled: false,
   collapseAfterSec: 5,
-  recordIntervalSec: recordInterval(),
+    recordIntervalSec: recordInterval(),
+    courseFlowSmartPacing: true,
   model: 'deepseek-flash',
   detail: 'high',
   effort: 'none',

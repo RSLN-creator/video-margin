@@ -4231,8 +4231,10 @@ ${payload}`;
           await refresh();
         });
     });
-    add('智能截图间隔').setDesc('画面稳定换页时提前记录').addToggle((toggle) => toggle
-      .setValue(this.settings.adaptiveInterval).onChange(async (value) => { this.settings.adaptiveInterval = value; await refresh(); }));
+    const cfIntervalMs = courseFlowModel.normalizeRecordInterval(this.settings.recordIntervalSec) * 1000;
+    const cfEarlySec = Math.max(15, Math.floor(cfIntervalMs / 2000));
+    add('智能知识点整理').setDesc(`换知识点时提前整理上一点：两次自动请求至少间隔 ${cfEarlySec} 秒，最长等待 ${cfIntervalMs / 1000} 秒。开启可能会增加调用次数，费用略增；仍受预算上限保护。`).addToggle((toggle) => toggle
+      .setValue(this.settings.courseFlowSmartPacing !== false).onChange(async (value) => { this.settings.courseFlowSmartPacing = value; await refresh(); }));
     add('播放').addButton((button) => button.setButtonText('立即记一条').onClick(() => this.step(s)));
     add('随堂笔记').addButton((button) => button.setButtonText('选择笔记').onClick(() => this.chooseMediaNote(s)))
       .addButton((button) => button.setButtonText('预览').onClick(() => this.openNoteFor(s.view, { focus: true, preview: true })));
