@@ -43,6 +43,7 @@ const { evaluateFileCompletion, completionBlockedReason } = require('./applicati
 const { toFrontmatterFields, localDateString, reviewDueFrom } = require('./domain/completion-policy');
 const courseSummaryLib = require('./ai/course-summary');
 const courseRewriteLib = require('./ai/course-rewrite');
+const courseFlowModel = require('./ui/course-flow-model');
 const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
@@ -2022,6 +2023,9 @@ class VideoMarginPlugin extends Plugin {
         this.paint(s);
         return this.rejectStart(s, { message: '请打开视频并选择目标笔记' });
       }
+      if (this.settings.courseFlowV3) {
+        return await this.startCourseFlow(s, { binding, token });
+      }
       // Each start click is a new viewing session.
       //
       // The binding is shared across segments and may still hold a sessionId from the previous run.
@@ -2236,6 +2240,10 @@ class VideoMarginPlugin extends Plugin {
   }
 
   stop(s) {
+    if (s.courseFlow?.active) {
+      void this.stopCourseFlow(s);
+      return;
+    }
     s.runToken = (s.runToken || 0) + 1;
     s.enabled = false;
     s.follow?.stop();
@@ -2249,6 +2257,112 @@ class VideoMarginPlugin extends Plugin {
     if (!s.follow?.draining) {
       s.autoOrb = true;
       this.collapseToOrb(s);
+    }
+  }
+
+  confirmCourseFlow(preflight) {
+    const view = courseFlowModel.preflightView(preflight);
+    return new Promise((resolve) => {
+      let answered = false;
+      const modal = new Modal(this.app);
+      modal.onOpen = () => {
+        const root = modal.contentEl;
+        root.empty?.();
+        root.createEl('h3', { text: view.title });
+        root.createEl('p', { text: view.capText });
+        for (const line of view.lines) root.createEl('div', { text: `${line.label}：${line.range}` });
+        root.createEl('p', { text: view.note, cls: 'setting-item-description' });
+        const actions = root.createDiv();
+        const start = actions.createEl('button', { text: view.primaryAction, cls: 'mod-cta' });
+        start.onclick = () => { answered = true; resolve(true); modal.close(); };
+        const cancel = actions.createEl('button', { text: view.cancelAction });
+        cancel.onclick = () => modal.close();
+      };
+      modal.onClose = () => { if (!answered) resolve(false); };
+      modal.open();
+    });
+  }
+
+  async startCourseFlow(s, { binding, token }) {
+    try {
+      const timeout = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      await Promise.race([Promise.resolve(binding.subtitles).catch((error) => { console.warn('[video-margin] subtitle wait failed', error); return null; }), timeout(15000)]);
+      if (token !== s.runToken) return;
+      if (!Array.isArray(binding.cues) || !binding.cues.length) return this.rejectStart(s, { message: '当前视频没有可用字幕，暂不能按知识点成稿' });
+      const preflight = await this.courseFlow.preflightBinding({ binding, file: binding.file, intervalSec: this.settings.recordIntervalSec });
+      if (token !== s.runToken) return;
+      s.label = '确认费用';
+      this.paint(s);
+      const accepted = await this.confirmCourseFlow(preflight);
+      if (!accepted || token !== s.runToken) {
+        s.runToken = (s.runToken || 0) + 1;
+        s.phase = 'idle'; s.label = ''; s.enabled = false;
+        this.paint(s);
+        return;
+      }
+      s.phase = 'preparing'; s.label = '准备中';
+      this.paint(s);
+      const engine = await this.courseFlow.engine(preflight.episodeId);
+      s.courseFlow = { active: true, episodeId: preflight.episodeId, engine, binding };
+      const started = await this.courseFlow.startBinding({
+        binding, file: binding.file, intervalSec: this.settings.recordIntervalSec,
+        softCap: preflight.defaultSoftCap, reserveForFinalize: preflight.reserveForFinalize,
+      });
+      if (token !== s.runToken) return;
+      if (!started.ok) {
+        s.courseFlow = null; s.enabled = false; s.phase = 'idle'; s.label = '';
+        this.paint(s);
+        if (!started.cancelled) new Notice(`未能开始：${started.reason || '准备失败'}`);
+        return;
+      }
+      s.enabled = true; s.phase = 'following'; s.label = '跟随中';
+      this.paint(s);
+    } catch (error) {
+      s.courseFlow = null;
+      this.rejectStart(s, { message: String(error?.message || error) });
+    }
+  }
+
+  async stopCourseFlow(s) {
+    const active = s.courseFlow;
+    if (!active?.engine) return;
+    s.runToken = (s.runToken || 0) + 1;
+    await active.engine.stop();
+    active.active = false;
+    s.enabled = false; s.phase = 'idle'; s.label = '';
+    this.paint(s);
+  }
+
+  async sampleCourseFlow(s) {
+    const active = s.courseFlow;
+    if (!active?.active || !active.engine) return;
+    if (this.courseFlowSampling?.has(s)) return;
+    this.courseFlowSampling ||= new Set();
+    this.courseFlowSampling.add(s);
+    try {
+      const snap = await this.playerCapture.snapshot(s.view, { frame: false, force: false, audio: false, scene: false }, null);
+      const positionMs = Math.max(0, Math.round((Number(snap?.t) || 0) * 1000));
+      const durationMs = Math.max(0, Math.round((Number(snap?.duration) || 0) * 1000));
+      const result = await this.courseFlow.onPlaybackSample(active.episodeId, {
+        positionMs, durationMs, playing: Boolean(snap?.playing), ended: Boolean(snap?.ended), nowMs: Date.now(),
+      });
+      const status = result.status || active.engine.getStatus();
+      s.courseFlowStatus = status;
+      s.label = courseFlowModel.shortStatusLabel(status);
+      if (status.phase === 'following') {
+        s.phase = snap?.playing ? 'following' : 'paused';
+      } else {
+        s.phase = status.phase;
+        if (!['preparing', 'finalizing'].includes(status.phase)) {
+          active.active = false;
+          s.enabled = false;
+        }
+      }
+      this.paint(s);
+    } catch (error) {
+      console.warn('[video-margin] course-flow sample failed', error);
+    } finally {
+      this.courseFlowSampling.delete(s);
     }
   }
 
@@ -2268,6 +2382,10 @@ class VideoMarginPlugin extends Plugin {
     }
     for (const s of this.sessions.values()) {
       if (!s.enabled) continue;
+      if (s.courseFlow?.active) {
+        void this.sampleCourseFlow(s);
+        continue;
+      }
       const idle = Number(this.settings.collapseAfterSec) * 1000;
       if (idle && !s.hoverBar && !s.bar?.contains(document.activeElement) && Date.now() - s.lastInteractAt >= idle) this.collapseBar(s);
       if (!s.follow) {
@@ -2301,6 +2419,12 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async step(s) {
+    if (s.courseFlow?.active) {
+      const result = await s.courseFlow.engine.checkpointNow();
+      if (result?.reason === 'budget') new Notice('随堂预算已用完；证据仍在保存，成稿预留未动。');
+      else if (result?.reason === 'empty') new Notice('暂时没有新内容');
+      return;
+    }
     if (!s.enabled) await this.start(s);
     if (s.enabled) s.follow.captureNow();
   }
