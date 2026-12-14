@@ -204,7 +204,7 @@ class ObsidianCourseFlow {
     let finish = null;
     if (reported.ended && ['following', 'stopped', 'pending_update'].includes(engine.state.phase)) {
       // Start finalization in the background so the sampler can immediately
-      // render 整理中 and expose cancel; the UI must never wait for model I/O.
+      // render the finalizing state and expose cancel; the UI must never wait for model I/O.
       finish = engine.handleNaturalEnd({ nowMs });
       finish.catch((error) => { console.warn('[video-margin] course-flow natural finalize failed', error); });
     }
