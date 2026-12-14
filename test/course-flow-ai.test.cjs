@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
   CourseFlowAI, parseCheckpointResult, parseOutlineChunk, parsePointResult, parseSummaryResult, splitCueChunks,
+  parseRouteResult,
 } = require('../ai/course-flow');
 const { CourseFlowStore } = require('../application/course-flow/store');
 const { CourseFlowEngine } = require('../application/course-flow/engine');
@@ -14,6 +15,8 @@ test('course-flow AI parsers accept fenced JSON and reject uncited or missing co
   assert.throws(() => parseOutlineChunk('{"points":[{"key":"p1","title":"反馈"}],"assignments":{}}', ['e1']), /missed cue e1/);
   assert.equal(parsePointResult('{"markdown":"### 小标题被拒绝不？\\n\\n正文","keyTakeaways":["结论"]}').markdown.includes('正文'), true);
   assert.equal(parseSummaryResult('{"markdown":"- 重点"}').markdown, '- 重点');
+  assert.deepEqual(parseRouteResult('{"assignments":{"e1":{"pointId":"kp-1"},"e2":{"type":"non_teaching","reason":"广告"}}}', [{ id: 'kp-1' }], ['e1', 'e2']).assignments, { e1: { pointId: 'kp-1' }, e2: { type: 'non_teaching', reason: '广告' } });
+  assert.throws(() => parseRouteResult('{"assignments":{"e1":{"pointId":"kp-9"}}}', [{ id: 'kp-1' }], ['e1']), /unknown point/);
 });
 
 test('outline chunks overlap and keep every cue covered', () => {

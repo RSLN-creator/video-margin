@@ -241,6 +241,36 @@ function parsePointResult(raw) {
 const SUMMARY_SYSTEM = `你负责从各知识点定稿后的结论选编顶部重点总结。只输出 JSON：{"markdown":"简洁的重点总结 Markdown（可用分组小标题/列表），不超过一屏","keyTakeaways":[]}
 只能压缩、改写已有权威正文和 keyTakeaways 中的结论，不引入正文没有的新公式、数字、事实；不写寒暄、广告、素材旁白；被用户修改的 authoritativeMarkdown 是权威版本，优先准确概括它，不沿用旧结论。`;
 
+const ROUTE_SYSTEM = `你是新版课程跟随的证据归属器。给定已有知识点列表和一批新到的字幕证据，只输出 JSON：
+{"assignments":{"<evidenceId>":{"pointId":"kp-1"} 或 {"type":"non_teaching","reason":"寒暄/广告"} 或 {"type":"gap","reason":"听不清"}}}
+每个给定 evidenceId 必须恰好出现一次；优先归入已有知识点，不要新建知识点或标题；确实不属于任何知识点才标 non_teaching 或 gap。`;
+
+function buildRouteMessage({ points = [], evidence = [] } = {}) {
+  return [
+    `# 已定稿知识点\n${points.map((point) => `- ${point.id}：${point.title}（${(point.objectives || []).join('；') || '按标题'}）`).join('\n')}`,
+    `# 新证据\n${evidence.map((entry) => `[${entry.id}] ${entry.text}`).join('\n')}`,
+    '## 任务\n逐条给出归属，只输出 JSON。',
+  ].join('\n\n');
+}
+
+function parseRouteResult(raw, points, evidenceIds) {
+  const parsed = parseJsonLoose(raw);
+  const active = new Set((points || []).map((point) => point.id));
+  const ids = new Set(evidenceIds || []);
+  const source = parsed?.assignments && typeof parsed.assignments === 'object' ? parsed.assignments : {};
+  const assignments = {};
+  for (const id of ids) {
+    const hit = source[id];
+    if (!hit) throw new Error(`route missed evidence ${id}`);
+    if (hit.pointId) {
+      if (!active.has(hit.pointId)) throw new Error(`route used unknown point ${hit.pointId}`);
+      assignments[id] = { pointId: hit.pointId };
+    } else if (hit.type === 'gap') assignments[id] = { type: 'gap', reason: String(hit.reason || '证据缺口') };
+    else assignments[id] = { type: 'non_teaching', reason: String(hit.reason || '非教学内容') };
+  }
+  return { assignments };
+}
+
 function buildSummaryMessage({ title = '', points = [] }) {
   const lines = points.map((point) => {
     const source = point.authoritativeMarkdown ? `用户权威正文：\n${String(point.authoritativeMarkdown).slice(0, 4000)}` : `结论：${(point.keyTakeaways || []).join('；') || '（无，依据知识点标题概括）'}`;
@@ -417,6 +447,12 @@ class CourseFlowAI {
     });
     return { ...parseSummaryResult(response.raw), cost: response.cost };
   }
+
+  async route({ points = [], evidence = [], signal = null } = {}) {
+    if (!evidence.length) return { assignments: {}, cost: 0 };
+    const response = await this._generate({ system: ROUTE_SYSTEM, message: buildRouteMessage({ points, evidence }), signal, maxTokensCap: 2000 });
+    return { ...parseRouteResult(response.raw, points, evidence.map((entry) => entry.id)), cost: response.cost };
+  }
 }
 
 function hitPointKey(assignments, cueId) {
@@ -426,5 +462,6 @@ function hitPointKey(assignments, cueId) {
 module.exports = {
   CourseFlowAI, parseJsonLoose, parseOutlineChunk, parseMergeResult, parseCheckpointResult, parsePointResult, parseSummaryResult,
   buildOutlineMessage, buildMergeMessage, buildCheckpointMessage, buildPointMessage, buildSummaryMessage,
-  splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, totalCostCny, COURSE_FLOW_PROMPT_VERSION,
+  buildRouteMessage, parseRouteResult, splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, ROUTE_SYSTEM,
+  totalCostCny, COURSE_FLOW_PROMPT_VERSION,
 };
