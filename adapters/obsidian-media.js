@@ -631,7 +631,13 @@ class MediaAdapter {
 
   async createMediaNote(meta, key) {
     const { vault } = this.plugin.app;
-    const folder = L.noteFolderPath(this.plugin.settings.noteFolder);
+    // Resolve the folder template the same way noteTargetPath() does.
+    // Using noteFolderPath() here left `{{course}}` literal, so the note landed in a folder literally named
+    // "{{course}}" while the collision check looked at the expanded path. Both paths must use one resolver.
+    const folder = L.resolveNoteFolderPath(
+      this.plugin.settings.noteFolder,
+      meta?.courseTitle || '',
+    );
     // Use logic.notePathFor as the single naming implementation shared by defaults and the settings preview.
     // Do not duplicate filename normalization here or the preview and created filename may diverge.
     //

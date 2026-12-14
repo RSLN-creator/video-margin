@@ -349,10 +349,16 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
   // When the new block repeats a heading that an existing section already uses, drop that heading
   // line: the content stays, but no second same-named section appears. Otherwise the next assembly
   // rejects the whole segment for a duplicate section title (measured: a repeated section blocked twice).
+  // Use titleKey(), the same normalization validateAssembly() applies. Comparing raw lowercased text here
+  // let a heading pass this filter and then fail assembly validation, which discards the whole segment
+  // (measured: a 197 s gap that never reached the note).
   const seenTitles = new Set();
   for (const line of head) {
     const m = /^(#{1,6})\s+(.+)$/.exec(line.trim());
-    if (m) seenTitles.add(m[2].trim().toLowerCase());
+    if (m) {
+      const key = titleKey(m[2]);
+      if (key) seenTitles.add(key);
+    }
   }
   const blockLines = block.text.trimEnd().split('\n');
   let fence = null;
@@ -369,9 +375,9 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
     if (!fence) {
       const m = /^(#{1,6})\s+(.+)$/.exec(line.trim());
       if (m) {
-        const key = m[2].trim().toLowerCase();
-        if (seenTitles.has(key)) continue;
-        seenTitles.add(key);
+        const key = titleKey(m[2]);
+        if (key && seenTitles.has(key)) continue;
+        if (key) seenTitles.add(key);
       }
     }
     deduped.push(line);

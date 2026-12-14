@@ -449,3 +449,52 @@ test('公式定界符统一成 Obsidian 可渲染的 $ / $$', () => {
   assert.ok(out.includes('$$\n\\frac{a}{b}\n$$'));
   assert.ok(out.includes('\\(代码里不动\\)'));
 });
+
+test('标点或空格不同但归一化相同的标题按同一标准去重，正文全部保留', () => {
+  const before = '## 随堂笔记\n\n### 共射电路实例：增益与输入电阻\n\n原有用。\n';
+  const incoming = '### 共射电路实例: 增益与输入电阻\n\n新推导。\n\n新的正文第二段。\n';
+  const after = mergeIntoNote(before, { text: incoming });
+  assert.equal((after.match(/增益与输入电阻/g) || []).length, 1, '只保留一个标题');
+  assert.ok(after.includes('新推导。'), '重复标题之后的正文必须保留');
+  assert.ok(after.includes('新的正文第二段。'));
+  assert.ok(after.includes('原有用。'));
+  assert.deepEqual(validateAssembly(before, after), { ok: true });
+});
+
+test('编号不同但归一化相同的标题不会产生第二个章节', () => {
+  const before = '## 随堂笔记\n\n### 2.1 与运算\n\n原有用。\n';
+  const after = mergeIntoNote(before, { text: '### 与运算\n\n补充。\n' });
+  assert.equal((after.match(/### .*与运算/g) || []).length, 1);
+  assert.ok(after.includes('补充。'));
+  assert.deepEqual(validateAssembly(before, after), { ok: true });
+});
+
+test('CONTINUE 草稿自带重复标题时并入已有章节且不丢正文', () => {
+  const before = '## 随堂笔记\n\n### 共基电路：三项指标\n\n指标表。\n';
+  const block = assembleBlock({
+    section: { action: SECTION_ACTION.CONTINUE, sectionId: 'sec-common-base' },
+    markdown: '### 共基电路: 三项指标\n\n补充结论。\n',
+    evidenceRefs: ['sub-001'],
+  });
+  const after = mergeIntoNote(before, block);
+  assert.equal((after.match(/三项指标/g) || []).length, 1);
+  assert.ok(after.includes('补充结论。'));
+  assert.ok(after.includes('指标表。'));
+  assert.deepEqual(validateAssembly(before, after), { ok: true });
+});
+
+test('真正不同的知识章节不会被错误合并', () => {
+  const before = '## 随堂笔记\n\n### 与运算\n\n原有用。\n';
+  const after = mergeIntoNote(before, { text: '### 或运算\n\n新章节。\n' });
+  assert.equal((after.match(/^### /gm) || []).length, 2, '两个不同章节都必须保留');
+  assert.ok(after.includes('### 或运算'));
+  assert.ok(after.includes('新章节。'));
+  assert.deepEqual(validateAssembly(before, after), { ok: true });
+});
+
+test('代码围栏里的标题不参与去重', () => {
+  const before = '## 随堂笔记\n\n### 示例\n\n原有用。\n';
+  const after = mergeIntoNote(before, { text: '```md\n### 示例\n```\n\n正文。\n' });
+  assert.ok(after.includes('```md\n### 示例\n```'), '围栏内标题必须原样保留');
+  assert.ok(after.includes('正文。'));
+});

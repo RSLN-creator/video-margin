@@ -466,6 +466,28 @@ class PipelineCoordinator {
   }
 
   /**
+   * @role Decide whether a coverage record may still suppress a segment: the target note must still exist.
+   * @invariant Not knowing the answer must not suppress new work. A false "still covered" loses lesson content
+   *   permanently, while a false "re-record it" only costs one extra generation; prefer the latter.
+   * @failure A read error counts as "cannot confirm" and returns false. An adapter with no read() at all keeps
+   *   the legacy behaviour (true) because those lightweight harnesses never model note deletion.
+   */
+  async targetNoteExists(targetPath) {
+    if (!targetPath) return false;
+    if (!this.notes || typeof this.notes.read !== 'function') return true;
+    try {
+      const raw = await this.notes.read(targetPath);
+      return raw !== null && raw !== undefined;
+    } catch (error) {
+      // A read failure is not proof of deletion, but it also is not proof of presence.
+      // Re-generating is recoverable; silently dropping the segment is not.
+      this.stateErrors.push(error);
+      if (this.stateErrors.length > 20) this.stateErrors.shift();
+      return false;
+    }
+  }
+
+  /**
    * @role Reconcile a note's coverage records against its current Markdown body without modifying either.
    * @invariant Never delete records here. Missing entries may represent user edits and require explicit UI confirmation.
    * @failure Return ok:false when the note or coverage store is unavailable; never interpret an empty result as success.
@@ -581,14 +603,29 @@ class PipelineCoordinator {
       });
       const decision = coverageDecision;
       if (decision && decision.status === 'covered') {
-        // Already-covered content is neither persisted nor queued; report it as a repeated view, not an error.
-        // This is not a failure and must not produce new writes.
-        return {
-          job: existing ?? null,
-          bundle: null,
-          frames: [],
-          covered: true,
-          coverage: decision,
+        // A coverage record only proves the interval was written once; it does not prove the content is still there.
+        // The user can delete, rename, or clear the note, and this ledger is append-only, so it would keep
+        // suppressing the segment forever and report "已经记过" while the note no longer contains anything.
+        // Confirm the target note still exists before suppressing; when it is gone, treat the segment as new so
+        // the normal path can recreate the note and write it again. commitDraft() still blocks on a missing note,
+        // so this can never write into a path that does not exist.
+        const noteExists = await this.targetNoteExists(targetPath);
+        if (noteExists) {
+          // Already-covered content is neither persisted nor queued; report it as a repeated view, not an error.
+          // This is not a failure and must not produce new writes.
+          return {
+            job: existing ?? null,
+            bundle: null,
+            frames: [],
+            covered: true,
+            coverage: decision,
+          };
+        }
+        coverageDecision = {
+          ...decision,
+          status: 'new',
+          reason: `覆盖记录仍在，但目标笔记已不存在（${targetPath}），按新片段重新记录`,
+          stale: true,
         };
       }
     }
@@ -790,7 +827,7 @@ class PipelineCoordinator {
       this.emit();
     }
     // Return the complete evidence for this run so the caller does not need to read it back from disk.
-    return { job: await this.jobStore.get(jobId), bundle, frames };
+    return { job: await this.jobStore.get(jobId), bundle, frames, coverage: coverageDecision };
   }
 
   /**

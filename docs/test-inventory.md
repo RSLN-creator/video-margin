@@ -23,6 +23,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `p1a-crash.test.cjs` | 真实文件系统故障后能恢复，不重复追加 |
 | `job-store.test.cjs` | 任务状态机与恢复；summary 同读队列计数和最新已提交目标/时间，UI 不暴露任务正文 |
 | `coverage-integration` / `coverage-dedupe` | 重播同一段不重复写入 |
+| `coverage-stale-note.test.cjs` | 覆盖账本只证明"写过一次"，不证明正文还在：笔记被删/改名后同一段时间必须能重记；笔记还在时仍短路不重复付费；读不到笔记按"无法确认"处理，宁可重记也不静默丢弃 |
 | `follow.test.cjs` | 播放区间、暂停/跳播、换页边界 |
 | `follow-persist-queue.test.cjs` | **采集不丢段**：持久化失败保留队列、硬上限暂停采样、卸载先刷盘再释放 pipeline |
 | `course-asset-retention.test.cjs` | 课程完成后只清理未引用资产，保留模式生成可重复更新的图片索引 |
@@ -42,6 +43,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | --- | --- |
 | `logic.test.cjs` | 时间轴、条目解析、Markdown 拼接等纯函数 |
 | `note-naming.test.cjs` | 命名规则：模板占位符、非法字符、多P归属、撞名不静默 |
+| `course-folder-template.test.cjs` | 目录模板 `{{course}}` 在建笔记时展开成真实课程名；写入路径与碰撞判定用同一个解析器；缺课程名时兜底不留占位符 |
 | `cards.test.cjs` | 卡片稳定身份/章节元数据；旧卡唯一匹配迁移 ID 并保留原 SR 排期，歧义/变题不猜测；危险字符与 marker 碰撞防护 |
 | `context-rebuild.test.cjs` | 从正文重建上下文；真实笔记垃圾卡回归；独立公式只恢复显式符号/条件/推导，公式问答匹配，跨章节同式保留不同上下文 |
 | `study-units.test.cjs` | 上下文→复习单元：保留 course/section/concept/parent/unit ID 与 firstSeen/lastSeen 毫秒；章节稳定 ID、显式父子关系消歧；空内容丢弃、去重、截断优先例题 |
