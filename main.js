@@ -47,6 +47,7 @@ const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
 const { ModelAdapter } = require('./adapters/obsidian-model');
+const { ObsidianCourseFlow } = require('./adapters/obsidian-course-flow');
 const {
   DEFAULT_PROMPT, LEGACY_DEFAULT_PROMPT, PREVIOUS_DEFAULT_PROMPT, V041_DEFAULT_PROMPT,
   customPromptFrom, DEFAULTS, STYLES,
@@ -273,6 +274,9 @@ class VideoMarginPlugin extends Plugin {
     this.lastSurfaceProbeAt = 0;
     this.media = new MediaAdapter(this, { requestUrlImpl: requestUrl });
     this.model = new ModelAdapter(this);
+    // New knowledge-map course flow is namespaced separately from legacy
+    // pipeline state so it can be migrated per course without touching old notes.
+    this.courseFlow = new ObsidianCourseFlow(this);
     this.audio = null;
     this.usage = Object.create(null);
     // If settings opens before assembly finishes, report assembly in progress instead of blank or falsely enabled.

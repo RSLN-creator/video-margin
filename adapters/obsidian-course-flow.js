@@ -1,0 +1,135 @@
+'use strict';
+
+/**
+ * Obsidian host adapters for the course-flow engine: namespaced JSON state,
+ * atomic-enough note CAS through the Vault API, recoverable backups, and model
+ * binding. This file is the only place where the new engine touches Obsidian.
+ */
+
+const { createHash } = require('node:crypto');
+const { CourseFlowStore } = require('../application/course-flow/store');
+const { CourseFlowEngine } = require('../application/course-flow/engine');
+const { CourseFlowAI } = require('../ai/course-flow');
+
+let backupSeq = 0;
+
+function safeKey(value) {
+  return createHash('sha256').update(String(value)).digest('hex').slice(0, 32);
+}
+
+function parentFolder(path) {
+  const index = String(path).lastIndexOf('/');
+  return index > 0 ? path.slice(0, index) : '';
+}
+
+async function ensureFolder(adapter, folder) {
+  if (!folder) return;
+  const parts = folder.split('/').filter(Boolean);
+  let cursor = '';
+  for (const part of parts) {
+    cursor = cursor ? `${cursor}/${part}` : part;
+    if (!(await adapter.exists(cursor))) await adapter.mkdir(cursor);
+  }
+}
+
+function createNotesPort({ vault, backupDir = '', backupLimit = 3 } = {}) {
+  if (!vault || typeof vault.getAbstractFileByPath !== 'function') throw new TypeError('notes port requires a vault');
+  const adapter = vault.adapter || vault;
+  const ensureDir = async (dir) => ensureFolder(adapter, dir);
+
+  async function backup(file, raw, reason) {
+    if (!backupDir || !raw) return null;
+    const dir = `${backupDir}/${safeKey(file.path)}`;
+    await ensureDir(dir);
+    const stamp = `${Date.now()}-${String(++backupSeq).padStart(4, '0')}-${reason || 'edit'}`;
+    await adapter.write(`${dir}/${stamp}.md`, raw);
+    if (typeof adapter.list === 'function') {
+      const listing = await adapter.list(dir);
+      const files = (listing?.files || []).filter((path) => path.endsWith('.md')).sort();
+      const max = Math.max(1, Number(backupLimit) || 3);
+      for (const stale of files.slice(0, Math.max(0, files.length - max))) {
+        await adapter.remove(stale);
+      }
+    }
+    return `${dir}/${stamp}.md`;
+  }
+
+  return {
+    async read({ notePath }) {
+      const file = vault.getAbstractFileByPath(notePath);
+      if (!file) return { exists: false, raw: '', fileId: null };
+      if (file.extension !== 'md' || typeof vault.read !== 'function') throw new Error(`target is not a Markdown note: ${notePath}`);
+      const raw = await vault.read(file);
+      return { exists: true, raw, fileId: file.path };
+    },
+    async commit({ notePath, expectedRaw, exists, text, reason = 'draft' }) {
+      const file = vault.getAbstractFileByPath(notePath);
+      if (exists) {
+        if (!file || file.extension !== 'md') throw new Error('target note disappeared during commit');
+        const current = await vault.read(file);
+        if (current !== expectedRaw) throw new Error('note changed during commit');
+        if (reason === 'final' || reason === 'confirm-replace') await backup(file, current, reason);
+        await vault.modify(file, text);
+        return { fileId: file.path };
+      }
+      if (file) throw new Error('target note already exists');
+      const folder = parentFolder(notePath);
+      if (folder && typeof adapter.mkdir === 'function' && !(await adapter.exists(folder))) await ensureDir(folder);
+      await vault.create(notePath, text);
+      return { fileId: notePath };
+    },
+    backup,
+  };
+}
+
+class ObsidianCourseFlow {
+  constructor(plugin) {
+    if (!plugin) throw new Error('ObsidianCourseFlow requires the plugin instance');
+    this.plugin = plugin;
+    this.engines = new Map();
+    this.baseDir = `${plugin.app.vault.configDir}/plugins/video-margin/course-flow`;
+    this.episodesDir = `${this.baseDir}/episodes`;
+    this.backupDir = `${this.baseDir}/backups`;
+    this.notes = createNotesPort({ vault: plugin.app.vault, backupDir: this.backupDir, backupLimit: 3 });
+  }
+
+  _store() {
+    const adapter = this.plugin.app.vault.adapter;
+    const dir = this.episodesDir;
+    const read = async (episodeId) => {
+      const path = `${dir}/${safeKey(episodeId)}.json`;
+      if (!(await adapter.exists(path))) return null;
+      return adapter.read(path);
+    };
+    const write = async (episodeId, text) => {
+      await ensureFolder(adapter, dir);
+      await adapter.write(`${dir}/${safeKey(episodeId)}.json`, text);
+    };
+    return new CourseFlowStore({ read, write, now: () => Date.now() });
+  }
+
+  _ai() {
+    const settings = this.plugin.settings || {};
+    return new CourseFlowAI({
+      getModel: () => this.plugin.model,
+      modelName: settings.model || 'deepseek-flash',
+    });
+  }
+
+  async engine(episodeId) {
+    if (this.engines.has(episodeId)) return this.engines.get(episodeId);
+    const engine = new CourseFlowEngine({
+      episodeId, store: this._store(), ai: this._ai(), notes: this.notes,
+      clock: () => Date.now(),
+    });
+    await engine.load();
+    this.engines.set(episodeId, engine);
+    return engine;
+  }
+
+  async reset(episodeId) {
+    this.engines.delete(episodeId);
+  }
+}
+
+module.exports = { ObsidianCourseFlow, createNotesPort, safeKey, ensureFolder };

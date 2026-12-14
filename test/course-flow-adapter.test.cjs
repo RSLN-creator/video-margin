@@ -1,0 +1,77 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { createNotesPort, ObsidianCourseFlow, safeKey } = require('../adapters/obsidian-course-flow');
+
+function fakeVault() {
+  const files = new Map();
+  const dirs = new Set(['']);
+  const adapter = {
+    async exists(path) { return files.has(path) || dirs.has(path); },
+    async read(path) {
+      if (!files.has(path)) throw new Error(`missing ${path}`);
+      return files.get(path);
+    },
+    async write(path, text) {
+      const folder = path.split('/').slice(0, -1).join('/');
+      if (folder && !dirs.has(folder)) throw new Error(`parent folder missing: ${folder}`);
+      files.set(path, text);
+    },
+    async mkdir(path) { dirs.add(path.replace(/\/+$/, '')); },
+    async list(folder) {
+      const prefix = `${folder}/`;
+      return { files: [...files.keys()].filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes('/')), folders: [] };
+    },
+    async remove(path) { files.delete(path); },
+  };
+  const vault = {
+    adapter,
+    configDir: '.obsidian',
+    getAbstractFileByPath(path) { return files.has(path) && path.endsWith('.md') ? { path, extension: 'md' } : null; },
+    async read(file) { return files.get(file.path); },
+    async modify(file, text) { files.set(file.path, text); },
+    async create(path, text) {
+      const folder = path.split('/').slice(0, -1).join('/');
+      if (folder && !dirs.has(folder)) throw new Error(`parent folder missing: ${folder}`);
+      files.set(path, text);
+    },
+  };
+  return { vault, files, dirs, adapter };
+}
+
+test('course-flow notes port creates folders, enforces CAS, and keeps recoverable backups', async () => {
+  const { vault, files, adapter } = fakeVault();
+  const notes = createNotesPort({ vault, backupDir: '.obsidian/plugins/video-margin/course-flow/backups', backupLimit: 2 });
+  assert.deepEqual(await notes.read({ notePath: 'Video Notes/反馈.md' }), { exists: false, raw: '', fileId: null });
+  const created = await notes.commit({ notePath: 'Video Notes/反馈.md', expectedRaw: null, exists: false, text: '第一版', reason: 'draft' });
+  assert.equal(created.fileId, 'Video Notes/反馈.md');
+  assert.equal(files.get('Video Notes/反馈.md'), '第一版');
+  await assert.rejects(() => notes.commit({ notePath: 'Video Notes/反馈.md', expectedRaw: '过期快照', exists: true, text: '不应写入', reason: 'draft' }), /changed during commit/);
+  assert.equal(files.get('Video Notes/反馈.md'), '第一版');
+  const committed = await notes.commit({ notePath: 'Video Notes/反馈.md', expectedRaw: '第一版', exists: true, text: '第二版', reason: 'final' });
+  assert.equal(committed.fileId, 'Video Notes/反馈.md');
+  const backupDir = `.obsidian/plugins/video-margin/course-flow/backups/${safeKey('Video Notes/反馈.md')}`;
+  const entries = (await adapter.list(backupDir)).files;
+  assert.equal(entries.length, 1);
+  assert.equal(await adapter.read(entries[0]), '第一版');
+  // Prune to the configured limit of two.
+  const { setImmediate: tick } = require('node:timers/promises');
+  await tick();
+  await notes.commit({ notePath: 'Video Notes/反馈.md', expectedRaw: '第二版', exists: true, text: '第三版', reason: 'final' });
+  await tick();
+  await notes.commit({ notePath: 'Video Notes/反馈.md', expectedRaw: '第三版', exists: true, text: '第四版', reason: 'final' });
+  assert.equal((await adapter.list(backupDir)).files.length, 2);
+});
+
+test('ObsidianCourseFlow namespaces episode state and caches one loaded engine', async () => {
+  const { vault, files } = fakeVault();
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: {} };
+  const flow = new ObsidianCourseFlow(plugin);
+  const engine = await flow.engine('bilibili:cheese:ep1658778');
+  assert.equal(engine.getStatus().label, '未开启');
+  assert.equal(await flow.engine('bilibili:cheese:ep1658778'), engine);
+  assert.notEqual(await flow.engine('bilibili:cheese:ep1658779'), engine);
+  await engine.markWatched(0, 1000);
+  assert.equal(files.size, 0, 'isolated in-memory engine without session does not create state files');
+});
