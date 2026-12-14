@@ -237,7 +237,15 @@ function answerFor(unit) {
       unit.derivation ? `推导过程：${unit.derivation}` : '',
     ].filter(Boolean).join('\n\n');
   }
-  const parts = [unit.definition, unit.expression, unit.answerNote].filter(Boolean);
+  const parts = [
+    unit.definition,
+    unit.expression,
+    unit.answerNote,
+    unit.conditions ? `适用条件：${unit.conditions}` : '',
+    unit.relations ? `关系：${unit.relations}` : '',
+    unit.derivation ? `推导与步骤：${unit.derivation}` : '',
+    unit.pitfalls ? `易错点：${unit.pitfalls}` : '',
+  ].filter(Boolean);
   return parts.join('\n\n') || unit.summary || '';
 }
 

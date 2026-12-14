@@ -8,7 +8,13 @@
 
 const { modelCost } = require('../pricing');
 
-const COURSE_FLOW_PROMPT_VERSION = 'cf-2026-12-14.1';
+const COURSE_FLOW_PROMPT_VERSION = 'cf-2026-12-14.2';
+
+function invalidModelJson(message = '模型返回内容不完整或格式错误，请重试') {
+  const error = new Error(message);
+  error.code = 'MODEL_OUTPUT_INVALID';
+  return error;
+}
 
 function parseJsonLoose(raw) {
   const text = String(raw ?? '').replace(/^\s*```(?:json|markdown|md)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
@@ -16,8 +22,12 @@ function parseJsonLoose(raw) {
   try { return JSON.parse(text); } catch (error) { parseError = error; }
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start >= 0 && end > start) return JSON.parse(text.slice(start, end + 1));
-  throw new Error(`model response is not valid JSON: ${parseError?.message || 'no object found'}`);
+  if (start >= 0 && end > start) {
+    try { return JSON.parse(text.slice(start, end + 1)); } catch (error) { parseError = error; }
+  }
+  const error = invalidModelJson();
+  error.cause = parseError;
+  throw error;
 }
 
 function stripFence(raw) {
@@ -34,15 +44,15 @@ function cueLine(entry) {
 }
 
 const OUTLINE_SYSTEM = `你是课程结构编辑。只依据给定字幕建立整集知识地图，不补造教师没讲的内容。
-只输出 JSON：
+这一步只搭课程大纲，不写笔记正文，也不输出字幕归属表。只输出 JSON：
 {"points":[{"key":"p1","title":"简短知识点名（不是时间，不含序号）","category":"模块","objectives":["本点必须讲清什么"],"examples":[{"key":"e1","title":"例题名"}]}],
- "assignments":{"<cueId>":{"pointKey":"p1"} 或 {"type":"non_teaching","reason":"寒暄/广告/课程安排"} 或 {"type":"gap","reason":"听不清/空档"}},
  "mustHaves":[{"id":"m1","kind":"definition|formula|condition|derivation|example|pitfall|emphasis","text":"必须保留的要点","cueIds":["<cueId>"]}]}
 要求：
 - 按知识点组织，不按时间窗口机械切分；同一主题合并，标题全篇唯一且简短；最多 24 个知识点。
-- 每个给定 cueId 必须在 assignments 中恰好出现一次（主归属）。一题多解或补充关联可另加 secondaryPointKeys。
+- 只列知识点和复习目标；不要逐句复述字幕，不要写定义正文、推导过程或题目解答。
 - 例题作为所属知识点的 examples，不单独当知识点；课堂未讲到的不要生成例题。
-- mustHaves 从原字幕提取定义、公式、成立条件、关键推导步骤、例题、易错点，供最终完整性与准确性核对。
+- mustHaves 只摘录最关键的定义、公式、成立条件、关键推导步骤、易错点，最多 12 条，供最终核对；不逐句抄字幕。
+- 如果给定片段只有寒暄、广告、课程安排、结束语或过渡，没有可教学知识点，points 输出空数组。
 - 不要输出解释或 Markdown 代码围栏。`;
 
 function buildOutlineMessage({ title = '', cues = [], chunkLabel = '' }) {
@@ -50,13 +60,13 @@ function buildOutlineMessage({ title = '', cues = [], chunkLabel = '' }) {
     `# 课程：${title || '未命名课程'}${chunkLabel ? `（${chunkLabel}）` : ''}`,
     `## 完整字幕片段（共 ${cues.length} 条，cueId 必须原样引用）`,
     cues.map(cueLine).join('\n'),
-    '## 任务\n按系统要求建立知识地图并覆盖每条字幕的归属，只输出 JSON。',
+    '## 任务\n通读以上字幕，只输出本课的阶段知识结构（知识点、目标、例题名与少量必须项），只输出 JSON。',
   ].join('\n\n');
 }
 
 function normalizePointCandidate(point, index) {
   const title = String(point?.title || '').replace(/\s+/g, ' ').trim();
-  if (!title) throw new Error(`outline point ${index} is missing title`);
+  if (!title) throw invalidModelJson(`模型生成的大纲有知识点缺少标题（第 ${index + 1} 个），请重试`);
   const examples = (Array.isArray(point.examples) ? point.examples : [])
     .map((item) => ({ title: String(typeof item === 'string' ? item : item?.title || '').trim() }))
     .filter((item) => item.title);
@@ -69,34 +79,24 @@ function normalizePointCandidate(point, index) {
   };
 }
 
-function parseOutlineChunk(raw, allowedCueIds) {
+function parseOutlineChunk(raw, allowedCueIds = []) {
   const parsed = parseJsonLoose(raw);
-  if (!parsed || !Array.isArray(parsed.points) || !parsed.points.length) throw new Error('outline chunk has no points');
+  if (!parsed || !Array.isArray(parsed.points)) throw invalidModelJson('模型返回的大纲缺少知识点列表，请重试');
   const allowed = new Set(allowedCueIds);
   const points = parsed.points.map(normalizePointCandidate);
   const keys = new Set();
   for (const point of points) {
-    if (!point.key || keys.has(point.key)) throw new Error('outline chunk point keys must be present and unique');
+    if (!point.key || keys.has(point.key)) throw invalidModelJson('模型生成的大纲知识点编号缺失或重复，请重试');
     keys.add(point.key);
   }
-  const assignments = {};
-  const source = parsed.assignments && typeof parsed.assignments === 'object' ? parsed.assignments : {};
-  for (const id of allowed) {
-    const hit = source[id];
-    if (!hit) throw new Error(`outline chunk missed cue ${id}`);
-    if (hit.pointKey) {
-      if (!keys.has(hit.pointKey)) throw new Error(`outline chunk used unknown point ${hit.pointKey}`);
-      assignments[id] = {
-        pointKey: hit.pointKey,
-        ...(Array.isArray(hit.secondaryPointKeys) && hit.secondaryPointKeys.length ? { secondaryPointKeys: hit.secondaryPointKeys.filter((key) => keys.has(key)) } : {}),
-      };
-    } else if (hit.type === 'gap') assignments[id] = { type: 'gap', reason: String(hit.reason || '证据缺口') };
-    else assignments[id] = { type: 'non_teaching', reason: String(hit.reason || '非教学内容') };
-  }
-  for (const id of Object.keys(source)) if (allowed.has(id) && !assignments[id]) throw new Error(`invalid assignment for ${id}`);
+  const mustHaves = Array.isArray(parsed.mustHaves)
+    ? parsed.mustHaves.filter((item) => item && item.text).map((item) => ({
+      ...item,
+      ...(Array.isArray(item.cueIds) ? { cueIds: item.cueIds.map(String).filter((id) => !allowed.size || allowed.has(id)) } : {}),
+    }))
+    : [];
   return {
-    points, assignments,
-    mustHaves: Array.isArray(parsed.mustHaves) ? parsed.mustHaves.filter((item) => item && item.text).map((item) => ({ ...item })) : [],
+    points, mustHaves,
   };
 }
 
@@ -106,9 +106,9 @@ const MERGE_SYSTEM = `你负责合并同一集课程不同字幕分块得到的�
 
 function buildMergeMessage({ title, chunkResults }) {
   const lines = [];
-  for (const [chunkIndex, chunk] of chunkResults.entries()) {
+  for (const chunk of chunkResults) {
     for (const point of chunk.points) {
-      lines.push(JSON.stringify({ chunk: chunkIndex, key: point.key, title: point.title, category: point.category, objectives: point.objectives, examples: point.examples }));
+      lines.push(JSON.stringify({ chunk: chunk.index, key: point.key, title: point.title, category: point.category, objectives: point.objectives, examples: point.examples }));
     }
   }
   return `# 课程：${title}\n## 各分块候选知识点（每行一个 JSON）\n${lines.join('\n')}\n\n请输出合并后的 groups，每个候选必须属于且只属于一个 group。只输出 JSON。`;
@@ -116,19 +116,19 @@ function buildMergeMessage({ title, chunkResults }) {
 
 function parseMergeResult(raw, chunkResults) {
   const parsed = parseJsonLoose(raw);
-  if (!parsed || !Array.isArray(parsed.groups)) throw new Error('merge result missing groups');
+  if (!parsed || !Array.isArray(parsed.groups)) throw invalidModelJson('模型合并知识点时返回的格式不完整，请重试');
   const memberMap = new Map();
   for (const chunk of chunkResults) for (const point of chunk.points) memberMap.set(`${chunk.index}:${point.key}`, point);
   const keyForMember = new Map();
   const points = [];
   for (const [index, group] of parsed.groups.entries()) {
     const members = Array.isArray(group.members) ? group.members : [];
-    if (!members.length) throw new Error('merge group has no members');
+    if (!members.length) throw invalidModelJson('模型合并知识点时返回了空分组，请重试');
     const key = `g${index + 1}`;
     const resolved = members.map((member) => {
       const chunkIndex = Number(member.chunk);
       const original = memberMap.get(`${chunkIndex}:${member.key}`);
-      if (!original) throw new Error(`merge group references unknown member ${member.chunk}:${member.key}`);
+      if (!original) throw invalidModelJson('模型合并知识点时引用了不存在的候选项，请重试');
       return original;
     });
     const examples = [];
@@ -141,12 +141,13 @@ function parseMergeResult(raw, chunkResults) {
       key, title: String(group.title || resolved[0].title).trim(), category: String(group.category || resolved[0].category || '').trim(),
       objectives, examples,
     });
-    for (const original of resolved) {
-      const chunk = chunkResults.find((item) => item.index === Number(members.find((m) => memberMap.get(`${Number(m.chunk)}:${m.key}`) === original).chunk));
-      keyForMember.set(`${chunk.index}:${original.key}`, key);
+    for (const [memberIndex, original] of resolved.entries()) {
+      const memberKey = `${Number(members[memberIndex].chunk)}:${original.key}`;
+      if (keyForMember.has(memberKey)) throw invalidModelJson('模型合并知识点时重复分组，请重试');
+      keyForMember.set(memberKey, key);
     }
   }
-  if (keyForMember.size !== memberMap.size) throw new Error('merge result dropped candidate points');
+  if (keyForMember.size !== memberMap.size) throw invalidModelJson('模型合并知识点时漏掉了部分候选项，请重试');
   return { points, keyForMember };
 }
 
@@ -157,7 +158,7 @@ function splitCueChunks(cues, maxChars = 24000, overlap = 3) {
     let end = start;
     let used = 0;
     while (end < cues.length) {
-      const size = cues[end].id.length + String(cues[end].text).length + 24;
+      const size = String(cues[end].id ?? '').length + String(cues[end].text ?? '').length + 24;
       if (end > start && used + size > maxChars) break;
       used += size;
       end += 1;
@@ -167,7 +168,7 @@ function splitCueChunks(cues, maxChars = 24000, overlap = 3) {
     if (end >= cues.length) break;
     start = Math.max(start + 1, end - overlap);
   }
-  // Mark which ids are primary in which chunk; only those assignments are authoritative.
+  // Overlap keeps context at boundaries; routing still visits each cue exactly once.
   return chunks;
 }
 
@@ -304,6 +305,7 @@ const SUMMARY_SYSTEM = `你负责从各知识点定稿后的结论选编顶部�
 const ROUTE_SYSTEM = `你是新版课程跟随的证据归属器。给定已有知识点列表和一批新到的字幕证据，只输出 JSON：
 {"assignments":{"<evidenceId>":{"pointId":"kp-1"} 或 {"type":"non_teaching","reason":"寒暄/广告"} 或 {"type":"gap","reason":"听不清"}}}
 每个给定 evidenceId 必须恰好出现一次；优先归入已有知识点，不要新建知识点或标题；确实不属于任何知识点才标 non_teaching 或 gap。`;
+const ROUTE_MAX_EVIDENCE_PER_CALL = 64;
 
 function buildRouteMessage({ points = [], evidence = [] } = {}) {
   return [
@@ -321,9 +323,9 @@ function parseRouteResult(raw, points, evidenceIds) {
   const assignments = {};
   for (const id of ids) {
     const hit = source[id];
-    if (!hit) throw new Error(`route missed evidence ${id}`);
+    if (!hit) throw invalidModelJson('模型漏掉了部分字幕的归属，请重试');
     if (hit.pointId) {
-      if (!active.has(hit.pointId)) throw new Error(`route used unknown point ${hit.pointId}`);
+      if (!active.has(hit.pointId)) throw invalidModelJson(`模型归属到不存在的知识点（unknown point: ${hit.pointId}），请重试`);
       assignments[id] = { pointId: hit.pointId };
     } else if (hit.type === 'gap') assignments[id] = { type: 'gap', reason: String(hit.reason || '证据缺口') };
     else assignments[id] = { type: 'non_teaching', reason: String(hit.reason || '非教学内容') };
@@ -404,7 +406,8 @@ class CourseFlowAI {
   estimate({ cues = [], intervalSec = 45, smartPacing = true } = {}) {
     const totalChars = cues.reduce((sum, cue) => sum + String(cue.text || '').length, 0);
     const totalMs = cues.length ? Math.max(...cues.map((cue) => cue.endMs)) : 0;
-    const chunks = Math.max(1, Math.ceil(totalChars / Math.max(4000, this.maxChunkChars)));
+    const chunks = Math.max(1, splitCueChunks(cues, this.maxChunkChars, 3).length);
+    const routeBatches = Math.max(1, Math.ceil(cues.length / ROUTE_MAX_EVIDENCE_PER_CALL));
     const safeInterval = Math.max(5, Number(intervalSec) || 45);
     const baseCheckpointCalls = Math.min(999, Math.ceil((totalMs / 1000) / safeInterval));
     // Smart pacing may settle a completed point at a stable boundary. The
@@ -416,7 +419,12 @@ class CourseFlowAI {
       : Math.min(999, baseCheckpointCalls * 2, Math.ceil((totalMs / 1000) / earlyInterval));
     const pointEstimate = Math.max(2, Math.min(24, Math.round(totalMs / 240000) + 4));
     const rates = { inputPerM: 1.2, outputPerM: 4.8 }; // CNY, intentionally conservative for deepseek-flash class.
-    const outlineTokens = { input: totalChars + chunks * 900, output: chunks * 1800 + 1200 };
+    // The structure call returns only points/objectives. Per-cue attribution is
+    // a separate, bounded routing stage and must be quoted independently.
+    const outlineTokens = {
+      input: totalChars + chunks * 900 + totalChars + cues.length * 40 + routeBatches * 700,
+      output: chunks * 1800 + 1200 + cues.length * 20 + routeBatches * 300,
+    };
     const checkpointTokens = { input: checkpointCalls * (Math.ceil(totalChars / Math.max(1, checkpointCalls)) + 500), output: checkpointCalls * 500 };
     const finalizeInput = Math.ceil(totalChars * 1.2) + pointEstimate * 1800 + 1500;
     const finalizeOutput = pointEstimate * 1400 + 1400;
@@ -437,12 +445,12 @@ class CourseFlowAI {
     };
     return {
       currency: 'CNY', outline, checkpoint, finalize, low, high, reserveForFinalize: finalize.high,
-      assumptions: { chunks, baseCheckpointCalls, checkpointCalls, pointEstimate, intervalSec: safeInterval, smartPacing: smartPacing !== false, model: this.modelName },
+      assumptions: { chunks, routeBatches, baseCheckpointCalls, checkpointCalls, pointEstimate, intervalSec: safeInterval, smartPacing: smartPacing !== false, model: this.modelName },
     };
   }
 
   async outline({ episodeId, title = '', cues = [], signal = null } = {}) {
-    const model = this._model();
+    this._model();
     const chunks = splitCueChunks(cues, this.maxChunkChars, 3);
     const results = [];
     let cost = 0;
@@ -453,41 +461,39 @@ class CourseFlowAI {
         message: buildOutlineMessage({ title, cues: chunkCues, chunkLabel: chunks.length > 1 ? `分块 ${chunk.index + 1}/${chunks.length}` : '' }),
         signal, maxTokensCap: 6000,
       });
-      cost += response.cost;
+      cost += Number(response.cost) || 0;
+      if (response.finishReason === 'length') throw invalidModelJson('模型生成课程大纲时达到长度上限，请重试');
       const parsed = parseOutlineChunk(response.raw, chunkCues.map((cue) => cue.id));
       results.push({ ...parsed, index: chunk.index, chunk });
     }
-    let points;
-    let assignments = {};
-    let mustHaves = [];
-    if (results.length === 1) {
-      const only = results[0];
+    let points = [];
+    const populated = results.filter((result) => result.points.length);
+    if (!populated.length) throw invalidModelJson('模型没有从本课字幕中识别出可讲的知识点，请重试');
+    if (populated.length === 1) {
+      const only = populated[0];
       points = only.points.map((point) => ({ ...point }));
-      for (const [id, hit] of Object.entries(only.assignments)) assignments[id] = hit;
-      mustHaves = only.mustHaves.map((item) => ({ ...item }));
     } else {
-      const mergeResponse = await this._generate({ system: MERGE_SYSTEM, message: buildMergeMessage({ title, chunkResults: results }), signal, maxTokensCap: 5000 });
-      cost += mergeResponse.cost;
-      const merged = parseMergeResult(mergeResponse.raw, results);
+      const mergeResponse = await this._generate({ system: MERGE_SYSTEM, message: buildMergeMessage({ title, chunkResults: populated }), signal, maxTokensCap: 6000 });
+      cost += Number(mergeResponse.cost) || 0;
+      if (mergeResponse.finishReason === 'length') throw invalidModelJson('模型合并知识点时达到长度上限，请重试');
+      const merged = parseMergeResult(mergeResponse.raw, populated);
       points = merged.points;
-      // A cue that is primary in a chunk takes that chunk's assignment. Overlap cues prefer the earlier primary chunk.
-      const owner = new Map();
-      for (const result of results) for (const id of result.chunk.primaryIds) if (!owner.has(id)) owner.set(id, result);
-      for (const result of results) {
-        for (const [id, hit] of Object.entries(result.assignments)) {
-          if (owner.get(id) !== result) continue;
-          if (hit.pointKey) {
-            const finalKey = merged.keyForMember.get(`${result.index}:${hit.pointKey}`);
-            assignments[id] = { pointKey: finalKey, ...(hit.secondaryPointKeys?.length ? { secondaryPointKeys: hit.secondaryPointKeys.map((key) => merged.keyForMember.get(`${result.index}:${key}`)).filter(Boolean) } : {}) };
-          } else assignments[id] = hit;
-        }
-      }
-      for (const result of results) {
-        for (const item of result.mustHaves) mustHaves.push({ ...item });
-      }
     }
-    const missing = cues.filter((cue) => !assignments[cue.id]).map((cue) => cue.id);
-    if (missing.length) throw new Error(`outline did not cover ${missing.length} cues`);
+    const mustHaves = results.flatMap((result) => result.mustHaves.map((item) => ({ ...item })));
+
+    // Attribution is an internal index for grouping watched evidence; it is
+    // never part of the outline prompt or the generated note body.
+    const routePoints = points.map((point) => ({ id: point.key, title: point.title, objectives: point.objectives }));
+    const routed = await this.route({ points: routePoints, evidence: cues, signal });
+    cost += Number(routed.cost) || 0;
+    const assignments = {};
+    for (const cue of cues) {
+      const hit = routed.assignments[cue.id];
+      if (!hit) throw invalidModelJson('模型漏掉了部分字幕的归属，请重试');
+      assignments[cue.id] = hit.pointId
+        ? { pointKey: hit.pointId }
+        : { type: hit.type === 'gap' ? 'gap' : 'non_teaching', reason: hit.reason || '非教学内容' };
+    }
     return { noteType: 'knowledge', points, assignments, mustHaves, cost };
   }
 
@@ -521,8 +527,17 @@ class CourseFlowAI {
 
   async route({ points = [], evidence = [], signal = null } = {}) {
     if (!evidence.length) return { assignments: {}, cost: 0 };
-    const response = await this._generate({ system: ROUTE_SYSTEM, message: buildRouteMessage({ points, evidence }), signal, maxTokensCap: 2000 });
-    return { ...parseRouteResult(response.raw, points, evidence.map((entry) => entry.id)), cost: response.cost };
+    const assignments = {};
+    let cost = 0;
+    for (let start = 0; start < evidence.length; start += ROUTE_MAX_EVIDENCE_PER_CALL) {
+      const batch = evidence.slice(start, start + ROUTE_MAX_EVIDENCE_PER_CALL);
+      const response = await this._generate({ system: ROUTE_SYSTEM, message: buildRouteMessage({ points, evidence: batch }), signal, maxTokensCap: 4000 });
+      cost += Number(response.cost) || 0;
+      if (response.finishReason === 'length') throw invalidModelJson('模型整理字幕归属时达到长度上限，请重试');
+      const parsed = parseRouteResult(response.raw, points, batch.map((entry) => entry.id));
+      Object.assign(assignments, parsed.assignments);
+    }
+    return { assignments, cost };
   }
 }
 

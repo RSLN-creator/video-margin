@@ -86,29 +86,6 @@ test('Home latest-write view reports a real target and timestamp only when Pipel
   assert.deepEqual(loading, { kind: 'loading', text: '正在读取最近写入状态…' });
 });
 
-test('Pipeline snapshot exposes only the latest committed note summary', async () => {
-  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
-  const coordinator = Object.create(PipelineCoordinator.prototype);
-  Object.assign(coordinator, {
-    jobStore: {
-      summary: async () => ({
-        counts: { total: 2, pending: 1, blocked: 0, failed: 0, committed: 1 },
-        latestCommitted: { targetPath: '课程/电磁场.md', updatedAtMs: 123456 },
-      }),
-    },
-    generating: 0,
-    running: 0,
-    stateErrors: [],
-    embedViolations: [],
-  });
-  const snapshot = await coordinator.snapshot();
-  assert.deepEqual(snapshot.pipeline.latestCommitted, {
-    targetPath: '课程/电磁场.md',
-    updatedAtMs: 123456,
-  });
-  assert.equal(Object.hasOwn(snapshot.pipeline.latestCommitted, 'evidence'), false);
-});
-
 function makeHomeTestElement(tag = 'div', options = {}) {
   const element = {
     tagName: String(tag).toUpperCase(),
@@ -149,7 +126,7 @@ function findHomeElements(root, predicate) {
   return found;
 }
 
-test('Home opens the latest committed note and does not leave a dead button when the file is missing', () => {
+test('Home opens the latest course-flow note and hides a missing target cleanly', () => {
   const loaded = loadSettingTab();
   try {
     const { VideoMarginHomeView } = require('../views/home-view');
@@ -160,8 +137,8 @@ test('Home opens the latest committed note and does not leave a dead button when
       Object.assign(view, {
         pipelineStatusEl: makeHomeTestElement(),
         plugin: {
-          pipelineLink: { kind: 'ready' },
           activeFollowCount: () => 0,
+          courseFlow: { engines: new Map([['ep', { state: { notePath: file.path, updatedAtMs: Date.now() - 60000, phase: 'finalized', title: '电磁场' } }]]) },
         },
         app: {
           vault: { getAbstractFileByPath: () => resolvedFile },
@@ -170,30 +147,19 @@ test('Home opens the latest committed note and does not leave a dead button when
       });
       return view;
     };
-    const snapshot = {
-      pipeline: {
-        generating: 0, running: 0, pending: 0, blocked: 0, failed: 0, committed: 1,
-        latestCommitted: { targetPath: file.path, updatedAtMs: 10_000_000 },
-      },
-    };
-
     const availableView = makeView(file);
-    availableView.renderPipelineStatus(snapshot);
+    availableView.renderCourseFlowStatus();
     const button = findHomeElements(availableView.pipelineStatusEl, (item) => item.tagName === 'BUTTON')[0];
-    assert.ok(button, '已提交且文件存在时应有可点击入口');
-    assert.match(button.children[0].text, /最近写入：电磁场与电磁波/);
+    assert.ok(button, '新课程流已成稿且文件存在时应有可点击入口');
+    assert.match(button.children[0].text, /最近整理：电磁场/);
     button.listeners.click();
     assert.deepEqual(opened, [file]);
-
     const missingView = makeView(null);
-    missingView.renderPipelineStatus(snapshot);
+    missingView.renderCourseFlowStatus();
     assert.equal(findHomeElements(missingView.pipelineStatusEl, (item) => item.tagName === 'BUTTON').length, 0);
     const unavailable = findHomeElements(missingView.pipelineStatusEl, (item) => item.text.includes('文件当前不可用'))[0];
     assert.ok(unavailable, '源文件不存在时显示不可用状态而不是死按钮');
-    assert.doesNotMatch(unavailable.text, /电磁场/, '已删除课程的名称不能继续留在最近写入提示里');
-  } finally {
-    loaded.uninstall();
-  }
+  } finally { loaded.uninstall(); }
 });
 
 test('最近课程的单一复习入口根据复习卡文件切换生成/打开方法', async () => {
@@ -273,18 +239,18 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
 });
 
 
-test('Home lists all seven quick actions and clearly disables unavailable host commands', () => {
+test('Home lists all six live quick actions and clearly disables unavailable host commands', () => {
   const available = new Set(['file-explorer:new-file', 'video-margin:open-player']);
   const states = getQuickActionStates((id) => available.has(id));
-  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '精简重写', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
-  assert.equal(states.length, 7);
+  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
+  assert.equal(states.length, 6);
   assert.equal(states[0].available, true);
   assert.equal(states[0].primary, true);
   assert.match(states[0].hint, /本地视频/);
-  assert.equal(states[3].available, false);
-  assert.match(states[3].unavailableReason, /Bases/);
-  assert.equal(states[6].available, false);
-  assert.match(states[6].unavailableReason, /网页浏览器/);
+  assert.equal(states[2].available, false);
+  assert.match(states[2].unavailableReason, /Bases/);
+  assert.equal(states[5].available, false);
+  assert.match(states[5].unavailableReason, /网页浏览器/);
 });
 
 test('recent courses only include bound course notes or files with media metadata', () => {

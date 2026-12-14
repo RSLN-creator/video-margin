@@ -174,17 +174,3 @@ test('身份不稳定时 refreshPlayedPart 会等它稳定，而不是立刻返�
   assert.ok(/PART_STABLE_WAIT_MS/.test(fn), '必须有等待上限常量');
   assert.ok(/info\.stale/.test(fn) || /\.stale/.test(fn), '必须检查 stale');
 });
-
-test('FollowSession 在身份不可信时跳过采样，不写下可疑归属', () => {
-  const followSrc = fs.readFileSync(path.join(ROOT, 'follow.js'), 'utf8');
-  const idx = followSrc.indexOf('async sample(force = false)');
-  assert.ok(idx > 0);
-  const next = followSrc.indexOf('\n  async ', idx + 10);
-  const fn = followSrc.slice(idx, next > idx ? next : followSrc.length);
-  assert.ok(/partUnstable/.test(fn), '采样循环必须识别 partUnstable');
-  // The identity guard must run before snapshot so the frame is never captured under an untrusted identity.
-  const guardIdx = fn.indexOf('partUnstable');
-  const snapIdx = fn.indexOf('await this.snapshot(force)');
-  assert.ok(guardIdx > 0 && snapIdx > guardIdx,
-    '身份检查必须在抓图之前，否则图已经落盘了才放弃');
-});

@@ -204,17 +204,19 @@ test('concurrent backups keep every note path in the persistent backup index', a
   assert.deepEqual(Object.values(index.notes).sort(), ['Video Notes/反馈.md', 'Video Notes/时序.md']);
 });
 
-test('legacy cleanup removes old plugin state recursively but never touches user markdown', async () => {
+test('legacy cleanup removes retired pipeline state but preserves live stores and user markdown', async () => {
   const { vault, files, adapter } = fakeVault();
   const a = { async write(path, text) { const folder = path.split('/').slice(0, -1).join('/'); let cur = ''; for (const part of folder.split('/')) { cur = cur ? `${cur}/${part}` : part; if (!(await adapter.exists(cur))) await adapter.mkdir(cur); } files.set(path, text); } };
   await a.write('.obsidian/plugins/video-margin/pipeline2/job-store.json', '{}');
-  await a.write('.obsidian/plugins/video-margin/note-ledger.json', '{}');
+  await a.write('.obsidian/plugins/video-margin/note-ledger.json', '{"version":1}');
+  await a.write('.obsidian/plugins/video-margin/playback-checkpoint.json', '{"path":"a.mp4"}');
   await a.write('.obsidian/plugins/video-margin/_backup/old.md', 'old');
   await a.write('Video Notes/user.md', 'keep me');
   const removed = await cleanupLegacyArtifacts({ app: { vault } });
   assert.ok(removed.some((path) => path.endsWith('/pipeline2')));
   assert.equal(files.has('.obsidian/plugins/video-margin/pipeline2/job-store.json'), false);
-  assert.equal(files.has('.obsidian/plugins/video-margin/note-ledger.json'), false);
+  assert.equal(files.get('.obsidian/plugins/video-margin/note-ledger.json'), '{"version":1}');
+  assert.equal(files.get('.obsidian/plugins/video-margin/playback-checkpoint.json'), '{"path":"a.mp4"}');
   assert.equal(files.has('.obsidian/plugins/video-margin/_backup/old.md'), false);
   assert.equal(files.get('Video Notes/user.md'), 'keep me');
 });

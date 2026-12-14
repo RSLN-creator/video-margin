@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Secrets } = require('../adapters/obsidian-secrets');
-const { loadSettingTab, render } = require('./helpers/settings-sandbox.cjs');
+const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 const SECRET_ID = 'video-margin-api-key';
 
@@ -190,70 +190,6 @@ test('migrateKey does not erase plaintext credentials when SecretStorage is unav
     assert.equal(plugin.secrets.current(), 'sk-still-usable');
   } finally {
     loaded.uninstall();
-  }
-});
-
-test('settings clear button shows failure without claiming the key was cleared', async () => {
-  const rendered = render({
-    plugin: {
-      model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
-      clearKey: async () => ({ ok: false, error: 'keychain unavailable' }),
-    },
-  });
-  try {
-    const clear = rendered.container.findAll((el) => el.tagName === 'BUTTON' && el.text === '清除')[0];
-    assert.ok(clear);
-    await clear.onclick({ preventDefault() {} });
-
-    assert.ok(rendered.notices.some((notice) => notice.includes('清除失败：keychain unavailable')));
-    assert.equal(rendered.notices.some((notice) => notice === '密钥已清除'), false);
-  } finally {
-    rendered.uninstall();
-  }
-});
-
-test('settings distinguishes encrypted SecretStorage from unavailable system encryption', async () => {
-  const encrypted = render({
-    plugin: {
-      model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
-    },
-  });
-  const unencrypted = render({
-    plugin: {
-      model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, encrypted: () => false, storageKind: () => 'secret-storage' },
-    },
-  });
-  try {
-    const encryptedText = treeText(encrypted.container);
-    const unencryptedText = treeText(unencrypted.container);
-    assert.match(encryptedText, /SecretStorage（系统加密可用）/);
-    assert.doesNotMatch(encryptedText, /明文保存于 data\.json/);
-    assert.match(unencryptedText, /SecretStorage（系统加密不可用\/未确认）/);
-    assert.match(unencryptedText, /未确认提供静态加密/);
-    assert.doesNotMatch(unencryptedText, /密钥以明文保存在 data\.json/);
-  } finally {
-    encrypted.uninstall();
-    unencrypted.uninstall();
-  }
-});
-
-test('settings clear button shows success only after confirmed deletion', async () => {
-  const rendered = render({
-    plugin: {
-      model: { key: () => 'sk-existing-value' },
-      secrets: { available: () => true, encrypted: () => true, storageKind: () => 'secret-storage' },
-      clearKey: async () => ({ ok: true, storage: 'secret-storage' }),
-    },
-  });
-  try {
-    const clear = rendered.container.findAll((el) => el.tagName === 'BUTTON' && el.text === '清除')[0];
-    await clear.onclick({ preventDefault() {} });
-    assert.ok(rendered.notices.some((notice) => notice === '密钥已清除'));
-  } finally {
-    rendered.uninstall();
   }
 });
 

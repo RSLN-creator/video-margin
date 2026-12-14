@@ -290,7 +290,7 @@ class PlayerPicker extends Modal {
       .addButton((button) => button.setButtonText('打开').onClick(() => {
         if (path) launch({ kind: 'file', path });
       }))
-      .addExtraButton((button) => button.setIcon('audio-lines').setTooltip('以支持取音的库内播放器打开').onClick(() => {
+      .addExtraButton((button) => button.setIcon('audio-lines').setTooltip('以库内播放器打开').onClick(() => {
         if (path) launch({ kind: 'file', path, native: true });
       }));
   }

@@ -9,7 +9,6 @@ const {
   resolveBvTitles,
   resolveCheeseTitles,
 } = require('../adapters/obsidian-media');
-const { toSegment, mediaFromBinding } = require('../adapters/capture-bridge');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 const BV = 'BV1xx411c7mD';
@@ -130,25 +129,6 @@ test('绑定阶段解析出的 API 标题和课程名必须保留在实时 bindi
   assert.equal(binding.meta.courseTitle, '高等数学');
   assert.equal(passedMeta.courseTitle, '高等数学');
   assert.equal(passedMeta.title, '第二讲 导数');
-});
-
-test('网页媒体保留真实 provider，任务数据带课程名与集标题给生成链路', async () => {
-  const binding = {
-    key: 'youtube.com/watch?v=abc',
-    meta: { title: 'Lecture 3', courseTitle: 'Signals and Systems', video: 'https://youtube.com/watch?v=abc' },
-    file: { path: 'Video Notes/Signals/Lecture 3.md' },
-    sessionId: 'sess-1', cues: [],
-  };
-  const fp = mediaFromBinding(binding, { durationMs: 1000 });
-  assert.equal(fp.provider, 'web');
-  assert.equal(fp.title, 'Lecture 3');
-  assert.equal(fp.courseTitle, 'Signals and Systems');
-
-  const segment = await toSegment({ binding, from: 0, to: 15, page: {}, audio: null });
-  assert.equal(segment.courseId, binding.key);
-  assert.equal(segment.media.provider, 'web');
-  assert.equal(segment.media.title, 'Lecture 3');
-  assert.equal(segment.media.courseTitle, 'Signals and Systems');
 });
 
 test('旧笔记的整季链接不会在切换到下一集后把新一集吸进旧笔记', async () => {

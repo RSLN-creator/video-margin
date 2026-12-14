@@ -109,6 +109,11 @@ class VMSettingTab extends PluginSettingTab {
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.courseFlowSmartPacing !== false)
         .onChange(async (value) => { this.plugin.settings.courseFlowSmartPacing = value; await this.save(); }));
+    new Setting(rhythm).setName('无字幕时用语音转写（ASR）')
+      .setDesc('仅在未读取到平台字幕时启用：边播边把音频片段发送给 DeepSeek ASR，可能按音频时长产生调用费。关闭后无字幕视频不会开始。')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.asrFallback !== false)
+        .onChange(async (value) => { this.plugin.settings.asrFallback = value; await this.save(); }));
   }
 
   renderAi(panel) {
@@ -152,7 +157,7 @@ class VMSettingTab extends PluginSettingTab {
           await this.save();
         }));
 
-    const budget = this.section(panel, '本课费用上限', '开始跟随前会在后台估算本课区间，不会弹窗或额外调用模型；达到上限会停止新的生成请求，仍保存证据并保障成稿预留。');
+    const budget = this.section(panel, '本课费用上限', '开始跟随前会在后台估算本课区间，不会弹窗或额外调用模型；ASR 无字幕转写与文本建图/成稿共用本课上限。达到上限会停止发送新的 ASR 音频或生成请求，仍保存已得证据。');
     const lastEstimate = this.plugin.lastPreflight?.estimate;
     budget.createEl('p', {
       cls: 'vm-v2-note',
@@ -179,7 +184,7 @@ class VMSettingTab extends PluginSettingTab {
     const naming = this.section(panel, '保存与命名', '课程 Markdown 属于你的知识库，可直接编辑。');
     new Setting(naming).setName('保存目录').setDesc('新课程笔记的默认文件夹；已有笔记的位置不会改变。').addText((text) => text
       .setPlaceholder('Video Notes')
-      .setValue(this.plugin.settings.noteFolder || 'Video Notes')
+      .setValue(this.plugin.settings.noteFolder ?? 'Video Notes')
       .onChange(async (value) => { this.plugin.settings.noteFolder = value.trim() || 'Video Notes'; await this.save(); }));
     const draft = this.section(panel, '跟随与成稿', '决定观看时看到什么、结束时自动做什么。');
     new Setting(draft).setName('跟随时在笔记中显示随堂草稿').setDesc('开启：随堂把已听内容整理成草稿写进笔记对应知识点；关闭：草稿只留内部，播完才一次写成稿。')

@@ -234,7 +234,7 @@ class ObsidianCourseFlow {
     return { ...preflight, episodeId, title, cuesCount: cues.length, existingStatus: engine.getStatus() };
   }
 
-  async startBinding({ binding, file, intervalSec = 45, softCap = null, reserveForFinalize = null } = {}) {
+  async startBinding({ binding, file, intervalSec = 45, softCap = null, reserveForFinalize = null, priorSpent = 0 } = {}) {
     this._requireWritableVault();
     const { episodeId, title, notePath } = this._episodeForBinding(binding, file);
     const cues = this._cuesFromBinding(binding);
@@ -253,7 +253,7 @@ class ObsidianCourseFlow {
     }
     return engine.start({
       title, cues, notePath, intervalSec,
-      budget: { softCap: effectiveCap, reserveForFinalize: effectiveReserve ?? 0 },
+      budget: { softCap: effectiveCap, reserveForFinalize: effectiveReserve ?? 0, priorSpent: Math.max(0, Number(priorSpent) || 0) },
     });
   }
 
@@ -349,7 +349,10 @@ async function cleanupLegacyArtifacts(plugin) {
     await adapter.remove(path);
     removed.push(path);
   }
-  for (const name of ['pipeline2', '_backup', 'note-ledger.json', 'playback-checkpoint.json']) {
+  // note-ledger.json and playback-checkpoint.json still back live features
+  // (note preview metadata and resume-last-position), so only confirmed
+  // retired pipeline directories belong in this cleanup.
+  for (const name of ['pipeline2', '_backup']) {
     const path = `${base}/${name}`;
     if (await adapter.exists(path)) await removePath(path);
   }

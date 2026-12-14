@@ -41,9 +41,14 @@ test('experimental course-flow: binding preflight -> playback -> auto finalize t
             { key: 'p1', title: '反馈的定义', category: '基础', objectives: ['说出反馈定义'] },
             { key: 'p2', title: '深度负反馈', category: '计算', objectives: ['写出近似条件'] },
           ],
-          assignments: { [ids[0]]: { pointKey: 'p1' }, [ids[1]]: { pointKey: 'p1' }, [ids[2]]: { pointKey: 'p2' }, [ids[3]]: { type: 'non_teaching', reason: '课程广告' } },
           mustHaves: [{ id: 'm1', kind: 'formula', text: 'Af≈1/F 需 |1+AF|≫1', cueIds: [ids[2]] }],
         }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 2000, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 2000, completion_tokens: 500 } };
+      }
+      if (system.includes('证据归属器')) {
+        const ids = [...message.matchAll(/\[(cue-[a-f0-9]+)\]/g)].map((m) => m[1]);
+        return { choices: [{ message: { content: JSON.stringify({
+          assignments: { [ids[0]]: { pointId: 'p1' }, [ids[1]]: { pointId: 'p1' }, [ids[2]]: { pointId: 'p2' }, [ids[3]]: { type: 'non_teaching', reason: '课程广告' } },
+        }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 800, completion_tokens: 150 } };
       }
       if (system.includes('随堂记录员')) {
         const ids = [...message.matchAll(/\[(cue-[a-f0-9]+)\]/g)].map((m) => m[1]);
@@ -98,6 +103,7 @@ test('experimental course-flow: binding preflight -> playback -> auto finalize t
   assert.match(raw, /反馈的定义/);
   assert.match(raw, /深度负反馈/);
   assert.doesNotMatch(raw, /课程广告/);
+  assert.ok(calls.some((item) => item.includes('证据归属器')));
   assert.ok(calls.some((item) => item.includes('随堂记录员')));
   assert.ok(calls.some((item) => item.includes('学科课程主编')));
   assert.ok(calls.some((item) => item.includes('顶部重点总结')));

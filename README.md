@@ -1,147 +1,70 @@
 # Video Margin
 
-**把正在看的视频整理成可以在 Obsidian 里复习的笔记。**
+**把正在看的视频整理成可在 Obsidian 里复习的知识点笔记。**
 
-Video Margin 是一款面向 Obsidian Desktop 的视频学习插件。播放 B 站或库内视频时，启动跟随，插件会按播放进度收集字幕、必要的画面证据，并调用 AI 生成可继续编辑的 Markdown 笔记。
+Video Margin 是面向 Obsidian Desktop 的视频学习插件。当前源码版本为 `0.7.0`（开发分支；尚未创建对应 GitHub Release，正式发布状态以 Repo Release 为准）。
 
-> **项目状态：公开预览 / 仍在验收中。**
-> GitHub Releases 提供可直接安装的 `0.5.0` 预览构建；Obsidian Community 目录尚未上架。`0.5.0` 新增的“按知识点成稿主线”仍是实验能力，默认关闭；真实课程跟随和笔记生成已有测试记录，但最终产品验收尚未关闭。请先备份 Vault，不要直接在唯一的正式笔记库试用。
+## 当前主线
 
-## 你需要准备什么
+只有一条生成路径：**新课程知识地图引擎**。
 
-- **Obsidian Desktop 1.7.2 或更新版本**。本插件仅支持桌面端。
-- **DeepSeek API Key**，用于生成笔记和读取模型能力。
-- **B 站视频**：在 Obsidian 内置的 Web Viewer 中打开，并在该页面登录自己的 B 站账号。
-- **库内视频**：文件能否播放取决于当前 Obsidian / Electron 环境支持的媒体编码格式。
+1. 打开 B 站视频（Obsidian Web Viewer）或库内视频，选择/自动创建课程笔记。
+2. 点击跟随。插件刷新真实分P身份，并优先读取平台字幕。
+3. 没有平台字幕时，默认启用 **ASR 语音转写回退**：仅将实际播放且在录的音频按约 20 秒窗口切片为 WAV，发送给 DeepSeek ASR；不生成假字幕或词级时间戳。可在设置中关闭。
+4. 新引擎先用字幕/转写建立知识点结构，再按播放节奏将证据路由到知识点、生成随堂草稿，并在自然结束或手动整理时成稿、总结与备份。
+5. 复习卡由用户命令触发，从已完成笔记重建上下文并写到独立复习卡文件，不进入自动成稿链。
 
-普通安装和使用不需要 Node.js。只有从源码构建安装包时才需要 Node.js 24、npm 和 PowerShell 7（或 Windows PowerShell）。
+## 你需要准备
 
-## 安装
+- Obsidian Desktop `1.7.2+`（仅桌面端）。
+- DeepSeek API Key（生成笔记、ASR 均可能计费）。
+- B 站视频：在 Obsidian Web Viewer 打开并登录自己的 B 站账号；部分视频无可用字幕。
+- 库内视频：能否播放取决于当前 Electron/Obsidian 支持的编码。
 
-### 从 GitHub Releases 直接安装（`0.5.0` 及以后）
+## 设置（v2 单主线）
 
-1. 打开 [Releases](https://github.com/RSLN-creator/video-margin/releases) 页面，下载最新版本的 `video-margin-<版本>.zip`。
-2. 保持 Obsidian 关闭。把压缩包解压到目标 Vault 的 `.obsidian/plugins/`，确认路径为 `<Vault>/.obsidian/plugins/video-margin/manifest.json`（压缩包已包含 `video-margin/` 顶层目录）。
-3. 重新打开 Obsidian → 设置 → 第三方插件 → 关闭安全模式（或“受限模式”）→ 启用 **Video Margin**。
-4. 也可以在 Releases 页面单独下载 `main.js`、`manifest.json`、`styles.css`，手动放进 `.obsidian/plugins/video-margin/`；这些单独附件供 Obsidian 社区目录安装器使用，普通手动安装直接下载 zip 更省事。
+- **通用**：正式库写入保护、记录间隔、智能知识点整理、无字幕时用 ASR。
+- **AI 与预算**：API Key 保存/清除、当前模型、本课费用上限。ASR 与文本建图/成稿共用同一本课上限；触顶停止发送新音频/生成请求，已得证据保留。用户填 `0` 时自动取估算上界。
+- **笔记**：保存目录、是否显示随堂草稿、是否完播自动成稿。
+- **视觉**：本版成稿为纯文字，不截图、不联网搜图，因此没有无效的配图开关。
+- **高级**：备份恢复、版本、运行诊断。
 
-也可以使用 **Settings → Community plugins → Browse** 安装更新，但前提是本插件已通过 Obsidian Community 目录审核；审核状态以目录页面为准。使用 BRAT 等测试版插件管理器时，可填仓库 `RSLN-creator/video-margin` 安装 GitHub Release。
+## 费用与数据
 
-### 从源码构建
+- 字幕视频发送课程元数据、字幕证据与必要上下文给 DeepSeek 生成/路由模型。
+- 无字幕且开启 ASR 时，音频片段会发送给 DeepSeek ASR；界面与设置均有费用提示。
+- ASR 费用由现有 `addUsage/speechCost` 记账，并在发送前按上限估算做本课预算闸门；实际账单以服务商为准。
+- 密钥只保存在本机 Obsidian 密钥存储或回退的 `data.json`，不要提交到 Git 或公开 Issue。
 
-需要自行构建时：
+## 已知边界（如实说明）
+
+- **真实付费 ASR 与真实无字幕视频音频捕获尚未完成真机验收**；当前有确定性单测和宿主 wiring 集成测试，不等于真机通过。
+- 首版 ASR 是“播放期转写，结束/手动停止时成稿”，不提供实时 ASR 草稿；无任何有效语音识别结果时会明确失败，不编造内容。
+- 本版没有课堂截图、外部搜图、OCR、语义时间线、旧任务恢复/rollup 等旧能力；这些旧源码及一次性探针已退役到 Git 历史，不应宣传为可用。
+- AI 生成的笔记可能遗漏或误解，关键公式、数字、引用请对照原视频人工检查。
+
+## 从源码验证
+
+需要 Node.js 24（仅源码构建需要）：
 
 ```bash
-git clone https://github.com/RSLN-creator/video-margin.git
-cd video-margin
 npm ci
+node tools/gates.cjs
 npm run build
 ```
 
-Windows PowerShell：
+`gates.cjs` 运行核心/future 测试、构建、空 catch 检查、统计表检查和文档计数闸门。项数以 `node tools/test-counts.cjs` 为准。
 
-```powershell
-./package-release.ps1
-```
+构建产物为根目录 `dist.main.js` 与 `release/`。安装时把 `release/video-margin/`（`main.js`、`manifest.json`、`styles.css`、`licenses/`）复制到目标 Vault 的 `.obsidian/plugins/video-margin/`，重启 Obsidian 后启用。正式库有额外写入授权保护。
 
-macOS / Linux（已安装 PowerShell 7）：
+## 文档
 
-```bash
-pwsh -File ./package-release.ps1
-```
+- [架构](ARCHITECTURE.md)：当前活跃模块、调用链与数据边界。
+- [验收](ACCEPTANCE.md)：已验证项、未验证项与验收清单。
+- [实现规则](IMPLEMENTATION_RULES.md)：修改代码时不可破坏的边界。
+- [项目状态](docs/PROJECT_STATUS.md)：当前工作树状态与剩余风险。
+- `docs/` 中带日期/阶段前缀的文件多数是历史证据，提到旧 pipeline/视觉/评估不代表当前可用。
 
-构建完成后，把生成的 `release/video-margin/` 整个目录复制到目标 Vault：
+## 许可
 
-```text
-<your-vault>/
-└── .obsidian/
-    └── plugins/
-        └── video-margin/
-            ├── main.js
-            ├── manifest.json
-            ├── styles.css
-            └── licenses/
-```
-
-然后在 Obsidian 的 **设置 → 第三方插件** 中启用 Video Margin。若插件没有出现，确认目录名是 `video-margin`，且 `manifest.json`、`main.js` 和 `styles.css` 位于同一层级。
-
-## 第一次使用
-
-1. 在 Video Margin 设置中填写 DeepSeek API Key，并确认模型目录能够正常读取。
-2. 在 Obsidian 命令面板运行 **Video Margin：打开视频**，输入 B 站视频链接，或选择 Vault 中的视频文件。
-3. 确认视频在 Obsidian 的 Web Viewer / 播放视图中正常播放。B 站账号登录状态沿用该 Web Viewer 的会话。
-4. 使用播放器工具栏的跟随控制，或命令面板中的 **Video Margin：开关随堂笔记**，开始跟随。
-5. 选择已有课程笔记，或按设置启用自动创建笔记。默认新建目录为 `Video Notes/`，可以在设置里更改。
-6. 播放期间可以暂停、恢复或停止。停止后等待当前片段完成写入，再到目标 Markdown 笔记中检查结果。
-
-也可以使用 **Video Margin：选择课程笔记** 更改当前视频绑定的笔记。**Video Margin：跟随诊断** 可复制当前跟随状态，便于排查未采集或未写入的问题。
-
-## 它会收集和发送什么
-
-Video Margin 会把生成笔记所需的内容发送给 DeepSeek API。根据当前设置和视频素材，可能包括：
-
-- 视频标题、分集信息等媒体元数据；
-- 当前片段的字幕或从播放器获取的文字转写；
-- 已启用图片输入时选取的画面截图；
-- 目标笔记的已有内容，用于避免重复并保持章节连续；
-- 当开启“缺字幕时用语音补充”时，当前片段附近约 15 秒的音频会发送给 DeepSeek ASR。
-
-请只处理你有权上传和处理的内容。不要把私人课程、个人信息或受版权限制的材料发送给第三方服务，除非你有相应权限。API 使用可能产生费用，具体以 DeepSeek 账户和服务条款为准。**不要把 API Key 提交到 Git 仓库或公开 Issue。**
-
-## 当前能力与边界
-
-| 能力 | 当前说明 |
-| --- | --- |
-| B 站与库内视频 | 支持从 Obsidian Desktop 的视频视图启动跟随；不同来源的字幕和播放能力会有差异。 |
-| 分段笔记 | 按播放区间收集证据，生成内容并追加到目标笔记。 |
-| 字幕归属校验 | 对字幕时长和视频标题线索做核验，降低错误字幕写进课程笔记的风险。 |
-| 缺字幕语音补充 | 可选 ASR；需要显式开启，并会把音频发送给 DeepSeek。 |
-| 课堂截图 | 可按证据选择、裁切并嵌入真实课堂画面。 |
-| 外部参考图片 | 搜索、许可检查和下载链路仍在验证中，不应视为稳定可用的默认能力。 |
-| 自动整理 / 复习卡 | 部分基础模块存在，但不属于当前 MVP 已验收的核心闭环。 |
-
-AI 生成的笔记仍可能遗漏、误解或错误组织内容。关键公式、数字、引用和结论应对照原视频人工检查。自动化测试通过不代表所有视频和课程都能得到正确笔记。
-
-## 常见问题
-
-**打开视频后没有开始记录**
-
-确认视频已在 Obsidian 内正常播放，并且已通过播放器控制或命令面板启动跟随。可以运行“跟随诊断”查看当前阶段。
-
-**B 站没有字幕或读到的内容不正确**
-
-确认在 Obsidian Web Viewer 内登录 B 站。部分视频可能没有可用字幕；可在设置中按需启用“缺字幕时用语音补充”，并注意音频会发送给 DeepSeek。
-
-**没有生成笔记**
-
-检查 DeepSeek API Key、网络连接、目标笔记是否已绑定，以及当前 Vault 是否已获准自动写入。正式库有额外写入授权保护；第一次使用请在可丢弃的测试 Vault 中完成设置和验证。
-
-**本地视频无法播放或没有声音**
-
-检查当前 Obsidian Desktop / Electron 是否支持该文件的编码格式。扩展名相同不代表媒体编码一定兼容。
-
-## 项目进度与开发文档
-
-- [当前项目状态与验收结论](docs/PROJECT_STATUS.md)：哪些能力已验证、哪些仍未通过人工验收。
-- [文档导航](docs/README.md)：规范、产品范围、测试证据和历史实验的索引。
-- [MVP 范围与产品目标](docs/mvp-single-track-2026-12-12.md)：当前唯一主线。
-- [系统架构](ARCHITECTURE.md)：模块边界与核心数据流。
-- [实现和代码规范](IMPLEMENTATION_RULES.md)：变更纪律、数据保护和代码注释标准。
-- [验收标准](ACCEPTANCE.md)：自动化测试与真实运行验收的区别。
-- [GitHub Issues](https://github.com/RSLN-creator/video-margin/issues)：活跃问题与后续计划。
-
-## 开发者验证
-
-测试用例数量以仓库内的 `node tools/test-counts.cjs` 实时输出为准；不要在文档中手工维护固定总数。完整检查由 `npm run test:core`、`npm run test:future` 和 GitHub Actions workflow 执行。
-
-## 参与反馈
-
-发现问题时，请在 [GitHub Issues](https://github.com/RSLN-creator/video-margin/issues) 提交，并尽量附上：
-
-- Obsidian 版本、操作系统和插件版本；
-- 视频来源（可以先去除私人链接）；
-- 预期行为与实际行为；
-- “跟随诊断”输出和相关错误日志；
-- 是否在测试 Vault 中复现。
-
-提交前请移除 API Key、私人笔记正文、个人信息和不应公开的课堂材料。
+见 [LICENSE](LICENSE) 与 `licenses/`。

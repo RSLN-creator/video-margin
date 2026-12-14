@@ -130,6 +130,13 @@ async function startEngine({ ai = makeAi(), budget = { softCap: 1000, reserveFor
   return { ai, notes, engine, nowRef, mem };
 }
 
+test('text engine keeps prior ASR spend inside the shared per-course cap', async () => {
+  const { engine } = await startEngine({ budget: { softCap: 10, reserveForFinalize: 1, priorSpent: 3.25 } });
+  assert.equal(engine.state.budget.softCap, 10);
+  assert.equal(engine.state.budget.spent, 3.25);
+  assert.equal(engine.state.budget.reserveForFinalize, 1);
+});
+
 test('knowledge map keeps stable ids, merge aliases, split parent, and local dependency hashes', () => {
   const map = KnowledgeMap.create({ episodeId: 'ep1', title: '反馈' });
   const a = map.addPoint({ title: '反馈定义', objectives: ['定义', '框图'] });

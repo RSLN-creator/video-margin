@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { computeOverlayAnchor } = require('../ui/overlay-anchor');
 const {
   GUEST_VIDEO_PROBE,
   normalizeSurface,
@@ -16,23 +15,6 @@ const { PlayerCapture } = require('../capture');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 const PICTURE = { left: 40, top: 80, width: 800, height: 450 };
-
-test('浮层锚点居中对齐视频画面，并被夹在插槽范围内', () => {
-  const slot = { left: 0, top: 40, width: 900, height: 700 };
-  const centered = computeOverlayAnchor({
-    pictureRect: PICTURE, slotRect: slot, barWidth: 300, barHeight: 44, inset: 10,
-  });
-  assert.deepEqual(centered, { left: 290, top: 50 });
-
-  const narrow = computeOverlayAnchor({
-    pictureRect: { left: -300, top: 20, width: 200, height: 100 },
-    slotRect: { left: 0, top: 0, width: 240, height: 200 },
-    barWidth: 300, barHeight: 44, inset: 10,
-  });
-  assert.equal(narrow.left, 6);
-  assert.equal(narrow.top, 30);
-  assert.equal(computeOverlayAnchor({ pictureRect: null, slotRect: slot, barWidth: 300, barHeight: 44 }), null);
-});
 
 test('guest 视频探针返回的画面矩形会被规范化，无可见视频时不显示', () => {
   const visible = normalizeSurface({

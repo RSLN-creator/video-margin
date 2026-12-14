@@ -286,7 +286,9 @@ class CourseFlowEngine {
     const numericSoftCap = rawSoftCap === null || rawSoftCap === undefined ? null : Number(rawSoftCap);
     this.state.budget = {
       softCap: Number.isFinite(numericSoftCap) && numericSoftCap >= 0 ? numericSoftCap : null,
-      spent: Number(this.state.budget?.spent || 0),
+      // Prior stages (for example ASR audio before the text engine starts)
+      // share the same per-course cap and must not be reset to zero.
+      spent: Math.max(Number(this.state.budget?.spent || 0), Math.max(0, Number(budget.priorSpent) || 0)),
       reserveForFinalize: Math.max(0, Number(budget.reserveForFinalize || 0)),
     };
     this.state.budgetDegraded = false;
@@ -310,6 +312,7 @@ class CourseFlowEngine {
             episodeId: this.episodeId, points: this.map.activePoints().map((point) => ({ id: point.id, title: point.title, objectives: point.objectives })),
             evidence: undisposed.map((id) => this.ledger.get(id)), signal: this.abort.signal,
           });
+          this.state.budget.spent += this._cost('route', routed);
           const activeIds = new Set(this.map.activePoints().map((point) => point.id));
           for (const id of undisposed) {
             const hit = routed?.assignments?.[id];

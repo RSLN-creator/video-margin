@@ -11,7 +11,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { MediaAdapter, normalizeHotComments } = require('../adapters/obsidian-media');
-const { assertSerializable } = require('../infrastructure/job-store');
 const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
 
 test('MediaAdapter diagnostics retain the latest 50 entries per category', () => {
@@ -84,7 +83,7 @@ test('videoMeta 的评论兼容字段不共享引用，可安全写进 Job', asy
   assert.deepEqual(meta.comments, meta.hotComments);
   assert.notEqual(meta.comments, meta.hotComments);
   assert.notEqual(meta.comments[0], meta.hotComments[0]);
-  assert.doesNotThrow(() => assertSerializable(meta));
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify(meta)));
 });
 
 test('热门评论合并置顶与普通列表，排除 UP 广告并按点赞排序', () => {
@@ -121,59 +120,4 @@ test('webview/session 都不可用时，公开 JSON 走宿主 requestUrl 兜底'
   assert.equal(requested.method, 'GET');
   assert.equal(requested.throw, false);
   assert.equal(requested.headers.referer, 'https://www.bilibili.com/');
-});
-
-test('debugDump exports MediaAdapter diagnostics to _vm-debug.json', async () => {
-  const loaded = loadSettingTab();
-  try {
-    const files = new Map();
-    const plugin = Object.create(loaded.PluginClass.prototype);
-    Object.assign(plugin, {
-      activeView: () => null,
-      capture: { webContentsFor: () => null },
-      media: {
-        meta: () => ({ title: '', video: '', duration: 0 }),
-        diagnostics: () => ({
-          fetchErrors: [{
-            at: '2026-12-08T00:00:00.000Z',
-            path: 'session',
-            host: 'api.bilibili.com',
-            errorName: 'Error',
-            errorCode: '',
-            category: 'network',
-          }],
-          cueErrors: [],
-          metaWarnings: [],
-          viewScanWarnings: [],
-          durationFallbacks: [],
-        }),
-      },
-      app: {
-        vault: {
-          adapter: {
-            write: async (path, text) => { files.set(path, text); },
-          },
-        },
-      },
-      settings: { noteHeading: '## 随堂笔记', prompt: '' },
-    });
-
-    await plugin.debugDump();
-
-    assert.ok(files.has('_vm-debug.json'));
-    const report = JSON.parse(files.get('_vm-debug.json'));
-    assert.deepEqual(report.mediaDiagnostics.fetchErrors, [{
-      at: '2026-12-08T00:00:00.000Z',
-      path: 'session',
-      host: 'api.bilibili.com',
-      errorName: 'Error',
-      errorCode: '',
-      category: 'network',
-    }]);
-    assert.deepEqual(Object.keys(report.mediaDiagnostics), [
-      'fetchErrors', 'cueErrors', 'metaWarnings', 'viewScanWarnings', 'durationFallbacks',
-    ]);
-  } finally {
-    loaded.uninstall();
-  }
 });

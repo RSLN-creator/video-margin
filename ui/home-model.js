@@ -27,11 +27,6 @@ const HOME_ACTIONS = Object.freeze([
     primary: true,
   },
   {
-    ids: ['video-margin:rewrite-course'],
-    icon: 'sparkles', title: '精简重写', description: '全篇总结 → 重查配图 → 清理附件',
-    hint: '对当前打开的课程笔记按完整字幕精简重写，重查已插入图片并清理未引用附件；不会自动改动其他旧笔记。',
-  },
-  {
     ids: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'],
     icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N',
     hint: '使用 Obsidian 原生命令新建 Markdown 笔记。',
@@ -241,6 +236,66 @@ function playbackResumeViewModel({ checkpoint = null, fileAvailable = false, err
   };
 }
 
+function engineSnapshot(engine) {
+  try {
+    const status = typeof engine?.getStatus === 'function' ? engine.getStatus() : null;
+    return { status, state: engine?.state || {} };
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Status projection for the single active course-flow engine (never the retired pipeline). */
+function courseFlowStatusViewModel({ activeFollowCount = 0, engines = [] } = {}) {
+  const followText = activeFollowCount > 0
+    ? `正在跟随 ${activeFollowCount} 路媒体`
+    : '当前没有正在跟随的媒体';
+  const snapshots = [...(engines || [])].map(engineSnapshot).filter((item) => item?.status);
+  if (!snapshots.length) {
+    return { followText, queueText: '暂无课程整理会话；从视频开始跟随后在这里查看状态。', warning: false };
+  }
+  const counts = new Map();
+  let warning = false;
+  for (const { status } of snapshots) {
+    const phase = String(status.phase || 'idle');
+    if (status.budgetDegraded || phase === 'error') warning = true;
+    if (['following', 'preparing', 'finalizing', 'stopped', 'pending_confirm', 'pending_update', 'finalized'].includes(phase)) {
+      counts.set(phase, (counts.get(phase) || 0) + 1);
+    }
+  }
+  const labels = [
+    ['following', '跟随中'], ['preparing', '准备中'], ['finalizing', '整理中'], ['stopped', '已停止待整理'],
+    ['pending_confirm', '待确认'], ['pending_update', '待更新'], ['finalized', '已成稿'],
+  ];
+  const parts = labels.filter(([phase]) => counts.get(phase)).map(([phase, label]) => `${label} ${counts.get(phase)}`);
+  const errors = snapshots.filter(({ status }) => status.phase === 'error').length;
+  if (errors && !counts.has('error')) parts.push(`整理未完成 ${errors}`);
+  return {
+    followText,
+    queueText: parts.length ? parts.join(' · ') : '当前没有正在进行的整理任务',
+    warning,
+  };
+}
+
+/** Most recently updated course-flow note, used by Home's "最近整理" entry. */
+function latestCourseFlowWriteViewModel({ engines = [] } = {}, now = Date.now()) {
+  const candidates = [...(engines || [])].map(engineSnapshot).filter((item) => item?.state).map(({ state }) => ({
+    targetPath: String(state.notePath || '').trim(),
+    updatedAtMs: Number(state.updatedAtMs),
+  })).filter((item) => item.targetPath && Number.isFinite(item.updatedAtMs) && item.updatedAtMs >= 0)
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  if (!candidates.length) return { kind: 'empty', text: '暂无最近整理记录' };
+  const latest = candidates[0];
+  const noteName = latest.targetPath.split(/[\\/]/).filter(Boolean).pop() || latest.targetPath;
+  return {
+    kind: 'ready',
+    targetPath: latest.targetPath,
+    noteName,
+    updatedAtMs: latest.updatedAtMs,
+    relativeText: relativeTime(latest.updatedAtMs, now),
+  };
+}
+
 function isMarkdownVaultChange(file, oldPath = '') {
   return file.extension === 'md' || oldPath.toLowerCase().endsWith('.md');
 }
@@ -259,6 +314,8 @@ module.exports = {
   HOME_ACTIONS,
   homeStatusViewModel,
   latestWriteViewModel,
+  courseFlowStatusViewModel,
+  latestCourseFlowWriteViewModel,
   playbackResumeViewModel,
   formatPlaybackPosition,
   getQuickActionStates,

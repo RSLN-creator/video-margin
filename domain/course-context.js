@@ -729,6 +729,8 @@ const STRUCTURAL_TERMS = new Set([
   '说明', '注意', '备注', '例', '例题', '题目', '解', '解答', '分析', '思路',
   '要点', '关键', '重点', '难点', '易错点', '背景', '物理背景', '原理', '推导',
   '步骤', '方法', '性质', '特点', '应用', '区别', '联系', '对比', '补充',
+  // Structured labels emitted by the active course-flow renderer.
+  '定义与核心', '成立条件', '推导与步骤', '公式与条件', '结果', '总结与重点',
   // Metadata describes the note itself rather than course knowledge.
   // Real notes previously produced invalid cards such as "What is the course topic?" from metadata labels.
   '课程主题', '课程信息', '课程基本信息', '适用场景', '适用范围', '基本信息',
@@ -1137,6 +1139,143 @@ function cleanExampleText(text) {
     .trim();
 }
 
+/**
+ * Parse the structured note shape produced by ai/course-flow.js:
+ * ### knowledge point, > [!abstract] conclusion, bold field labels,
+ * > [!example] worked example and > [!warning] pitfalls.
+ * Legacy free-form notes remain handled by the original extractors below.
+ */
+function extractCourseFlowStructured(text, courseId = '') {
+  let cursor = 0;
+  const lines = text.split('\n').map((line) => {
+    const item = { line, start: cursor };
+    cursor += line.length + 1;
+    return item;
+  });
+  const sections = [];
+  let current = null;
+  for (const item of lines) {
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(item.line);
+    if (heading) {
+      const level = heading[1].length;
+      if (current && level <= 3) { sections.push(current); current = null; }
+      if (level === 3) current = { title: heading[2].trim(), start: item.start, lines: [] };
+      continue;
+    }
+    if (current) current.lines.push(item);
+  }
+  if (current) sections.push(current);
+
+  const concepts = [];
+  const examples = [];
+  const ranges = [];
+  for (const section of sections) {
+    const callouts = [];
+    for (let index = 0; index < section.lines.length; index += 1) {
+      const item = section.lines[index];
+      const marker = /^>\s*\[!(abstract|example|warning|info)\][+-]?\s*(.*)$/i.exec(item.line.trim());
+      if (!marker) continue;
+      const content = [];
+      let next = index + 1;
+      while (next < section.lines.length && /^\s*>/.test(section.lines[next].line)) {
+        content.push(section.lines[next].line.replace(/^\s*>\s?/, ''));
+        next += 1;
+      }
+      callouts.push({ type: marker[1].toLowerCase(), title: marker[2].trim(), start: item.start, lines: content });
+      index = next - 1;
+    }
+    const labels = new Map([
+      ['定义与核心', 'definition'], ['成立条件', 'conditions'], ['推导与步骤', 'steps'],
+      ['公式与条件', null], ['对比', null], ['易错点', 'pitfalls'],
+    ]);
+    const fields = { definition: [], conditions: [], steps: [], pitfalls: [] };
+    let activeField = null;
+    for (const item of section.lines) {
+      const trimmed = item.line.trim();
+      const label = /^\*\*([^*]+)\*\*\s*$/.exec(trimmed);
+      if (label) {
+        activeField = labels.has(label[1]) ? labels.get(label[1]) : null;
+        continue;
+      }
+      if (!activeField) continue;
+      if (/^>\s*\[!/.test(trimmed) || /^回看[：:]/.test(trimmed)) { activeField = null; continue; }
+      if (!trimmed) continue;
+      fields[activeField].push(trimmed);
+    }
+    const listItems = (values) => values.map((line) => line.replace(/^(?:[-*+]|\d+[.、)）])\s*/, '').trim()).filter(Boolean);
+    const abstract = callouts.find((item) => item.type === 'abstract');
+    const warning = callouts.find((item) => item.type === 'warning');
+    const oneLine = abstract ? abstract.lines.map((line) => line.trim()).filter(Boolean).join(' ').trim() : '';
+    const definitionBody = fields.definition.join('\n').trim();
+    const conditions = listItems(fields.conditions);
+    const steps = listItems(fields.steps);
+    const pitfalls = listItems([...fields.pitfalls, ...(warning ? warning.lines.map((line) => line.replace(/^>\s?/, '').trim()) : [])]);
+    const exampleCallouts = callouts.filter((item) => item.type === 'example');
+    const isStructured = Boolean(abstract || exampleCallouts.length || fields.definition.length || fields.steps.length);
+    if (!isStructured) continue;
+    const sectionEnd = section.lines.length ? section.lines[section.lines.length - 1].start + section.lines[section.lines.length - 1].line.length : section.start;
+    ranges.push({ start: section.start, end: sectionEnd });
+    const sectionPath = sectionPathAt(text, section.start);
+    const sectionId = rebuiltSectionId(sectionPath);
+    const sectionTitle = sectionPath[sectionPath.length - 1] || section.title;
+    const firstSeenMs = sourceMsAt(text, section.start);
+    const definitionSummary = [oneLine, definitionBody].filter(Boolean).join('\n\n').trim();
+    if (definitionSummary && concepts.length < DEFAULT_LIMITS.concepts) {
+      concepts.push({
+        conceptId: rebuiltEntityId('concept', courseId, sectionPath, section.title),
+        name: section.title,
+        definitionSummary,
+        conditions: conditions.join('；'),
+        derivation: steps.join('；'),
+        pitfalls: pitfalls.join('；'),
+        sectionPath, sectionId, sectionTitle, parentConceptId: '',
+        evidenceRefs: [], imagePaths: imagePathsIn(definitionBody), firstSeen: 'rebuilt', lastSeen: 'rebuilt', firstSeenMs, lastSeenMs: firstSeenMs,
+      });
+    }
+    for (const callout of exampleCallouts) {
+      if (examples.length >= DEFAULT_LIMITS.examples) break;
+      const questionLines = [];
+      const solutionLines = [];
+      const resultLines = [];
+      let mode = 'question';
+      for (const raw of callout.lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        const labeled = /^(?:\*\*)?(题目|问题|题干|解答|解答过程|求解过程|解题过程|解|结果)(?:\*\*)?\s*[：:]\s*(.*)$/.exec(line);
+        if (labeled) {
+          const label = labeled[1];
+          if (label === '解' || label.includes('解')) mode = 'solution';
+          else if (label === '结果') mode = 'result';
+          else mode = 'question';
+          if (labeled[2].trim()) {
+            (mode === 'question' ? questionLines : mode === 'solution' ? solutionLines : resultLines).push(labeled[2].trim());
+          }
+          continue;
+        }
+        (mode === 'question' ? questionLines : mode === 'solution' ? solutionLines : resultLines).push(line);
+      }
+      if (!solutionLines.length && questionLines.length > 1) {
+        // Unlabelled callout: first paragraph is problem material, remaining lines are the recorded solution.
+        solutionLines.push(...questionLines.splice(0).slice(1));
+      }
+      const question = questionLines.join(' ').replace(/\s+/g, ' ').replace(/^(?:题目|问题|已知)\s*[：:]\s*/, '').trim();
+      const result = resultLines.join(' ').replace(/\s+/g, ' ').trim();
+      const steps = listItems(solutionLines);
+      if (result) steps.push(`结果：${result}`);
+      if (!question || question.length < 6 || !steps.length) continue;
+      const name = callout.title || question.slice(0, 60);
+      const atMs = sourceMsAt(text, callout.start);
+      examples.push({
+        exampleId: rebuiltEntityId('example', courseId, sectionPath, question),
+        name, questionSummary: question, currentStep: steps.join('\n'), status: result ? 'completed' : 'open',
+        sectionPath, sectionId, sectionTitle, parentConceptId: '', evidenceRefs: [],
+        imagePaths: imagePathsIn(callout.lines.join('\n')), firstSeen: 'rebuilt', lastSeen: 'rebuilt', firstSeenMs: atMs, lastSeenMs: atMs,
+      });
+    }
+  }
+  return { concepts, examples, ranges };
+}
+
 /** Recover only example headings that contain distinct question material and recorded solution steps. */
 function rebuildExamples(text, context, courseId = '') {
   // Real course notes contain worked examples in two forms; support both or examples may disappear from the card set.
@@ -1231,6 +1370,7 @@ function rebuildFromMarkdown(markdown, options = {}) {
   const context = emptyContext();
   const courseId = String(options?.courseId || '').trim();
   const text = String(markdown || '').replace(/\r\n/g, '\n');
+  const structured = extractCourseFlowStructured(text, courseId);
   const lines = text.split('\n');
   const heading = /^\s{0,3}(#{2,4})\s+(.+)$/;
   let lineStart = 0;
@@ -1289,6 +1429,7 @@ function rebuildFromMarkdown(markdown, options = {}) {
   // Merge repeated definitions only within the same section.
   const occurrences = new Map();
   while ((match = bold.exec(masked)) !== null) {
+    if (structured.ranges.some((range) => match.index >= range.start && match.index < range.end)) continue;
     const name = stripEmphasis(match[1]).replace(/\s{2,}/g, ' ').trim();
     if (!isConceptName(name)) continue;
     const nameKey = keyOf(name.replace(/\$[^$]*\$/g, ''));
@@ -1302,6 +1443,11 @@ function rebuildFromMarkdown(markdown, options = {}) {
     const key = `${nameKey}\u0000${sectionKey}`;
     if (!occurrences.has(key)) occurrences.set(key, { name, key, positions: [] });
     occurrences.get(key).positions.push(from);
+  }
+
+  for (const concept of structured.concepts) {
+    if (context.concepts.length >= DEFAULT_LIMITS.concepts) break;
+    context.concepts.push(concept);
   }
 
   for (const { name, key, positions } of occurrences.values()) {
@@ -1382,6 +1528,10 @@ function rebuildFromMarkdown(markdown, options = {}) {
     });
   }
 
+  for (const example of structured.examples) {
+    if (context.examples.length >= DEFAULT_LIMITS.examples) break;
+    context.examples.push(example);
+  }
   rebuildExamples(text, context, courseId);
   /*
    * @role Restore lexical parent-child links after source rebuild.

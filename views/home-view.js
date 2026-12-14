@@ -4,8 +4,8 @@ const { ItemView, setIcon } = require('obsidian');
 const { isVideoFile } = require('../player');
 const {
   getQuickActionStates,
-  homeStatusViewModel,
-  latestWriteViewModel,
+  courseFlowStatusViewModel,
+  latestCourseFlowWriteViewModel,
   playbackResumeViewModel,
   getRecentCourseFiles,
   getRecentMarkdownFiles,
@@ -27,10 +27,6 @@ class VideoMarginHomeView extends ItemView {
 
   async onOpen() {
     this.render();
-    const state = this.plugin.pipeline2?.state;
-    if (state?.subscribe) {
-      this.unsubscribePipeline = state.subscribe((snapshot) => this.renderPipelineStatus(snapshot));
-    }
     this.unsubscribePlaybackCheckpoint = this.plugin.subscribePlaybackCheckpoint?.(
       () => this.renderResumePlayback(),
     );
@@ -150,7 +146,7 @@ class VideoMarginHomeView extends ItemView {
     const status = more.createDiv({ cls: 'vm-home-section vm-home-status' });
     status.createEl('h3', { text: '当前学习状态' });
     this.pipelineStatusEl = status.createDiv({ cls: 'vm-home-status-summary' });
-    this.renderPipelineStatus(this.plugin.pipeline2?.state?.snapshot?.() || null);
+    this.renderCourseFlowStatus();
   }
 
   /**
@@ -182,13 +178,13 @@ class VideoMarginHomeView extends ItemView {
     }
   }
 
-  renderPipelineStatus(snapshot) {
+  renderCourseFlowStatus() {
     if (!this.pipelineStatusEl?.isConnected) return;
     this.pipelineStatusEl.empty();
-    const model = homeStatusViewModel({
+    const engines = [...(this.plugin.courseFlow?.engines?.values?.() || [])];
+    const model = courseFlowStatusViewModel({
       activeFollowCount: this.plugin.activeFollowCount?.() || 0,
-      pipelineLink: this.plugin.pipelineLink,
-      pipelineSnapshot: snapshot,
+      engines,
     });
     const follow = this.pipelineStatusEl.createDiv({ cls: 'vm-home-status-line' });
     follow.createSpan({ text: model.followText });
@@ -199,15 +195,12 @@ class VideoMarginHomeView extends ItemView {
     queue.setAttribute('aria-live', 'polite');
 
     const recentWrite = this.pipelineStatusEl.createDiv({ cls: 'vm-home-recent' });
-    const latest = latestWriteViewModel({
-      pipelineLink: this.plugin.pipelineLink,
-      pipelineSnapshot: snapshot,
-    });
+    const latest = latestCourseFlowWriteViewModel({ engines });
     if (latest.kind === 'ready') {
       const file = this.app.vault.getAbstractFileByPath(latest.targetPath);
       if (file?.extension === 'md') {
         const button = recentWrite.createEl('button', { attr: { type: 'button' } });
-        button.createSpan({ cls: 'vm-home-recent-name', text: '最近写入：' + (file.basename || latest.noteName) });
+          button.createSpan({ cls: 'vm-home-recent-name', text: '最近整理：' + (file.basename || latest.noteName) });
         if (latest.relativeText) {
           button.createSpan({ cls: 'vm-home-recent-time', text: latest.relativeText });
         }
@@ -218,7 +211,7 @@ class VideoMarginHomeView extends ItemView {
       } else {
         recentWrite.createDiv({
           cls: 'vm-home-empty',
-          text: '最近写入的文件当前不可用',
+          text: '最近整理的文件当前不可用',
         });
       }
     } else {

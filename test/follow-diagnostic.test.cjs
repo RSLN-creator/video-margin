@@ -68,6 +68,21 @@ test('采样停止会压过等待首段的乐观判断', () => {
   assert.equal(result.phase, 'sample-stalled');
 });
 
+test('新课程流状态直接决定诊断，不要求旧 FollowSession 持久化字段', () => {
+  const following = classifyFollowSession({ enabled: true, phase: 'following', courseFlowStatus: { phase: 'following', label: '跟随中' } });
+  assert.equal(following.phase, 'following');
+  const paused = classifyFollowSession({ enabled: true, phase: 'paused', courseFlowStatus: { phase: 'following', label: '跟随中' } });
+  assert.equal(paused.phase, 'paused');
+  const preparing = classifyFollowSession({ enabled: true, phase: 'preparing', courseFlowStatus: { phase: 'preparing', label: '准备中' } });
+  assert.equal(preparing.phase, 'preparing');
+  const error = classifyFollowSession({ enabled: true, phase: 'error', courseFlowStatus: { phase: 'error', label: '整理未完成' } });
+  assert.equal(error.phase, 'degraded');
+  assert.equal(error.label, '整理未完成');
+  const degraded = classifyFollowSession({ enabled: true, phase: 'following', courseFlowStatus: { phase: 'following', label: '仅存证', budgetDegraded: true } });
+  assert.equal(degraded.phase, 'degraded');
+  assert.equal(degraded.label, '仅存证');
+});
+
 test('诊断输出只含运行元数据，不泄露证据正文或密钥', () => {
   const result = buildFollowDiagnostic({
     vault: '0-Obsidian',

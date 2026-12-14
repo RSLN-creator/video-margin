@@ -18,6 +18,37 @@ function finite(value) {
   return Number.isFinite(value) ? value : null;
 }
 
+/** Project the active course-flow engine status without consulting retired FollowSession fields. */
+function classifyCourseFlowSession(session) {
+  const status = session?.courseFlowStatus || {};
+  if (status.budgetDegraded) {
+    return { phase: 'degraded', label: String(status.label || '仅存证'), reason: '本课生成预算已达上限，仍在保存证据' };
+  }
+  switch (String(status.phase || 'idle')) {
+    case 'preparing':
+      return { phase: 'preparing', label: String(status.label || '准备中'), reason: '正在准备课程结构与字幕归属' };
+    case 'following':
+      if (session.phase === 'paused' || session.lastCourseFlowPlaying === false) {
+        return { phase: 'paused', label: '已暂停', reason: '视频当前未播放' };
+      }
+      return { phase: 'following', label: String(status.label || '跟随中'), reason: '新课程流正在记录播放证据' };
+    case 'finalizing':
+      return { phase: 'finalizing', label: String(status.label || '整理中'), reason: '正在生成知识点草稿或成稿' };
+    case 'error':
+      return { phase: 'degraded', label: '整理未完成', reason: '课程流报告了错误，已保留证据和草稿' };
+    case 'stopped':
+      return { phase: 'paused', label: '已停止', reason: '跟随已停止，可手动整理或继续' };
+    case 'pending_confirm':
+      return { phase: 'paused', label: '待确认', reason: '已有用户修改需要确认，等待用户处理' };
+    case 'pending_update':
+      return { phase: 'paused', label: '待更新', reason: '已定稿后记录了新证据，等待手动更新' };
+    case 'finalized':
+      return { phase: 'paused', label: '已成稿', reason: '本轮课程笔记已经保存' };
+    default:
+      return { phase: 'idle', label: String(status.label || '未开启'), reason: '当前没有活动的课程流会话' };
+  }
+}
+
 /**
  * Classify the user-visible follow state.
  * Input uses only plain values so the same result can feed the toolbar, a
@@ -27,6 +58,7 @@ function classifyFollowSession(session, { now = Date.now(), intervalSeconds = 45
   if (!session) {
     return { phase: 'idle', label: '未开启', reason: '当前没有媒体跟随会话' };
   }
+  if (session.courseFlowStatus) return classifyCourseFlowSession(session);
   if (session.phase === 'error') {
     return {
       phase: 'degraded',
@@ -166,6 +198,7 @@ function buildFollowDiagnostic({
 module.exports = {
   SAMPLE_STALL_MS,
   FIRST_CAPTURE_GRACE_MS,
+  classifyCourseFlowSession,
   classifyFollowSession,
   buildFollowDiagnostic,
 };

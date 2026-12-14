@@ -37,49 +37,41 @@ function codeOnly(source) {
     .join('\n');
 }
 
-test('采集只落盘：main.js 不得在采集回调里直接调模型或提交', () => {
+test('采样只交给新课程流：main.js 不再构造旧 FollowSession 或直连旧生成队列', () => {
   const main = codeOnly(read('main.js'));
-  // `persistSegment` is the capture entry point; it only calls `toSegment` and `coordinator.ingest`.
-  const persist = main.slice(main.indexOf('async persistSegment('));
-  const body = persist.slice(0, persist.indexOf('\n  async pumpGeneration'));
-  assert.ok(body.length > 0, 'persistSegment 必须存在');
-  assert.match(body, /coordinator\.ingest\(/, '落盘必须走 coordinator.ingest');
-  assert.equal(/model\.generate\(|coordinator\.process\(|notes\.commit\(/.test(body), false,
-    '落盘阶段不得请求模型或提交笔记：那会把生成速度绑到采集速度上（曾导致队列满丢段）');
+  assert.match(main, /sampleCourseFlow\(s\)/, '采样必须由新课程流入口处理');
+  assert.match(main, /this\.courseFlow\.onPlaybackSample\(/, '播放证据必须交给新课程流引擎');
+  assert.equal(/new FollowSession\s*\(/.test(main), false, '旧 FollowSession 不得再被构造');
+  assert.equal(/coordinator\.ingest\(|coordinator\.process\(/.test(main), false, '宿主不得直连旧管线队列');
 });
 
-test('生成由持久账本驱动：pumpGeneration 存在且走 drain', () => {
+test('新课程流是唯一生成路径：旧 pump/drain 装配已移除', () => {
   const main = codeOnly(read('main.js'));
-  const idx = main.indexOf('pumpGeneration(');
-  assert.ok(idx > 0, '必须有独立的后台生成泵');
-  const pump = main.slice(idx);
-  const body = pump.slice(0, pump.indexOf('\n  async ingestIntoSegment'));
-  assert.match(body, /\.drain\(/, '生成泵必须从账本排空（drain），而不是逐段直接 process');
-  assert.match(body, /afterSegmentCommitted/, '成功结果必须触发落笔后收尾');
+  assert.equal(/async setupPipeline2\s*\(|pumpGeneration\s*\(|persistSegment\s*\(/.test(main), false, '旧 pipeline 装配/泵/落盘不得复活');
+  assert.match(main, /this\.courseFlow\.engine\(preflight\.episodeId\)/, '新引擎必须由当前课程流装配');
+  assert.match(main, /this\.courseFlow\.startBinding\(/, '新流程必须走 startBinding');
+  assert.match(main, /courseFlow\.onPlaybackSample\(/, '检查点/成稿由新引擎随播放推进');
 });
 
-test('秒转毫秒只在 captureBridge 一处完成', () => {
-  // A unit-conversion regression once labeled a frame at 24 seconds as 00:00 when the seconds-to-milliseconds factor of 1,000 was omitted.
+test('旧 captureBridge 不再由主入口加载，新课程流自己规范化字幕时间', () => {
   const main = codeOnly(read('main.js'));
-  assert.match(main, /captureBridge\.toSegment\(/, 'main.js 必须通过 captureBridge 转换');
-  const bridge = codeOnly(read('adapters/capture-bridge.js'));
-  assert.match(bridge, /function toMs\(/, '换算函数必须在桥里');
-  // The host must not apply another factor of 1,000 when constructing timestamps.
-  assert.equal(/startMs:\s*Math\.round\([^)]*\*\s*1000/.test(main), false,
-    'main.js 不应自行做秒→毫秒换算，否则两处口径会漂移');
+  assert.equal(/require\(['"]\.\/adapters\/capture-bridge['"]\)/.test(main), false, '旧 captureBridge 仅留给待决策的 ASR/视觉源码，不得被 main 加载');
+  const flow = codeOnly(read('adapters/obsidian-course-flow.js'));
+  assert.match(flow, /sourceStartMs\s*\?\?\s*cue\?\.startMs/, '新适配器必须规范化新字幕时间字段');
+  assert.match(flow, /\(Number\(secondsValue\)\s*\|\|\s*0\)\s*\*\s*1000/, '旧秒制字幕在新适配器边界换算毫秒');
 });
 
 test('Markdown 写入唯一入口：宿主与 application 都不得直接 vault.modify 正文', () => {
   const main = codeOnly(read('main.js'));
-  const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
-  // The allowed write entry points are `notes.commit()` (which uses `NoteLedger` inside the adapter) and `updateNote` (host-side editing support).
-  assert.match(coordinator, /this\.notes\.commit\(/, '提交必须经 notes.commit');
-  assert.equal(/vault\.modify\(/.test(coordinator), false, 'application 层不得直接操作 vault');
+  const engine = codeOnly(read('application/course-flow/engine.js'));
+  // Application commits through the notes port; only the host edit helper uses vault.process.
+  assert.match(engine, /this\.notes\.commit\(/, '提交必须经 notes.commit');
+  assert.equal(/vault\.modify\(/.test(engine), false, 'application 层不得直接操作 vault');
   assert.equal(/vault\.modify\(/.test(main), false, '宿主也不得绕过 NoteLedger 直接改正文');
 });
 
 test('输出预算只能来自配置工厂', () => {
-  for (const rel of ['adapters/obsidian-pipeline.js', 'main.js']) {
+  for (const rel of ['ai/course-flow.js', 'application/course-flow/engine.js', 'main.js']) {
     const code = codeOnly(read(rel));
     // Probe exception: the ping profile also obtains its value from the factory, so this test forbids numeric literals.
     assert.equal(/max_tokens:\s*\d+/.test(code), false, `${rel} 不应再有预算字面量`);
@@ -102,21 +94,19 @@ test('domain / ai / note 不得依赖 Obsidian', () => {
   }
 });
 
-test('上下文每段从正文重建，不维护长驻索引（避免两个事实来源）', () => {
-  const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
-  assert.match(coordinator, /rebuildFromMarkdown\(/, '生成前必须从正文重建上下文');
-  // A long-lived cache field would introduce a second source of truth.
-  assert.equal(/this\.courseContext\s*=/.test(coordinator), false,
-    'coordinator 不应长期持有 courseContext；索引必须可随时从正文重建');
+test('新引擎把证据落持久状态，不维护旧的第二套 courseContext 缓存', () => {
+  const engine = codeOnly(read('application/course-flow/engine.js'));
+  assert.match(engine, /this\._ensureLoaded\(\)/, '每次进入引擎前必须从持久状态恢复证据');
+  assert.equal(/this\.courseContext\s*=/.test(engine), false, '不得复活旧 courseContext 长驻索引');
 });
 
 test('复习卡由宿主命令触发，不进提交链', () => {
   const main = codeOnly(read('main.js'));
-  const coordinator = codeOnly(read('application/pipeline-coordinator.js'));
+  const engine = codeOnly(read('application/course-flow/engine.js'));
   // Card generation is user-triggered and writes a separate file; it must not enter the automatic follow commit path.
   assert.match(main, /async makeReviewCards\(/, '必须由宿主提供生成命令');
-  assert.equal(/study-units|note\/cards/.test(coordinator), false,
-    'coordinator 不得生成复习卡：自动链路每 45 秒重写一次卡组会打断复习进度');
+  assert.equal(/study-units|note\/cards|makeReviewCards/.test(engine), false,
+    '新课程流引擎不得生成复习卡：自动链路不得打断复习进度');
 });
 
 /* ------------------------------------------------------------------ */
@@ -134,7 +124,7 @@ test('复习卡由宿主命令触发，不进提交链', () => {
 test('宿主入口不再承载设置页、预览与适配器实现', () => {
   const main = codeOnly(read('main.js'));
   for (const [pattern, what] of [
-    [/class VMSettingTab\b/, '设置页 UI 必须在 ui/settings-tab.js'],
+    [/class VMSettingTab\b/, '设置页 UI 必须在 ui/settings-tab-v2.js'],
     [/class NotePreview\b/, '笔记预览 Modal 必须在 ui/note-preview.js'],
     [/class MediaAdapter\b/, '媒体适配器必须在 adapters/obsidian-media.js'],
     [/class ModelAdapter\b/, '模型适配器必须在 adapters/obsidian-model.js'],
@@ -157,7 +147,7 @@ test('设置默认值与提示词只有一份权威定义', () => {
 
 test('新拆出的模块不反向依赖宿主入口（避免循环 require）', () => {
   for (const rel of [
-    'ui/settings-tab.js',
+    'ui/settings-tab-v2.js',
     'ui/settings-schema.js',
     'ui/note-preview.js',
     'adapters/obsidian-media.js',

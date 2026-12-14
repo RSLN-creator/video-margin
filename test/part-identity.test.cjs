@@ -22,7 +22,6 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { FollowSession } = require('../follow');
 const { videoKey } = require('../logic');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -93,107 +92,13 @@ test('拿不到 cid 或分P号时不猜，保持 URL 原样', () => {
 /* Wiring: refresh must run before `identify()`                             */
 /* ------------------------------------------------------------------ */
 
-test('采样前钩子存在，且它是真正的刷新入口', () => {
-  assert.ok(/onBeforeSample/.test(mainSrc), '宿主必须把刷新接到 onBeforeSample');
+test('新课程流采样前刷新真实分P，且走媒体适配器的存在方法', () => {
   assert.ok(/refreshPlayedPart/.test(mediaSrc), '媒体适配器必须有 refreshPlayedPart');
   assert.ok(/biliPlayedCid/.test(mediaSrc), '媒体适配器必须有读取真实 cid 的实现');
-  // The hook must call the adapter method. Commit `878a436` removed the same-named method from `Plugin`,
-  // so calling `this.refreshPlayedPart(view)` here would throw a runtime `TypeError`.
-  // `follow.js` catches the exception, making it look as though the refresh never ran.
-  assert.match(
-    mainSrc,
-    /onBeforeSample: \(\) => this\.media\.refreshPlayedPart\(view\)/,
-    '采样前刷新必须走 this.media.refreshPlayedPart，不能调宿主上不存在的方法',
-  );
-  assert.ok(
-    !/onBeforeSample: \(\) => this\.refreshPlayedPart\(/.test(mainSrc),
-    '宿主类没有 refreshPlayedPart，直接 this.refreshPlayedPart 会静默失败',
-  );
-});
-
-test('FollowSession 在 identify 之前 await 采样前钩子', async () => {
-  const order = [];
-  let current = { t: 0, playing: true, duration: 100, rate: 1, src: 'p1' };
-  const follow = new FollowSession({
-    identify: () => { order.push('identify'); return { key: 'bilibili:BVx#p1' }; },
-    snapshot: async () => current,
-    bind: async (src) => ({ key: src.key, file: { path: 'n.md' }, cues: [] }),
-    audio: async () => null,
-    resetAudio: async () => {},
-    generate: async () => 'ok',
-    report: () => {},
-    speechEnabled: () => false,
-    intervalSeconds: () => 30,
-    onBeforeSample: async () => { order.push('before'); },
-  });
-  await follow.sample();
-  follow.dispose();
-  assert.deepEqual(order.slice(0, 2), ['before', 'identify'],
-    '采样前钩子必须先于 identify 执行，否则本次采样仍用旧身份');
-});
-
-test('采样前钩子失败不阻塞采样（拿不到 cid 时退回只看 URL）', async () => {
-  const follow = new FollowSession({
-    identify: () => ({ key: 'bilibili:BVx#p1' }),
-    snapshot: async () => ({ t: 0, playing: true, duration: 100, rate: 1, src: 'p1' }),
-    bind: async (src) => ({ key: src.key, file: { path: 'n.md' }, cues: [] }),
-    audio: async () => null,
-    resetAudio: async () => {},
-    generate: async () => 'ok',
-    report: () => {},
-    speechEnabled: () => false,
-    intervalSeconds: () => 30,
-    onBeforeSample: async () => { throw new Error('guest 不可达'); },
-  });
-  await assert.doesNotReject(() => follow.sample(), '钩子失败不得让采样抛错');
-  follow.dispose();
-});
-
-test('跳集时原片段先结算，不丢上一集的内容', async () => {
-  // Build a growing window with an advancing timeline.
-  // The previous fixture advanced each sample by five seconds without advancing wall-clock time, so it was classified as repeated seeking.
-  // Each sample then settled a zero-width window and was discarded. That was a fixture bug, not a defect in the logic under test.
-  const timeline = [
-    { t: 0, key: 'p7' }, { t: 2, key: 'p7' }, { t: 4, key: 'p7' }, { t: 6, key: 'p7' },
-    { t: 8, key: 'p7' }, { t: 10, key: 'p7' },
-    { t: 12, key: 'p8' }, { t: 14, key: 'p8' }, { t: 16, key: 'p8' },
-    { t: 18, key: 'p8' }, { t: 20, key: 'p8' }, { t: 22, key: 'p8' },
-  ];
-  const played = [];
-  let i = 0;
-  const follow = new FollowSession({
-    identify: () => ({ key: `bilibili:BVx#${timeline[Math.min(i, timeline.length - 1)].key}` }),
-    snapshot: async () => {
-      const step = timeline[Math.min(i, timeline.length - 1)];
-      return { t: step.t, playing: true, duration: 100, rate: 1, src: step.key };
-    },
-    bind: async (src) => ({ key: src.key, file: { path: `${src.key}.md` }, cues: [] }),
-    audio: async () => null,
-    resetAudio: async () => {},
-    generate: async (job) => { played.push([job.binding.key, job.from, job.to]); return 'ok'; },
-    report: () => {},
-    speechEnabled: () => false,
-    intervalSeconds: () => 6,
-  });
-  for (i = 0; i < timeline.length; i += 1) {
-    // Two seconds of real elapsed time per sample.
-    if (follow.previous) follow.previous.wall -= 2000;
-    await follow.sample();
-  }
-  follow.stop();
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
-  follow.dispose();
-
-  const p7 = played.filter((x) => x[0] === 'bilibili:BVx#p7');
-  const p8 = played.filter((x) => x[0] === 'bilibili:BVx#p8');
-  assert.ok(p7.length >= 1, `切集前 P7 的内容必须被结算，实得 ${JSON.stringify(played)}`);
-  assert.ok(p8.length >= 1, `切集后 P8 应产生自己的片段，实得 ${JSON.stringify(played)}`);
-  // Each segment must retain its own key; keys must not be mixed. This is the core part-attribution contract.
-  for (const [key] of played) assert.ok(key === 'bilibili:BVx#p7' || key === 'bilibili:BVx#p8');
-  // Segments created after a part switch must not remain attached to the previous part.
-  const firstP8 = played.findIndex((x) => x[0] === 'bilibili:BVx#p8');
-  const afterP8 = played.slice(firstP8);
-  assert.ok(afterP8.every((x) => x[0] === 'bilibili:BVx#p8'),
-    `切集后不应再出现旧分P片段，实得 ${JSON.stringify(afterP8)}`);
+  const start = mainSrc.indexOf('async sampleCourseFlow(s) {');
+  assert.ok(start > 0);
+  const body = mainSrc.slice(start, mainSrc.indexOf('watchCourseFlowFinish(s, finish)', start));
+  const refresh = body.indexOf('await this.media.refreshPlayedPart?.(s.view)');
+  const snapshot = body.indexOf('await this.playerCapture.snapshot(s.view', refresh);
+  assert.ok(refresh > 0 && snapshot > refresh, '采样前必须 await 媒体适配器刷新真实分P，不能调宿主上不存在的 refreshPlayedPart');
 });

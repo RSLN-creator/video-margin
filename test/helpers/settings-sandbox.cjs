@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Settings-view sandbox: load ui/settings-tab.js and main.js through the real module system and expose the settings view and plugin classes.
+ * Settings-view sandbox: load ui/settings-tab-v2.js and main.js through the real module system and expose the active settings view and plugin class.
  *
  * Why this helper exists (not merely to share code):
  * A source grep cannot prove that a settings toggle is present in the rendered UI. A label can exist in source while the control is never attached,
@@ -9,7 +9,7 @@
  * execute display() and inspect the controls that were actually rendered.
  *
  * Loading strategy after issue #19: after the responsibility-based module split, running the entire main.js in a VM is no longer valid;
- * the settings view lives in ui/settings-tab.js and the plugin shell in main.js, and each requires its own dependencies.
+ * the settings view lives in ui/settings-tab-v2.js and the plugin shell in main.js, and each requires its own dependencies.
  * Use real require and install the Obsidian stub from test/helpers/obsidian-stub.cjs,
  * so the test follows the same module-loading path as production.
  *
@@ -41,6 +41,7 @@ class FakeEl {
     this.title = '';
     this.placeholder = '';
     this.style = Object.create(null);
+    this.dataset = Object.create(null);
   }
 
   get cls() { return [...this.classes].join(' '); }
@@ -88,7 +89,7 @@ class FakeEl {
   getAttribute(name) { return this.attrs[name] ?? null; }
   focus() { this.focused = true; }
   click() { this.onclick?.({ preventDefault() {} }); }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { if (!this.children.includes(child)) this.children.push(child); return child; }
 
   /** Collect all matching descendants using depth-first traversal. */
   findAll(predicate) {
@@ -204,6 +205,7 @@ function makeSettingRecorder(records, state) {
         disabled: false,
         title: '',
         setButtonText(v) { this.text = String(v); return this; },
+        setCta() { this.cta = true; return this; },
         setDisabled(v) { this.disabled = Boolean(v); return this; },
         setTooltip(v) { this.title = String(v); return this; },
         onClick(fn) { this.onClick = fn; this.onclick = fn; return this; },
@@ -250,83 +252,10 @@ function loadSettingTab() {
   purgeRepoModules(ROOT);
 
   const PluginClass = require(path.join(ROOT, 'main.js'));
-  const { VMSettingTab: SettingTab } = require(path.join(ROOT, 'ui', 'settings-tab.js'));
+  const { VMSettingTab: SettingTab } = require(path.join(ROOT, 'ui', 'settings-tab-v2.js'));
 
-  if (typeof SettingTab !== 'function') throw new Error('ui/settings-tab.js 里没有 VMSettingTab');
+  if (typeof SettingTab !== 'function') throw new Error('ui/settings-tab-v2.js 里没有 VMSettingTab');
   return { SettingTab, PluginClass, records, notices, state, uninstall, obsidian: null, sandbox: null };
 }
 
-/** Create a plugin stub with the members required for display() to complete. */
-function makePlugin(overrides = {}, state = null) {
-  const saved = [];
-  const baseSettings = {
-    pipeline2: true,
-    pipeline2RealVault: '',
-    pipeline2AllowRealVault: false,
-    autoCreateNotes: false,
-    linkDailyNotes: false,
-    noteFolder: 'Video Notes',
-    noteNameTemplate: '',
-    noteGrouping: 'per-part',
-    timestampTemplate: '**{{time}}** {{url}}',
-    asrFallback: false,
-    withImages: true,
-    model: 'deepseek-flash',
-    detail: 'high',
-    effort: 'none',
-    outputLanguage: 'zh-CN',
-    contextEntries: 3,
-    useSubtitles: true,
-    ttsEnabled: false,
-    ttsVoice: 'stella',
-    prompt: '',
-    style: 'liquid',
-    visualAssets: false,
-    visualMaxAttempts: 3,
-    visualGridWidth: 640,
-    imageSearchText: false,
-    imageSearchByImage: false,
-    imageSearchPersonalStudy: false,
-    ...(overrides.settings || {}),
-  };
-  // Wrap settings in a Proxy only to record which field is read while a control is assembled;
-  // preserve ordinary object semantics: get returns the original value and set writes through to the original object.
-  const settings = state
-    ? new Proxy(baseSettings, {
-      get(target, key) {
-        if (typeof key === 'string' && state.lastRead === null && state.pendingControl) state.lastRead = key;
-        return target[key];
-      },
-    })
-    : baseSettings;
-  const plugin = {
-    app: { vault: { getName: () => 'test-vault', configDir: '.obsidian', adapter: {} } },
-    settings,
-    pipelineLink: { kind: 'ready', scope: 'unmarked' },
-    pipeline2: { dispose() {} },
-    usage: Object.create(null),
-    sessions: new Map(),
-    model: { key: () => 'sk-test' },
-    secrets: { available: () => false, encrypted: () => false, storageKind: () => 'settings' },
-    saveData: async (data) => { saved.push(data); },
-    activeFollowCount: () => 0,
-    stopAllFollows: () => 0,
-    drainPipeline2: async () => {},
-    setupPipeline2: async () => {},
-    ...(overrides.plugin || {}),
-  };
-  return { plugin, saved };
-}
-
-/** Execute display() and return the rendered setting rows and containers. */
-function render(overrides) {
-  const { SettingTab, records, notices, obsidian, state, uninstall } = loadSettingTab();
-  const { plugin, saved } = makePlugin(overrides, state);
-  // VMSettingTab takes constructor(plugin) and reads app from the plugin instance itself;
-  // passing app as a second argument would make this.plugin refer to app, reproducing the real constructor crash found earlier.
-  const tab = new SettingTab(plugin);
-  tab.display();
-  return { tab, plugin, records, notices, saved, obsidian, container: tab.containerEl, uninstall };
-}
-
-module.exports = { FakeEl, makeSettingRecorder, loadSettingTab, makePlugin, render, ROOT };
+module.exports = { FakeEl, makeSettingRecorder, loadSettingTab, ROOT };

@@ -163,6 +163,7 @@ function conceptUnit(concept, options = {}) {
     conditions,
     relations: String(concept.relations || '').trim(),
     derivation: String(concept.derivation || '').trim(),
+    pitfalls: String(concept.pitfalls || '').trim(),
     courseTitle: String(options.courseTitle || '').trim(),
     sectionPath,
     sectionId: sectionIdFor(concept, courseId, sectionPath),

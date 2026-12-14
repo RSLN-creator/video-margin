@@ -132,7 +132,8 @@ class ModelAdapter {
     const fd = new FormData();
     fd.append('file', wavBlob, 'seg.wav');
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    // ASR M1 sends ~20s WAV windows; allow upload + transcription before timing out.
+    const timer = setTimeout(() => ctrl.abort(), 30000);
     const combined = combineAbortSignals([ctrl.signal, signal]);
     try {
       const res = await fetch(`${API_BASE}/v1/tools/asr`, {

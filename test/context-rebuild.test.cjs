@@ -728,3 +728,57 @@ test('Markdown rebuild resolves repeated heading text at its actual occurrence',
   const displacement = context.concepts.find((item) => item.name === '电位移');
   assert.deepEqual(displacement.sectionPath, ['第二章', '基本概念']);
 });
+
+test('course-flow structured callouts produce usable concept, formula and example cards without label noise', () => {
+  const { renderStructuredPoint } = require('../ai/course-flow');
+  const body = renderStructuredPoint({
+    oneLine: '直流稳压电源把交流电转换为稳定直流输出。',
+    definition: '由整流、滤波和稳压环节组成。',
+    conditions: ['输入为交流电', '负载变化时仍需保持输出电压稳定'],
+    steps: ['先将交流电整流为脉动直流', '再滤波并稳压'],
+    formulas: [{ formula: 'U_o = \\frac{R_L}{R_L+R_o} U_i', condition: '线性稳压模型，输出电流满足允许范围' }],
+    examples: [{
+      title: '整流滤波电路判断',
+      problem: '判断桥式整流后加电容滤波时输出电压如何变化。',
+      steps: ['接入滤波电容', '负载较轻时输出电压升高'],
+      result: '输出直流电压升高且纹波减小',
+    }],
+    pitfalls: ['不要忽略负载变化对输出电压的影响'],
+    evidence: [{ atMs: 75000, quote: '稳压环节' }],
+  });
+  const note = ['## 全课重点', '', '- 交流转稳定直流', '', '### 直流稳压电源', '', body, '', '回看：01:15'].join('\n');
+  const context = rebuildFromMarkdown(note, { courseId: 'ep-structure' });
+  assert.equal(context.concepts.length, 1, 'structured labels must not become extra concepts');
+  const concept = context.concepts[0];
+  assert.equal(concept.name, '直流稳压电源');
+  assert.match(concept.definitionSummary, /交流电转换为稳定直流输出/);
+  assert.match(concept.definitionSummary, /整流、滤波和稳压环节/);
+  assert.match(concept.conditions, /输入为交流电/);
+  assert.match(concept.conditions, /输出电压稳定/);
+  assert.match(concept.derivation, /整流为脉动直流/);
+  assert.match(concept.pitfalls, /不要忽略负载变化/);
+  assert.equal(context.examples.length, 1);
+  assert.equal(context.examples[0].name, '整流滤波电路判断');
+  assert.match(context.examples[0].questionSummary, /桥式整流后加电容滤波/);
+  assert.match(context.examples[0].currentStep, /负载较轻时输出电压升高/);
+  assert.match(context.examples[0].currentStep, /结果：输出直流电压升高且纹波减小/);
+  assert.equal(context.examples[0].status, 'completed');
+  assert.equal(context.formulas.length, 1);
+  assert.match(context.formulas[0].conditions, /线性稳压模型/);
+
+  const units = toStudyUnits(context, { courseId: 'ep-structure', courseTitle: '直流稳压电源' });
+  assert.deepEqual(units.map((unit) => unit.kind).sort(), ['concept', 'example', 'formula']);
+  const rendered = cards.renderCards(units, { deck: '直流稳压电源', courseTitle: '直流稳压电源', courseId: 'ep-structure' }).cards;
+  const conceptCards = rendered.filter((card) => card.unitKind === 'concept');
+  assert.ok(conceptCards.length >= 1);
+  assert.match(conceptCards[0].front, /成立条件/);
+  assert.match(conceptCards[0].back, /输入为交流电/);
+  assert.match(conceptCards[0].back, /推导与步骤/);
+  assert.match(conceptCards[0].back, /不要忽略负载变化/);
+  const exampleCards = rendered.filter((card) => card.unitKind === 'example');
+  assert.ok(exampleCards.some((card) => card.kind === 'output'), 'completed example yields recall and output cards');
+  assert.ok(exampleCards.every((card) => card.front && card.back));
+  for (const forbidden of ['定义与核心', '成立条件', '推导与步骤', '公式与条件']) {
+    assert.equal(units.some((unit) => unit.name === forbidden), false, `structural label ${forbidden} must not become a concept`);
+  }
+});

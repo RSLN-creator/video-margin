@@ -3,7 +3,7 @@
 /**
  * A test stub for `obsidian` in Node.
  *
- * Why this is needed (Issue #19): after splitting the plugin by responsibility, tests must be able to `require('../ui/settings-tab')`
+ * Why this is needed (Issue #19): after splitting the plugin by responsibility, tests must load the v2 settings module through the real module system.
  * and load the **real module**. Obsidian exists only inside Electron; the package is unavailable in Node.
  * Any indirect `require('obsidian')` would therefore crash the test and force tests back to inspecting source text.
  * This stub intercepts `Module._load` and resolves `obsidian` to a test double, allowing the real modules to load unchanged.
