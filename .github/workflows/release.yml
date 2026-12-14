@@ -1,0 +1,72 @@
+name: Release Obsidian plugin
+
+on:
+  push:
+    tags:
+      - "*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install
+        run: npm ci
+
+      - name: Verify tag matches manifest version
+        shell: pwsh
+        run: |
+          $version = (Get-Content manifest.json -Raw | ConvertFrom-Json).version
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne $version) { throw "Git tag '$tag' must equal manifest.json version '$version'." }
+          Write-Host "Releasing Video Margin $version"
+
+      - name: Run project gates
+        run: node tools/gates.cjs
+
+      - name: Package release
+        shell: pwsh
+        run: ./package-release.ps1 -OutputDirectory release-ci
+
+      - name: Stage Obsidian release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item release-ci/video-margin/main.js release-assets/main.js
+          Copy-Item release-ci/video-margin/manifest.json release-assets/manifest.json
+          Copy-Item release-ci/video-margin/styles.css release-assets/styles.css
+          Get-ChildItem release-assets | Select-Object Name, Length
+
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            release-assets/main.js
+            release-assets/manifest.json
+            release-assets/styles.css
+            release-ci/video-margin-*.zip
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release create "$tag" \
+            --verify-tag \
+            --title "Video Margin $tag" \
+            --generate-notes \
+            --latest \
+            release-assets/main.js \
+            release-assets/manifest.json \
+            release-assets/styles.css \
+            release-ci/video-margin-"$tag".zip

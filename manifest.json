@@ -1,9 +1,9 @@
 {
   "id": "video-margin",
   "name": "Video Margin",
-  "version": "0.4.12",
+  "version": "0.5.0",
   "minAppVersion": "1.7.2",
-  "description": "适配 Obsidian 网页浏览器中的 B 站视频及库内视频，按播放间隔生成 Markdown 随堂笔记。",
+  "description": "在 Obsidian 网页浏览器或库内视频中跟随课程，自动整理按知识点组织的精简 Markdown 复习笔记。",
   "author": "RSLN-creator",
   "authorUrl": "https://github.com/RSLN-creator",
   "isDesktopOnly": true

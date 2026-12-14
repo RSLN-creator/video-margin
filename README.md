@@ -5,7 +5,7 @@
 Video Margin 是一款面向 Obsidian Desktop 的视频学习插件。播放 B 站或库内视频时，启动跟随，插件会按播放进度收集字幕、必要的画面证据，并调用 AI 生成可继续编辑的 Markdown 笔记。
 
 > **项目状态：公开预览 / 仍在验收中。**
-> 当前没有发布 GitHub Release，也尚未上架 Obsidian Community Plugins。安装需要从源码自行构建。真实课程跟随和笔记生成已有测试记录，但最终产品验收尚未关闭。请先用测试 Vault，不要直接在唯一的正式笔记库试用。
+> GitHub Releases 提供可直接安装的 `0.5.0` 预览构建；Obsidian Community 目录尚未上架。`0.5.0` 新增的“按知识点成稿主线”仍是实验能力，默认关闭；真实课程跟随和笔记生成已有测试记录，但最终产品验收尚未关闭。请先备份 Vault，不要直接在唯一的正式笔记库试用。
 
 ## 你需要准备什么
 
@@ -16,9 +16,20 @@ Video Margin 是一款面向 Obsidian Desktop 的视频学习插件。播放 B �
 
 普通安装和使用不需要 Node.js。只有从源码构建安装包时才需要 Node.js 24、npm 和 PowerShell 7（或 Windows PowerShell）。
 
-## 安装（从源码构建）
+## 安装
 
-目前没有可直接下载的正式 Release。请从源码构建：
+### 从 GitHub Releases 直接安装（`0.5.0` 及以后）
+
+1. 打开 [Releases](https://github.com/RSLN-creator/video-margin/releases) 页面，下载最新版本的 `video-margin-<版本>.zip`。
+2. 保持 Obsidian 关闭。把压缩包解压到目标 Vault 的 `.obsidian/plugins/`，确认路径为 `<Vault>/.obsidian/plugins/video-margin/manifest.json`（压缩包已包含 `video-margin/` 顶层目录）。
+3. 重新打开 Obsidian → 设置 → 第三方插件 → 关闭安全模式（或“受限模式”）→ 启用 **Video Margin**。
+4. 也可以在 Releases 页面单独下载 `main.js`、`manifest.json`、`styles.css`，手动放进 `.obsidian/plugins/video-margin/`；这些单独附件供 Obsidian 社区目录安装器使用，普通手动安装直接下载 zip 更省事。
+
+也可以使用 **Settings → Community plugins → Browse** 安装更新，但前提是本插件已通过 Obsidian Community 目录审核；审核状态以目录页面为准。使用 BRAT 等测试版插件管理器时，可填仓库 `RSLN-creator/video-margin` 安装 GitHub Release。
+
+### 从源码构建
+
+需要自行构建时：
 
 ```bash
 git clone https://github.com/RSLN-creator/video-margin.git
