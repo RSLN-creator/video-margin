@@ -712,7 +712,6 @@ class CourseFlowEngine {
           gaps: Array.isArray(result.gaps) ? clone(result.gaps) : [], revision, status: 'staged',
           mapVersion: this.map.version, generatedAtMs: this.clock(),
         };
-        await this._save();
       }
       if (failed.length) {
         this.state.phase = 'error';

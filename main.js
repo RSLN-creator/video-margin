@@ -2480,7 +2480,11 @@ class VideoMarginPlugin extends Plugin {
           s.enabled = false;
         }
       }
-      this.paint(s);
+      const paintKey = `${status.phase}|${status.label}|${s.phase}|${s.enabled ? 1 : 0}`;
+      if (s.courseFlowPaintKey !== paintKey) {
+        s.courseFlowPaintKey = paintKey;
+        this.paint(s);
+      }
     } catch (error) {
       console.warn('[video-margin] course-flow sample failed', error);
     } finally {
@@ -2490,7 +2494,7 @@ class VideoMarginPlugin extends Plugin {
 
   tick() {
     const now = Date.now();
-    if (now - (this.lastSurfaceProbeAt || 0) >= 500) {
+    if (now - (this.lastSurfaceProbeAt || 0) >= 2000) {
       this.lastSurfaceProbeAt = now;
       void this.refreshWebviewSurfaces();
     }
@@ -2520,24 +2524,8 @@ class VideoMarginPlugin extends Plugin {
         .catch((error) => this.reportFollow(s, { error }))
         .finally(() => { s.lastSampleAttemptAt = Date.now(); });
     }
-    // Re-anchor in every visual style; video metadata, pane size and page scroll all move the picture.
-    for (const s of this.sessions.values()) {
-      if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
-      this.alignBarToPicture(s);
-    }
-    // Glass refraction follows the video frame instead of sampling once; throttle to 500 ms and pause with the video.
-    if (this.settings.style === 'liquid') {
-      for (const s of this.sessions.values()) {
-        if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
-        const video = s.view?.containerEl?.querySelector?.('video');
-        const guest = s.view?.containerEl?.querySelector?.('webview');
-        if (video && (video.paused || video.ended)) {
-          if (s.barWarp?.querySelector?.('canvas')) continue;
-        }
-        if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
-        this.refreshGuestGlass(s);
-      }
-    }
+    // The toolbar is a static zero-layout overlay; no per-tick layout or
+    // refraction work is needed while the video is playing.
   }
 
   async step(s) {

@@ -1273,30 +1273,25 @@ button.vm-mini-switch::after {
 
 
 
-/* View-top dock: reserves its own row in normal flow and never overlays the video. */
+/* Transparent zero-layout overlay anchored to the Obsidian view top. */
 .vm-overlay-host { position: relative; }
 .vm-toolbar-slot {
-  position: sticky;
-  top: 0;
-  inset-inline: auto;
+  position: absolute;
+  inset: 0;
   z-index: 45;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   justify-items: center;
-  box-sizing: border-box;
-  inline-size: 100%;
-  min-block-size: 56px;
-  padding: 6px;
   pointer-events: none;
 }
 .vm-toolbar-slot > .vm-bar {
   position: relative;
-  top: auto;
+  top: 6px;
   left: auto;
   grid-column: 1;
   inline-size: max-content;
-  max-inline-size: 100%;
+  max-inline-size: calc(100% - 12px);
   pointer-events: auto;
 }
 .vm-toolbar-slot > .vm-bar[data-anchored="1"] {
