@@ -75,6 +75,7 @@ function emptyState(episodeId) {
     pendingConfirm: [],
     pendingUpdate: [],
     watchedRangesAll: [],
+    coverageReport: null,
     budgetDegraded: false,
     finalizedAtMs: null,
     lastError: null,
@@ -700,6 +701,28 @@ class CourseFlowEngine {
         await this._save();
         return { ok: false, reason: 'points-missing', status: this.getStatus() };
       }
+      const coverage = this.ledger.coverage({ isPointId: (id) => Boolean(this.map.getPoint(id)) });
+      const gaps = this.ledger.activeEntries()
+        .filter((entry) => this.ledger.dispositionFor(entry.id)?.type === 'gap')
+        .map((entry) => ({
+          evidenceId: entry.id, startMs: entry.startMs, endMs: entry.endMs,
+          reason: this.ledger.dispositionFor(entry.id)?.reason || '证据缺口',
+        }));
+      this.state.coverageReport = {
+        generatedAtMs: this.clock(),
+        mapVersion: this.map.version,
+        totalCount: coverage.totalCount,
+        assignedCount: coverage.assignedCount,
+        gapCount: coverage.gapCount,
+        unassignedCount: coverage.unassignedCount,
+        coverageRatio: coverage.coverageRatio,
+        complete: coverage.complete,
+        gaps,
+        points: effective.map(({ point, record }) => ({
+          pointId: point.id, title: point.title, evidenceCount: this._watchedPointEvidence(point.id).length,
+          status: 'final',
+        })),
+      };
 
       const readBeforeSummary = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
       const currentRaw = readBeforeSummary?.raw ?? '';

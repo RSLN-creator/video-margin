@@ -192,16 +192,20 @@ class EvidenceLedger {
    * the id, hash and bytes.
    */
   reclaimable({ pinnedIds = [], retentionDays = 0, nowMs = Date.now() } = {}) {
-    const pinned = new Set(pinnedIds);
+    // Any evidence with a recorded disposition is referenced by the course
+    // map and cannot be expired as an orphan; callers may pin additional ids.
+    const pinned = new Set([...this.dispositions.keys(), ...pinnedIds]);
     const retentionMs = Math.max(0, Number(retentionDays) || 0) * 86400000;
     return this.entries.filter((entry) => !pinned.has(entry.id)
       && (entry.kind === 'frame' || entry.kind === 'audio')
       && (nowMs - (entry.capturedAtMs || 0)) >= retentionMs).map((entry) => entry.id);
   }
 
-  tombstone(ids, reason = 'orphan-retention') {
+  tombstone(ids, reason = 'orphan-retention', { pinnedIds = [] } = {}) {
+    const pinned = new Set([...this.dispositions.keys(), ...pinnedIds]);
     const removed = [];
     for (const id of ids) {
+      if (pinned.has(id)) continue;
       if (!this.byId.has(id)) continue;
       this.byId.delete(id);
       this.entries = this.entries.filter((entry) => entry.id !== id);

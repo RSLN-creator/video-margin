@@ -165,10 +165,9 @@ test('evidence ledger versions revisions, requires dispositions, and pins refere
   ledger.upsertDisposition(revised.id, { type: 'point', pointId: 'kp-1' });
   ledger.upsertDisposition(frame.id, { type: 'non_teaching', reason: '测试帧' });
   assert.equal(ledger.coverage({ isPointId: (id) => id === 'kp-1' }).complete, true);
-  assert.deepEqual(ledger.reclaimable({ pinnedIds: [], retentionDays: 0, nowMs: 1000 }), [frame.id]);
-  assert.deepEqual(ledger.reclaimable({ pinnedIds: [frame.id], retentionDays: 0, nowMs: 1000 }), []);
-  const removed = ledger.tombstone([frame.id]);
-  assert.deepEqual(removed, [frame.id]);
+  const orphan = ledger.append({ kind: 'frame', source: 'capture', startMs: 900, endMs: 900, frameHash: 'orphan', capturedAtMs: 100 });
+  assert.deepEqual(ledger.reclaimable({ retentionDays: 0, nowMs: 1000 }), [orphan.id], 'classified frame stays pinned; only orphan is reclaimable');
+  assert.deepEqual(ledger.tombstone([frame.id, orphan.id]), [orphan.id], 'referenced frame cannot be tombstoned');
   assert.equal(ledger.tombstones.length, 1);
 });
 
@@ -370,4 +369,29 @@ test('manual finalize cancellation leaves note untouched and reuses completed st
   assert.equal(ai.calls.writePoint.length, writesBefore + 1, 'only kp-2 is written again');
   assert.match(notes.files.get(path).raw, /正文：反馈的定义/);
   assert.match(notes.files.get(path).raw, /正文：深度负反馈/);
+});
+
+test('pending confirmation replace promotes model final and regenerates summary from it', async () => {
+  const nowRef = { now: 0 };
+  const ai = makeAi();
+  const { engine, notes } = await startEngine({ ai, nowRef });
+  const path = 'Video Notes/反馈.md';
+  await engine.markWatched(0, 40000);
+  await engine.checkpointNow();
+  const raw = notes.files.get(path).raw;
+  notes.files.get(path).raw = raw.replace('- 要点：反馈的定义', '- 要点：反馈的定义\n- 我的专属批注');
+  const ended = await engine.handleNaturalEnd({ nowMs: nowRef.now });
+  assert.equal(ended.status.phase, 'pending_confirm');
+  assert.equal(engine.state.records['kp-1'].status, 'pending_confirm', 'model final must not be promoted before confirmation');
+  const firstSummary = engine.state.summary.markdown;
+  assert.doesNotMatch(firstSummary, /反馈的定义的核心结论/, 'summary before replacement must use authoritative user draft');
+  const resolved = await engine.resolvePendingConfirm('kp-1', 'replace');
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.status.phase, 'finalized');
+  assert.equal(engine.state.records['kp-1'].status, 'final');
+  const finalRaw = notes.files.get(path).raw;
+  assert.match(finalRaw, /正文：反馈的定义/);
+  assert.doesNotMatch(finalRaw, /我的专属批注/);
+  assert.match(engine.state.summary.markdown, /反馈的定义的核心结论/, 'summary is regenerated from the replacement final');
+  assert.equal((finalRaw.match(/### 反馈的定义/g) || []).length, 1);
 });
