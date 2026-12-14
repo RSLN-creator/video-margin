@@ -355,6 +355,98 @@ test('系统提示词不再要求正文写占位语，改为三档分流', () =>
   assert.ok(major > 3 || (major === 3 && minor >= 2), `占位语改口径后版本至少 3.2.0，实得 ${PROMPT_VERSION}`);
 });
 
+test('全课总结只保留三级标题，围栏和总标题会被清理，素材旁白会被判不合格', () => {
+  const summary = require('../ai/course-summary');
+  const raw = '```markdown\n# 全课总结\n## 反馈的判断\n\n反馈信号削弱净输入时为负反馈。\n```';
+  const body = summary.normalizeSummaryBody(raw);
+  assert.match(body, /^### 反馈的判断/m);
+  assert.doesNotMatch(body, /```|^##?\s/m);
+  assert.ok(summary.findSummaryQualityIssues(`${body}\n${'判断反馈极性时先假定瞬时极性并沿反馈通路逐级推导。'.repeat(6)}`).length === 0);
+  assert.ok(summary.findSummaryQualityIssues('### 反馈\n左图是运放电路，右图是晶体管电路。').some((issue) => /看图说话/.test(issue)));
+  assert.ok(summary.findSummaryQualityIssues('### 待核实事项\n本段字幕与课程无关，不新增正文。').some((issue) => /元说明/.test(issue)));
+});
+
+test('全课总结写入笔记顶部并在重复触发时只替换托管块，保留随堂笔记', () => {
+  const summary = require('../ai/course-summary');
+  const original = '---\nvideo: x\n---\n\n## 随堂笔记\n\n原有推导步骤与例题。\n';
+  const body = `### 核心概念\n\n${'反馈信号削弱净输入，称为负反馈。'.repeat(8)}\n`;
+  const once = summary.upsertCourseSummary(original, body);
+  assert.ok(once.indexOf('## 全课总结') < once.indexOf('## 随堂笔记'));
+  assert.match(once, /原有推导步骤与例题/);
+  assert.match(once, /video-margin-summary:start/);
+  const second = summary.upsertCourseSummary(once, `### 新总结\n\n${'新的知识总结内容。'.repeat(12)}`);
+  assert.equal((second.match(/## 全课总结/g) || []).length, 1);
+  assert.match(second, /### 新总结/);
+  assert.doesNotMatch(second, /核心概念/);
+  assert.match(second, /原有推导步骤与例题/);
+});
+
+test('全课总结失败后带质量问题重写一次，仍不合格则不返回内容', async () => {
+  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+  const rows = Array.from({ length: 30 }, (_, i) => ({ startMs: i * 30000, text: `第${i}句讲反馈放大电路与瞬时极性判断` }));
+  const stub = Object.create(PipelineCoordinator.prototype);
+  stub.stateErrors = [];
+  stub.transcriptStore = null;
+  const calls = [];
+  stub.model = {
+    async generate(request) {
+      calls.push(request);
+      if (calls.length === 1) return { raw: '### 反馈\n左图是运放电路，右图是晶体管电路。' };
+      return { raw: `### 反馈的概念\n\n${'反馈信号削弱净输入时是负反馈。'.repeat(10)}\n\n### 瞬时极性法\n\n${'沿放大与反馈通路逐级推出极性再比较。'.repeat(8)}` };
+    },
+  };
+  const ok = await stub.synthesizeCourseSummary({ targetPath: '反馈.md', title: '反馈', courseId: 'ep1', rows, outline: '- **反馈**' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.attempts, 2);
+  assert.equal(calls[0].disableThinking, true);
+  assert.match(calls[1].message, /没有通过全课总结质量校验/);
+  assert.match(ok.markdown, /### 反馈的概念/);
+  assert.doesNotMatch(ok.markdown, /左图|右图/);
+
+  const badStub = Object.create(PipelineCoordinator.prototype);
+  badStub.stateErrors = [];
+  badStub.transcriptStore = null;
+  badStub.model = { async generate() { return { raw: '### 待核实事项\n\n本段字幕与课程无关，不新增正文。' }; } };
+  const bad = await badStub.synthesizeCourseSummary({ targetPath: '反馈.md', title: '反馈', rows, outline: '' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /未通过质量校验/);
+});
+
+test('精简重写：必须放入每张配图占位符恰好一次，并渲染为完整附件嵌入', () => {
+  const rewrite = require('../ai/course-rewrite');
+  const figures = [{ index: 1, path: 'Video Notes/_assets/c/full-slide.png', caption: '例题完整电路图' }];
+  const rows = Array.from({ length: 30 }, (_, i) => ({ startMs: i * 30000, text: `第${i}句讲反馈放大电路` }));
+  const message = rewrite.buildCourseRewriteMessage({ title: '反馈', outline: '- **反馈**', rows, existingMarkdown: '旧草稿', figures });
+  assert.match(message, /\{\{figure:1\}\}/);
+  const body = `### 反馈的概念\n\n${'反馈信号削弱净输入，是负反馈。'.repeat(8)}\n\n### 反馈的分类\n\n${'反馈分为级内级间、直流交流与正负反馈。'.repeat(6)}\n\n### 瞬时极性法\n\n${'沿放大与反馈通路逐级推出极性再比较。'.repeat(6)}\n\n### 例题一\n\n{{figure:1}}\n\n${'先判断反馈极性，再求反馈系数。'.repeat(8)}`;
+  assert.deepEqual(rewrite.findRewriteIssues(body, figures), []);
+  const rendered = rewrite.renderRewriteWithFigures(body, figures);
+  assert.match(rendered, /!\[\[Video Notes\/_assets\/c\/full-slide\.png\]\]/);
+  assert.match(rendered, /例题完整电路图/);
+  assert.ok(rewrite.findRewriteIssues(body.replace('{{figure:1}}', ''), figures).some((issue) => /出现 0 次/.test(issue)));
+  assert.ok(rewrite.findRewriteIssues(`${body}\n{{figure:2}}`, figures).some((issue) => /未提供/.test(issue)));
+  assert.ok(rewrite.findRewriteIssues(body.replace('{{figure:1}}', '左图是电路，右图是公式 {{figure:1}}'), figures).some((issue) => /看图说话/.test(issue)));
+});
+
+test('精简重写模型输出保留配图占位符并经过重写校验', async () => {
+  const { PipelineCoordinator } = require('../application/pipeline-coordinator');
+  const rows = Array.from({ length: 30 }, (_, i) => ({ startMs: i * 30000, text: `第${i}句讲负反馈与瞬时极性法` }));
+  const body = `### 反馈的基本概念\n\n${'反馈量削弱净输入时为负反馈。'.repeat(8)}\n\n### 输入端口识别\n\n${'反馈回到另一端与回到同一端对应不同极性判据。'.repeat(5)}\n\n### 深度负反馈\n\n${'闭环增益近似为反馈系数的倒数。'.repeat(6)}\n\n### 例题一：串联电压负反馈\n\n{{figure:1}}\n\n${'反馈系数由反馈网络的分压决定。'.repeat(8)}`;
+  const stub = Object.create(PipelineCoordinator.prototype);
+  stub.stateErrors = [];
+  stub.transcriptStore = null;
+  const calls = [];
+  stub.model = { async generate(request) { calls.push(request); return { raw: `\`\`\`markdown\n${body}\n\`\`\``, finishReason: 'stop' }; } };
+  const figures = [{ index: 1, path: 'Video Notes/_assets/c/full.png', caption: '例题图' }];
+  const result = await stub.synthesizeCourseRewrite({ targetPath: '反馈.md', title: '反馈', courseId: 'ep1', rows, outline: '**反馈**', existingMarkdown: '旧草稿', figures });
+  assert.equal(result.ok, true);
+  assert.equal(result.promptVersion, 'course-rewrite/1');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].maxTokensCap, 8192);
+  assert.match(result.markdown, /\{\{figure:1\}\}/);
+  assert.doesNotMatch(result.markdown, /```/);
+});
+
 
 
 test('无参调用 buildSystemPrompt 仍然可用（既有调用方与测试都这么用）', () => {

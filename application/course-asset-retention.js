@@ -165,6 +165,28 @@ function mergeManagedSection(existing, section) {
   return `${source}${separator}${section}\n`;
 }
 
+/**
+ * Remove only the plugin-owned marker block from an attachment index note.
+ *
+ * User prose outside the markers must survive. The caller decides whether an empty
+ * remainder deletes the file; this helper never performs I/O.
+ */
+function stripManagedSection(existing) {
+  const source = String(existing || '');
+  const start = source.indexOf(INDEX_START);
+  const end = source.indexOf(INDEX_END);
+  if (start < 0 || end < start) return { managed: false, text: source, hasUserContent: Boolean(source.trim()) };
+  const remaining = `${source.slice(0, start)}${source.slice(end + INDEX_END.length)}`
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return {
+    managed: true,
+    text: remaining ? `${remaining}\n` : '',
+    hasUserContent: Boolean(remaining),
+  };
+}
+
 function attachmentNotePath(targetPath) {
   const directory = path.dirname(normalizeVaultPath(targetPath));
   const basename = path.basename(normalizeVaultPath(targetPath), '.md');
@@ -185,6 +207,7 @@ async function finalizeCourseAssets({
   referencedPaths = [],
   assetStore,
   upsertAttachmentNote = null,
+  removeAttachmentNote = null,
 } = {}) {
   const selectedPolicy = policy === RETENTION_POLICY.RETAIN_INDEX
     ? RETENTION_POLICY.RETAIN_INDEX
@@ -204,12 +227,18 @@ async function finalizeCourseAssets({
     .filter((asset) => assetsByCourse.some((entry) => validateAssetMetadata(assetStore, asset, entry.courseAssetKey)))
     .filter((asset) => assets.includes(asset.path) && /^\.(?:png|jpe?g|webp)$/i.test(path.extname(asset.path)));
 
-  const attachmentPath = selectedPolicy === RETENTION_POLICY.RETAIN_INDEX && visuals.length
-    ? attachmentNotePath(targetPath)
-    : null;
-  if (attachmentPath) {
+  const candidateAttachmentPath = attachmentNotePath(targetPath);
+  let attachmentPath = null;
+  let attachmentRemoved = false;
+  let attachmentStripped = false;
+  if (selectedPolicy === RETENTION_POLICY.RETAIN_INDEX && visuals.length) {
+    attachmentPath = candidateAttachmentPath;
     if (typeof upsertAttachmentNote !== 'function') throw new Error('课程附件索引没有可用的笔记写入器');
     await upsertAttachmentNote(attachmentPath, buildAttachmentSection(courseTitle || path.basename(targetPath, '.md'), visuals));
+  } else if (selectedPolicy === RETENTION_POLICY.CLEANUP && typeof removeAttachmentNote === 'function') {
+    const outcome = await removeAttachmentNote(candidateAttachmentPath);
+    attachmentRemoved = Boolean(outcome?.removed);
+    attachmentStripped = Boolean(outcome?.stripped);
   }
 
   const references = assetReferences(referencedPaths);
@@ -233,6 +262,9 @@ async function finalizeCourseAssets({
     const result = await assetStore.removeAssets(candidates, entry.courseAssetKey);
     removed.push(...result.removed);
     failed.push(...result.failed);
+    if (candidates.length && typeof assetStore.pruneEmptyCourseDir === 'function') {
+      await assetStore.pruneEmptyCourseDir(entry.courseAssetKey);
+    }
   }
   return {
     policy: selectedPolicy,
@@ -242,6 +274,8 @@ async function finalizeCourseAssets({
     retained: assets.filter((assetPath) => references.has(normalizeVaultPath(assetPath))
       || !isGeneratedCourseAsset(assetPath)),
     attachmentPath,
+    attachmentRemoved,
+    attachmentStripped,
   };
 }
 
@@ -258,6 +292,7 @@ module.exports = {
   buildAttachmentSection,
   isGeneratedCourseAsset,
   mergeManagedSection,
+  stripManagedSection,
   attachmentNotePath,
   finalizeCourseAssets,
 };

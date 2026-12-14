@@ -339,15 +339,17 @@ class VisualAssetCoordinator {
           : (target ? '本任务语义模型调用预算已用完' : '当前视觉请求没有提供可用主题');
       }
 
-      let selected = decision.accepted.map((entry) => entry.candidate);
+      const forceCompleteFrame = options.preferCompleteFrame === true;
+      let selected = forceCompleteFrame ? [] : decision.accepted.map((entry) => entry.candidate);
       // A table is the part of the page actually worth keeping: when the same frame also accepted a
       // full text band, choosing the band degrades to a whole-page screenshot. Prefer an accepted table.
       const acceptedTables = selected.filter((candidate) => candidate.kind === VISUAL_KIND.TABLE);
       if (acceptedTables.length) selected = acceptedTables;
-      let fallback = decision.fallback;
+      let fallback = forceCompleteFrame ? 'content-band' : decision.fallback;
       const frameReasons = [];
       if (!selected.length) {
         // Crop to the content band (black borders trimmed, player UI strip cut), not a whole-page screenshot.
+        // PPT problems always use the complete band so a worked example's question and circuit stay intact.
         const full = this.planner.contentFrameCandidate
           ? this.planner.contentFrameCandidate({
             layout,
@@ -356,7 +358,7 @@ class VisualAssetCoordinator {
             frameWidth: layout.frameWidth ?? null,
             frameHeight: layout.frameHeight ?? null,
             kind: VISUAL_KIND.OTHER,
-            reasons: ['完整性判定未通过，使用内容带', ...decision.reasons],
+            reasons: [forceCompleteFrame ? 'PPT 例题优先完整题目与电路图，使用整页内容带' : '完整性判定未通过，使用内容带', ...decision.reasons],
           })
           : this.planner.fullFrameCandidate({
             frameEvidenceId: evidenceId,
@@ -368,7 +370,7 @@ class VisualAssetCoordinator {
           });
         selected = [full];
         fallback = this.planner.contentFrameCandidate ? 'content-band' : 'full-frame';
-        frameReasons.push(...(decision.reasons.length ? decision.reasons : ['无可用候选']));
+        frameReasons.push(...(forceCompleteFrame ? ['PPT 例题保留完整题目与电路图，使用整页内容带'] : (decision.reasons.length ? decision.reasons : ['无可用候选'])));
         reasons.push(`${evidenceId}：${frameReasons.join('；')}`);
       } else if (fallback) {
         frameReasons.push(...decision.reasons);
@@ -521,6 +523,7 @@ class VisualAssetCoordinator {
           ...(dhash ? { dhash } : {}),
           ...(['full-frame', 'content-band'].includes(fallback) ? {
             fallback,
+            fallbackArea: Math.round(Number(region?.w) * Number(region?.h) * 1000) / 1000,
             fallbackReasons: Array.isArray(fallbackReasons)
               ? fallbackReasons.filter((reason) => typeof reason === 'string' && reason.trim())
               : [],

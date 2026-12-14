@@ -218,7 +218,7 @@ class VideoMarginHomeView extends ItemView {
       } else {
         recentWrite.createDiv({
           cls: 'vm-home-empty',
-          text: '最近写入：' + latest.noteName + ' · 文件当前不可用',
+          text: '最近写入的文件当前不可用',
         });
       }
     } else {

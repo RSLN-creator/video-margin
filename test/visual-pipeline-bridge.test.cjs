@@ -10,7 +10,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock } = require('../application/visual-pipeline-bridge');
+const { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock, deriveExternalSearchQuery } = require('../application/visual-pipeline-bridge');
 const embedder = require('../note/visual-embedder');
 const visualDiagnostics = require('../application/visual-diagnostics');
 const { PipelineCoordinator } = require('../application/pipeline-coordinator');
@@ -513,8 +513,95 @@ test('external 请求只走联网外部图，不裁剪现场帧', async () => {
   assert.equal(result.draft.visualAssets[0].license.status, externalAsset.license.status);
 });
 
-test('video_crop 请求只从课堂帧取图，不在失败后用外部图替代', async () => {
-  const video = fakeCoordinator({ produce: [] });
+test('video_crop 也先走外部图；外部图成功时保留外部来源', async () => {
+  const video = fakeCoordinator();
+  const externalAsset = asset({
+    visualId: 'external:feedback', source: 'external', evidenceId: null, atMs: null,
+    path: 'Video Notes/_assets/c/external-feedback.png',
+    provenance: { pageUrl: 'https://commons.wikimedia.org/wiki/File:Feedback', imageUrl: 'https://upload.wikimedia.org/feedback.png' },
+    license: { status: 'open', normalized: 'cc-by-sa', note: 'CC BY-SA' },
+  });
+  const calls = [];
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: { async resolve(input) { calls.push(input); return { ok: true, assets: [externalAsset], provider: 'wikimedia' }; } },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({ visualRequests: [{
+      kind: 'video_crop',
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: '瞬时极性法判断负反馈',
+      purpose: '保留左右两个反馈电路图及红色极性标注',
+      alt: '两幅反馈电路图',
+    }] }),
+    { bundle: {}, courseKey: 'course-1' },
+  );
+  assert.equal(calls.length, 1, '即使请求了视频裁剪，也要先尝试许可明确的外部来源');
+  assert.match(calls[0].query, /negative feedback amplifier circuit/);
+  assert.equal(video.calls.plan, 0, '外部图已成功时不再裁课堂帧');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.draft.visualAssets[0].source, 'external');
+  assert.equal(result.visual.externalAttempt.ok, true);
+  assert.equal(result.visual.externalAttempt.query, calls[0].query);
+});
+
+test('外部图失败后 video_crop 回退课堂帧，并保留外部尝试诊断', async () => {
+  const video = fakeCoordinator();
+  let externalCalls = 0;
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: { async resolve() { externalCalls += 1; return { ok: false, assets: [], reason: '没有搜到相关图片', rejected: [] }; } },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich(
+    { courseId: 'course-1' },
+    draftWithRequest({ visualRequests: [{
+      kind: 'video_crop',
+      sourceEvidenceRefs: ['evidence-frame-120000'],
+      relatedTopic: '瞬时极性法判断负反馈',
+      purpose: '保留左右两个反馈电路图及红色极性标注',
+      alt: '两幅反馈电路图',
+    }] }),
+    { bundle: {}, courseKey: 'course-1' },
+  );
+  assert.equal(externalCalls, 1);
+  assert.equal(video.calls.plan, 1);
+  assert.equal(result.draft.visualAssets[0].source, 'video_crop');
+  assert.equal(result.visual.externalAttempt.ok, false);
+  assert.match(result.visual.externalAttempt.reason, /没有搜到/);
+});
+
+test('覆盖原帧大部分区域的低质量裁剪回退不插入笔记', async () => {
+  const weak = asset({
+    provenance: { algorithm: 'box', version: '1', fallback: 'content-band', fallbackArea: 0.762 },
+  });
+  const video = fakeCoordinator({ produce: [weak] });
+  const bridge = new VisualPipelineBridge({
+    visualCoordinator: video,
+    externalImages: { async resolve() { return { ok: false, assets: [], reason: '未命中' }; } },
+    embedder,
+    assetStore: { has: async () => true },
+  });
+  const result = await bridge.enrich({ courseId: 'course-1' }, draftWithRequest(), { bundle: {} });
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
+  assert.equal(result.draft.markdown.includes('![['), false);
+  assert.ok(result.visual.materializeFailures.some((item) => item.code === 'CROP_FALLBACK_TOO_LARGE'));
+});
+
+test('PPT 例题优先截取完整题目与电路图：不外搜，并保留整页内容带', async () => {
+  const fullSlide = asset({
+    visualId: 'crop:ppt-example',
+    source: 'video_crop',
+    provenance: { algorithm: 'box', version: '1', fallback: 'content-band', fallbackArea: 0.69 },
+  });
+  const video = fakeCoordinator({ produce: [fullSlide] });
+  let seenPlanOptions = null;
+  const originalPlan = video.plan.bind(video);
+  video.plan = async (job, bundle, options) => { seenPlanOptions = options; return originalPlan(job, bundle, options); };
   let externalCalls = 0;
   const bridge = new VisualPipelineBridge({
     visualCoordinator: video,
@@ -526,17 +613,21 @@ test('video_crop 请求只从课堂帧取图，不在失败后用外部图替代
     { courseId: 'course-1' },
     draftWithRequest({ visualRequests: [{
       kind: 'video_crop',
+      problemId: 'ex-3',
       sourceEvidenceRefs: ['evidence-frame-120000'],
-      relatedTopic: '电路图',
-      alt: '课堂原图',
+      relatedTopic: '例题三：并联电压负反馈',
+      purpose: '保留完整题目、电路图与板书公式',
+      searchQuery: 'shunt voltage negative feedback example',
+      alt: '共射放大电路及并联电压负反馈例题',
     }] }),
-    { bundle: {} },
+    { bundle: {}, courseKey: 'course-1' },
   );
+  assert.equal(externalCalls, 0, 'PPT 例题不能用外部网图替代原始题目');
   assert.equal(video.calls.plan, 1);
-  assert.equal(externalCalls, 0, 'video_crop 明确表示图在课堂画面里，不得改用网图');
-  assert.equal(result.visual.outcome, VISUAL_OUTCOME.FAILED);
-  assert.equal(result.draft.markdown.includes('待补充图示'), false);
-  assert.equal(result.draft.visualAssets, undefined);
+  assert.equal(seenPlanOptions.preferCompleteFrame, true, '规划器必须为 PPT 例题选用完整内容带');
+  assert.equal(result.visual.outcome, VISUAL_OUTCOME.SUCCEEDED);
+  assert.equal(result.draft.visualAssets[0].source, 'video_crop');
+  assert.equal(result.visual.materializeFailures.length, 0, '完整题目页的内容带回退不能当低质量截图丢弃');
 });
 
 test('external 需求未开启联网搜图时，不回退到现场截图或谎报成功', async () => {
@@ -880,12 +971,17 @@ test('同一段接受多个候选时只保留分数最高的一张', async () =>
   assert.ok(result.draft.markdown.includes('sha256-1111111111111111.png'));
 });
 
-test('只有通用视觉对象先外搜，例题/板书/手写保留课堂原图', () => {
+test('讲解类视觉需求外部来源优先，PPT 例题优先完整课堂题目', () => {
   const bridge = new VisualPipelineBridge({ embedder, visualCoordinator: fakeCoordinator() });
   assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: 'NPN 晶体管符号', alt: 'NPN transistor symbol' }), true);
   assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '共射电路波形', alt: 'common emitter waveform' }), true);
   assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '例2.3.7原电路图与直流通路', alt: '例题电路' }), false);
-  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '板书手写标注的三种组态', alt: '板书' }), false);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '例题三：并联电压负反馈', problemId: 'ex-3' }), false);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: 'PPT 上的电路题', alt: '题目' }), false);
+  assert.equal(bridge.shouldTryExternalFirst({ relatedTopic: '负反馈放大电路示意', alt: 'negative feedback block diagram' }), true);
+  assert.equal(deriveExternalSearchQuery({ relatedTopic: '瞬时极性法判断负反馈', purpose: '保留红色极性标注', alt: '两幅电路图' }),
+    'negative feedback amplifier circuit diagram');
+  assert.equal(deriveExternalSearchQuery({ searchQuery: 'negative feedback amplifier', relatedTopic: '反馈' }), 'negative feedback amplifier');
 });
 
 test('通用视觉请求先走外部图，成功时不再裁课堂帧', async () => {

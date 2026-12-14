@@ -154,6 +154,7 @@ const LEARNING_STATUS = Object.freeze({
 const PROVIDER = Object.freeze({
   BILIBILI: 'bilibili',
   VAULT: 'vault',
+  WEB: 'web',
 });
 
 /* ------------------------------------------------------------------ */
@@ -725,7 +726,7 @@ function validateNoteDraft(draft, { allowedEvidenceIds = null } = {}) {
         && !Object.values(VISUAL_SOURCE).includes(request.kind)) {
         fail(field + '.kind', field + '.kind 必须是 video_crop 或 external');
       }
-      for (const key of ['relatedTopic', 'purpose', 'alt']) {
+      for (const key of ['relatedTopic', 'purpose', 'alt', 'searchQuery']) {
         if (request[key] !== undefined && request[key] !== null) {
           requireNonEmptyString(request[key], field + '.' + key);
         }

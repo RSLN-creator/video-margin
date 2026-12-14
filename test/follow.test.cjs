@@ -167,6 +167,80 @@ test('自然结束的无图样本保留最后一张可用截图', async () => {
   assert.deepEqual(results[0].frames, [1, 2], `应保留最后可用的两张画面，实得 ${JSON.stringify(results[0].frames)}`);
 });
 
+test('播放器停在结尾附近未报告 ended 时，连续两拍确认自然结束并保留本集快照', async () => {
+  let key = 'ep1';
+  let current;
+  const ended = [];
+  const persisted = [];
+  const follow = new FollowSession({
+    identify: () => ({ key }),
+    snapshot: async () => current,
+    bind: async (source) => ({ ...source, cues: [] }),
+    resetAudio: async () => {},
+    persist: async (job) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      persisted.push(job.binding.key);
+      return 'ok';
+    },
+    report: () => {}, speechEnabled: () => false, intervalSeconds: () => 5,
+    onEnded: (snapshot, outcome) => ended.push({ snapshot, outcome }),
+  });
+  const pausedAtEnd = (t) => ({ ...frame(t, 10), duration: 4, playing: false, ended: false });
+  for (const t of [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.4]) {
+    current = { ...frame(t, 10 + Math.round(t * 10)), duration: 4 };
+    await follow.sample();
+  }
+  current = pausedAtEnd(3.85);
+  await follow.sample();
+  assert.equal(ended.length, 0, '单拍暂停不能提前判定结束');
+  current = pausedAtEnd(3.92);
+  await follow.sample();
+  key = 'ep2';
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].snapshot.naturallyEnded, true);
+  assert.equal(ended[0].snapshot.fingerprint, 'ep1');
+  assert.ok(persisted.includes('ep1'), '最后一拍窗口应在通知前完成落盘');
+  follow.dispose();
+});
+
+test('中途暂停或跳播到末尾后暂停不触发自然结束', async () => {
+  let current;
+  let ended = 0;
+  const follow = new FollowSession({
+    identify: () => ({ key: 'ep1' }),
+    snapshot: async () => current,
+    bind: async (source) => ({ ...source, cues: [] }),
+    resetAudio: async () => {},
+    persist: async () => 'ok',
+    report: () => {}, speechEnabled: () => false, intervalSeconds: () => 5,
+    onEnded: () => { ended += 1; },
+  });
+  current = { ...frame(0, 10), duration: 100 };
+  await follow.sample();
+  current = { ...frame(50, 20), duration: 100 };
+  await follow.sample();
+  for (const t of [50.2, 50.4]) {
+    current = { ...frame(t, 20), duration: 100, playing: false, ended: false };
+    await follow.sample();
+  }
+  assert.equal(ended, 0);
+  assert.equal(follow.completionSnapshot().naturallyEnded, false);
+
+  // A jump to the end marks seekPending; pausing there must not be treated as continuous playback.
+  current = { ...frame(99.0, 30), duration: 100, playing: true };
+  await follow.sample();
+  for (const t of [99.2, 99.3]) {
+    current = { ...frame(t, 30), duration: 100, playing: false, ended: false };
+    await follow.sample();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(ended, 0);
+  assert.equal(follow.completionSnapshot().naturallyEnded, false);
+  follow.dispose();
+});
+
 test('智能间隔过滤一帧闪动，稳定换页才提前结算，且新图不混入旧段', async () => {
   const input = [frame(0, 20), frame(2, 200), frame(3, 20), frame(5, 20), frame(6, 120), frame(7, 120), frame(8, 120)];
   const results = [];

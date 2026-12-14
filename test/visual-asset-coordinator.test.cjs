@@ -14,7 +14,7 @@ const { test } = require('node:test');
 
 const { VisualAssetCoordinator, FAILURE_CODE, COORDINATOR_VERSION } = require('../application/visual-asset-coordinator');
 const { AssetStore, sniffImageMime } = require('../infrastructure/asset-store');
-const { PLANNER_VERSION, planCandidates, fullFrameCandidate } = require('../ai/visual-region-planner');
+const { PLANNER_VERSION, planCandidates, fullFrameCandidate, contentFrameCandidate } = require('../ai/visual-region-planner');
 const completeness = require('../ai/visual-completeness');
 const { VISUAL_SOURCE, VISUAL_KIND, validateVisualRegion, createCropCandidate, createVisualRegion, cropCandidateId } = require('../contracts');
 
@@ -622,6 +622,34 @@ test('plan：完整性判定全拒时回退整帧，并通过 planner 构造（�
   );
   assert.equal(full.score, 0);
   assert.ok(frame.reasons.length > 0, '回退必须写明原因');
+});
+
+test('plan：PPT 例题即使有局部候选通过，也强制使用整页内容带保留完整题目', async () => {
+  const planner = { planCandidates: () => [makeCandidate()], fullFrameCandidate, contentFrameCandidate, PLANNER_VERSION };
+  const acceptAll = {
+    decide(candidates) {
+      return {
+        accepted: candidates.map((candidate) => ({ candidate, score: candidate.score, violations: [], reasons: [], skipped: [] })),
+        rejected: [], needsReview: [], fallback: null, reasons: ['局部候选已接受'],
+      };
+    },
+  };
+  const { coordinator } = makeCoordinator({ planner, completeness: acceptAll });
+  const bundle = { frames: [{ evidenceId: 'e1', atMs: 5000, path: 'a.png', sha256: 'x' }] };
+  const layouts = {
+    e1: {
+      frameWidth: 1280, frameHeight: 720,
+      contentBox: { x: 0.03, y: 0.12, w: 0.94, h: 0.72 },
+      textBlocks: [{ bbox: { x: 0.1, y: 0.1, w: 0.3, h: 0.1 }, text: '例题' }],
+    },
+  };
+  const normal = await coordinator.plan({}, bundle, { layouts });
+  assert.equal(normal.frames[0].fallback, null);
+  const ppt = await coordinator.plan({}, bundle, { layouts, preferCompleteFrame: true });
+  const frame = ppt.frames[0];
+  assert.equal(frame.fallback, 'content-band');
+  assert.match(frame.reasons.join('；'), /PPT 例题/);
+  assert.ok(frame.candidates[0].region.w >= 0.9, '必须覆盖整页宽度而不是只截一条公式');
 });
 
 test('plan：语义候选通过完整性闸门后被采纳，并记录调用与 token 用量', async () => {

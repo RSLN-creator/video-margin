@@ -81,7 +81,7 @@ class AssetStore {
    */
   constructor({
     exists, mkdir, writeBinary, readBinary = null, listFiles = null, deleteFile = null,
-    listDir = null, removePath = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES,
+    listDir = null, removePath = null, removeEmptyDir = null, usedBytes, baseDir, quotaBytes = DEFAULT_QUOTA_BYTES,
   }) {
     this.exists = exists;
     this.mkdir = mkdir;
@@ -92,6 +92,8 @@ class AssetStore {
     this.readBinary = readBinary;
     this.listFiles = listFiles || listDir;
     this.deleteFile = deleteFile || removePath;
+    this.removeEmptyDir = removeEmptyDir;
+    this.pruneWarnings = [];
     this.usedBytes = usedBytes;
     this.baseDir = String(baseDir || 'Video Notes/_assets').replace(/\/+$/, '');
     this.quotaBytes = quotaBytes;
@@ -150,6 +152,21 @@ class AssetStore {
       }
     }
     return { removed, failed };
+  }
+
+  /** Best-effort removal of an empty course directory and an empty asset root. */
+  async pruneEmptyCourseDir(courseKey) {
+    if (typeof this.removeEmptyDir !== 'function') return false;
+    try {
+      const removed = await this.removeEmptyDir(this.courseDirectory(courseKey));
+      if (!removed) return false;
+      if (await this.exists(this.baseDir)) await this.removeEmptyDir(this.baseDir);
+      return true;
+    } catch (error) {
+      this.pruneWarnings.push({ courseKey, reason: error?.message || String(error) });
+      if (this.pruneWarnings.length > 20) this.pruneWarnings.shift();
+      return false;
+    }
   }
 
   courseDirectory(courseKey) {

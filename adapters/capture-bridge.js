@@ -41,19 +41,24 @@ function mediaFromBinding(binding, { durationMs = 0 } = {}) {
   const key = String(binding?.key || '');
   if (!key) throw new Error('binding.key 缺失，无法确定视频身份');
   // Legacy keys use forms such as `bilibili:BV1xx#p3` or `vault:course/video.mp4`.
-  const provider = key.startsWith('vault:') ? 'vault' : 'bilibili';
+  const provider = key.startsWith('vault:') ? 'vault' : (key.startsWith('bilibili:') ? 'bilibili' : 'web');
   let videoId = null;
   let pageId = null;
   if (provider === 'bilibili') {
     const m = /^bilibili:(BV[0-9A-Za-z]{10})(?:#(.+))?$/.exec(key);
     if (m) { videoId = m[1]; pageId = m[2] ?? null; }
   }
+  const meta = binding?.meta && typeof binding.meta === 'object' ? binding.meta : {};
+  const title = String(meta.title || '').trim();
+  const courseTitle = String(meta.courseTitle || '').trim();
   return {
     provider,
     sourceKey: key,
     videoId,
     pageId,
     durationMs: Math.max(0, Math.round(Number(durationMs) || 0)),
+    ...(title ? { title } : {}),
+    ...(courseTitle ? { courseTitle } : {}),
   };
 }
 

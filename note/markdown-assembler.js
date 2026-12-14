@@ -392,31 +392,110 @@ function mergeIntoNote(markdown, block, { heading = NOTE_HEADING } = {}) {
  * Reject duplicate section headings or a reduction in the number of existing sections.
  * Any failure rejects the entire batch rather than writing a partial result.
  */
+/**
+ * Collapse repeated level-3+ headings within the same top-level (##) scope.
+ * The first heading stays in place, later copies are removed, and all body
+ * content beneath them remains in reading order. Empty subheadings are dropped.
+ */
+function collapseDuplicateHeadings(markdown) {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const scopes = [];
+  const newScope = () => ({ prefix: [], sections: [], byKey: new Map(), current: null });
+  let scope = newScope();
+  let fence = null;
+  const append = (line) => {
+    if (scope.current) scope.current.body.push(line);
+    else scope.prefix.push(line);
+  };
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!fence) fence = marker;
+      else if (fence === marker) fence = null;
+      append(line);
+      continue;
+    }
+    if (!fence) {
+      const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line.trim());
+      if (heading) {
+        const level = heading[1].length;
+        const key = titleKey(heading[2]);
+        if (level <= 2) {
+          scopes.push(scope);
+          scope = newScope();
+          scope.prefix.push(line);
+          continue;
+        }
+        if (level === 3) {
+          let section = key ? scope.byKey.get(key) : null;
+          if (!section) {
+            section = { heading: line, body: [] };
+            if (key) scope.byKey.set(key, section);
+            scope.sections.push(section);
+          }
+          scope.current = section;
+          continue;
+        }
+      }
+    }
+    append(line);
+  }
+  scopes.push(scope);
+  const output = [];
+  for (const item of scopes) {
+    const prefix = item.prefix.slice();
+    while (prefix.length && !prefix[prefix.length - 1].trim()) prefix.pop();
+    if (prefix.length) output.push(...prefix);
+    for (const section of item.sections) {
+      const body = section.body.slice();
+      while (body.length && !body[0].trim()) body.shift();
+      while (body.length && !body[body.length - 1].trim()) body.pop();
+      if (!body.some((line) => line.trim())) continue;
+      if (output.length) output.push('');
+      output.push(section.heading, '');
+      output.push(...body);
+    }
+  }
+  return `${output.join('\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
 function validateAssembly(before, after) {
   const beforeSections = existingSections(before);
   const afterSections = existingSections(after);
   const beforeKeys = beforeSections.map((s) => titleKey(s.title));
   const afterKeys = afterSections.map((s) => titleKey(s.title));
+  const normalizedBefore = collapseDuplicateHeadings(before);
+  const baselineKeys = existingSections(normalizedBefore).map((s) => titleKey(s.title));
 
-  if (afterKeys.length < beforeKeys.length) {
+  if (afterKeys.length < baselineKeys.length) {
   // Consolidate review callouts across the full note; real-vault runs accumulated 26–39 blocks when handled per segment.
     return { ok: false, reason: '章节数量减少，疑似覆盖历史正文' };
   }
-  const seen = new Set();
-  for (const key of afterKeys) {
-    if (!key) continue;
-    if (seen.has(key)) return { ok: false, reason: `章节标题重复：${key}` };
-    seen.add(key);
+  const countKeys = (keys) => {
+    const counts = new Map();
+    for (const key of keys) if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    return counts;
+  };
+  const beforeCounts = countKeys(beforeKeys);
+  const afterCounts = countKeys(afterKeys);
+  for (const [key, count] of afterCounts) {
+    if (count <= 1) continue;
+    const prior = beforeCounts.get(key) || 0;
+    // Legacy notes may already contain duplicate headings. Never let that corruption
+    // reject every future append; still reject any duplicate introduced by this batch.
+    if (count > Math.max(1, prior)) return { ok: false, reason: `章节标题重复：${key}` };
   }
-   // Preserve every historical section and keep their original order.
+   // Preserve every unique historical section and keep their original order.
+  // Duplicate legacy headings may be collapsed into their first occurrence.
   let cursor = 0;
-  for (const key of beforeKeys) {
+  for (const key of new Set(baselineKeys)) {
     const found = afterKeys.indexOf(key, cursor);
     if (found < 0) return { ok: false, reason: `历史章节丢失：${key}` };
     cursor = found + 1;
   }
    // Existing lines must remain unchanged and appear in the same order in the result.
-  const beforeLines = withoutUncertainCalloutLines(before).filter((l) => l.trim());
+  const beforeLines = withoutUncertainCalloutLines(normalizedBefore).filter((l) => l.trim());
   const afterLines = withoutUncertainCalloutLines(after).filter((l) => l.trim());
   let index = 0;
   for (const line of afterLines) {
@@ -447,6 +526,7 @@ module.exports = {
   normalizeMathDelimiters,
   assembleBlock,
   mergeIntoNote,
+  collapseDuplicateHeadings,
   uncertainCalloutItems,
   withoutUncertainCalloutLines,
   validateAssembly,

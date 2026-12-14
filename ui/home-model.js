@@ -27,6 +27,11 @@ const HOME_ACTIONS = Object.freeze([
     primary: true,
   },
   {
+    ids: ['video-margin:rewrite-course'],
+    icon: 'sparkles', title: '精简重写', description: '全篇总结 → 重查配图 → 清理附件',
+    hint: '对当前打开的课程笔记按完整字幕精简重写，重查已插入图片并清理未引用附件；不会自动改动其他旧笔记。',
+  },
+  {
     ids: ['file-explorer:new-file', 'file-explorer:new-file-in-current-tab'],
     icon: 'file-plus', title: '新建笔记', description: 'Ctrl+N',
     hint: '使用 Obsidian 原生命令新建 Markdown 笔记。',

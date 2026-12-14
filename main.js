@@ -33,6 +33,8 @@ const { buildFollowDiagnostic, classifyFollowSession } = require('./ui/follow-di
 const HOME_VIEW_TYPE = 'video-margin-home';
 const { chooseHomeLeaf } = require('./ui/home-model');
 const { chooseFitStep } = require('./ui/toolbar-layout');
+const { computeOverlayAnchor } = require('./ui/overlay-anchor');
+const { WebviewSurfaceTracker, sameSurface } = require('./ui/webview-surface');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
 const studyUnits = require('./note/study-units');
@@ -40,6 +42,8 @@ const { rebuildFromMarkdown: rebuildContextFromMarkdown } = require('./domain/co
 const { JOB_STATUS, NOTE_STATUS } = require('./contracts');
 const { evaluateFileCompletion, completionBlockedReason } = require('./application/completion-service');
 const { toFrontmatterFields, localDateString, reviewDueFrom } = require('./domain/completion-policy');
+const courseSummaryLib = require('./ai/course-summary');
+const courseRewriteLib = require('./ai/course-rewrite');
 const { CaptureAdapter } = require('./adapters/obsidian-capture');
 const { MediaAdapter } = require('./adapters/obsidian-media');
 const { Secrets } = require('./adapters/obsidian-secrets');
@@ -169,6 +173,13 @@ class VideoMarginPlugin extends Plugin {
       this.settings.contextStrategyMigratedFullV1 = true;
     }
     this.settings.noteBindings = Object.assign(Object.create(null), this.settings.noteBindings);
+    let prunedBindings = false;
+    for (const key of Object.keys(this.settings.noteBindings)) {
+      const target = this.settings.noteBindings[key];
+      if (typeof target === 'string' && target.trim()) continue;
+      delete this.settings.noteBindings[key];
+      prunedBindings = true;
+    }
     this.unloading = false;
     // Follow-enabled is runtime-only and not persisted: reloading the plugin must not start spending API credits
     delete this.settings.enabled;
@@ -207,7 +218,7 @@ class VideoMarginPlugin extends Plugin {
     this.secrets = new Secrets(this);
     await this.migrateKey();
     if (!saved) await this.saveData(this.settings);
-    else if (legacyPrompt || !saved.noteHeading || migratedWholeNoteContext) await this.saveData(this.settings);
+    else if (legacyPrompt || !saved.noteHeading || migratedWholeNoteContext || prunedBindings) await this.saveData(this.settings);
 
     this.capture = new CaptureAdapter(this);
     this.playerCapture = new PlayerCapture();
@@ -216,6 +227,11 @@ class VideoMarginPlugin extends Plugin {
     const { VideoMarginHomeView } = require('./views/home-view');
     this.registerView(HOME_VIEW_TYPE, (leaf) => new VideoMarginHomeView(leaf, this, HOME_VIEW_TYPE));
     this.addRibbonIcon('home', '打开 Video Margin 工作台', () => { void this.activateHomeView(); });
+    this.addRibbonIcon('wand-sparkles', '精简重写当前课程笔记', () => {
+      const file = this.reviewTargetFile() || this.app.workspace.getActiveFile();
+      if (!file || file.extension !== 'md') { new Notice('请先打开要精简重写的课程笔记。', 6000); return; }
+      void this.rewriteCourseNote(file);
+    });
     // Persistent entry point: the status bar stays visible and clickable even when the toolbar is an orb or hidden.
     //
     // Device feedback: after follow starts the controls collapse into an orb, and reopening them means searching the palette,
@@ -250,19 +266,12 @@ class VideoMarginPlugin extends Plugin {
       if (file.extension === 'md') void this.noteLedger.rename(oldPath, file.path).catch((e) => new Notice(this.short(e)));
     }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
-      if (this.playbackCheckpoint?.path === file.path) {
-        void this.clearPlaybackCheckpoint().catch((error) => this.reportPlaybackCheckpointError(error));
-      }
-      if (file.extension !== 'md') return;
-      const bindings = this.settings.noteBindings;
-      let changed = false;
-      for (const key of Object.keys(bindings)) {
-        if (bindings[key] !== file.path) continue;
-        bindings[key] = null;
-        changed = true;
-      }
-      if (changed) void this.saveData(this.settings).catch((error) => this.notifyError('保存绑定', error, '检查设置'));
+      void this.handleDeletedNote(file).catch((error) => {
+        console.error('[video-margin] deleted note cleanup failed', error);
+      });
     }));
+    this.guestSurfaces = new WebviewSurfaceTracker();
+    this.lastSurfaceProbeAt = 0;
     this.media = new MediaAdapter(this, { requestUrlImpl: requestUrl });
     this.model = new ModelAdapter(this);
     this.audio = null;
@@ -284,6 +293,49 @@ class VideoMarginPlugin extends Plugin {
       this.sync();
       void this.setupPipeline2();
     });
+  }
+
+  /**
+   * Purge runtime and persisted references to a deleted note.
+   *
+   * Bindings must disappear rather than become null tombstones: a null value used
+   * to count as an explicit binding and kept the deleted course selectable.
+   */
+  async handleDeletedNote(file) {
+    if (!file) return null;
+    if (this.playbackCheckpoint?.path === file.path) {
+      try { await this.clearPlaybackCheckpoint(); }
+      catch (error) { this.reportPlaybackCheckpointError(error); }
+    }
+    if (file.extension !== 'md') return null;
+    const bindings = this.settings.noteBindings || {};
+    let changed = false;
+    for (const key of Object.keys(bindings)) {
+      if (bindings[key] !== file.path) continue;
+      delete bindings[key];
+      changed = true;
+    }
+    if (this.media?.noteBindings instanceof Map) {
+      for (const [key, bound] of [...this.media.noteBindings]) {
+        if (bound?.path === file.path) this.media.noteBindings.delete(key);
+      }
+    }
+    if (this.settings.noteRollupState && Object.hasOwn(this.settings.noteRollupState, file.path)) {
+      delete this.settings.noteRollupState[file.path];
+      changed = true;
+    }
+    if (changed) {
+      try { await this.saveData(this.settings); }
+      catch (error) { this.notifyError('保存绑定', error, '检查设置'); }
+    }
+    const cleanup = this.pipeline2?.cleanupDeletedCourseAssets;
+    if (typeof cleanup !== 'function') return null;
+    try {
+      return await cleanup({ targetPath: file.path });
+    } catch (error) {
+      console.error('[video-margin] deleted course asset cleanup failed', error);
+      return null;
+    }
   }
 
   /**
@@ -866,6 +918,16 @@ class VideoMarginPlugin extends Plugin {
         return true;
       },
     });
+    this.addCommand({
+      id: 'rewrite-course',
+      name: '精简重写本课笔记（全篇总结、重查配图并清理附件）',
+      checkCallback: (checking) => {
+        const file = this.reviewTargetFile() || this.app.workspace.getActiveFile();
+        if (!file || file.extension !== 'md') return false;
+        if (!checking) void this.rewriteCourseNote(file);
+        return true;
+      },
+    });
     this.addCommand({ id: 'toggle-timeline', name: '切换课程笔记时间轴显示', callback: () => this.toggleTimelineInActiveEditor() });
     this.addCommand({ id: 'open-semantic-timeline', name: '打开本课程的语义时间轴', checkCallback: when((_, view) => this.openSemanticTimeline(view)) });
     // 2.0: manually drain pending jobs. Never auto-run on vault open, to avoid spending quota.
@@ -1071,8 +1133,10 @@ class VideoMarginPlugin extends Plugin {
       const events = ['dom-ready', 'did-navigate', 'did-navigate-in-page'];
       const update = () => {
         const session = this.sessions.get(view.leaf?.id);
+        this.guestSurfaces?.invalidate(guest);
         if (session) this.invalidateGuestGlass(session);
         this.sync();
+        void this.refreshWebviewSurfaces({ force: true });
       };
       for (const event of events) guest.addEventListener(event, update);
       this.viewerListeners.set(guest, () => {
@@ -1081,6 +1145,36 @@ class VideoMarginPlugin extends Plugin {
     }
     for (const [guest, remove] of this.viewerListeners) {
       if (!active.has(guest)) { remove(); this.viewerListeners.delete(guest); }
+    }
+  }
+
+  /**
+   * Probe open Web Viewer guests for a visible HTML5 video.
+   *
+   * This is the single visibility gate for webview toolbars, including Bilibili:
+   * no `<video>` on screen means no toolbar; any site with one becomes eligible.
+   */
+  async refreshWebviewSurfaces({ force = false } = {}) {
+    if (!this.guestSurfaces || this.unloading) return;
+    let leaves = [];
+    try { leaves = this.app.workspace.getLeavesOfType('webviewer') || []; }
+    catch (error) {
+      console.warn('[video-margin] webview scan failed', error);
+      return;
+    }
+    for (const leaf of leaves) {
+      const view = leaf?.view;
+      const guest = view?.containerEl?.querySelector?.('webview');
+      if (!guest || !guest.isConnected) continue;
+      const previous = this.guestSurfaces.state(guest);
+      const next = await this.guestSurfaces.probe(guest, { force });
+      if (this.unloading || !guest.isConnected) continue;
+      if (!sameSurface(previous, next)) {
+        this.sync();
+      } else if (next.visible) {
+        const session = this.sessions.get(view.leaf?.id);
+        if (session?.bar?.isConnected) this.alignBarToPicture(session);
+      }
     }
   }
 
@@ -1377,6 +1471,7 @@ class VideoMarginPlugin extends Plugin {
         s.fitRaf = requestAnimationFrame(() => {
           s.fitRaf = null;
           this.fitBar(s);
+          this.alignBarToPicture(s);
           this.applyGlass(s);
         });
       });
@@ -1488,52 +1583,73 @@ class VideoMarginPlugin extends Plugin {
     if (s.bar.parentElement !== slot) slot.append(s.bar);
     s.overLight = !host.ownerDocument.body.classList.contains('theme-dark');
     s.bar.dataset.overLight = s.overLight ? '1' : '0';
-    this.alignBarToPicture(s);
     this.fitBar(s);
+    this.alignBarToPicture(s);
   }
 
   /**
-   * Place the toolbar at the top edge of the actual video image, not of view-content.
+   * Place the toolbar over the visible video picture, not over the pane chrome.
    *
-   * Why this is required (measured on device, with numbers):
-   *   the video element is 656x680 showing a 640x360 source, so object-fit: contain leaves 156 px bars above and below.
-   *   The real image therefore sits at y=246..615 while the toolbar is pinned at y=84..128:
-   *   they do not overlap at all. Refraction samples the white background or black bars,
-   *   so the canvas draws but no refraction is visible and the user still sees a white capsule.
-   *
-   * This is the final reason ordinary blur passed for Liquid Glass: not a missing refraction algorithm,
-   * but nothing to refract.
-   *
-   * Only for local <video> elements; webview content already fills its capture area.
-   * Clamp to the slot bounds so dragging never pushes the toolbar out of sight.
+   * Local videos use the element box with object-fit letterboxing removed; Web Viewer
+   * guests use the video picture rect reported by WebviewSurfaceTracker. Clamp to the
+   * slot so a narrow split pane never pushes the toolbar out of sight.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
     if (!bar) return;
-    const video = s.view?.containerEl?.querySelector?.('video');
-    if (!video) {
-      // Webview case: clear any inline position left by the local-video path and restore the CSS top
-      if (bar.style.top) bar.style.removeProperty('top');
+    const slot = bar.parentElement;
+    if (!slot) { this.clearBarAnchor(bar); return; }
+    const slotRect = slot.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect?.() || { width: 0, height: 0 };
+    const barWidth = barRect.width || bar.offsetWidth || 0;
+    const barHeight = barRect.height || bar.offsetHeight || 0;
+    if (!(slotRect.width > 0 && slotRect.height > 0 && barWidth > 0 && barHeight > 0)) {
+      this.clearBarAnchor(bar);
       return;
     }
-    const slot = bar.parentElement;
-    if (!slot) return;
-    const videoRect = video.getBoundingClientRect();
-    const slotRect = slot.getBoundingClientRect();
-    if (!videoRect.height || !slotRect.height) return;
+    let pictureRect = null;
+    const video = s.view?.containerEl?.querySelector?.('video');
+    if (video) {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        const natural = this.naturalPictureRect(video, video.getBoundingClientRect());
+        if (natural && natural.width > 0 && natural.height > 0) pictureRect = natural;
+      }
+    } else {
+      const guest = s.view?.containerEl?.querySelector?.('webview');
+      const surface = this.guestSurfaces?.state(guest);
+      const guestRect = guest?.getBoundingClientRect?.();
+      if (surface?.visible && surface.picture && guestRect && guestRect.width > 0 && guestRect.height > 0) {
+        const scaleX = surface.viewport?.width > 0 ? guestRect.width / surface.viewport.width : 1;
+        const scaleY = surface.viewport?.height > 0 ? guestRect.height / surface.viewport.height : scaleX;
+        pictureRect = {
+          left: guestRect.left + surface.picture.left * scaleX,
+          top: guestRect.top + surface.picture.top * scaleY,
+          width: surface.picture.width * scaleX,
+          height: surface.picture.height * scaleY,
+        };
+      }
+    }
+    const anchor = pictureRect
+      ? computeOverlayAnchor({ pictureRect, slotRect, barWidth, barHeight, inset: 10 })
+      : null;
+    if (!anchor) { this.clearBarAnchor(bar); return; }
+    bar.style.top = `${anchor.top}px`;
+    bar.style.left = `${anchor.left}px`;
+    bar.dataset.anchored = '1';
+    if (s.bar?.dataset && !video) {
+      const guest = s.view?.containerEl?.querySelector?.('webview');
+      const surface = this.guestSurfaces?.state(guest);
+      if (surface && surface.onScreen === false) bar.dataset.surface = 'hidden';
+      else delete bar.dataset.surface;
+    }
+  }
 
-    const natural = this.naturalPictureRect(video, videoRect);
-    if (!natural) return;
-
-    // Target: land the toolbar just inside the image top so the whole warp sample stays on the picture.
-    const inset = 10;
-    const desiredViewportY = natural.top + inset;
-    // Convert to an offset relative to the slot (the positioning context)
-    const top = Math.round(desiredViewportY - slotRect.top);
-    // Clamp inside the slot; otherwise overflow clips it or it floats over unrelated content
-    const maxTop = Math.max(0, Math.round(slotRect.height - bar.getBoundingClientRect().height - 2));
-    const clamped = Math.max(0, Math.min(top, maxTop));
-    bar.style.top = `${clamped}px`;
+  clearBarAnchor(bar) {
+    if (!bar) return;
+    bar.style.removeProperty('top');
+    bar.style.removeProperty('left');
+    bar.dataset.anchored = '0';
+    if (bar.dataset) delete bar.dataset.surface;
   }
 
   /**
@@ -1674,7 +1790,6 @@ class VideoMarginPlugin extends Plugin {
       s[captureKey] = s.glassCapture = capture;
       return;
     }
-    if (!this.playerCapture.trustedGuest(guest)) return;
     if (guest.ownerDocument.defaultView.matchMedia('(prefers-reduced-transparency: reduce)').matches) return;
     // Same as the local-video branch: the toolbar is always visible and the bar is the default target,
     // so never fall back to plain CSS blur just because the pointer is not hovering.
@@ -2040,16 +2155,18 @@ class VideoMarginPlugin extends Plugin {
       // settings.noteBindings may be missing in old configs; Object.hasOwn(undefined) throws,
       // and this is only a label prediction, so it must never interrupt startup.
       const bindings = this.settings?.noteBindings || {};
-      const hasExplicit = Object.hasOwn(bindings, key);
+      const explicitCandidate = Object.hasOwn(bindings, key) && typeof bindings[key] === 'string'
+        ? bindings[key].trim()
+        : '';
+      const explicitPath = this.media.isUsableNotePath?.(explicitCandidate) === false ? '' : explicitCandidate;
+      const hasExplicit = Boolean(explicitPath);
       if (hasExplicit && app.vault.getFileByPath(bindings[key] || '')?.extension === 'md') return false;
       const cached = this.media.noteBindings?.get?.(key);
       if (cached && app.vault.getFileByPath(cached.path) === cached) return false;
       if (this.settings?.autoCreateNotes) {
         const files = app.vault.getMarkdownFiles();
-        const exact = files.filter((file) => {
-          const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-          return this.media.noteKey({ video: fm?.video || fm?.media || fm?.src }) === key;
-        });
+        const exact = files.filter((file) => this.media.isUsableNotePath?.(file.path) !== false
+          && this.media.noteIdentityFromFrontmatter(file) === key);
         // Keep in step with noteFileFor: with no candidates and no name collision, create automatically without asking.
         // Without the notePathCollision check the label would promise auto-create while the code opens the picker.
         if (!exact.length && !this.media.notePathCollision(meta)) return false;
@@ -2080,7 +2197,10 @@ class VideoMarginPlugin extends Plugin {
       if (courseTitle) chosenMeta = { ...chosenMeta, courseTitle };
     }
     const file = await this.media.noteFileFor(view, { choose, meta: chosenMeta });
-    if (!file || this.media.identity(this.media.meta(view)) !== key) return null;    const binding = { key, meta, file, cues: [], subtitleStatus: 'loading' };
+    if (!file || this.media.identity(this.media.meta(view)) !== key) return null;
+    // Keep the resolved API title and course name on the live binding so subtitles,
+    // outline prompts and persisted jobs see the same names used for the note path.
+    const binding = { key, meta: chosenMeta, file, cues: [], subtitleStatus: 'loading' };
     // Category/uploader/description decide between knowledge notes and record notes; missing values do not block follow.
     binding.videoMeta = this.media.videoMeta ? this.media.videoMeta(view, meta) : Promise.resolve(null);
     binding.subtitles = (this.settings.useSubtitles ? this.media.cues(view, meta) : Promise.resolve([]))
@@ -2124,6 +2244,7 @@ class VideoMarginPlugin extends Plugin {
       if (list.length) {
         binding.cues = list;
         binding.subtitleStatus = cues.status || 'available';
+        void this.primeCourseOutline(binding);
       } else {
         binding.subtitleStatus = cues.status || 'empty';
       }
@@ -2163,6 +2284,11 @@ class VideoMarginPlugin extends Plugin {
   }
 
   tick() {
+    const now = Date.now();
+    if (now - (this.lastSurfaceProbeAt || 0) >= 500) {
+      this.lastSurfaceProbeAt = now;
+      void this.refreshWebviewSurfaces();
+    }
     // On first open of a webviewer the <webview> may appear after the workspace event;
     // relying on active-leaf-change/layout-change would miss it and the page would show no orb.
     // A bounded rescan every 1.5 s closes the gap and costs nothing once the toolbar exists.
@@ -2185,36 +2311,20 @@ class VideoMarginPlugin extends Plugin {
         .catch((error) => this.reportFollow(s, { error }))
         .finally(() => { s.lastSampleAttemptAt = Date.now(); });
     }
-    // Glass refraction follows the video frame instead of sampling once.
-    //
-    // Two real cases must be covered:
-    //   1. reused views do not rerun mount(), so one capture at mount time is not enough;
-    //   2. playback keeps changing, so a single sample leaves the glass on the first frame -
-    //      edges and image misalign, which looks like fake glass (device test:
-    //      video time moved from 2.5 s to 5.0 s while refraction pixels stayed identical).
-    //
-    // Throttle to one sample every 500 ms and redraw only during playback: a paused frame does not change,
-    // so redrawing earns nothing and wastes CPU plus pixel-capture work.
+    // Re-anchor in every visual style; video metadata, pane size and page scroll all move the picture.
+    for (const s of this.sessions.values()) {
+      if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
+      this.alignBarToPicture(s);
+    }
+    // Glass refraction follows the video frame instead of sampling once; throttle to 500 ms and pause with the video.
     if (this.settings.style === 'liquid') {
       for (const s of this.sessions.values()) {
         if (!s.bar?.isConnected || s.bar.getBoundingClientRect().width <= 0) continue;
         const video = s.view?.containerEl?.querySelector?.('video');
         const guest = s.view?.containerEl?.querySelector?.('webview');
-        /*
-         * Recompute layout alignment on every sample, not only inside applyLayout.
-         *
-         * Device test: object-fit: contain bars are known only after the video metadata loads,
-         * the image top moved from the container top down to y=245, while applyLayout ran before metadata existed,
-         * so videoHeight was 0 and alignment was skipped with no retry mechanism afterwards.
-         * The toolbar stayed at y=84 (container top), refraction sampled white, and the canvas drew nothing visible.
-         */
-        if (video && video.videoHeight > 0) this.alignBarToPicture(s);
-        // Local video: refresh only during playback; keep the current canvas while paused or when no video exists.
         if (video && (video.paused || video.ended)) {
           if (s.barWarp?.querySelector?.('canvas')) continue;
         }
-        // A webview has no reliable playback signal, and redrawing every tick would keep capturing frames at real cost;
-        // keep 'an existing canvas means already painted' and let hover/panel paths update it.
         if (!video && guest && s.barWarp?.querySelector?.('canvas')) continue;
         this.refreshGuestGlass(s);
       }
@@ -2440,25 +2550,42 @@ class VideoMarginPlugin extends Plugin {
    */
   primeCourseOutline(binding) {
     const coordinator = this.pipeline2?.coordinator;
-    if (!coordinator || typeof coordinator.primeCourseOutline !== 'function') return null;
-    const cues = Array.isArray(binding?.cues) ? binding.cues : [];
-    if (cues.length < 20) return null;
-    let task = null;
-    try {
-      task = Promise.resolve(binding?.videoMeta)
-        .catch(() => null)
-        .then((videoMeta) => coordinator.primeCourseOutline({
-          courseId: String(binding?.key || '').split('#')[0],
-          rows: cues,
-          title: binding?.meta?.title || '',
-          videoMeta,
-        }));
-      if (task && typeof task.catch === 'function') {
-        task.catch((error) => this.notifyError('生成课程大纲', error, '不影响继续跟随'));
+    if (!coordinator || typeof coordinator.primeCourseOutline !== 'function' || !binding) return null;
+    if (binding.outlinePrimingTask) return binding.outlinePrimingTask;
+    const task = (async () => {
+      let cues = Array.isArray(binding.cues) ? binding.cues : [];
+      // Subtitle CDN/player can fail transiently; keep retrying while the video is open
+      // instead of permanently caching an empty outline for a course that does have subtitles.
+      for (let attempt = 0; this.settings.useSubtitles && cues.length < 20 && attempt < 3; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200));
+        try {
+          this.media.subtitleRequests?.delete?.(binding.key);
+          const view = this.viewOfBinding(binding);
+          if (!view) break;
+          const resolved = await this.media.cues(view, binding.meta);
+          cues = L.dedupeCues(resolved);
+          binding.cues = cues;
+          binding.subtitleStatus = resolved.status || (cues.length ? 'available' : 'empty');
+          binding.subtitleAttemptedAt = Date.now();
+        } catch (error) {
+          binding.subtitleStatus = 'error';
+        }
       }
-    } catch (error) {
+      if (cues.length < 20) return null;
+      const videoMeta = await Promise.resolve(binding.videoMeta).catch(() => null);
+      return coordinator.primeCourseOutline({
+        courseId: String(binding?.key || '').split('#')[0],
+        rows: cues,
+        title: binding?.meta?.title || '',
+        videoMeta,
+      });
+    })().catch((error) => {
       this.notifyError('生成课程大纲', error, '不影响继续跟随');
-    }
+      return null;
+    }).finally(() => {
+      if (binding.outlinePrimingTask === task) binding.outlinePrimingTask = null;
+    });
+    binding.outlinePrimingTask = task;
     return task;
   }
 
@@ -2468,7 +2595,7 @@ class VideoMarginPlugin extends Plugin {
    * The subtitle endpoint may be slow or fail, so bound the wait: continue without an outline
    * rather than leaving 'start follow' stuck in preparation forever.
    */
-  async waitForOutlineReady(binding, timeoutMs = 20000) {
+  async waitForOutlineReady(binding, timeoutMs = 45000) {
     if (!binding) return;
     const timeout = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await Promise.race([
@@ -3009,11 +3136,84 @@ ${payload}`;
     }
     await this.writeCourseFrontmatter(file, result);
     const assetResult = await this.finalizeCourseAssetsSafely(file);
+    await this.generateAndSaveCourseSummary(file, { binding: this.followForFile(file)?.binding || null, reason: 'complete', quiet });
     if (!quiet) new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
     if (!quiet && assetResult.failed?.length) new Notice(`课程完成，${assetResult.failed.length} 个附件未能处理`, 8000);
     if (!quiet && assetResult.attachmentPath) new Notice('课程图片附件索引已更新', 5000);
     this.sync();
     return result;
+  }
+
+  /**
+   * Generate and write one managed whole-course summary from the complete subtitle archive.
+   * Runs at natural playback end and after manual completion; a summary failure never fabricates success
+   * or overwrites the existing live notes. Repeated triggers replace only the managed summary block.
+   */
+  async generateAndSaveCourseSummary(file, { binding = null, reason = 'ended', quiet = false } = {}) {
+    if (!file || file.extension !== 'md') return { ok: false, reason: '目标不是课程笔记' };
+    const coordinator = this.pipeline2?.coordinator;
+    if (!coordinator || typeof coordinator.synthesizeCourseSummary !== 'function'
+      || typeof this.noteLedger?.commit !== 'function' || typeof this.updateNote !== 'function') {
+      return { ok: false, reason: '全课总结能力未就绪' };
+    }
+    this.summaryTasks ||= new Map();
+    if (this.summaryTasks.has(file.path)) return this.summaryTasks.get(file.path);
+    const task = (async () => {
+      const raw = await this.readNote(file);
+      const frontmatterIdentity = /^video-margin-(?:note|source):\s*"?([^"\n]+)"?\s*$/m.exec(raw)?.[1] || '';
+      const identity = String(binding?.key || frontmatterIdentity || '').trim();
+      const courseId = identity.split('#')[0];
+      if (!courseId) return { ok: false, reason: '缺少课程身份，无法对应完整字幕' };
+      let outline = coordinator.outlineCache?.get?.(courseId) || '';
+      if (!outline && coordinator.outlinePersistence?.load) {
+        try {
+          const saved = await coordinator.outlinePersistence.load(courseId);
+          if (saved?.text) outline = saved.text;
+        } catch (_) { /* outline is optional for synthesis */ }
+      }
+      const rows = Array.isArray(binding?.cues) ? binding.cues : [];
+      const result = await coordinator.synthesizeCourseSummary({
+        targetPath: file.path,
+        title: binding?.meta?.title || file.basename || '',
+        courseId,
+        outline,
+        rows,
+        existingMarkdown: raw,
+      });
+      if (!result.ok) {
+        this.lastCourseSummary = { targetPath: file.path, ok: false, reason: result.reason, atMs: Date.now(), trigger: reason };
+        if (!quiet) new Notice(`自动总结未写入：${this.short(result.reason)}`, 9000);
+        return result;
+      }
+      await this.noteLedger.commit(
+        () => file.path,
+        () => this.readNote(file),
+        async (before, after) => {
+          if (typeof this.backupNote === 'function') await this.backupNote(file, before, true);
+          await this.updateNote(file, before, after);
+        },
+        (latest) => {
+          const text = courseSummaryLib.upsertCourseSummary(latest, result.markdown);
+          return text === latest ? null : { text, segments: [], blocks: [] };
+        },
+      );
+      this.lastCourseSummary = {
+        targetPath: file.path, ok: true, chars: result.markdown.length, attempts: result.attempts,
+        promptVersion: result.promptVersion, trigger: reason, atMs: Date.now(),
+      };
+      if (!quiet) new Notice(`全课总结已写入笔记 · ${result.markdown.length} 字`, 8000);
+      return result;
+    })();
+    this.summaryTasks.set(file.path, task);
+    try {
+      return await task;
+    } catch (error) {
+      this.lastCourseSummary = { targetPath: file.path, ok: false, reason: String(error?.message || error), atMs: Date.now(), trigger: reason };
+      if (!quiet) new Notice(`自动总结失败：${this.short(error)}`, 9000);
+      return { ok: false, reason: String(error?.message || error) };
+    } finally {
+      if (this.summaryTasks.get(file.path) === task) this.summaryTasks.delete(file.path);
+    }
   }
 
   /** Write frontmatter atomically; overwrite only plugin-owned fields and keep user properties and tags. */
@@ -3040,6 +3240,196 @@ ${payload}`;
       if (!tags.includes('已完成')) tags.push('已完成');
       frontmatter.tags = tags;
     });
+  }
+
+  /**
+   * Recrop one historical embedded figure from its original frame as a complete content band.
+   * Uses the existing visual coordinator/asset store so new image paths stay plugin-managed.
+   */
+  async recropCompleteFrame(job, frame) {
+    const bridge = this.pipeline2?.coordinator?.visualBridge;
+    if (!bridge?.visualCoordinator || typeof bridge.extractLayouts !== 'function' || typeof bridge.materializePlanned !== 'function') return null;
+    try {
+      const bundle = { frames: [frame] };
+      const analyzed = await bridge.extractLayouts(bundle, {});
+      const plan = await bridge.visualCoordinator.plan(job, bundle, {
+        layouts: analyzed?.layouts || {}, evidence: analyzed?.evidence || {}, preferCompleteFrame: true,
+      });
+      const materialized = await bridge.materializePlanned(job, plan, {
+        courseKey: job.courseAssetKey || 'unknown-course', bundle, allowLargeFallback: true,
+      });
+      return materialized?.assets?.[0] || null;
+    } catch (error) {
+      console.warn('[video-margin] rewrite recrop failed', error?.message || error);
+      return null;
+    }
+  }
+
+  /**
+   * Collect figures already embedded in the note, map them back to source frames from the job ledger,
+   * and recrop video crops as complete content bands. External/manual images remain as they are.
+   */
+  async collectRewriteFigures(file, raw, jobs) {
+    const links = [...new Set([...String(raw).matchAll(/!\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g)].map((match) => match[1].trim()))];
+    const assetIndex = new Map();
+    for (const job of jobs) {
+      const visuals = [...(job?.draft?.visualAssets || []), ...(job?.visualDiagnostics?.assets || [])];
+      for (const asset of visuals) {
+        if (!asset?.path) continue;
+        const key = String(asset.path).replace(/\\/g, '/');
+        if (!assetIndex.has(key)) assetIndex.set(key, { asset, job });
+      }
+    }
+    const recropCache = new Map();
+    const figures = [];
+    for (const link of links) {
+      const resolved = this.app.vault.getAbstractFileByPath(link)
+        || this.app.metadataCache?.getFirstLinkpathDest?.(link, file.path)
+        || this.app.vault.getFirstLinkpathDest?.(link, file.path)
+        || null;
+      let finalPath = resolved?.path || link.replace(/\\/g, '/');
+      if (!this.app.vault.getAbstractFileByPath(finalPath)) continue;
+      const record = assetIndex.get(finalPath);
+      let caption = '';
+      if (record) {
+        const { asset, job } = record;
+        caption = asset.alt || asset.relatedTopic || '课程配图';
+        if (asset.source === 'video_crop' && asset.evidenceId) {
+          const frame = (job?.evidence?.bundle?.frames || []).find((item) => item.evidenceId === asset.evidenceId) || null;
+          if (frame) {
+            const cacheKey = frame.path || frame.evidenceId;
+            if (!recropCache.has(cacheKey)) recropCache.set(cacheKey, await this.recropCompleteFrame(job, frame));
+            const recropped = recropCache.get(cacheKey);
+            if (recropped?.path) finalPath = recropped.path;
+          }
+        }
+      } else {
+        const escaped = link.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const match = new RegExp(`!\\[\\[${escaped}(?:\\|[^\\]]+)?\\]\\]\\s*\\n\\*([^\\n]+)\\*`).exec(raw);
+        caption = match?.[1] || '课程配图';
+      }
+      if (!this.app.vault.getAbstractFileByPath(finalPath)) continue;
+      if (figures.some((figure) => figure.path === finalPath)) continue;
+      figures.push({
+        index: figures.length + 1,
+        path: finalPath,
+        caption: String(caption || '课程配图').replace(/\s+/g, ' ').slice(0, 160),
+      });
+    }
+    return figures;
+  }
+
+  /** After rewrite, remove generated course attachments not referenced by this or any other note. */
+  async cleanupCourseAttachmentsAfterRewrite(file, markdown) {
+    const jobs = await this.pipeline2?.jobStore?.all?.() || [];
+    const keys = [...new Set(jobs.filter((job) => job.targetPath === file.path).map((job) => job.courseAssetKey).filter(Boolean))];
+    const fullPaths = new Set();
+    const baseNames = new Set();
+    const collect = (text) => {
+      for (const match of String(text || '').matchAll(/!\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g)) {
+        const path = match[1].trim().replace(/\\/g, '/');
+        fullPaths.add(path);
+        baseNames.add(path.split('/').pop());
+      }
+      for (const match of String(text || '').matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) {
+        const path = match[1].trim().replace(/\\/g, '/');
+        fullPaths.add(path);
+        baseNames.add(path.split('/').pop());
+      }
+    };
+    collect(markdown);
+    for (const other of this.app.vault.getMarkdownFiles?.() || []) {
+      if (other.path === file.path) continue;
+      try { collect(await this.app.vault.read(other)); } catch (_) { /* an unreadable other note must not authorize deletion */ baseNames.add('*'); }
+    }
+    const removed = [];
+    const failed = [];
+    for (const key of keys) {
+      const dir = `Video Notes/_assets/${key}`;
+      const folder = this.app.vault.getAbstractFileByPath(dir);
+      for (const child of [...(folder?.children || [])]) {
+        if (!child?.path || !/^(?:png|jpe?g|webp|wav|ogg|m4a|mp3)$/i.test(child.extension || '')) continue;
+        const full = child.path.replace(/\\/g, '/');
+        if (fullPaths.has(full) || baseNames.has(child.name)) continue;
+        try {
+          if (typeof this.app.vault.delete === 'function') await this.app.vault.delete(child, true);
+          else await this.app.vault.adapter.remove(full);
+          removed.push(full);
+        } catch (error) {
+          failed.push({ path: full, reason: error?.message || String(error) });
+        }
+      }
+    }
+    return { removed, failed };
+  }
+
+  /**
+   * Manual button workflow: regenerate a concise whole-course note from full subtitles,
+   * reuse/recrop embedded figures as complete slides, then clean unreferenced attachments.
+   * Never runs automatically on old notes.
+   */
+  async rewriteCourseNote(file) {
+    if (!file || file.extension !== 'md') return { ok: false, reason: '请先打开一篇课程笔记' };
+    const activeFollow = this.followers ? this.followForFile?.(file) : null;
+    if (activeFollow) { new Notice('这堂课正在跟随记录，请先停止跟随再精简重写。', 7000); return { ok: false, reason: '正在跟随' }; }
+    const coordinator = this.pipeline2?.coordinator;
+    if (!coordinator || typeof coordinator.synthesizeCourseRewrite !== 'function'
+      || typeof this.noteLedger?.commit !== 'function' || typeof this.updateNote !== 'function') {
+      new Notice('精简重写能力未就绪，请检查插件加载状态。', 8000);
+      return { ok: false, reason: '重写能力未就绪' };
+    }
+    this.rewriteTasks ||= new Map();
+    if (this.rewriteTasks.has(file.path)) { new Notice('这篇笔记正在精简重写中…', 5000); return this.rewriteTasks.get(file.path); }
+    const task = (async () => {
+      try {
+        const raw = await this.readNote(file);
+        const frontmatterBlock = /^---\n[\s\S]*?\n---\n?/.exec(raw)?.[0] || '';
+        const identity = /^video-margin-(?:note|source):\s*"?([^"\n]+)"?\s*$/m.exec(raw)?.[1] || '';
+        const courseId = String(identity).trim().split('#')[0];
+        if (!courseId) throw new Error('笔记缺少视频身份，无法匹配完整字幕');
+        const jobs = await this.pipeline2?.jobStore?.all?.() || [];
+        const targetJobs = jobs.filter((job) => job.targetPath === file.path);
+        let outline = coordinator.outlineCache?.get?.(courseId) || '';
+        if (!outline && coordinator.outlinePersistence?.load) {
+          try { outline = (await coordinator.outlinePersistence.load(courseId))?.text || ''; } catch (_) { /* outline optional */ }
+        }
+        new Notice('精简重写：正在整理全篇…', 6000);
+        const figures = await this.collectRewriteFigures(file, raw, targetJobs);
+        const result = await coordinator.synthesizeCourseRewrite({
+          targetPath: file.path, title: file.basename || '', courseId, outline, rows: [], existingMarkdown: raw, figures,
+        });
+        if (!result.ok) throw new Error(result.reason || '重写未产出可用内容');
+        const body = courseRewriteLib.renderRewriteWithFigures(result.markdown, figures);
+        const next = `${frontmatterBlock.trimEnd()}${frontmatterBlock ? '\n\n' : ''}## 全课总结\n\n${body}\n`;
+        await this.noteLedger.commit(
+          () => file.path,
+          () => this.readNote(file),
+          async (before, after) => {
+            if (typeof this.backupNote === 'function') await this.backupNote(file, before, true);
+            await this.updateNote(file, before, after);
+          },
+          (latest) => {
+            if (latest !== raw) throw new Error('笔记在重写期间已改变，请重试');
+            return { text: next, segments: [], blocks: [] };
+          },
+        );
+        new Notice('精简重写：全篇已写入，正在清理附件…', 5000);
+        const cleanup = await this.cleanupCourseAttachmentsAfterRewrite(file, next);
+        this.lastCourseRewrite = {
+          targetPath: file.path, ok: true, chars: result.markdown.length, attempts: result.attempts,
+          promptVersion: result.promptVersion, figures: figures.length, removed: cleanup.removed.length,
+          cleanupFailed: cleanup.failed.length, atMs: Date.now(),
+        };
+        new Notice(`精简重写完成 · ${result.markdown.length} 字 · 保留 ${figures.length} 张配图 · 清理 ${cleanup.removed.length} 个旧附件`, 10000);
+        return { ok: true, ...result, figures: figures.length, cleanup };
+      } catch (error) {
+        this.lastCourseRewrite = { targetPath: file.path, ok: false, reason: String(error?.message || error), atMs: Date.now() };
+        new Notice(`精简重写未完成：${this.short(error)}`, 10000);
+        return { ok: false, reason: String(error?.message || error) };
+      }
+    })();
+    this.rewriteTasks.set(file.path, task);
+    try { return await task; } finally { if (this.rewriteTasks.get(file.path) === task) this.rewriteTasks.delete(file.path); }
   }
 
   async finalizeCourseAssetsSafely(file) {
@@ -3089,14 +3479,18 @@ ${payload}`;
         new Notice(`课程未标记完成：还有 ${outcome.pending} 段未能保存${reason}`, 9000);
         return;
       }
+      let result = null;
       for (let i = 0; i < 30; i += 1) {
         if (this.unloading) return;
-        const result = await this.evaluateCourseCompletion(file, { timeline: snapshot });
+        result = await this.evaluateCourseCompletion(file, { timeline: snapshot });
         if (!result) return;
         if (result.courseCompleted) {
           await this.writeCourseFrontmatter(file, result);
           const assetResult = await this.finalizeCourseAssetsSafely(file);
+          const summary = await this.generateAndSaveCourseSummary(file, { binding: follow.binding, reason: 'ended', quiet: true });
           new Notice(`课程已完成 · 下次复习 ${reviewDueFrom()}`, 8000);
+          if (summary.ok) new Notice(`全课总结已写入笔记 · ${summary.markdown.length} 字`, 8000);
+          else new Notice(`完成状态已写入；自动总结未生成：${this.short(summary.reason)}`, 9000);
           if (assetResult.failed?.length) new Notice(`课程完成，${assetResult.failed.length} 个附件未能处理`, 8000);
           if (assetResult.attachmentPath) new Notice('课程图片附件索引已更新', 5000);
           // Completion must leave the session in a terminal state: otherwise the bar stays on 'waiting to record'
@@ -3106,19 +3500,40 @@ ${payload}`;
           return;
         }
         if (result.noteStatus === NOTE_STATUS.FAILED || result.jobs?.blocked > 0) {
-          new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
-          return;
+          break;
         }
         // With no pending segments, waiting longer cannot complete: low coverage, reaching the end, or cancelled segments
         // are deterministic outcomes, so report the real reason immediately instead of spinning for 60 s and saying 'still processing'.
         // Capture persistence has settled (the barrier passed), so any pending here is generation-pump progress.
         if (!(result.jobs?.pending > 0)) {
-          new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
-          return;
+          break;
         }
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
-      new Notice('课程已自然播完，但仍有片段在处理中；完成后可再次运行「标记本课程完成」。', 9000);
+      const naturalEnded = snapshot?.naturallyEnded === true;
+      let summary = null;
+      // Blocked live segments (cost cap, duplicate-quality block) must not suppress the final
+      // synthesis: the subtitle archive covers the whole lesson even when some live jobs stopped.
+      if (naturalEnded && result) {
+        summary = await this.generateAndSaveCourseSummary(file, { binding: follow.binding, reason: 'ended', quiet: true });
+      }
+      if (result.noteStatus === NOTE_STATUS.FAILED || result.jobs?.blocked > 0) {
+        new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
+      } else if (!(result.jobs?.pending > 0)) {
+        new Notice(`课程未标记完成：${completionBlockedReason(result)}`, 9000);
+      } else {
+        new Notice('课程已自然播完，但仍有片段在处理中；完成后可再次运行「标记本课程完成」。', 9000);
+      }
+      if (summary?.ok) {
+        new Notice(`全课总结已写入笔记 · ${summary.markdown.length} 字`, 8000);
+        this.finishFollowSession(follow, '已自动总结');
+      } else if (summary && !summary.ok) {
+        new Notice(`自动总结未写入：${this.short(summary.reason)}`, 9000);
+        if (naturalEnded) this.finishFollowSession(follow, '已播完');
+      } else if (naturalEnded && !(result.jobs?.pending > 0) && result.noteStatus !== NOTE_STATUS.FAILED) {
+        this.finishFollowSession(follow, '已播完');
+      }
+      this.sync();
     } catch (error) {
       if (!this.unloading) new Notice(`完成判定失败：${this.short(error)}`, 8000);
     }

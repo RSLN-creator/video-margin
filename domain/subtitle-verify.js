@@ -92,8 +92,12 @@ function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds
   let bestMatches = 0;
   let bestTitle = '';
   for (const candidate of candidates) {
-    const tokens = informativeTitleTokens(candidate);
-    let matches = 0;
+      const tokens = informativeTitleTokens(candidate);
+      // A two-character episode title yields a single informative token.
+      // Requiring two matches from one token would reject every correct subtitle track for that episode.
+      if (!tokens.length) continue;
+      const required = Math.min(minMatches, tokens.length);
+      let matches = 0;
     for (const token of tokens) {
       if (haystack.includes(token)) matches += 1;
     }
@@ -101,7 +105,7 @@ function subtitleBelongsToVideo(cues, { title = '', titles = [], durationSeconds
       bestMatches = matches;
       bestTitle = candidate;
     }
-    if (matches >= minMatches) {
+        if (matches >= required) {
       return { ok: true, reason: '', matches, msRatio, matchedTitle: candidate };
     }
   }

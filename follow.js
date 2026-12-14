@@ -9,6 +9,9 @@ const NEW_SCENE_AREA = 0.055;
 const STABLE_SCENE_AREA = 0.025;
 // Allow the observed intermediate transition frame to settle.
 const SCENE_TRANSITION_SECONDS = 1.5;
+/** Players may pause just before duration without emitting HTMLMediaElement.ended; two consecutive samples confirm it. */
+const END_FALLBACK_TOLERANCE_MS = 1500;
+const END_FALLBACK_SAMPLES = 2;
 
 
 const DEFAULT_INTERVAL_SECONDS = 45;
@@ -73,6 +76,7 @@ class FollowSession {
     this.timeline = new MediaTimeline();
     this.onEnded = typeof onEnded === 'function' ? onEnded : null;
     this.endedNotified = false;
+    this.endFallbackStreak = 0;
     this.idleWaiters = [];
     this.stallError = null;
     this.disposed = false;
@@ -108,20 +112,33 @@ class FollowSession {
       // A new part or video is another course; the previous segment already
       // notified ended, so the flag must not carry over.
       this.endedNotified = false;
+      this.endFallbackStreak = 0;
     }
     if (Number.isFinite(frame.duration) && frame.duration > 0) {
       this.timeline.durationMs = Math.round(frame.duration * 1000);
     }
+    const tMs = Math.max(0, Math.round(frame.t * 1000));
+    const nearEnd = this.timeline.durationMs > 0 && tMs >= this.timeline.durationMs - END_FALLBACK_TOLERANCE_MS;
+    const fallbackEligible = !frame.ended && !frame.playing && !frame.seeking
+      && !this.timeline.seekPending && nearEnd;
+    this.endFallbackStreak = fallbackEligible ? (this.endFallbackStreak || 0) + 1 : 0;
+    const fallbackEnded = !frame.ended && this.endFallbackStreak >= END_FALLBACK_SAMPLES;
+    const effectiveEnded = Boolean(frame.ended || fallbackEnded);
     const step = this.timeline.push({
-      tMs: Math.max(0, Math.round(frame.t * 1000)),
+      tMs,
       playing: Boolean(frame.playing),
       seeking: Boolean(frame.seeking),
-      ended: Boolean(frame.ended),
+      ended: effectiveEnded,
       rate: frame.rate,
       wallClockMs: Number.isFinite(frame.wallClockMs) ? frame.wallClockMs : Date.now(),
     });
+    step.ended = Boolean(step.ended || fallbackEnded);
+    step.endedByFallback = fallbackEnded;
     if (step.ended && this.timeline.naturallyEnded && !this.endedNotified) {
       this.endedNotified = true;
+      // Capture now: if the next episode autoplays before persistence finishes, the
+      // timeline fingerprint reset would otherwise erase this finished episode's snapshot.
+      const completedSnapshot = this.completionSnapshot();
       // Wait until the last segment is **actually persisted** before notifying the host.
       //
       // This used to be queueMicrotask: that only guarantees ordering after the
@@ -145,7 +162,7 @@ class FollowSession {
       // settle is enqueued and drain is running.
       queueMicrotask(() => {
         void this.whenIdle()
-          .then((outcome) => this.onEnded?.(this.completionSnapshot(), outcome))
+          .then((outcome) => this.onEnded?.(completedSnapshot, outcome))
           .catch((error) => this.report({ error }));
       });
     }
@@ -229,7 +246,8 @@ class FollowSession {
         return;
       }
       this.report({ position: frame.t, duration: frame.duration, playing: frame.playing });
-      this.recordTimeline(frame);
+      const timelineStep = this.recordTimeline(frame);
+      const endedNow = Boolean(frame.ended || timelineStep?.ended);
       const previous = this.previous;
       this.previous = { t: frame.t, src: frame.src, wall: performance.now() };
       const elapsed = previous ? (this.previous.wall - previous.wall) / 1000 : 0;
@@ -238,7 +256,7 @@ class FollowSession {
         await this.resetAudio();
         if (frame.seeking || this.stopped) return;
       }
-      if (!frame.playing && !frame.ended && !force) {
+      if (!frame.playing && !endedNow && !force) {
         if (this.window) {
           this.window.candidate = null;
           this.window.transitionAt = undefined;
@@ -247,7 +265,7 @@ class FollowSession {
         return;
       }
       if (!this.window) {
-        if (frame.ended && !force) return;
+        if (endedNow && !force) return;
         this.window = { binding: this.binding, first: frame, last: frame, firstImage: frame.dataUrl ? frame : undefined };
       }
       const window = this.window;
@@ -287,7 +305,7 @@ class FollowSession {
         window.firstImage ??= frame;
         window.lastImage = frame;
       }
-      if (force || frame.ended) this.settle(force ? 'manual' : 'ended');
+      if (force || endedNow) this.settle(force ? 'manual' : 'ended');
       else if (frame.t - window.first.t >= recordInterval(this.intervalSeconds())) {
         if (!this.settle('interval')) return;
         this.window = { binding: this.binding, first: frame, last: frame, firstImage: frame.dataUrl ? frame : undefined };

@@ -156,12 +156,6 @@ const DEFAULTS = {
   followScroll: true,
   noteBindings: {},
   noteFolder: 'Video Notes',
-  /**
-   * Attachment cleanup after a course note completes. `cleanup` removes only
-   * unreferenced generated images/audio; `retain-index` also writes an
-   * attachment index note. Default cleanup keeps the vault bounded.
-   */
-  courseAssetRetention: 'cleanup',
   /** Note filename template. Empty uses the video title by default. See logic.NOTE_NAME_PLACEHOLDERS for supported placeholders. */
   noteNameTemplate: '',
   /** Multipart ownership: per-part creates one note per video part (default, matching existing vaults); per-course uses one note for the whole course. */
@@ -196,7 +190,11 @@ const DEFAULTS = {
   imageSearchPersonalStudy: false,
   // Automatically accept external images only from sources with verifiable licenses; personal-study exceptions require an explicit setting.
   externalImagePolicy: 'whitelist',
-  // Course cleanup only removes files that are not referenced by any Vault note.
+  /**
+   * Attachment cleanup after a course note completes. `cleanup` removes the managed
+   * attachment index and unreferenced generated images/audio while preserving links
+   * used by notes; `retain-index` keeps course visuals and writes an index note.
+   */
   courseAssetRetention: 'cleanup',
   externalImageWhitelist: [
     'commons.wikimedia.org',

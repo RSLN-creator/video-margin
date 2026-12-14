@@ -27,6 +27,7 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `follow.test.cjs` | 播放区间、暂停/跳播、换页边界 |
 | `follow-persist-queue.test.cjs` | **采集不丢段**：持久化失败保留队列、硬上限暂停采样、卸载先刷盘再释放 pipeline |
 | `course-asset-retention.test.cjs` | 课程完成后只清理未引用资产，保留模式生成可重复更新的图片索引 |
+| `course-lifecycle.test.cjs` | 删除课程笔记会清除绑定键（不再留下 null 墓碑）、释放无引用插件附件与托管附件索引，并保护其他笔记引用和待恢复证据；旧 null 绑定不阻塞新建 |
 | `start-follow-ux.test.cjs` | 启动时用户看得懂的文案，取消后能重试 |
 | `review-cards-entry.test.cjs` | 生成/打开复习卡真实入口；重新生成时逐卡保留 SR 到期注释，不重复累加 |
 | `home-view.test.cjs` | Home 最近写入只显示 Pipeline 最新已提交记录；最近课程提供生成/打开复习入口；本地视频恢复点经版本/路径校验，暂停保存、结束清除，缺失文件不显示假入口 |
@@ -44,6 +45,8 @@ A+B 是主体；C 只允许用于"行为测试表达不出来"的结构事实；
 | `logic.test.cjs` | 时间轴、条目解析、Markdown 拼接等纯函数 |
 | `note-naming.test.cjs` | 命名规则：模板占位符、非法字符、多P归属、撞名不静默 |
 | `course-folder-template.test.cjs` | 目录模板 `{{course}}` 在建笔记时展开成真实课程名；写入路径与碰撞判定用同一个解析器；缺课程名时兜底不留占位符 |
+| `course-title.test.cjs` | B 站合集、多 P、付费课程标题解析；分 P 标题独立缓存；接口失败回退不污染缓存；解析结果随绑定与任务传入生成链路 |
+| `webview-surface.test.cjs` | Web Viewer 仅在可见 HTML5 视频上显示工具栏（不限 B 站），锚点随视频画面更新；非 B 站采集走同一快照脚本；液态折射画布不依赖悬停；其他网页视频链接校验 |
 | `cards.test.cjs` | 卡片稳定身份/章节元数据；旧卡唯一匹配迁移 ID 并保留原 SR 排期，歧义/变题不猜测；危险字符与 marker 碰撞防护 |
 | `context-rebuild.test.cjs` | 从正文重建上下文；真实笔记垃圾卡回归；独立公式只恢复显式符号/条件/推导，公式问答匹配，跨章节同式保留不同上下文 |
 | `study-units.test.cjs` | 上下文→复习单元：保留 course/section/concept/parent/unit ID 与 firstSeen/lastSeen 毫秒；章节稳定 ID、显式父子关系消歧；空内容丢弃、去重、截断优先例题 |

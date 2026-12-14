@@ -6,7 +6,7 @@
  * The regression this guards:
  * the coverage ledger is append-only and `findCovering()` only compares time ranges, so once a note was
  * deleted (or renamed, or cleared) the ledger kept reporting `covered` for that interval forever.
- * The user got "这一段已经记过，本次重播不重复写入" while the vault no longer contained the text, and
+ * The user saw the "already recorded, replay not written" notice while the vault no longer contained the text, and
  * re-watching the video could never restore it.
  *
  * The fix confirms the target note still exists before honouring a `covered` decision. These tests drive

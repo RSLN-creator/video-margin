@@ -175,6 +175,171 @@ test('自然结束后自动写完成状态', async () => {
   assert.equal(frontmatter.watch_coverage, 96.67);
 });
 
+test('自然播完后自动把全课总结写入笔记顶部，保留已有随堂笔记', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  const original = '---\nvideo: https://www.bilibili.com/cheese/play/ep1658778\nvideo-margin-note: "bilibili:cheese:ep1658778"\n---\n\n## 随堂笔记\n\n已有的推导与例题笔记。\n';
+  let content = original;
+  let seen = null;
+  const file = { path: TARGET, extension: 'md', basename: '反馈' };
+  const follow = {
+    binding: { file, key: 'bilibili:cheese:ep1658778', meta: { title: '反馈' }, cues: [{ startMs: 0, text: '反馈' }] },
+    completionSnapshot: () => timeline(),
+  };
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    unloading: false,
+    settings: { courseAssetRetention: 'cleanup' },
+    followers: new Set([follow]),
+    pipeline2: {
+      jobStore: { all: async () => [job(JOB_STATUS.COMMITTED)] },
+      coordinator: {
+        outlineCache: new Map([['bilibili:cheese:ep1658778', '- **反馈的判断**']]),
+        synthesizeCourseSummary: async (args) => {
+          seen = args;
+          return {
+            ok: true, attempts: 1, promptVersion: 'course-summary/1',
+            markdown: `### 反馈的概念\n\n${'反馈信号削弱净输入时为负反馈。'.repeat(12)}`,
+          };
+        },
+      },
+    },
+    app: {
+      fileManager: { processFrontMatter: async (_file, fn) => { frontmatter = {}; fn(frontmatter); } },
+    },
+    readNote: async () => content,
+    backupNote: async () => {},
+    updateNote: async (_file, _raw, next) => { content = next; },
+    noteLedger: {
+      commit: async (_path, read, write, prepare) => {
+        const raw = await read();
+        const operation = prepare(raw);
+        if (!operation) return false;
+        await write(raw, operation.text);
+        return true;
+      },
+    },
+    sync: () => {},
+    short: (error) => String(error?.message || error),
+  });
+  await plugin.handleFollowEnded(follow, timeline());
+  assert.ok(frontmatter, '完成属性仍应写入');
+  assert.equal(frontmatter.course_status, 'completed');
+  assert.ok(seen, '自然结束必须触发全课总结');
+  assert.equal(seen.courseId, 'bilibili:cheese:ep1658778');
+  assert.match(seen.outline, /反馈的判断/);
+  assert.ok(content.indexOf('## 全课总结') < content.indexOf('## 随堂笔记'));
+  assert.match(content, /### 反馈的概念/);
+  assert.match(content, /已有的推导与例题笔记/);
+  assert.equal(plugin.lastCourseSummary.ok, true);
+});
+
+test('播完时部分分段被费用上限阻塞，仍会用完整字幕生成全课总结且不谎报完成', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  let frontmatter = null;
+  let content = '---\nvideo-margin-note: "bilibili:cheese:ep1658778"\n---\n\n## 随堂笔记\n\n已写入的前半段。\n';
+  let summaryCalled = 0;
+  const file = { path: TARGET, extension: 'md', basename: '反馈' };
+  const follow = {
+    binding: { file, key: 'bilibili:cheese:ep1658778', meta: { title: '反馈' }, cues: [] },
+    completionSnapshot: () => timeline(),
+  };
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    unloading: false,
+    settings: {},
+    followers: new Set([follow]),
+    pipeline2: {
+      jobStore: { all: async () => [job(JOB_STATUS.COMMITTED), job(JOB_STATUS.BLOCKED)] },
+      coordinator: {
+        outlineCache: new Map(),
+        outlinePersistence: { load: async () => ({ text: '- **反馈**' }) },
+        synthesizeCourseSummary: async () => {
+          summaryCalled += 1;
+          return { ok: true, attempts: 1, markdown: `### 全课核心\n\n${'反馈与瞬时极性法的核心结论。'.repeat(12)}` };
+        },
+      },
+    },
+    app: {
+      fileManager: { processFrontMatter: async (_file, fn) => { frontmatter = {}; fn(frontmatter); } },
+    },
+    readNote: async () => content,
+    backupNote: async () => {},
+    updateNote: async (_file, _raw, next) => { content = next; },
+    noteLedger: {
+      commit: async (_path, read, write, prepare) => {
+        const raw = await read();
+        const operation = prepare(raw);
+        if (!operation) return false;
+        await write(raw, operation.text);
+        return true;
+      },
+    },
+    sync: () => {},
+    short: (error) => String(error?.message || error),
+  });
+  await plugin.handleFollowEnded(follow, timeline());
+  assert.equal(summaryCalled, 1);
+  assert.equal(frontmatter, null, '存在 blocked 分段时不得把课程写成 completed');
+  assert.match(content, /## 全课总结/);
+  assert.match(content, /### 全课核心/);
+  assert.equal(plugin.lastCourseSummary.ok, true);
+});
+
+test('精简重写按钮流程：先写全篇重写与配图，再清理未引用附件', async () => {
+  const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
+  const { PluginClass } = loadSettingTab();
+  const raw = '---\nvideo-margin-note: "bilibili:cheese:ep1658778"\n---\n\n## 随堂笔记\n\n旧的重复草稿。\n';
+  let content = raw;
+  const order = [];
+  const file = { path: TARGET, extension: 'md', basename: '反馈' };
+  const plugin = Object.create(PluginClass.prototype);
+  Object.assign(plugin, {
+    unloading: false,
+    settings: {},
+    app: { workspace: { getActiveFile: () => file } },
+    pipeline2: {
+      jobStore: { all: async () => [{ targetPath: TARGET, courseAssetKey: 'c' }] },
+      coordinator: {
+        outlineCache: new Map([['bilibili:cheese:ep1658778', '- **反馈**']]),
+        synthesizeCourseRewrite: async (args) => {
+          assert.equal(args.courseId, 'bilibili:cheese:ep1658778');
+          assert.equal(args.rows.length, 0, '字幕由 coordinator 从完整归档读取');
+          order.push('rewrite');
+          return { ok: true, attempts: 1, promptVersion: 'course-rewrite/1', markdown: `### 反馈的定义\n\n${'反馈量削弱净输入时为负反馈。'.repeat(8)}\n\n### 例题一\n\n{{figure:1}}\n\n${'反馈系数由反馈网络决定。'.repeat(8)}` };
+        },
+      },
+    },
+    readNote: async () => content,
+    backupNote: async () => { order.push('backup'); },
+    updateNote: async (_file, _before, next) => { order.push('write'); content = next; },
+    noteLedger: {
+      commit: async (_path, read, write, prepare) => {
+        const latest = await read();
+        const operation = prepare(latest);
+        if (!operation) return false;
+        await write(latest, operation.text);
+        return true;
+      },
+    },
+    collectRewriteFigures: async () => [{ index: 1, path: 'Video Notes/_assets/c/full-slide.png', caption: '例题一完整电路图' }],
+    cleanupCourseAttachmentsAfterRewrite: async (_file, markdown) => { order.push('cleanup'); assert.match(markdown, /full-slide\.png/); return { removed: ['old-frame.jpg'], failed: [] }; },
+    short: (error) => String(error?.message || error),
+  });
+  const result = await plugin.rewriteCourseNote(file);
+  assert.equal(result.ok, true);
+  assert.deepEqual(order, ['rewrite', 'backup', 'write', 'cleanup'], '顺序必须是全篇重写写入后再清理附件');
+  assert.match(content, /^---\nvideo-margin-note:/);
+  assert.match(content, /## 全课总结/);
+  assert.match(content, /!\[\[Video Notes\/_assets\/c\/full-slide\.png\]\]/);
+  assert.match(content, /例题一完整电路图/);
+  assert.doesNotMatch(content, /旧草稿/);
+  assert.equal(plugin.lastCourseRewrite.ok, true);
+  assert.equal(plugin.lastCourseRewrite.removed, 1);
+});
+
 test('frontmatter 写入保留用户属性，并补完成状态/下次复习/已完成标签', async () => {
   const { loadSettingTab } = require('./helpers/settings-sandbox.cjs');
   const { PluginClass } = loadSettingTab();

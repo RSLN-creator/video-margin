@@ -252,7 +252,8 @@ class PlayerCapture {
 
   async snapshot(view, options, contents) {
     const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return null;
+    // The media-view layer only mounts a toolbar for a visible HTML5 video. Do not
+    // gate capture on the Bilibili hostname: the same sampler works in other guests.
     const data = webview
       ? await webview.executeJavaScript(`(${playerSnapshot})(document,{...${JSON.stringify(options)},describe:(function(){const isBlankCanvas=(${isBlankCanvas});return (${describeFrame});})(),startAudio:(${startAudio})})`)
       : playerSnapshot(view.containerEl, { ...options, describe: describeFrame, startAudio });
@@ -284,7 +285,6 @@ class PlayerCapture {
 
   audio(view, from, end, reset = false) {
     const webview = this.webview(view);
-    if (webview && !this.trustedGuest(webview)) return Promise.resolve(null);
     return webview
       ? webview.executeJavaScript(`(${readAudio})(document,${Number(from)},${Number(end)},${Boolean(reset)})`)
       : Promise.resolve(readAudio(view.containerEl, from, end, reset));

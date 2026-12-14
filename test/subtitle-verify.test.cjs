@@ -126,3 +126,12 @@ test('空字幕直接判失败', () => {
   assert.equal(subtitleBelongsToVideo([], { title: TITLE, durationSeconds: DURATION }).ok, false);
   assert.equal(subtitleBelongsToVideo(null, { title: TITLE, durationSeconds: DURATION }).ok, false);
 });
+
+test('两字的分集标题只有一个有效词元时，命中该词元即可通过归属核验', () => {
+  const cues = mk(['各位同学大家好', '这次课我们来讲讲反馈', '负反馈会削弱净输入'], 1143);
+  const good = subtitleBelongsToVideo(cues, { title: '反馈', durationSeconds: 1143 });
+  assert.equal(good.ok, true, good.reason);
+  assert.equal(good.matches, 1);
+  const bad = subtitleBelongsToVideo(mk(['最近一周的行情', '我们下期再见'], 1143), { title: '反馈', durationSeconds: 1143 });
+  assert.equal(bad.ok, false);
+});

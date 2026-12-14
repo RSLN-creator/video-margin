@@ -51,6 +51,63 @@ function mimeOfBuffer(buffer) {
  * Request an image only when genuine visual evidence materially improves understanding or recall; one image per segment is usually sufficient.
  */
 const MAX_VISUAL_REQUESTS_PER_SEGMENT = 1;
+/** Fallback crops covering most of the source frame are uncropped screenshots, not useful teaching figures. */
+const MAX_FALLBACK_CROP_AREA = 0.65;
+
+const EXTERNAL_QUERY_HINTS = Object.freeze([
+  ['瞬时极性法', 'negative feedback amplifier'],
+  ['功率放大', 'power amplifier circuit'],
+  ['差分放大', 'differential amplifier circuit'],
+  ['负反馈', 'negative feedback amplifier'],
+  ['正反馈', 'positive feedback amplifier'],
+  ['运算放大器', 'operational amplifier circuit'],
+  ['电流镜', 'current mirror circuit'],
+  ['镜像电流源', 'current mirror circuit'],
+  ['场效应管', 'MOSFET circuit'],
+  ['三极管', 'BJT transistor circuit'],
+  ['晶体管', 'transistor circuit'],
+  ['共射', 'common emitter amplifier'],
+  ['共集', 'common collector amplifier'],
+  ['共基', 'common base amplifier'],
+  ['逻辑门', 'logic gate circuit'],
+  ['特性曲线', 'characteristic curve'],
+  ['电路图', 'circuit diagram'],
+  ['电路', 'circuit diagram'],
+  ['波形', 'waveform diagram'],
+  ['符号', 'symbol diagram'],
+]);
+
+/** Pick a concise English query for Commons; explicit model searchQuery always wins. */
+function deriveExternalSearchQuery(request) {
+  const explicit = String(request?.searchQuery || '').trim();
+  if (explicit && /[A-Za-z]{3,}/.test(explicit)) return explicit.slice(0, 120);
+  const alt = String(request?.alt || '').trim();
+  if (alt && /[A-Za-z]{4,}/.test(alt) && !/[\u3400-\u9fff]/.test(alt)) return alt.slice(0, 120);
+  const combined = [request?.relatedTopic, request?.purpose, alt].map((value) => String(value || '')).join(' ');
+  const hints = [];
+  for (const [term, query] of EXTERNAL_QUERY_HINTS) {
+    if (!combined.includes(term)) continue;
+    if (!hints.some((hint) => hint.includes(query) || query.includes(hint))) hints.push(query);
+    if (hints.length >= 2) break;
+  }
+  if (hints.length) return hints.join(' ').slice(0, 120);
+  const candidates = [request?.relatedTopic, alt, request?.purpose]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  return candidates.find((value) => /[A-Za-z]{3,}/.test(value)) || candidates[0] || '';
+}
+
+const PPT_PROBLEM_PATTERN = /(例题|习题|练习|原题|题目|题干|考题|试题|例\s*[一二三四五六七八九十\d]|PPT|课件|problem|example|exercise)/i;
+
+/**
+ * PPT problem figures are evidence of the actual question: keep the complete slide
+ * content band instead of replacing it with a generic licensed picture.
+ */
+function isPptProblemRequest(request) {
+  if (!request || typeof request !== 'object') return false;
+  if (String(request.problemId || '').trim()) return true;
+  return PPT_PROBLEM_PATTERN.test([request.relatedTopic, request.purpose, request.alt].map((value) => String(value || '')).join(' '));
+}
 
 /** Result categories used by the UI and diagnostics. */
 const VISUAL_OUTCOME = Object.freeze({
@@ -318,6 +375,7 @@ class VisualPipelineBridge {
     let assets = [];
     let planInfo = null;
     let external = null;
+    const pptProblem = isPptProblemRequest(requests[0]);
     let layoutAnalyzedCount = 0;
     let layoutNotes = [];
     let materializeFailures = [];
@@ -367,13 +425,16 @@ class VisualPipelineBridge {
           signal,
           layouts,
           evidence,
+          preferCompleteFrame: pptProblem,
           semanticEnabled: this.semanticSelectionEnabled,
           semanticTarget,
           semanticSubtitles,
           maxSemanticCalls: 6,
         });
         planInfo.layoutNotes = notes;
-        const materialized = await this.materializePlanned(job, planInfo, { courseKey, bundle, signal });
+        const materialized = await this.materializePlanned(job, planInfo, {
+          courseKey, bundle, signal, allowLargeFallback: pptProblem,
+        });
         assets = materialized.assets;
         // One image per knowledge unit: when a segment accepts several candidates keep only the
         // highest score, otherwise the reader sees two or three near-identical board crops for one point.
@@ -416,6 +477,13 @@ class VisualPipelineBridge {
         })),
       materializeFailures,
       imageNecessity: necessity,
+      externalAttempt: external ? {
+        ok: external.ok === true,
+        reason: external.reason || '',
+        query: external.query || '',
+        provider: external.provider || null,
+        planner: external.planner || null,
+      } : null,
       assetRecords: assets.slice(0, 12).map((asset) => ({
         path: asset.path, assetId: asset.assetId, source: asset.source, kind: asset.kind,
         evidenceId: asset.evidenceId, atMs: asset.atMs,
@@ -749,12 +817,9 @@ class VisualPipelineBridge {
     const first = (requests || []).find((request) => request && typeof request === 'object');
     // Prefer the query term that contains Latin letters: Commons finds almost nothing for Chinese topics.
     // The model is told to put an English term in alt (3.22.2); older data falls back to the topic.
-    const candidates = [first?.relatedTopic, first?.alt, first?.purpose]
-      .map((value) => String(value || '').trim())
-      .filter(Boolean);
-    let query = candidates.find((value) => /[A-Za-z]{3,}/.test(value)) || candidates[0] || '';
+    let query = deriveExternalSearchQuery(first);
     if (!query) {
-      return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词' };
+      return { ok: false, assets: [], reason: '视觉需求里没有可用于检索的主题词', query: '' };
     }
     const topicKey = this.topicKeyOf(null, draft, requests);
     // The planner decides whether to search and what to search for. If it cannot produce a decision, preserve the historical behavior and search using the original request,
@@ -774,7 +839,7 @@ class VisualPipelineBridge {
           planner = { need: plan.need === true, query: plan.query || '', reason: plan.reason || '', existingCount: existing.length };
           // The original video already covers the topic or the segment is a formula derivation: skip web search and record the reason in diagnostics.
           if (!planner.need) {
-            return { ok: false, assets: [], reason: planner.reason || '图片规划判定不需要外部图', planner };
+            return { ok: false, assets: [], reason: planner.reason || '图片规划判定不需要外部图', planner, query };
           }
           if (planner.query) query = planner.query;
         }
@@ -784,7 +849,7 @@ class VisualPipelineBridge {
       }
     }
     if (!courseKey) {
-      return { ok: false, assets: [], reason: '缺少课程资产身份，无法确定图片落盘目录', planner };
+      return { ok: false, assets: [], reason: '缺少课程资产身份，无法确定图片落盘目录', planner, query };
     }
     try {
       const result = await this.externalImages.resolve({
@@ -800,7 +865,7 @@ class VisualPipelineBridge {
       if (!result || result.ok !== true) {
         const firstReject = Array.isArray(result?.rejected) ? result.rejected[0] : null;
         const detail = firstReject?.reason ? `（${String(firstReject.reason).slice(0, 200)}）` : '';
-        return { ok: false, assets: [], reason: `${result?.reason || '外部图片解析未产出可用资产'}${detail}`, planner };
+        return { ok: false, assets: [], reason: `${result?.reason || '外部图片解析未产出可用资产'}${detail}`, planner, query, provider: result?.provider || null };
       }
       // Preserve the exact request topic on this processing copy. External image titles may be in English
       // and may not contain the original search terms; the embedder must match deterministically by the requested topic rather than guessing from title similarity.
@@ -809,22 +874,23 @@ class VisualPipelineBridge {
         ok: true,
         assets: assets.slice(0, 1).map((asset) => ({ ...asset, relatedTopic: String(first?.relatedTopic || first?.alt || query).trim() || query })),
         planner,
+        query,
+        provider: result.provider || null,
       };
     } catch (error) {
       // Network access is optional for this layer and must not block a commit when it fails, but the failure must be recorded.
       this.report(error);
-      return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}`, planner };
+      return { ok: false, assets: [], reason: `外部图片检索抛错：${error?.message ?? error}`, planner, query };
     }
   }
 
   /**
    * Whether to try an external image first.
    *
-   * Only generic visual objects (device symbols, typical circuits, waveforms)
-   * search externally first. Requests tied to an example, problem number,
-   * handwriting, derivation, or signal-path drawing keep the classroom frame,
-   * because an external image cannot contain this lesson's numbering, red-pen
-   * corrections, or derivation order.
+   * PPT problem figures (problemId or explicit problem wording) stay in the
+   * classroom slide so the complete question and circuit are preserved.
+   * Explanation-style visual requests prefer licensed external sources first,
+   * then fall back to a classroom crop.
    */
   shouldTryExternalFirst(request) {
     const text = [request?.relatedTopic, request?.alt, request?.purpose]
@@ -832,9 +898,7 @@ class VisualPipelineBridge {
       .filter(Boolean)
       .join(' ');
     if (!text) return false;
-    const classroomSpecific = /板书|手写|例题|原题|题目|题号|第\s*\d+\s*页|推导|公式|解法|练习|画法|原图|通路|课件|PPT/i;
-    const genericVisual = /电路|符号|器件|波形|结构|原理|示意|schematic|circuit|symbol|diagram|waveform/i;
-    return genericVisual.test(text) && !classroomSpecific.test(text);
+    return !isPptProblemRequest(request);
   }
 
   /**
@@ -850,7 +914,7 @@ class VisualPipelineBridge {
    * The defect was found in the actual app because unit-test doubles returned planned directly and masked the mismatch.
    * Accept both shapes now to prevent silent failure if one side renames the field again.
    */
-  async materializePlanned(job, planInfo, { courseKey, bundle, signal }) {
+  async materializePlanned(job, planInfo, { courseKey, bundle, signal, allowLargeFallback = false }) {
     const planned = Array.isArray(planInfo?.frames)
       ? planInfo.frames
       : (Array.isArray(planInfo?.planned) ? planInfo.planned : []);
@@ -875,6 +939,14 @@ class VisualPipelineBridge {
         // materialize may return one asset or an array; accept both shapes without guessing their meaning.
         const produced = Array.isArray(result) ? result : (result?.assets ?? (result?.ok ? [result.asset] : []));
         for (const item of produced) {
+          const fallback = item?.provenance?.fallback;
+          const fallbackArea = Number(item?.provenance?.fallbackArea);
+          if (item && item.path && fallback && Number.isFinite(fallbackArea) && fallbackArea >= MAX_FALLBACK_CROP_AREA && !allowLargeFallback) {
+            const reason = `${fallback} 回退覆盖原帧 ${Math.round(fallbackArea * 100)}%，没有形成有效裁剪，不插入笔记`;
+            failures.push({ frameEvidenceId: frame.frameEvidenceId, atMs: frame.atMs, code: 'CROP_FALLBACK_TOO_LARGE', reason });
+            this.report(new Error(`帧 ${frame.frameEvidenceId} ${reason}`));
+            continue;
+          }
           if (item && item.path) assets.push(item);
         }
         if (Array.isArray(result?.failures)) {
@@ -935,4 +1007,4 @@ function buildPendingBlock(visual) {
   return '';
 }
 
-module.exports = { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock };
+module.exports = { VisualPipelineBridge, VISUAL_OUTCOME, buildPendingBlock, deriveExternalSearchQuery, isPptProblemRequest };

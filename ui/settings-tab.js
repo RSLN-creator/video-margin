@@ -659,9 +659,9 @@ class VMSettingTab extends PluginSettingTab {
     subSection('课后附件');
     new Setting(sectionContainer)
       .setName('课程完成后的附件')
-      .setDesc('默认清理未引用素材，保留模式会生成最终图片索引。')
+      .setDesc('清理会移除未引用素材与插件生成的附件索引；正文引用的图片保留。')
       .addDropdown((dropdown) => dropdown
-        .addOption('cleanup', '清理未引用素材（默认）')
+        .addOption('cleanup', '清理附件（保留引用，默认）')
         .addOption('retain-index', '保留附件并生成索引')
         .setValue(this.plugin.settings.courseAssetRetention === 'retain-index' ? 'retain-index' : 'cleanup')
         .onChange(async (value) => {

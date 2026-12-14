@@ -44,7 +44,7 @@ test('prompt 不再写着"暂不接受"外部图', () => {
 
 test('两种来源都用正向说明，不再要求先证明“没有图”才允许 external', () => {
   const text = promptText();
-  assert.match(text, /从本段真实画面截取/);
+  assert.match(text, /优先截取完整的题目、电路图、题干数据和标注/);
   assert.match(text, /许可明确的外部参考图/);
   assert.doesNotMatch(text, /不要滥用|本段确实没有|未开启联网搜图时不会执行/);
 });
@@ -59,4 +59,15 @@ test('JSON 示例里的 kind 是枚举而不是单个值', () => {
   // shaped like "kind": "video_crop" | "external"
   assert.ok(/"kind":\s*"video_crop"\s*\|\s*"external"/.test(text),
     'JSON 示例必须展示两种取值，否则模型会照抄单个值');
+});
+
+test('所有视觉需求外部优先并要求提供英文 searchQuery', () => {
+  const text = promptText();
+  assert.match(text, /讲解类的普通知识图（概念示意、器件符号、典型电路、通用波形）外部来源优先/);
+  assert.match(text, /"searchQuery"/);
+  assert.match(text, /每条视觉需求都必须填写英文 searchQuery/);
+  assert.match(text, /PPT 上的例题\/题目是原始题目依据，优先截取完整的题目、电路图、题干数据和标注/);
+  assert.match(text, /PPT 上的例题\/题目\/电路题：必须 kind=video_crop/);
+  assert.match(text, /严禁看图说话和素材旁白/);
+  assert.match(text, /不准用"左图／右图/);
 });

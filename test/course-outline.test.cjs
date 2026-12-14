@@ -142,3 +142,20 @@ test('输出里夹着说明文字时仍能抽出标题', () => {
   const messy = '好的，大纲如下：{"outline": [ {"title":"参考方向" , "points": ["p"]';
   assert.match(outline.formatOutline(messy), /参考方向/);
 });
+
+test('合法 JSON 包在 Markdown 代码围栏里也必须完整解析', () => {
+  const fenced = '```json\n' + JSON.stringify({
+    plan: { noteType: 'knowledge', organization: '按反馈类型' },
+    outline: [{ title: '反馈的基本概念', points: ['正反馈与负反馈'], startSec: 0, endSec: 80 }],
+  }) + '\n```';
+  const text = outline.formatOutline(fenced);
+  assert.match(text, /笔记类型：knowledge/);
+  assert.match(text, /\*\*反馈的基本概念\*\*/);
+});
+
+test('字幕足够但模型大纲失败时有非空兜底基线', () => {
+  const text = outline.fallbackOutline({ title: '反馈', rows });
+  assert.match(text, /反馈/);
+  assert.match(text, /\*\*反馈\*\*/);
+  assert.equal(outline.fallbackOutline({ title: '反馈', rows: rows.slice(0, 3) }), '');
+});

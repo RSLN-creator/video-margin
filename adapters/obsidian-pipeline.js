@@ -39,6 +39,8 @@ const {
   finalizeCourseAssets,
   collectReferencedAssetPaths,
   mergeManagedSection,
+  stripManagedSection,
+  attachmentNotePath,
   INDEX_START,
   INDEX_END,
 } = require('../application/course-asset-retention');
@@ -75,6 +77,7 @@ const JOB_STORE_FILE = 'job-store.json';
 const COVERAGE_FILE = 'coverage.json';
 const COURSE_TRANSCRIPT_DIR = 'course-transcripts';
 const COURSE_SEMANTIC_TIMELINE_DIR = 'course-semantic-timeline';
+const COURSE_OUTLINES_FILE = 'course-outlines.json';
 const ASSET_DIR = 'Video Notes/_assets';
 
 const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
@@ -468,6 +471,32 @@ function courseSemanticTimelinePath(dir, courseId) {
   return path.posix.join(dir, COURSE_SEMANTIC_TIMELINE_DIR, `${sha256(courseId)}.json`);
 }
 
+/** Persist one outline ledger keyed by video/course identity so restarts reuse the same baseline. */
+function obsidianOutlinePersistence(app, dir) {
+  const adapter = app.vault.adapter;
+  const file = path.posix.join(dir, COURSE_OUTLINES_FILE);
+  const readAll = async () => {
+    if (!(await adapter.exists(file))) return { version: 1, outlines: {} };
+    const parsed = JSON.parse(await adapter.read(file));
+    if (!parsed || typeof parsed !== 'object' || !parsed.outlines || typeof parsed.outlines !== 'object') {
+      throw new Error('课程大纲索引格式无效，拒绝覆盖原文件');
+    }
+    return parsed;
+  };
+  return {
+    async load(key) {
+      const data = await readAll();
+      return data.outlines[key] || null;
+    },
+    async save(record) {
+      const data = await readAll();
+      data.outlines[record.key] = record;
+      await ensureDir(adapter, dir);
+      await adapter.write(file, JSON.stringify(data));
+    },
+  };
+}
+
 /** Create course semantic-timeline storage independent of JobStore and the transcript archive. */
 function obsidianCourseSemanticTimelineStore(app, dir) {
   const adapter = app.vault.adapter;
@@ -498,6 +527,13 @@ function obsidianAssetStore(app, baseDir) {
     readBinary: async (p) => Buffer.from(await adapter.readBinary(p)),
     listDir: (p) => adapter.list(p),
     removePath: (p) => adapter.remove(p),
+    removeEmptyDir: async (p) => {
+      if (!(await adapter.exists(p))) return false;
+      const listing = await adapter.list(p);
+      if ((listing?.files?.length || 0) > 0) return false;
+      await adapter.rmdir(p, false);
+      return true;
+    },
     usedBytes: async () => {
       let total = 0;
       const walk = (folder) => {
@@ -512,6 +548,28 @@ function obsidianAssetStore(app, baseDir) {
     },
     baseDir,
   });
+}
+
+/**
+ * Delete or unwrap a plugin-generated attachment index, never a user-owned note.
+ * Returns { removed, stripped }: removed means the file was deleted; stripped keeps user prose.
+ */
+async function removeManagedAttachmentNote(app, attachmentPath) {
+  const existing = app.vault.getAbstractFileByPath(attachmentPath);
+  if (!existing) return { removed: false, stripped: false };
+  if (existing.extension !== 'md') return { removed: false, stripped: false };
+  const previous = await app.vault.read(existing);
+  const stripped = stripManagedSection(previous);
+  if (!stripped.managed) return { removed: false, stripped: false };
+  if (stripped.hasUserContent) {
+    await app.vault.modify(existing, stripped.text);
+    return { removed: false, stripped: true };
+  }
+  if (typeof app.vault.delete === 'function') await app.vault.delete(existing);
+  else if (typeof app.vault.trash === 'function') await app.vault.trash(existing, false);
+  else if (typeof app.vault.adapter?.remove === 'function') await app.vault.adapter.remove(attachmentPath);
+  else throw new Error('当前 Vault 不支持删除附件索引');
+  return { removed: true, stripped: false };
 }
 
 /**
@@ -573,6 +631,7 @@ async function finalizeObsidianCourseAssets({
     allJobs: jobs,
     referencedPaths: [...referenced],
     assetStore,
+    removeAttachmentNote: (attachmentPath) => removeManagedAttachmentNote(app, attachmentPath),
     upsertAttachmentNote: async (attachmentPath, section) => {
       const existing = app.vault.getAbstractFileByPath(attachmentPath);
       if (existing) {
@@ -593,6 +652,48 @@ async function finalizeObsidianCourseAssets({
         await app.vault.adapter.write(attachmentPath, mergeManagedSection('', section));
       }
     },
+  });
+}
+
+/**
+ * Release one deleted note's generated attachments without touching other notes' links.
+ *
+ * Pending jobs for the deleted path still protect their recoverable evidence; only
+ * committed visuals no longer referenced anywhere, the managed index, and empty dirs go.
+ */
+async function cleanupDeletedObsidianCourseArtifacts({
+  app, assetStore, jobStore, targetPath,
+} = {}) {
+  if (!targetPath || app.vault.getAbstractFileByPath(targetPath)) {
+    return { skipped: true, removed: [], failed: [], retained: [], attachmentPath: null };
+  }
+  const jobs = typeof jobStore?.all === 'function' ? await jobStore.all() : [];
+  const targetJobs = jobs.filter((job) => (job?.targetPath ?? job?.evidence?.targetPath) === targetPath);
+  const courseAssetKeys = [...new Set(targetJobs.map((job) => job.courseAssetKey).filter(Boolean))];
+  if (!courseAssetKeys.length) {
+    return { removed: [], failed: [], retained: [], attachmentPath: null };
+  }
+  const attachmentPath = attachmentNotePath(targetPath);
+  const resolvedLinks = {};
+  for (const [source, links] of Object.entries(app.metadataCache?.resolvedLinks || {})) {
+    if (source === targetPath || source === attachmentPath) continue;
+    resolvedLinks[source] = links;
+  }
+  const referenced = collectReferencedAssetPaths({
+    markdown: '',
+    markdownPath: targetPath,
+    assetDirectory: ASSET_DIR,
+    resolvedLinks,
+  });
+  return finalizeCourseAssets({
+    policy: 'cleanup',
+    courseAssetKeys,
+    targetPath,
+    jobs: [],
+    allJobs: jobs,
+    referencedPaths: [...referenced],
+    assetStore,
+    removeAttachmentNote: (candidate) => removeManagedAttachmentNote(app, candidate),
   });
 }
 
@@ -1053,6 +1154,7 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
     coverage,
     transcriptStore,
     semanticTimelineStore,
+    outlinePersistence: obsidianOutlinePersistence(app, stateDir),
     // ASR is the supported evidence source when subtitles are missing.
     transcriber: speechAdapter(getModel, obsidianReadBytes(app)),
     // Use the same codec implementation for audio persistence to keep the storage contract consistent.
@@ -1154,10 +1256,13 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
       coverage: path.posix.join(stateDir, COVERAGE_FILE),
       transcripts: path.posix.join(stateDir, COURSE_TRANSCRIPT_DIR),
       semanticTimeline: path.posix.join(stateDir, COURSE_SEMANTIC_TIMELINE_DIR),
+      outlines: path.posix.join(stateDir, COURSE_OUTLINES_FILE),
       assets: ASSET_DIR,
     },
     /** Retain or clean generated course attachments after a note completes. */
     finalizeCourseAssets: (args) => finalizeObsidianCourseAssets({ app, assetStore, jobStore, ...args }),
+    /** Release generated residue after the user deletes a course note. */
+    cleanupDeletedCourseAssets: (args) => cleanupDeletedObsidianCourseArtifacts({ app, assetStore, jobStore, ...args }),
     /** Recover interrupted state when the plugin loads; do not issue model requests implicitly. */
     resume: () => coordinator.resume(),
     /** Let the caller decide when to drain the queue so plugin startup does not spend API credits. */
@@ -1169,6 +1274,8 @@ function createPipeline2({ app, settings, getModel, onState = null, getPreferenc
 module.exports = {
   createPipeline2,
   finalizeObsidianCourseAssets,
+  cleanupDeletedObsidianCourseArtifacts,
+  removeManagedAttachmentNote,
   createVisualBridge,
   createExternalImageRuntime,
   vaultAllowed,
@@ -1176,6 +1283,7 @@ module.exports = {
   obsidianJobStore,
   obsidianAssetStore,
   obsidianCourseTranscriptStore,
+  obsidianOutlinePersistence,
   courseTranscriptArchivePath,
   obsidianCourseSemanticTimelineStore,
   courseSemanticTimelinePath,

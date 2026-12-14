@@ -1289,6 +1289,13 @@ button.vm-mini-switch::after {
   max-inline-size: calc(100% - 12px);
   pointer-events: auto;
 }
+.vm-toolbar-slot > .vm-bar[data-anchored="1"] {
+  justify-self: start;
+}
+.vm-toolbar-slot > .vm-bar[data-surface="hidden"] {
+  opacity: 0;
+  pointer-events: none;
+}
 .vm-toolbar-slot > .vm-panel {
   grid-column: 1;
   justify-self: center;
@@ -1383,7 +1390,8 @@ button.vm-mini-switch::after {
 .vm-panel { overflow: hidden; grid-template-rows: auto minmax(0, 1fr); }
 .vm-panel-settings { overflow: auto; min-block-size: 0; }
 .vm-glass-warp > canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; opacity: .42; }
-.vm-bar:not(:hover) .vm-glass-warp > canvas { visibility: hidden; }
+/* Refraction is sampled continuously while playing, not only while hovered. */
+.vm-bar .vm-glass-warp > canvas { visibility: visible; }
 /* Each surface filters the pixels already behind it. Keep controls above the optical layer. */
 :is(.vm-bar, .vm-panel)[data-style="liquid"] { background: transparent; }
 :is(.vm-bar, .vm-panel)[data-style="liquid"] > .vm-glass-warp {

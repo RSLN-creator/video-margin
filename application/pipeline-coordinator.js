@@ -18,6 +18,8 @@ const { retrieveRelevantTranscriptEvidence, isHistoricalEntry } = require('../do
 const { buildSemanticTimelineEntries } = require('../domain/semantic-timeline');
 const visualDiagnostics = require('./visual-diagnostics');
 const outlineLib = require('../ai/course-outline');
+const courseSummaryLib = require('../ai/course-summary');
+const courseRewriteLib = require('../ai/course-rewrite');
 const { dropExistingEmbeds } = require('../note/visual-embedder');
 const { findInFlightCovering, isInFlightJobStatus, uncoveredRanges } = require('../domain/coverage-index');
 const audioEvidenceLib = require('../domain/audio-evidence');
@@ -150,6 +152,63 @@ function titleFromMedia(media) {
   return tail;
 }
 
+const SCREEN_NARRATION_PATTERN = /(左图|右图|上图|下图|图中|画面中|画面里|画面显示|画面底部|画面切到|画面切换|画面给出|本段画面|本段字幕|截图中|本图中|两幅图|如图所示|见左图|见右图)/g;
+const META_BOILERPLATE_PATTERN = /(不新增正文|无关字幕说明|待核实事项|字幕(?:内容)?与.{0,16}无关|与.{0,12}(?:课程|模拟电子技术).{0,6}无关)/g;
+
+function normalizeQualityText(text) {
+  return String(text || '')
+    .replace(/!\[\[[^\]]*\]\]/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)、]\s*)/gm, '')
+    .replace(/[*_`~>#|]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/[，。；：、！？,.;:!?（）()"'“”‘’]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Find quality defects that must trigger a bounded rewrite before a draft may reach the note.
+ * This catches screen-position narration, subtitle/meta boilerplate, and paragraphs already in the note.
+ */
+function findDraftQualityIssues(draft, existingMarkdown = '') {
+  const markdown = String(draft?.markdown || '');
+  const issues = [];
+  const screenHits = [...new Set(markdown.match(SCREEN_NARRATION_PATTERN) || [])];
+  if (screenHits.length) issues.push(`出现看图说话/画面方位词：${screenHits.slice(0, 8).join('、')}`);
+  const metaHits = [...new Set(markdown.match(META_BOILERPLATE_PATTERN) || [])];
+  if (metaHits.length) issues.push(`出现无关字幕/待核实事项等元说明：${metaHits.slice(0, 6).join('、')}`);
+  if (/^#{1,6}\s*(?:待核实事项|无关字幕说明|待核实|无关内容)\s*$/m.test(markdown)) {
+    issues.push('出现空白或元说明章节标题');
+  }
+  const existing = new Set();
+  for (const block of String(existingMarkdown || '').split(/\n\s*\n/)) {
+    if (/^\s*(?:#|\$\$|>|\||!\[)/.test(block.trim())) continue;
+    const normalized = normalizeQualityText(block);
+    if (normalized.length >= 24) existing.add(normalized);
+  }
+  const seenDraft = new Set();
+  for (const block of markdown.split(/\n\s*\n/)) {
+    const trimmed = block.trim();
+    if (!trimmed || /^(?:#|\$\$|>|\||!\[)/.test(trimmed)) continue;
+    const normalized = normalizeQualityText(trimmed);
+    if (normalized.length < 24) continue;
+    if (existing.has(normalized)) {
+      issues.push(`正文与前文已有段落重复：${trimmed.slice(0, 40)}…`);
+      break;
+    }
+    if (seenDraft.has(normalized)) {
+      issues.push(`本段正文内部重复：${trimmed.slice(0, 40)}…`);
+      break;
+    }
+    seenDraft.add(normalized);
+  }
+  const claims = Array.isArray(draft?.uncertainClaims) ? draft.uncertainClaims : [];
+  const claimText = claims.map((item) => String(item?.claim || '')).join('\n');
+  const claimHits = [...new Set(claimText.match(SCREEN_NARRATION_PATTERN) || [])];
+  if (claimHits.length) issues.push(`待核实项仍以画面方位指代：${claimHits.slice(0, 6).join('、')}`);
+  return issues;
+}
+
 /**
  * @role Return the existing body from the managed lesson-notes section as no-rewrite context.
  * @scope Exclude frontmatter and unrelated user-authored sections from the prompt budget.
@@ -207,6 +266,8 @@ class PipelineCoordinator {
     this.ingestTail = Promise.resolve();
     /** Cache one course outline per course; cache an empty result after failure to avoid repeated model charges. */
     this.outlineCache = new Map();
+    /** Per-video/course outline diagnostics: pending | ready | fallback | skipped. */
+    this.outlineStatus = new Map();
     this.sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.onState = deps.onState || (() => {});
     this.onStateError = typeof deps.onStateError === 'function' ? deps.onStateError : null;
@@ -605,7 +666,7 @@ class PipelineCoordinator {
       if (decision && decision.status === 'covered') {
         // A coverage record only proves the interval was written once; it does not prove the content is still there.
         // The user can delete, rename, or clear the note, and this ledger is append-only, so it would keep
-        // suppressing the segment forever and report "已经记过" while the note no longer contains anything.
+        // suppressing the segment forever and reporting "already recorded" while the note is gone.
         // Confirm the target note still exists before suppressing; when it is gone, treat the segment as new so
         // the normal path can recreate the note and write it again. commitDraft() still blocks on a missing note,
         // so this can never write into a path that does not exist.
@@ -785,6 +846,9 @@ class PipelineCoordinator {
     };
     validateEvidenceBundle(bundle);
 
+    const mediaTitle = String(media?.title || '').trim();
+    const mediaCourseTitle = String(media?.courseTitle || '').trim();
+    const title = String(input.title || mediaCourseTitle || mediaTitle || '').trim();
     const job = {
       schemaVersion: 2,
       jobId,
@@ -797,6 +861,7 @@ class PipelineCoordinator {
       // Derive and persist the asset identity once; every later write (capture, crop, or external image) uses this directory key.
       // Do not derive it independently in each module, which can split one course across directories.
       courseAssetKey: courseKey,
+      ...(title ? { title } : {}),
       evidence: {
         bundle,
         subtitleIds: bundle.subtitles.map((c) => c.id),
@@ -1421,7 +1486,7 @@ class PipelineCoordinator {
     // The real follow path calls process() with only a signal, not a title.
     // A missing title would remove the course/part identity from the prompt and force the model to guess from subtitles.
     // Without the media-fingerprint fallback, the model would have to guess the course and part from subtitles.
-    const courseTitle = title || job.title || titleFromMedia(job.media) || '';
+    const courseTitle = title || job.media?.courseTitle || job.title || job.media?.title || titleFromMedia(job.media) || '';
     const view = courseContext ?? this.context.rebuildFromMarkdown(rawSnapshot);
     const contextSectionPath = Array.isArray(view?.currentSectionPath)
       ? view.currentSectionPath.filter((part) => typeof part === 'string' && part.trim()).slice(0, 8)
@@ -1620,6 +1685,7 @@ class PipelineCoordinator {
     try {
       generated = await this.generateWithRetry({
         job: generating, bundle: effectiveBundle, message, allowed, signal, preference, outputLanguage,
+        existingMarkdown: rawSnapshot || '',
       });
     } finally {
       this.generating -= 1;
@@ -1885,7 +1951,10 @@ class PipelineCoordinator {
       currentSectionId: courseContext?.currentSectionId ?? null,
     });
     const assembled = this.assembler.assembleBlock(normalized);
-    const merged = this.assembler.mergeIntoNote(raw, assembled);
+    const mergedRaw = this.assembler.mergeIntoNote(raw, assembled);
+    const merged = typeof this.assembler.collapseDuplicateHeadings === 'function'
+      ? this.assembler.collapseDuplicateHeadings(mergedRaw)
+      : mergedRaw;
     const check = this.assembler.validateAssembly(raw, merged);
     if (!check.ok) {
       return this.block(jobId, BLOCK_REASON.DRAFT_INVALID, `组装校验失败：${check.reason}`);
@@ -2042,7 +2111,14 @@ class PipelineCoordinator {
   primeCourseOutline({ courseId = '', rows = [], title = '', videoMeta = null } = {}) {
     const key = String(courseId || '').split('#')[0];
     if (!key) return null;
-    if (this.outlineCache?.has(key)) return null;
+    const cached = this.outlineCache?.get(key);
+    if (cached) return null;
+    if (this.outlineCache?.has(key) && !cached) {
+      // A previous attempt may have been skipped because subtitles had not arrived yet.
+      // Replace the empty cache entry once real cues are available.
+      if (!outlineLib.shouldBuildOutline(rows)) return null;
+      this.outlineCache.delete(key);
+    }
     this.outlinePriming ||= new Map();
     if (this.outlinePriming.has(key)) return this.outlinePriming.get(key);
     const task = this.buildCourseOutline({ rows, title, key, videoMeta }).catch(() => '').finally(() => {
@@ -2054,7 +2130,13 @@ class PipelineCoordinator {
 
   async buildCourseOutline({ rows, title = '', key = '', videoMeta = null, signal = null } = {}) {
     this.outlineCache ||= new Map();
-    if (this.outlineCache.has(key)) return this.outlineCache.get(key);
+    this.outlineStatus ||= new Map();
+    if (this.outlineCache.has(key)) {
+      const cached = this.outlineCache.get(key);
+      if (cached || !outlineLib.shouldBuildOutline(rows)) return cached;
+      // A skipped/empty result from an earlier subtitle failure must not pin the video to no outline.
+      this.outlineCache.delete(key);
+    }
     // Follow mode already plans the outline in the background from the whole-episode transcript. If a
     // segment run reaches this point first it would build a truncated outline from the first segment,
     // cache it, and permanently displace the whole-episode outline.
@@ -2070,26 +2152,70 @@ class PipelineCoordinator {
       }
       if (this.outlineCache.has(key)) return this.outlineCache.get(key);
     }
+    if (key && this.outlinePersistence && typeof this.outlinePersistence.load === 'function') {
+      try {
+        const saved = await this.outlinePersistence.load(key);
+        if (saved && saved.text && ['ready', 'fallback'].includes(saved.status)) {
+          this.outlineCache.set(key, saved.text);
+          this.outlineStatus.set(key, { ...saved, persistence: 'disk' });
+          return saved.text;
+        }
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
+    }
     if (!outlineLib.shouldBuildOutline(rows)) {
       this.outlineCache.set(key, '');
+      this.outlineStatus.set(key, { key, status: 'skipped', chars: 0, attempts: 0, reason: '字幕条数不足，无法生成大纲', updatedAtMs: Date.now() });
       return '';
     }
     let text = '';
-    try {
-      const response = await this.model.generate({
-        system: outlineLib.OUTLINE_SYSTEM,
-        message: outlineLib.buildOutlineMessage(rows, title, videoMeta),
-        images: [],
-        signal,
-      });
-      text = outlineLib.formatOutline(response?.raw, { title, videoMeta, rows });
-    } catch (error) {
-      // The outline is an enhancement only; continue without it after failure and retain diagnostics for troubleshooting.
-      this.stateErrors.push(error);
-      if (this.stateErrors.length > 20) this.stateErrors.shift();
-      text = '';
+    let attempts = 0;
+    let status = 'failed';
+    let reason = '';
+    for (let attempt = 1; attempt <= 2 && !text; attempt += 1) {
+      attempts = attempt;
+      try {
+        const response = await this.model.generate({
+          system: outlineLib.OUTLINE_SYSTEM,
+          message: outlineLib.buildOutlineMessage(rows, title, videoMeta)
+            + (attempt > 1 ? '\n\n上一次没有返回可用大纲。本次只输出一个合法 JSON 对象，不要代码围栏或解释；必须包含非空 outline 数组和 plan 对象，每项 title 用简短中文知识点名。' : ''),
+          images: [],
+          signal,
+          disableThinking: true,
+          maxTokensCap: 3000,
+        });
+        text = outlineLib.formatOutline(response?.raw, { title, videoMeta, rows });
+        if (text) {
+          status = 'ready';
+          reason = '';
+          break;
+        }
+        reason = response?.finishReason === 'length' ? '大纲输出被截断' : '模型返回无法解析为大纲';
+      } catch (error) {
+        if (signal?.aborted) { reason = '已取消'; break; }
+        reason = `大纲请求失败：${error?.message || error}`;
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
     }
+    if (!text) {
+      text = outlineLib.fallbackOutline({ title, rows });
+      if (text) status = 'fallback';
+    }
+    const record = {
+      key, status, chars: text.length, attempts, reason, title: String(title || '').slice(0, 160), updatedAtMs: Date.now(),
+    };
     this.outlineCache.set(key, text);
+    this.outlineStatus.set(key, record);
+    if (key && text && this.outlinePersistence && typeof this.outlinePersistence.save === 'function') {
+      try { await this.outlinePersistence.save({ ...record, text }); }
+      catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
+    }
     return text;
   }
 
@@ -2125,12 +2251,133 @@ class PipelineCoordinator {
     return usd * 7.1;
   }
 
+  /**
+   * Synthesize one clean whole-course summary from the complete subtitle set and saved outline.
+   * This is a single bounded call at playback end; it is independent of per-segment live-note jobs.
+   */
+  async synthesizeCourseSummary({
+    targetPath, title = '', courseId = '', outline = '', rows = [], existingMarkdown = '', signal = null,
+  } = {}) {
+    let sourceRows = Array.isArray(rows) ? rows.filter((row) => row && String(row.text ?? row.content ?? '').trim()) : [];
+    if (sourceRows.length < 20 && courseId && targetPath && this.transcriptStore && typeof this.transcriptStore.all === 'function') {
+      try {
+        const archived = await this.transcriptStore.all({ courseId, targetPath });
+        if (Array.isArray(archived) && archived.length >= sourceRows.length) {
+          sourceRows = archived.map((entry) => ({ startMs: entry.startMs, text: entry.text }));
+        }
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
+    }
+    const message = courseSummaryLib.buildCourseSummaryMessage({ title, outline, rows: sourceRows, existingMarkdown });
+    if (!message) return { ok: false, reason: '完整字幕不足，暂不能生成全课总结', attempts: 0 };
+    let feedback = '';
+    let lastReason = '';
+    let attempts = 0;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      attempts = attempt;
+      let response;
+      try {
+        response = await this.model.generate({
+          system: courseSummaryLib.SUMMARY_SYSTEM,
+          message: feedback ? `${message}\n\n${feedback}` : message,
+          images: [],
+          signal,
+          disableThinking: true,
+          maxTokensCap: 3200,
+        });
+      } catch (error) {
+        if (signal?.aborted) return { ok: false, reason: '全课总结已取消', attempts };
+        lastReason = `总结请求失败：${error?.message || error}`;
+        continue;
+      }
+      const markdown = courseSummaryLib.normalizeSummaryBody(response?.raw);
+      const issues = courseSummaryLib.findSummaryQualityIssues(markdown);
+      if (!issues.length) {
+        return {
+          ok: true, markdown, attempts, usage: response?.usage || null,
+          promptVersion: courseSummaryLib.SUMMARY_PROMPT_VERSION,
+        };
+      }
+      lastReason = issues.join('；');
+      feedback = [
+        '【上一稿没有通过全课总结质量校验，请重写完整正文】',
+        `问题：${lastReason}`,
+        '要求：只用三级及以下标题；直接陈述学科知识；不写左图/右图/画面/本段/视频/字幕等素材旁白；不写待核实事项或无关字幕说明等元说明；不重复标题或段落；不得编造证据中没有的内容。',
+      ].join('\n');
+    }
+    return { ok: false, reason: `全课总结未通过质量校验：${lastReason}`, attempts };
+  }
+
+  /**
+   * Manual concise rewrite of the whole note. Returns Markdown with figure placeholders;
+   * the host resolves figures to freshly recropped complete slides.
+   */
+  async synthesizeCourseRewrite({
+    targetPath, title = '', courseId = '', outline = '', rows = [], existingMarkdown = '', figures = [], signal = null,
+  } = {}) {
+    let sourceRows = Array.isArray(rows) ? rows.filter((row) => row && String(row.text ?? row.content ?? '').trim()) : [];
+    if (sourceRows.length < 20 && courseId && targetPath && this.transcriptStore && typeof this.transcriptStore.all === 'function') {
+      try {
+        const archived = await this.transcriptStore.all({ courseId, targetPath });
+        if (Array.isArray(archived) && archived.length >= sourceRows.length) {
+          sourceRows = archived.map((entry) => ({ startMs: entry.startMs, text: entry.text }));
+        }
+      } catch (error) {
+        this.stateErrors.push(error);
+        if (this.stateErrors.length > 20) this.stateErrors.shift();
+      }
+    }
+    const message = courseRewriteLib.buildCourseRewriteMessage({ title, outline, rows: sourceRows, existingMarkdown, figures });
+    if (!message) return { ok: false, reason: '完整字幕不足，暂不能重写本课', attempts: 0 };
+    let feedback = '';
+    let lastReason = '';
+    let attempts = 0;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      attempts = attempt;
+      let response;
+      try {
+        response = await this.model.generate({
+          system: courseRewriteLib.REWRITE_SYSTEM,
+          message: feedback ? `${message}\n\n${feedback}` : message,
+          images: [],
+          signal,
+          disableThinking: true,
+          maxTokensCap: 8192,
+        });
+      } catch (error) {
+        if (signal?.aborted) return { ok: false, reason: '精简重写已取消', attempts };
+        lastReason = `重写请求失败：${error?.message || error}`;
+        continue;
+      }
+      const markdown = courseRewriteLib.normalizeRewriteBody(response?.raw);
+      const issues = courseRewriteLib.findRewriteIssues(markdown, figures);
+      if (!issues.length) {
+        return {
+          ok: true, markdown, attempts, usage: response?.usage || null,
+          promptVersion: courseRewriteLib.REWRITE_PROMPT_VERSION,
+        };
+      }
+      lastReason = issues.slice(0, 5).join('；');
+      feedback = [
+        '【上一稿没有通过精简重写校验，请重写完整正文】',
+        `问题：${lastReason}`,
+        '必须保留所有知识点与例题，直接用三级标题；不写看图说话、素材旁白、元说明；不重复标题或段落；每个配图占位符 {{figure:N}} 必须原样独占一行恰好出现一次。',
+      ].join('\n');
+    }
+    return { ok: false, reason: `精简重写未通过质量校验：${lastReason}`, attempts };
+  }
+
   async generateWithRetry({
     job, bundle, message, allowed, signal = null, preference = '',
     outputLanguage = this.prompt.DEFAULT_OUTPUT_LANGUAGE || 'zh-CN',
+    existingMarkdown = '',
   }) {
     const allowedIds = allowed ?? evidenceIdsOf(bundle);
     let attempt = 0;
+    let qualityFeedback = '';
+    let qualityRetries = 0;
 
     while (attempt < 5) {
       if (this.interruptKind(job.jobId, signal)) return { ok: false, outcome: 'cancelled' };
@@ -2141,7 +2388,7 @@ class PipelineCoordinator {
         response = await this.model.generate({
           // Keep the system prompt stable; user preferences belong in the message so changing them does not invalidate the shared system cache.
           system: this.prompt.buildSystemPrompt({}),
-          message,
+          message: qualityFeedback ? `${message}\n\n${qualityFeedback}` : message,
           images: (bundle?.frames ?? []).map((f) => f.path),
           // One fixed cache identity per course. The official API caches prefixes automatically, so
           // this field serves compatible gateways with affinity routing and is harmless for the API.
@@ -2183,6 +2430,24 @@ class PipelineCoordinator {
           } catch (error) {
             return { ok: false, outcome: 'blocked', blockReason: 'formula-guard', reason: error.message };
           }
+        }
+        const qualityIssues = findDraftQualityIssues(guarded.draft, existingMarkdown);
+        if (qualityIssues.length) {
+          if (qualityRetries < 2 && attempt < 5) {
+            qualityRetries += 1;
+            qualityFeedback = [
+              '【上一稿未通过笔记质量校验，必须整段重写后再输出完整 JSON】',
+              ...qualityIssues.map((issue) => `- ${issue}`),
+              '- 不要写左图/右图/上图/下图/图中/画面中/画面切到/本段画面/本段字幕/截图中/如图所示/两幅图，也不要描述图片外观或画面停留。用电路拓扑、元件名、信号与反馈通路直接讲知识。',
+              '- 不要写“无关字幕说明”“待核实事项”“不新增正文”等元说明空章节；与前文实质重复的段落整段删除，只保留新的知识；没有新知识就只写一句简短衔接。',
+              '- 保留原有有效知识和 evidenceRefs，重新输出完整 JSON。',
+            ].join('\n');
+            continue;
+          }
+          return {
+            ok: false, outcome: 'blocked', blockReason: BLOCK_REASON.DRAFT_INVALID,
+            reason: `笔记质量校验失败：${qualityIssues.slice(0, 4).join('；')}`,
+          };
         }
         return {
           ok: true,

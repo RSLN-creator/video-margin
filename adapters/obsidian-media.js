@@ -75,6 +75,65 @@ const MEDIA_DIAGNOSTIC_BUCKETS = Object.freeze([
   'durationFallbacks',
 ]);
 
+const NAMED_HTML_ENTITIES = Object.freeze({
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  middot: '·', hellip: '…', mdash: '—', ndash: '–',
+  ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
+});
+
+/** Decode the small HTML entity set that appears in Bilibili titles without a DOM. */
+function decodeHtmlEntities(value) {
+  return String(value ?? '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body) => {
+    const lower = String(body).toLowerCase();
+    if (lower.startsWith('#x')) {
+      const code = Number.parseInt(lower.slice(2), 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    if (lower.startsWith('#')) {
+      const code = Number.parseInt(lower.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return Object.hasOwn(NAMED_HTML_ENTITIES, lower) ? NAMED_HTML_ENTITIES[lower] : whole;
+  });
+}
+
+/** Normalize API/page titles: decode entities, drop invisible controls, collapse whitespace and site suffixes. */
+function normalizeDisplayTitle(value) {
+  return decodeHtmlEntities(value)
+    .replace(/[\u200B-\u200D\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[_|｜]\s*哔哩哔哩.*$/i, '')
+    .replace(/\s*-\s*bilibili.*$/i, '')
+    .trim()
+    .slice(0, 200);
+}
+
+/**
+ * Resolve human titles from one Bilibili view API response.
+ *
+ * Course folder uses the collection title when the video belongs to a multi-entry
+ * collection/season; note filename uses the part title only for real multi-part videos.
+ */
+function resolveBvTitles(data, part = 1) {
+  const videoTitle = normalizeDisplayTitle(data?.title);
+  const pages = Array.isArray(data?.pages) ? data.pages : [];
+  const page = pages.find((item) => Number(item?.page) === Number(part)) || null;
+  const partTitle = normalizeDisplayTitle(page?.part);
+  const seasonTitle = normalizeDisplayTitle(data?.ugc_season?.title);
+  const multiPart = pages.length > 1 || Number(data?.videos) > 1 || Number(data?.ugc_season?.ep_count) > 1;
+  const courseTitle = multiPart && seasonTitle ? seasonTitle : (videoTitle || seasonTitle);
+  const noteTitle = multiPart && partTitle ? partTitle : (videoTitle || partTitle);
+  return { videoTitle, partTitle, seasonTitle, courseTitle, noteTitle };
+}
+
+/** Resolve paid-course season and episode titles from the pugv season response. */
+function resolveCheeseTitles(seasonData, episode) {
+  const episodeTitle = normalizeDisplayTitle(episode?.title);
+  const courseTitle = normalizeDisplayTitle(seasonData?.title) || episodeTitle;
+  return { courseTitle, noteTitle: episodeTitle || courseTitle };
+}
+
 /**
  * Normalize Bilibili hot comments without trusting one response shape.
  *
@@ -204,7 +263,11 @@ class MediaAdapter {
     if (type === VIEW_TYPE || type === 'mx-url' || type === 'mx-file') return true;
     if (type === 'webviewer') {
       const guest = view.containerEl?.querySelector('webview');
-      return Boolean(guest && this.plugin.playerCapture.trustedGuest(guest));
+      if (!guest) return false;
+      // In production the surface tracker proves a visible HTML5 video exists; this
+      // replaces a Bilibili-only whitelist and avoids mounting on pages without video.
+      if (this.plugin.guestSurfaces?.isVisible) return this.plugin.guestSurfaces.isVisible(guest);
+      return Boolean(this.plugin.playerCapture?.trustedGuest?.(guest));
     }
     const root = view.containerEl;
     return Boolean(root?.querySelector?.('video'));
@@ -452,10 +515,7 @@ class MediaAdapter {
     if (!title && file) title = file.basename;
     if (!title) title = L.cleanSourceUrl(src) || '未命名视频';
     // document.title may include a site suffix such as _bilibili.
-    title = String(title)
-      .replace(/[_|]\s*哔哩哔哩.*$/i, '')
-      .replace(/\s*-\s*bilibili.*$/i, '')
-      .trim();
+    title = normalizeDisplayTitle(title);
 
     return {
       file,
@@ -498,6 +558,37 @@ class MediaAdapter {
     return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE ? L.courseGroupKey(key) : key;
   }
 
+  /**
+   * Authoritative note identity recorded in a note's frontmatter.
+   *
+   * Prefer plugin-owned `video-margin-note`; a raw season URL in `video` is mutable
+   * because the same season page plays every episode. Resolving that URL through
+   * the live episode cache made one old note claim every later episode.
+   */
+  noteIdentityFromFrontmatter(file) {
+    const fm = this.plugin?.app?.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+    const stored = typeof fm['video-margin-note'] === 'string' ? fm['video-margin-note'].trim() : '';
+    const source = typeof fm['video-margin-source'] === 'string' ? fm['video-margin-source'].trim() : '';
+    const rawKey = stored || source;
+    if (rawKey) {
+      return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE
+        ? L.courseGroupKey(rawKey)
+        : rawKey;
+    }
+    const raw = fm.video || fm.media || fm.src;
+    if (!raw) return '';
+    const fromUrl = this.noteKey({ video: raw });
+    return this.plugin.settings.noteGrouping === L.NOTE_GROUPING.PER_COURSE
+      ? L.courseGroupKey(fromUrl)
+      : fromUrl;
+  }
+
+  /** Reject unresolved template folders or blank paths as binding targets. */
+  isUsableNotePath(value) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    return Boolean(raw) && !/\{\{|\}\}/.test(raw);
+  }
+
   // Return current note-naming rules; defaults and the settings preview share this source.
   noteNameOptions() {
     return {
@@ -526,21 +617,20 @@ class MediaAdapter {
     meta = resolved;
     const app = this.plugin.app;
     const bindings = this.plugin.settings.noteBindings;
-    const hasExplicit = Object.hasOwn(bindings, key);
+    const explicitCandidate = Object.hasOwn(bindings, key) && typeof bindings[key] === 'string'
+      ? bindings[key].trim()
+      : '';
+    const explicitPath = this.isUsableNotePath(explicitCandidate) ? explicitCandidate : '';
+    const hasExplicit = Boolean(explicitPath);
     const explicit = hasExplicit && app.vault.getFileByPath(bindings[key] || '');
     if (!force && explicit?.extension === 'md') return explicit;
     if (!choose && (hasExplicit || force)) return null;
     this.noteBindings ||= new Map();
     const bound = this.noteBindings.get(key);
-    if (!force && !hasExplicit && bound && app.vault.getFileByPath(bound.path) === bound) return bound;
+    if (!force && !hasExplicit && bound && this.isUsableNotePath(bound.path) && app.vault.getFileByPath(bound.path) === bound) return bound;
     const files = app.vault.getMarkdownFiles();
-    // Match candidates by note identity so later parts can claim a course-level note created while viewing an earlier part.
-    // This allows a note created on P3 to be reused by P4.
-    const sameAsNote = (raw) => this.noteKey({ video: raw }) === key;
-    const exact = files.filter((file) => {
-      const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-      return sameAsNote(fm?.video || fm?.media || fm?.src);
-    });
+    const exact = files.filter((file) => this.isUsableNotePath(file.path)
+      && this.noteIdentityFromFrontmatter(file) === key);
     let file = !force && !hasExplicit && exact.length === 1 ? exact[0] : null;
     // Ask about naming collisions as well as multiple candidates.
     // Silently appending (2) can split one course across indistinguishable note files.
@@ -601,11 +691,10 @@ class MediaAdapter {
       const occupied = this.plugin.app.vault.getAbstractFileByPath(path);
       if (!occupied) return false;
       // A note for another part of the same course is not a collision; part-aware naming handles it.
-      const fm = this.plugin.app.metadataCache.getFileCache(occupied)?.frontmatter || {};
-      const occupiedVideo = fm.video || fm.media || fm.src;
-      if (!occupiedVideo) return true;   // Treat an unknown owner as a collision to avoid overwriting a possibly user-owned file.
-      return L.courseGroupKey(this.identity({ video: occupiedVideo }))
-        !== L.courseGroupKey(this.identity(meta));
+      const occupiedKey = this.noteIdentityFromFrontmatter(occupied);
+      if (!occupiedKey) return true;   // Treat an unknown owner as a collision to avoid overwriting a possibly user-owned file.
+      const currentKey = this.noteKey(meta);
+      return L.courseGroupKey(occupiedKey) !== L.courseGroupKey(currentKey);
     } catch (_) {
       // Directory configuration errors are reported by createMediaNote(), which owns path creation.
       return false;
@@ -666,7 +755,12 @@ class MediaAdapter {
     }
     // Store both media identity (the exact part) and note identity (the destination note) in frontmatter.
     // Media identity identifies the part that produced the segment; note identity selects the destination note.
-    return vault.create(path, `---\nvideo: ${JSON.stringify(meta.video)}\nvideo-margin-source: ${JSON.stringify(this.identity(meta))}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
+    const sourceKey = this.identity(meta);
+    const episodeId = /^bilibili:cheese:ep(\d+)$/.exec(sourceKey)?.[1];
+    const storedVideo = episodeId
+      ? `https://www.bilibili.com/cheese/play/ep${episodeId}`
+      : meta.video;
+    return vault.create(path, `---\nvideo: ${JSON.stringify(storedVideo)}\nvideo-margin-source: ${JSON.stringify(sourceKey)}\nvideo-margin-note: ${JSON.stringify(key)}\n---\n\n`);
   }
 
   /**
@@ -829,14 +923,14 @@ class MediaAdapter {
    * Use the API title when available and fall back to the DOM title without blocking.
    */
   async noteTitleFor(view, meta = this.meta(view)) {
-    const fallback = String(meta?.title || '').trim();
+    const fallback = normalizeDisplayTitle(meta?.title);
     // Paid courses are named per episode: a whole-course title collides in this vault and gains a (2)
     // suffix, and users cannot tell which lecture a note covers. The episode title is the lesson title.
     const cheeseKey = this.identity(meta);
     if (cheeseKey.startsWith('bilibili:cheese:')) {
       try {
         const params = await this.cheeseParams(view, meta, cheeseKey);
-        const episodeTitle = String(params?.cheese?.title || params?.title || '').trim();
+        const episodeTitle = normalizeDisplayTitle(params?.cheese?.title || params?.title || '');
         if (episodeTitle) return episodeTitle;
       } catch (error) {
         this.recordDiagnostic('metaWarnings', { field: 'cheese-note-title', error });
@@ -845,13 +939,18 @@ class MediaAdapter {
     }
     const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1];
     if (!bvid) return fallback;
+    const part = (() => {
+      try { return Number(new URL(meta.video).searchParams.get('p')) || 1; } catch { return 1; }
+    })();
+    const cacheKey = `${bvid}#p${part}`;
     this.titleCache ||= new Map();
-    const cached = this.titleCache.get(bvid);
-    if (cached && Date.now() < cached.until) return cached.title || fallback;
+    const cached = this.titleCache.get(cacheKey);
+    if (cached && Date.now() < cached.until && cached.title) return cached.title;
     try {
       const params = await this.biliParams(view, meta);
-      const title = String(params?.title || '').trim();
-      this.titleCache.set(bvid, { title, until: Date.now() + 10 * 60 * 1000 });
+      const title = normalizeDisplayTitle(params?.noteTitle || params?.partTitle || params?.title || '');
+      if (!title) return fallback;
+      this.titleCache.set(cacheKey, { title, until: Date.now() + 10 * 60 * 1000 });
       return title || fallback;
     } catch (error) {
       this.recordDiagnostic('metaWarnings', { field: 'note-title', error });
@@ -867,27 +966,31 @@ class MediaAdapter {
    * course.
    */
   async courseTitleFor(view, meta = this.meta(view)) {
-    const fallback = String(meta?.title || '').trim();
+    const fallback = normalizeDisplayTitle(meta?.title);
     const key = this.identity(meta);
     if (!key) return fallback;
     this.courseTitleCache ||= new Map();
-    const cached = this.courseTitleCache.get(key);
-    if (cached && Date.now() < cached.until) return cached.title || fallback;
+    const bvid = /(BV[0-9A-Za-z]{10})/.exec(meta?.video || '')?.[1] || '';
+    const cacheKey = key.startsWith('bilibili:cheese:')
+      ? key
+      : (bvid ? `course:${bvid}` : key);
+    const cached = this.courseTitleCache.get(cacheKey);
+    if (cached && Date.now() < cached.until && cached.title) return cached.title;
     let title = '';
     try {
       if (key.startsWith('bilibili:cheese:')) {
         const params = await this.cheeseParams(view, meta, key);
-        title = String(params?.cheese?.seasonTitle || '').trim();
+        title = normalizeDisplayTitle(params?.cheese?.seasonTitle || params?.courseTitle || '');
       } else if (key.startsWith('bilibili:')) {
         const params = await this.biliParams(view, meta);
-        title = String(params?.title || '').trim();
+        title = normalizeDisplayTitle(params?.courseTitle || params?.title || '');
       }
     } catch (error) {
       this.recordDiagnostic('metaWarnings', { field: 'course-title', error });
     }
-    const resolved = title || fallback;
-    this.courseTitleCache.set(key, { title: resolved, until: Date.now() + 10 * 60 * 1000 });
-    return resolved;
+    if (!title) return fallback;
+    this.courseTitleCache.set(cacheKey, { title, until: Date.now() + 10 * 60 * 1000 });
+    return title;
   }
 
   async biliParams(view, meta = this.meta(view)) {
@@ -902,12 +1005,16 @@ class MediaAdapter {
     if (info?.code !== 0 || info.data?.bvid !== bvid) return null;
     const page = info.data.pages?.find((item) => Number(item.page) === part);
     const cid = Number(page?.cid || (part === 1 ? info.data.cid : 0) || 0);
+    const titles = resolveBvTitles(info.data, part);
     return cid ? {
       bvid,
       part,
       cid,
-      title: String(info.data.title || ''),
-      partTitle: String(page?.part || ''),
+      title: titles.videoTitle,
+      partTitle: titles.partTitle,
+      courseTitle: titles.courseTitle,
+      noteTitle: titles.noteTitle,
+      seasonTitle: titles.seasonTitle,
       durationSeconds: Number(page?.duration || info.data.duration) || 0,
       // Category, uploader, and description help distinguish explanatory notes from record-style notes.
       // A music video should not be treated as lacking subject knowledge merely because its subtitles contain no formulas.
@@ -1028,6 +1135,7 @@ class MediaAdapter {
       this.cheeseEpisodeBySeason ||= new Map();
       this.cheeseEpisodeBySeason.set(`bilibili:cheese:ss${seasonId}`, Number(episode.id));
     }
+    const titles = resolveCheeseTitles(seasonData, episode);
     return {
       bvid: episode.bvid || '',
       aid,
@@ -1037,13 +1145,14 @@ class MediaAdapter {
       // lecture name). Previously this returned only cheese.title, so params.partTitle and
       // params.title were both empty upstream and the note fell back to the course name, colliding
       // across episodes of one course and adding a (2) suffix.
-      title: String(episode.title || '').trim(),
-      partTitle: String(episode.title || '').trim(),
+      title: titles.noteTitle,
+      partTitle: titles.noteTitle,
+      courseTitle: titles.courseTitle,
       cheese: {
         seasonId: seasonId ? Number(seasonId) : null,
         epId: Number(episode.id) || (epId ? Number(epId) : null),
-        title: episode.title || '',
-        seasonTitle: seasonData?.title || '',
+        title: titles.noteTitle,
+        seasonTitle: normalizeDisplayTitle(seasonData?.title) || '',
         duration: Number(episode.duration) || 0,
         index: Number(episode.index) || null,
         // Determine purchase state from season.user_status.payed; do not rely on playable or episode_can_view.
@@ -1115,19 +1224,6 @@ class MediaAdapter {
       if (info.cheese?.guessed) return status('unknown-episode');
       if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
       const query = aid ? `aid=${aid}` : `bvid=${bvid}`;
-      const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
-      if (result?.code !== 0) return status('error');
-      if (bvid && !info.cheese) {
-        this.biliSponsorChapters ||= new Map();
-        this.biliSponsorChapters.set(`${bvid}+${cid}`, sponsorRanges(result.data?.view_points));
-        if (this.biliSponsorChapters.size > 32) this.biliSponsorChapters.delete(this.biliSponsorChapters.keys().next().value);
-      }
-      const tracks = result.data?.subtitle?.subtitles || [];
-      const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
-      if (!track?.subtitle_url) {
-        if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
-        return status(result.data?.need_login_subtitle ? 'login' : 'empty');
-      }
       // Prevent cross-part contamination. If the URL carries a cid it must match the
       // selected part. Bilibili AI subtitles (aisubtitle.hdslb.com) carry no cid in
       // path or query; that is unverifiable, not mismatched. Treating it as a mismatch
@@ -1138,13 +1234,6 @@ class MediaAdapter {
         return url.protocol === 'https:' && /(^|\.)(bilibili\.com|hdslb\.com|bilivideo\.com)$/.test(url.hostname)
           ? url.href : null;
       };
-      const url = verifiedTrackUrl(track.subtitle_url);
-      if (!url) return status('error');
-      const body = await this.fetchJson(wc, url, webview, { preferWebview: true });
-      if (!Array.isArray(body?.body)) return status('error');
-      const cues = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
-        .filter((cue) => Number.isFinite(cue.start) && cue.text);
-      if (!cues.length) return status('empty');
       // Validate subtitle ownership; real CDN responses have sometimes belonged to other videos.
       // Some sampled responses contained unrelated content rather than the requested course subtitles.
       // The other samples contained unrelated news and award-description text.
@@ -1158,48 +1247,60 @@ class MediaAdapter {
         info.title,
         info.cheese?.seasonTitle,
       ].filter((value) => typeof value === 'string' && value.trim());
-      const durationSeconds = Number(info.cheese?.duration || info.durationSeconds)
-        || await this.videoDurationSeconds(view, meta);
+      let durationSeconds = Number(info.cheese?.duration || info.durationSeconds) || null;
       const verifyCues = (list) => subtitleVerify.subtitleBelongsToVideo(list, {
         titles: titleCandidates,
         durationSeconds,
       });
-      let verdict = verifyCues(cues);
-      if (!verdict.ok && verdict.reason.includes('缺少可信的视频标题')) {
-        // Without a verifiable source title, matching duration alone is not proof.
-        return status('error');
-      }
-      if (!verdict.ok) {
-        // Retry missing or rejected subtitle URLs; a single attempt is not reliable enough.
-        // Some attempts returned another video's content or no URL at all.
-        // Each retry must refetch player/v2 to obtain a fresh auth_key.
-        // Abandoning immediately would turn a transient mismatch into a permanent subtitle failure.
-        // Cap retries at four, then return an explicit error so the caller can degrade safely.
-        for (let attempt = 0; attempt < 4 && !verdict.ok; attempt += 1) {
-          const again = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
-          const trackAgain = (again?.data?.subtitle?.subtitles || []).find((item) => /zh/i.test(item.lan))
-            || (again?.data?.subtitle?.subtitles || [])[0];
-          if (!trackAgain?.subtitle_url) continue;
-          const retryUrl = verifiedTrackUrl(trackAgain.subtitle_url);
-          if (!retryUrl) continue;
-          const retryBody = await this.fetchJson(wc, retryUrl, webview, { preferWebview: true });
-          const retryCues = (retryBody?.body || [])
-            .map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
-            .filter((cue) => Number.isFinite(cue.start) && cue.text);
-          if (!retryCues.length) continue;
-          const retryVerdict = verifyCues(retryCues);
-          if (retryVerdict.ok) {
-            entry.until = Date.now() + 10 * 60 * 1000;
-            return retryCues;
-          }
-          verdict = retryVerdict;
+      // player/v2 can momentarily list no track, the AI CDN can return HTML or another
+      // video's music track, and the next fresh auth_key may be correct again. Retry the
+      // entire player/v2 -> subtitle_url -> body -> ownership pipeline with backoff.
+      let cues = [];
+      let failure = 'error';
+      for (let attempt = 0; attempt < 8 && !cues.length; attempt += 1) {
+        if (attempt > 0) {
+          const delay = Math.min(1500, 250 * (2 ** Math.min(attempt - 1, 3)));
+          await new Promise((resolve) => setTimeout(resolve, delay));
         }
-        // Repeated ownership mismatches are an explicit failure; let the caller degrade to no subtitles rather than persist unrelated content.
-        return status('error');
+        const result = await this.fetchJson(wc, `https://api.bilibili.com/x/player/v2?${query}&cid=${cid}`, webview, { preferWebview: true });
+        if (result?.code !== 0) { failure = 'error'; continue; }
+        if (bvid && !info.cheese) {
+          this.biliSponsorChapters ||= new Map();
+          this.biliSponsorChapters.set(`${bvid}+${cid}`, sponsorRanges(result.data?.view_points));
+          if (this.biliSponsorChapters.size > 32) this.biliSponsorChapters.delete(this.biliSponsorChapters.keys().next().value);
+        }
+        const tracks = result.data?.subtitle?.subtitles || [];
+        const track = tracks.find((item) => /zh/i.test(item.lan)) || tracks[0];
+        if (!track?.subtitle_url) {
+          if (info.cheese && info.cheese.purchase === 'preview-only') return status('locked');
+          if (result.data?.need_login_subtitle) return status('login');
+          failure = 'empty';
+          continue;
+        }
+        const url = verifiedTrackUrl(track.subtitle_url);
+        if (!url) return status('error');
+        const body = await this.fetchJson(wc, url, webview, { preferWebview: true });
+        if (!Array.isArray(body?.body)) { failure = 'error'; continue; }
+        const parsed = body.body.map((cue) => ({ start: Number(cue.from), end: Number(cue.to), text: String(cue.content || '').trim() }))
+          .filter((cue) => Number.isFinite(cue.start) && cue.text);
+        if (!parsed.length) { failure = 'empty'; continue; }
+        if (durationSeconds === null) durationSeconds = await this.videoDurationSeconds(view, meta);
+        const verdict = verifyCues(parsed);
+        if (verdict.ok) { cues = parsed; failure = ''; break; }
+        if (verdict.reason.includes('缺少可信的视频标题')) {
+          // Without a verifiable source title, matching duration alone is not proof.
+          return status('error');
+        }
+        failure = 'error';
       }
+      if (!cues.length) return status(failure || 'error');
       entry.until = Date.now() + 10 * 60 * 1000;
       return cues;
-    })().catch(() => status('error'));
+    })().catch(() => status('error')).then((result) => {
+      // Never pin an error in the 15 s in-flight cache: the next call should retry immediately.
+      if (result && result.status === 'error') entry.until = 0;
+      return result;
+    });
     this.subtitleRequests.set(key, entry);
     if (this.subtitleRequests.size > 32) this.subtitleRequests.delete(this.subtitleRequests.keys().next().value);
     return entry.promise;
@@ -1281,4 +1382,12 @@ class MediaAdapter {
   }
 }
 
-module.exports = { MediaAdapter, cheesePurchaseState, normalizeHotComments };
+module.exports = {
+  MediaAdapter,
+  cheesePurchaseState,
+  normalizeHotComments,
+  decodeHtmlEntities,
+  normalizeDisplayTitle,
+  resolveBvTitles,
+  resolveCheeseTitles,
+};

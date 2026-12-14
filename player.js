@@ -11,7 +11,7 @@ function isVideoFile(file) { return VIDEO_EXTENSIONS.test(file?.extension || '')
 
 async function openVideo(app, source) {
   const leaf = app.workspace.getLeaf('tab');
-  if (source.kind === 'bilibili') {
+  if (source.kind === 'bilibili' || source.kind === 'web') {
     try {
       // Do not inspect the private shape of `app.internalPlugins`; try opening the registered Web Viewer directly.
       // View types are an Obsidian implementation detail, but `setViewState` is the supported host entry point in current desktop versions.
@@ -28,7 +28,7 @@ async function openVideo(app, source) {
           `Obsidian Web Viewer 打开失败（${error?.message || error}）；系统浏览器回退也失败（${fallbackError?.message || fallbackError}）`,
         );
       }
-      new Notice('已改用系统浏览器打开 B 站。系统浏览器不支持 Video Margin 的跟随工具栏；如需跟随，请启用 Obsidian 核心插件「网页浏览器」。', 9000);
+      new Notice(`${source.kind === 'web' ? '已改用系统浏览器打开网页' : '已改用系统浏览器打开 B 站'}。系统浏览器不支持 Video Margin 跟随；如需跟随，请启用核心插件「网页浏览器」。`, 9000);
       return { kind: 'external' };
     }
   }
@@ -67,6 +67,17 @@ function biliURL(input) {
       if (Number.isFinite(value) && value > 0) canonical.searchParams.set(key, String(value));
     }
     return canonical.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+/** Validate a generic web video page URL for Obsidian Web Viewer. */
+function webVideoURL(input) {
+  try {
+    const url = new URL(String(input || '').trim());
+    if (url.protocol !== 'https:' || url.username || url.password) return '';
+    return url.href;
   } catch (_) {
     return '';
   }
@@ -246,6 +257,7 @@ class PlayerPicker extends Modal {
   onOpen() {
     this.setTitle('打开视频');
     let link = '';
+    let webLink = '';
     let path = '';
     const launch = (source) => {
       if (!source) return;
@@ -258,6 +270,14 @@ class PlayerPicker extends Modal {
         const url = biliURL(link);
         if (!url) return new Notice('请输入 www.bilibili.com 的 BV 视频链接');
         launch({ kind: 'bilibili', url });
+      }));
+    new Setting(this.contentEl).setName('其他网页视频')
+      .setDesc('在 Obsidian 网页浏览器中打开含 HTML5 视频的网页。')
+      .addText((text) => text.setPlaceholder('https://…').onChange((value) => { webLink = value.trim(); }))
+      .addButton((button) => button.setButtonText('打开').onClick(() => {
+        const url = webVideoURL(webLink);
+        if (!url) return new Notice('请输入 https:// 开头的网页视频链接');
+        launch({ kind: 'web', url });
       }));
     new Setting(this.contentEl).setName('库内视频')
       .addDropdown((menu) => {
@@ -276,4 +296,4 @@ class PlayerPicker extends Modal {
   }
 }
 
-module.exports = { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, biliURL, isVideoFile };
+module.exports = { VIEW_TYPE, PlayerView, PlayerPicker, openVideo, biliURL, webVideoURL, isVideoFile };

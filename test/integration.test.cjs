@@ -802,3 +802,114 @@ test('未知状态分组被拒绝，不静默创建', () => {
   const state = new StudySessionState({ throttleMs: 0 });
   assert.throws(() => state.update({ unknownGroup: { x: 1 } }), /未知的状态分组/);
 });
+
+test('真实标题随媒体指纹进入任务，生成请求使用课程名而非 BV 占位符', async () => {
+  let seenRequest = null;
+  const h = makeHarness({
+    model: {
+      name: 'title-capture',
+      generate: async (request) => {
+        seenRequest = request;
+        return goodDraft();
+      },
+    },
+  });
+  const titledMedia = {
+    ...createMediaFingerprint({ provider: 'bilibili', sourceKey: 'bilibili:BV1xx#p2', durationMs: 3600000 }),
+    title: '第二讲 导数',
+    courseTitle: '高等数学',
+  };
+  const { bundle } = await h.coordinator.ingest(ingestInput({
+    jobId: 'job-title',
+    segmentId: 'seg:bilibili:BV1xx#p2:0-45000',
+    media: titledMedia,
+  }));
+  const saved = await h.jobStore.get('job-title');
+  assert.equal(saved.title, '高等数学');
+  const result = await h.coordinator.process('job-title', { bundle });
+  assert.equal(result.ok, true);
+  assert.ok(seenRequest, '应发起一次模型请求');
+  assert.match(String(seenRequest.message || ''), /高等数学/);
+  assert.doesNotMatch(String(seenRequest.message || ''), /BV1xx P2/);
+});
+
+test('看图说话草稿触发重写，重写合格后才写入笔记', async () => {
+  const bad = {
+    raw: JSON.stringify({
+      section: { action: 'start', sectionId: 'sec-feedback', title: '瞬时极性法' },
+      markdown: '左图：输入接运放同相端。右图：输入接运放反相端。画面中还有两幅待判断电路。',
+      evidenceRefs: ['sub-001'],
+    }),
+    finishReason: 'stop',
+  };
+  const good = {
+    raw: JSON.stringify({
+      section: { action: 'continue', sectionId: 'sec-feedback' },
+      markdown: '判断负反馈时，先假定输入瞬时为正，沿放大通路推出输出极性，再沿反馈支路回到输入端口，比较反馈量是否削弱净输入。',
+      evidenceRefs: ['sub-001'],
+    }),
+    finishReason: 'stop',
+  };
+  const model = scriptedModel([bad, good]);
+  const h = makeHarness({ model });
+  const { bundle } = await h.coordinator.ingest(ingestInput());
+  const result = await h.coordinator.process('job-1', { bundle });
+
+  assert.equal(result.ok, true);
+  assert.equal(model.calls.length, 2);
+  assert.match(model.calls[1].message, /上一稿未通过笔记质量校验/);
+  assert.match(h.note, /判断负反馈时/);
+  assert.doesNotMatch(h.note, /左图|右图|画面中/);
+});
+
+test('重写后仍是素材旁白或照抄旧段落时拒绝写入并保留证据', async () => {
+  const bad = {
+    raw: JSON.stringify({
+      section: { action: 'start', sectionId: 'sec-noise', title: '待核实事项' },
+      markdown: '### 无关字幕说明\n\n本段字幕内容与本课程无关，不新增正文。',
+      evidenceRefs: ['sub-001'],
+    }),
+    finishReason: 'stop',
+  };
+  const model = scriptedModel([bad]);
+  const h = makeHarness({ model });
+  const { bundle } = await h.coordinator.ingest(ingestInput());
+  const result = await h.coordinator.process('job-1', { bundle });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, JOB_STATUS.BLOCKED);
+  assert.match(result.reason, /笔记质量校验失败/);
+  assert.equal(h.note, START_NOTE, '不合格草稿不得污染已有笔记');
+  assert.equal(h.writes, 0);
+  assert.equal(model.calls.length, 3, '最多两轮质量重写');
+});
+
+test('与前文已有段落完全重复的新草稿会被要求重写', async () => {
+  const duplicated = '判断负反馈时先假定输入瞬时为正，再沿反馈支路推回输入端，比较净输入是否减小。';
+  const storage = makeStorage(`---\nvideo: BV1xx\n---\n\n## 随堂笔记\n\n${duplicated}\n`);
+  const bad = {
+    raw: JSON.stringify({
+      section: { action: 'start', sectionId: 'sec-dup', title: '新标题' },
+      markdown: duplicated,
+      evidenceRefs: ['sub-001'],
+    }),
+    finishReason: 'stop',
+  };
+  const good = {
+    raw: JSON.stringify({
+      section: { action: 'continue', sectionId: 'sec-dup' },
+      markdown: '反馈系数由反馈网络决定，与基本放大电路的开环增益共同决定闭环增益。',
+      evidenceRefs: ['sub-001'],
+    }),
+    finishReason: 'stop',
+  };
+  const model = scriptedModel([bad, good]);
+  const h = makeHarness({ storage, model });
+  const { bundle } = await h.coordinator.ingest(ingestInput());
+  const result = await h.coordinator.process('job-1', { bundle });
+  assert.equal(result.ok, true);
+  assert.equal(model.calls.length, 2);
+  assert.match(model.calls[1].message, /正文与前文已有段落重复/);
+  assert.equal((h.note.match(/判断负反馈时先假定/g) || []).length, 1);
+  assert.match(h.note, /反馈系数由反馈网络决定/);
+});

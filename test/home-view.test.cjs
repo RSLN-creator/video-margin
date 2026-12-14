@@ -190,6 +190,7 @@ test('Home opens the latest committed note and does not leave a dead button when
     assert.equal(findHomeElements(missingView.pipelineStatusEl, (item) => item.tagName === 'BUTTON').length, 0);
     const unavailable = findHomeElements(missingView.pipelineStatusEl, (item) => item.text.includes('文件当前不可用'))[0];
     assert.ok(unavailable, '源文件不存在时显示不可用状态而不是死按钮');
+    assert.doesNotMatch(unavailable.text, /电磁场/, '已删除课程的名称不能继续留在最近写入提示里');
   } finally {
     loaded.uninstall();
   }
@@ -272,18 +273,18 @@ test('plugin unload preserves Obsidian-managed workspace leaves', () => {
 });
 
 
-test('Home lists all six quick actions and clearly disables unavailable host commands', () => {
+test('Home lists all seven quick actions and clearly disables unavailable host commands', () => {
   const available = new Set(['file-explorer:new-file', 'video-margin:open-player']);
   const states = getQuickActionStates((id) => available.has(id));
-  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
-  assert.equal(states.length, 6);
+  assert.deepEqual(states.map((item) => item.title), ['打开媒体', '精简重写', '新建笔记', '新建数据库', '新建白板', '打开文件', '网页浏览器']);
+  assert.equal(states.length, 7);
   assert.equal(states[0].available, true);
   assert.equal(states[0].primary, true);
   assert.match(states[0].hint, /本地视频/);
-  assert.equal(states[2].available, false);
-  assert.match(states[2].unavailableReason, /Bases/);
-  assert.equal(states[5].available, false);
-  assert.match(states[5].unavailableReason, /网页浏览器/);
+  assert.equal(states[3].available, false);
+  assert.match(states[3].unavailableReason, /Bases/);
+  assert.equal(states[6].available, false);
+  assert.match(states[6].unavailableReason, /网页浏览器/);
 });
 
 test('recent courses only include bound course notes or files with media metadata', () => {
@@ -884,5 +885,3 @@ test('Home CSS exposes primary action, due review, and non-duplicated course act
     '.vm-home-course-select',
   ]) assert.ok(source.includes(selector), `Missing Home style: ${selector}`);
 });
-
-

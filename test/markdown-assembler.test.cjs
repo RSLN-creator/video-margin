@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  existingSections, titleKey, normalizeSection, assembleBlock, mergeIntoNote, validateAssembly, NOTE_HEADING,
+  existingSections, titleKey, normalizeSection, assembleBlock, mergeIntoNote, validateAssembly, collapseDuplicateHeadings, NOTE_HEADING,
   uncertainClaimsCallout, demoteManagedHeadings,
 } = require('../note/markdown-assembler');
 const { noteBody } = require('../domain/follow-context');
@@ -497,4 +497,35 @@ test('代码围栏里的标题不参与去重', () => {
   const after = mergeIntoNote(before, { text: '```md\n### 示例\n```\n\n正文。\n' });
   assert.ok(after.includes('```md\n### 示例\n```'), '围栏内标题必须原样保留');
   assert.ok(after.includes('正文。'));
+});
+
+test('历史笔记已有重复标题时不阻断新章节，仍拦截本批新引入的重复', () => {
+  const legacy = '## 随堂笔记\n\n### 缓冲级概念\n\n旧文一。\n\n### 缓冲级概念\n\n旧文二。\n';
+  const appended = mergeIntoNote(legacy, { text: '### 反馈\n\n新内容。\n' });
+  assert.ok(appended.includes('旧文一。') && appended.includes('旧文二。'));
+  assert.ok(appended.includes('### 反馈') && appended.includes('新内容。'));
+  assert.deepEqual(validateAssembly(legacy, appended), { ok: true });
+
+  const duplicateNew = `${legacy}\n### 反馈\n\n新一。\n\n### 反馈\n\n新二。\n`;
+  assert.equal(validateAssembly(legacy, duplicateNew).ok, false);
+  assert.match(validateAssembly(legacy, duplicateNew).reason, /章节标题重复/);
+});
+
+test('重复的三级标题折叠到首次出现处，正文全部保留且不跨全课总结合并', () => {
+  const raw = [
+    '---', 'video: x', '---', '',
+    '## 全课总结', '', '### 深度负反馈计算', '总结里的闭环增益结论。', '',
+    '## 随堂笔记', '',
+    '### 深度负反馈计算', '', '', '### 深度负反馈计算', '第一段讲解 A 与 F。', '',
+    '### 输入端口识别', '### 深度负反馈计算', '第二段例题推导。', '',
+    '### 深度负反馈计算', '## 其他', '### 深度负反馈计算', '其他章节同名标题不受影响。',
+  ].join('\n');
+  const collapsed = collapseDuplicateHeadings(raw);
+  assert.equal((collapsed.match(/^### 深度负反馈计算$/gm) || []).length, 3, '每个 ## 作用域最多保留一个同名标题');
+  assert.match(collapsed, /第一段讲解 A 与 F/);
+  assert.match(collapsed, /第二段例题推导/);
+  assert.doesNotMatch(collapsed, /### 输入端口识别/, '空标题应被移除');
+  assert.ok(collapsed.indexOf('总结里的闭环增益结论') < collapsed.indexOf('第一段讲解'));
+  const check = validateAssembly(raw, collapsed);
+  assert.equal(check.ok, true, check.reason || '折叠重复标题不能被视为覆盖历史正文');
 });

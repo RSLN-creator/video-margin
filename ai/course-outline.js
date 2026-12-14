@@ -126,7 +126,7 @@ function sampleTranscript(lines, maxChars = MAX_OUTLINE_TRANSCRIPT_CHARS) {
  */
 function parseOutlineLoose(raw) {
   const failures = [];
-  const text = String(raw ?? '').trim();
+  const text = String(raw ?? '').replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
   if (!text) return null;
   try {
     return JSON.parse(text);
@@ -136,6 +136,10 @@ function parseOutlineLoose(raw) {
   const body = text.slice(begin);
   const lastObj = body.lastIndexOf('}');
   if (lastObj > 0) {
+    try {
+      const complete = JSON.parse(body.slice(0, lastObj + 1));
+      if (complete && typeof complete === 'object') return complete;
+    } catch (error) { failures.push(String(error && error.message || error)); }
     for (const tail of [']}', ']}', '}']) {
       const candidate = body.slice(0, lastObj + 1).replace(/,\s*$/, '') + tail;
       try {
@@ -149,6 +153,16 @@ function parseOutlineLoose(raw) {
   let match;
   while ((match = titleRe.exec(text))) items.push({ title: match[1], points: [] });
   return items.length ? { outline: items } : null;
+}
+
+/** Last-resort baseline when the model cannot return parseable JSON for a transcript that is otherwise usable. */
+function fallbackOutline({ title = '', rows = [] } = {}) {
+  if (!shouldBuildOutline(rows)) return '';
+  const label = String(title || '').trim().slice(0, 80) || '本集内容';
+  return [
+    '课程笔记结构基线（模型大纲暂不可用；先按本集主题组织，后续段落沿用已有标题）：',
+    `- **${label}**：本集核心概念、推导与例题。`,
+  ].join('\n');
 }
 
 /**
@@ -250,6 +264,7 @@ module.exports = {
   sampleTranscript,
   formatCoursePlan,
   formatOutline,
+  fallbackOutline,
   parseOutlineLoose,
   reconcileCoursePlan,
 };
