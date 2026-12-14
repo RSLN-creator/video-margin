@@ -75,3 +75,32 @@ test('ObsidianCourseFlow namespaces episode state and caches one loaded engine',
   await engine.markWatched(0, 1000);
   assert.equal(files.size, 0, 'isolated in-memory engine without session does not create state files');
 });
+
+test('binding preflight normalizes real subtitle rows without calling the model', async () => {
+  const { vault } = fakeVault();
+  let modelCalls = 0;
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: { async generate() { modelCalls += 1; return { raw: '{}' }; } } };
+  const flow = new ObsidianCourseFlow(plugin);
+  const binding = {
+    key: 'bilibili:cheese:ep1658778',
+    meta: { title: '反馈' },
+    cues: [
+      { startMs: 0, endMs: 12000, text: '反馈的定义', source: 'subtitle' },
+      { startMs: 12000, endMs: 25000, text: '负反馈的判断', source: 'subtitle' },
+      { startMs: 30000, endMs: 30000, text: '空区间应被过滤' },
+    ],
+  };
+  const file = { path: 'Video Notes/反馈.md', basename: '反馈' };
+  const preflight = await flow.preflightBinding({ binding, file, intervalSec: 45 });
+  assert.equal(preflight.episodeId, 'bilibili:cheese:ep1658778');
+  assert.equal(preflight.title, '反馈');
+  assert.equal(preflight.cueCount, 2);
+  assert.ok(preflight.estimate.low > 0);
+  assert.ok(preflight.estimate.high <= preflight.estimate.low * 1.5 + 0.02);
+  assert.equal(preflight.existingStatus.label, '未开启');
+  assert.equal(modelCalls, 0, 'preflight must not trigger a paid model call');
+  (await flow.engine('bilibili:cheese:ep1658778')).state.notePath = 'Video Notes/反馈.md';
+  const renamed = await flow.broadcastRename('Video Notes/反馈.md', 'Video Notes/反馈-新版.md');
+  assert.deepEqual(renamed, ['bilibili:cheese:ep1658778']);
+  assert.equal((await flow.engine('bilibili:cheese:ep1658778')).state.notePath, 'Video Notes/反馈-新版.md');
+});

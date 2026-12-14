@@ -264,8 +264,10 @@ class VideoMarginPlugin extends Plugin {
       }
       if (changed) void this.saveData(this.settings);
       if (file.extension === 'md') void this.noteLedger.rename(oldPath, file.path).catch((e) => new Notice(this.short(e)));
+      if (file.extension === 'md') void this.courseFlow?.broadcastRename(oldPath, file.path).catch((e) => console.warn('[video-margin] course-flow rename sync failed', e));
     }));
     this.registerEvent(this.app.vault.on('delete', (file) => {
+      if (file.extension === 'md') void this.courseFlow?.broadcastDelete(file.path).catch((e) => console.warn('[video-margin] course-flow delete sync failed', e));
       void this.handleDeletedNote(file).catch((error) => {
         console.error('[video-margin] deleted note cleanup failed', error);
       });

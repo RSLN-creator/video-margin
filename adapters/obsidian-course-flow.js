@@ -130,6 +130,77 @@ class ObsidianCourseFlow {
   async reset(episodeId) {
     this.engines.delete(episodeId);
   }
+
+  _episodeForBinding(binding, file) {
+    const key = String(binding?.key || binding?.identity || '').trim();
+    if (!key) throw new Error('course-flow requires a bound media identity');
+    const notePath = String(binding?.file?.path || file?.path || '').trim();
+    if (!notePath) throw new Error('course-flow requires a target note path');
+    return { episodeId: key, title: String(binding?.meta?.title || file?.basename || binding?.title || '未命名课程'), notePath };
+  }
+
+  _cuesFromBinding(binding) {
+    const rows = Array.isArray(binding?.cues) ? binding.cues : [];
+    return rows.map((cue, index) => ({
+      startMs: Math.max(0, Math.round(Number(cue?.sourceStartMs ?? cue?.startMs ?? cue?.start) || 0)),
+      endMs: Math.max(0, Math.round(Number(cue?.sourceEndMs ?? cue?.endMs ?? cue?.end) || 0)),
+      text: String(cue?.text ?? cue?.content ?? '').replace(/\s+/g, ' ').trim(),
+      source: cue?.source === 'asr' || cue?.source === 'transcript' ? 'asr' : 'platform_subtitle',
+      ordinal: index,
+    })).filter((cue) => cue.text && cue.endMs > cue.startMs);
+  }
+
+  /** First paid call preflight; pure estimate, never calls the model. */
+  async preflightBinding({ binding, file, intervalSec = 45 } = {}) {
+    const { episodeId, title } = this._episodeForBinding(binding, file);
+    const cues = this._cuesFromBinding(binding);
+    if (!cues.length) throw new Error('当前视频没有可用字幕，不能开始按知识点成稿');
+    const engine = await this.engine(episodeId);
+    const preflight = await engine.preflight({ title, cues, intervalSec: Math.max(5, Math.min(300, Math.round(Number(intervalSec) || 45))) });
+    return { ...preflight, episodeId, title, cuesCount: cues.length, existingStatus: engine.getStatus() };
+  }
+
+  async startBinding({ binding, file, intervalSec = 45, softCap = null, reserveForFinalize = null } = {}) {
+    const { episodeId, title, notePath } = this._episodeForBinding(binding, file);
+    const cues = this._cuesFromBinding(binding);
+    if (!cues.length) return { ok: false, reason: 'no-cues' };
+    const engine = await this.engine(episodeId);
+    return engine.start({
+      title, cues, notePath, intervalSec,
+      budget: { softCap, reserveForFinalize: reserveForFinalize ?? 0 },
+    });
+  }
+
+  async tickAll({ nowMs = Date.now() } = {}) {
+    const results = [];
+    for (const engine of this.engines.values()) {
+      if (!engine.state?.session) continue;
+      results.push({ episodeId: engine.episodeId, ...(await engine.tick({ nowMs })) });
+    }
+    return results;
+  }
+
+  async broadcastRename(oldPath, newPath) {
+    const touched = [];
+    for (const engine of this.engines.values()) {
+      if (engine.state?.notePath === oldPath) {
+        await engine.renameNote({ newPath });
+        touched.push(engine.episodeId);
+      }
+    }
+    return touched;
+  }
+
+  async broadcastDelete(path) {
+    const touched = [];
+    for (const engine of this.engines.values()) {
+      if (engine.state?.notePath === path) {
+        await engine.handleTargetDeleted();
+        touched.push(engine.episodeId);
+      }
+    }
+    return touched;
+  }
 }
 
 module.exports = { ObsidianCourseFlow, createNotesPort, safeKey, ensureFolder };
