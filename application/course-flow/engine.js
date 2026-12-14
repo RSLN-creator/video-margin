@@ -80,6 +80,7 @@ function emptyState(episodeId) {
     lastError: null,
     lastTransient: '',
     factSeq: 0,
+    processedEvidenceIds: [],
     updatedAtMs: 0,
   };
 }
@@ -388,7 +389,7 @@ class CourseFlowEngine {
   _eligibleEvidence() {
     const session = this.state.session;
     if (!session || !this.map) return [];
-    const checkpointed = new Set(session.checkpointedEvidenceIds);
+    const checkpointed = new Set([...(this.state.processedEvidenceIds || []), ...session.checkpointedEvidenceIds]);
     return this.ledger.activeEntries()
       .filter((entry) => entry.kind === 'cue' || entry.kind === 'transcript')
       .filter((entry) => midpointWatched(entry, session.watchedRanges))
@@ -508,11 +509,15 @@ class CourseFlowEngine {
           });
           const allowed = new Set(entries.map((entry) => entry.id));
           const facts = Array.isArray(result?.facts) ? result.facts : [];
+          const existingFactKeys = new Set((record.facts || []).map((fact) => `${fact.text}\u0000${(fact.evidenceIds || []).join(',')}`));
           for (const fact of facts) {
             const text = String(fact?.text || '').trim();
             if (!text) continue;
             const refs = Array.isArray(fact.evidenceIds) ? [...new Set(fact.evidenceIds.map(String))] : [];
             if (!refs.length || refs.some((id) => !allowed.has(id))) throw new Error('checkpoint fact references evidence outside its batch');
+            const factKey = `${text}\u0000${refs.join(',')}`;
+            if (existingFactKeys.has(factKey)) continue;
+            existingFactKeys.add(factKey);
             record.facts.push({
               id: `fact-${++this.state.factSeq}`, kind: String(fact.kind || 'other'), text,
               evidenceIds: refs, ...(fact.condition ? { condition: String(fact.condition) } : {}),
@@ -522,6 +527,7 @@ class CourseFlowEngine {
           processedIds.push(...entries.map((entry) => entry.id));
         }
         session.checkpointedEvidenceIds = [...new Set([...session.checkpointedEvidenceIds, ...processedIds])];
+        this.state.processedEvidenceIds = [...new Set([...(this.state.processedEvidenceIds || []), ...processedIds])];
         if (processedIds.length) {
           if (this.state.finalizedAtMs || this.state.phase !== 'following') {
             // A published note stays frozen while a later follow session keeps drafts internal.

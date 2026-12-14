@@ -250,6 +250,7 @@ class KnowledgeMap {
         title: example.title,
         order: example.order,
         ...(example.prompt ? { prompt: example.prompt } : {}),
+        ...(Array.isArray(example.evidenceIds) && example.evidenceIds.length ? { evidenceIds: [...example.evidenceIds].sort() } : {}),
       })),
     };
   }
