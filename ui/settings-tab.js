@@ -691,6 +691,15 @@ class VMSettingTab extends PluginSettingTab {
 
     /* ---- Model and budget ---- */
     section('advanced', '高级', false, 'settings-2');
+    new Setting(sectionContainer)
+      .setName('按知识点成稿主线（实验）')
+      .setDesc('开启后，新开始的跟随使用课程知识地图与自动成稿；旧笔记不会被自动改写。')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.courseFlowV3 === true)
+        .onChange(async (value) => {
+          this.plugin.settings.courseFlowV3 = value;
+          await this.plugin.saveData(this.plugin.settings);
+        }));
     groupIn('ai', '模型与预算');
 
     const cachedModels = this.plugin.settings.modelCatalogCache?.models || [];

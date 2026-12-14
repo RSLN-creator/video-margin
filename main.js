@@ -1361,6 +1361,7 @@ class VideoMarginPlugin extends Plugin {
       sep(),
       group(
         icon(ICONS.capture, '立即记一条', () => this.step(s, { force: true })),
+        ...(this.settings.courseFlowV3 ? [icon(ICONS.tidy, '整理本课', () => { void this.manualCourseFlow(s); })] : []),
         icon(ICONS.settings, '设置', () => this.togglePanel(s)),
       ),
     );
@@ -1887,6 +1888,15 @@ class VideoMarginPlugin extends Plugin {
 
     if (s.stepperEl) s.stepperEl.textContent = `${recordInterval(this.settings.recordIntervalSec)}s`;
     this.paintStatus(s);
+    if (this.settings.courseFlowV3 && s.statusEl) {
+      if (s.courseFlowStatusHandler) s.statusEl.removeEventListener('click', s.courseFlowStatusHandler);
+      s.courseFlowStatusHandler = (event) => {
+        if (s.collapsed || !s.courseFlowStatus?.clickable) return;
+        event.stopPropagation();
+        void this.onCourseFlowStatus(s);
+      };
+      s.statusEl.addEventListener('click', s.courseFlowStatusHandler);
+    }
     if (s.panel) s.panel.dataset.style = this.settings.style;
   }
   toggle(s) {
@@ -2281,6 +2291,97 @@ class VideoMarginPlugin extends Plugin {
       modal.onClose = () => { if (!answered) resolve(false); };
       modal.open();
     });
+  }
+
+  askCourseFlow(title, lines, choices) {
+    return new Promise((resolve) => {
+      let answered = false;
+      const modal = new Modal(this.app);
+      modal.onOpen = () => {
+        const root = modal.contentEl;
+        root.empty?.();
+        root.createEl('h3', { text: title });
+        for (const line of Array.isArray(lines) ? lines : [lines]) root.createEl('p', { text: String(line) });
+        const actions = root.createDiv();
+        for (const choice of choices) {
+          const button = actions.createEl('button', { text: choice.label, cls: choice.primary ? 'mod-cta' : '' });
+          button.onclick = () => { answered = true; resolve(choice.value); modal.close(); };
+        }
+      };
+      modal.onClose = () => { if (!answered) resolve(null); };
+      modal.open();
+    });
+  }
+
+  async onCourseFlowStatus(s) {
+    const engine = s.courseFlow?.engine;
+    if (!engine) return;
+    const status = engine.getStatus();
+    const lastError = engine.state.lastError;
+    if (status.budgetDegraded) {
+      new Notice('随堂草稿预算已用完，仍在保存证据；成稿预留未动。请到 设置 → AI 与预算 调整本课费用上限。');
+      return;
+    }
+    if (status.phase === 'pending_confirm') {
+      const target = engine.state.pendingConfirm?.[0];
+      if (!target) return;
+      const action = await this.askCourseFlow('这份草稿你修改过', ['已保留你的修改，模型终稿暂存未覆盖。'], [
+        { label: '保留我的修改', value: 'keep', primary: true },
+        { label: '替换为终稿', value: 'replace' },
+        { label: '稍后处理', value: null },
+      ]);
+      if (!action) return;
+      await engine.resolvePendingConfirm(target, action);
+    } else if (status.phase === 'pending_update') {
+      await this.manualCourseFlow(s);
+      return;
+    } else if (status.phase === 'error') {
+      const view = courseFlowModel.failureView(lastError) || { title: '整理未完成', detail: '已保留草稿与证据。', primaryAction: '继续整理' };
+      new Notice(`${view.title}：${view.detail}`);
+      if (view.target === 'budget') return;
+      if (view.target === 'retry') { await this.manualCourseFlow(s); return; }
+    } else if (status.canCancelFinalize) {
+      await engine.cancelFinalize();
+    }
+    const next = engine.getStatus();
+    s.courseFlowStatus = next;
+    s.label = courseFlowModel.shortStatusLabel(next);
+    s.phase = next.phase;
+    this.paint(s);
+  }
+
+  async manualCourseFlow(s) {
+    const active = s.courseFlow;
+    const engine = active?.engine;
+    if (!engine?.map) { new Notice('还没有可整理的课程内容'); return; }
+    const before = engine.getStatus();
+    if (before.canCancelFinalize) { await engine.cancelFinalize(); return; }
+    if (before.phase === 'pending_confirm') { await this.onCourseFlowStatus(s); return; }
+    let title = before.phase === 'following' || before.phase === 'stopped' ? '现在成稿？' : '重新整理本课？';
+    let lines = before.phase === 'following' || before.phase === 'stopped'
+      ? ['将结束跟随并整理已记录内容。'] : ['会调用模型并更新有变化的知识点；你的修改会被保留。'];
+    const accepted = await this.askCourseFlow(title, lines, [
+      { label: before.phase === 'following' || before.phase === 'stopped' ? '现在成稿' : '开始整理', value: true, primary: true },
+      { label: '取消', value: null },
+    ]);
+    if (!accepted) return;
+    if (['following', 'stopped'].includes(before.phase)) {
+      await engine.stop();
+      active.active = false;
+      s.enabled = false;
+    }
+    s.phase = 'finalizing'; s.label = '整理中';
+    s.courseFlowStatus = { phase: 'finalizing', label: '整理中', clickable: false };
+    this.paint(s);
+    const result = await engine.finalize({ trigger: 'manual' });
+    const after = result.status || engine.getStatus();
+    s.courseFlowStatus = after;
+    s.phase = after.phase;
+    s.label = courseFlowModel.shortStatusLabel(after);
+    s.enabled = ['following', 'preparing'].includes(after.phase);
+    this.paint(s);
+    if (after.phase === 'pending_confirm') await this.onCourseFlowStatus(s);
+    else if (after.phase === 'error') await this.onCourseFlowStatus(s);
   }
 
   async startCourseFlow(s, { binding, token }) {
