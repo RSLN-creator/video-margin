@@ -187,6 +187,18 @@ test('液态玻璃折射画布不靠悬停才显示', () => {
   assert.match(css, /\.vm-bar\s+\.vm-glass-warp\s*>\s*canvas\s*\{\s*visibility:\s*visible/);
 });
 
+test('悬浮窗是视图顶部的正常流停靠栏，不覆盖视频', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  const slot = /\.vm-toolbar-slot\s*\{[^}]*\}/.exec(css)?.[0] || '';
+  assert.match(slot, /position:\s*sticky/);
+  assert.match(slot, /top:\s*0/);
+  assert.match(slot, /min-block-size:\s*56px/);
+  assert.doesNotMatch(slot, /position:\s*absolute/);
+  assert.doesNotMatch(slot, /inset:\s*0\s*;/);
+  const bar = /\.vm-toolbar-slot\s*>\s*\.vm-bar\s*\{[^}]*\}/.exec(css)?.[0] || '';
+  assert.match(bar, /position:\s*relative/);
+});
+
 test('其他网页视频只接受无凭据的 https 链接，拒绝脚本与本地协议', () => {
   const { installObsidianStub } = require('./helpers/obsidian-stub.cjs');
   const uninstall = installObsidianStub();

@@ -105,3 +105,27 @@ test('binding preflight normalizes real subtitle rows without calling the model'
   assert.deepEqual(renamed, ['bilibili:cheese:ep1658778']);
   assert.equal((await flow.engine('bilibili:cheese:ep1658778')).state.notePath, 'Video Notes/反馈-新版.md');
 });
+
+test('rename and delete lifecycle reach persisted episodes after the plugin restarts', async () => {
+  const { vault, adapter } = fakeVault();
+  const plugin = { app: { vault }, settings: { model: 'deepseek-flash' }, model: {} };
+  const first = new ObsidianCourseFlow(plugin);
+  const engine = await first.engine('ep-persist');
+  engine.state.notePath = 'Video Notes/旧名.md';
+  engine.state.phase = 'stopped';
+  await engine._save();
+  // Simulate a plugin restart: no in-memory engines, only persisted state.
+  const second = new ObsidianCourseFlow(plugin);
+  assert.equal(second.engines.size, 0);
+  const renamed = await second.broadcastRename('Video Notes/旧名.md', 'Video Notes/新名.md');
+  assert.deepEqual(renamed, ['ep-persist']);
+  const saved = JSON.parse(await adapter.read(`.obsidian/plugins/video-margin/course-flow/episodes/${safeKey('ep-persist')}.json`));
+  assert.equal(saved.notePath, 'Video Notes/新名.md');
+  const reloaded = new ObsidianCourseFlow(plugin);
+  const deleted = await reloaded.broadcastDelete('Video Notes/新名.md');
+  assert.deepEqual(deleted, ['ep-persist']);
+  const afterDelete = await reloaded.engine('ep-persist');
+  assert.equal(afterDelete.state.notePath, '');
+  assert.equal(afterDelete.state.fileId, null);
+  assert.equal(afterDelete.state.phase, 'stopped');
+});

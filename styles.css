@@ -1273,20 +1273,30 @@ button.vm-mini-switch::after {
 
 
 
-/* Overlay shares the existing viewport and does not participate in its layout. */
+/* View-top dock: reserves its own row in normal flow and never overlays the video. */
 .vm-overlay-host { position: relative; }
 .vm-toolbar-slot {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
+  position: sticky;
+  top: 0;
+  inset-inline: auto;
+  z-index: 45;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 56px;
+  padding: 6px;
   pointer-events: none;
 }
 .vm-toolbar-slot > .vm-bar {
+  position: relative;
+  top: auto;
+  left: auto;
   grid-column: 1;
   inline-size: max-content;
-  max-inline-size: calc(100% - 12px);
+  max-inline-size: 100%;
   pointer-events: auto;
 }
 .vm-toolbar-slot > .vm-bar[data-anchored="1"] {

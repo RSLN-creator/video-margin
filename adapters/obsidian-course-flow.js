@@ -191,9 +191,23 @@ class ObsidianCourseFlow {
     return results;
   }
 
+  async _allEngines() {
+    const adapter = this.plugin.app.vault.adapter;
+    if (await adapter.exists(this.episodesDir)) {
+      const listing = await adapter.list(this.episodesDir);
+      for (const file of listing?.files || []) {
+        if (!file.endsWith('.json')) continue;
+        let parsed;
+        try { parsed = JSON.parse(await adapter.read(file)); } catch (error) { console.warn('[video-margin] course-flow state unreadable', file, error?.message || error); continue; }
+        if (parsed?.episodeId && !this.engines.has(parsed.episodeId)) await this.engine(parsed.episodeId);
+      }
+    }
+    return [...this.engines.values()];
+  }
+
   async broadcastRename(oldPath, newPath) {
     const touched = [];
-    for (const engine of this.engines.values()) {
+    for (const engine of await this._allEngines()) {
       if (engine.state?.notePath === oldPath) {
         await engine.renameNote({ newPath });
         touched.push(engine.episodeId);
@@ -204,7 +218,7 @@ class ObsidianCourseFlow {
 
   async broadcastDelete(path) {
     const touched = [];
-    for (const engine of this.engines.values()) {
+    for (const engine of await this._allEngines()) {
       if (engine.state?.notePath === path) {
         await engine.handleTargetDeleted();
         touched.push(engine.episodeId);
