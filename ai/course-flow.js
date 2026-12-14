@@ -274,17 +274,37 @@ class CourseFlowAI {
 
   _model() {
     const model = this.getModel();
-    if (!model || typeof model.generate !== 'function') throw new Error('model is not ready');
+    if (!model || (typeof model.generate !== 'function' && typeof model.post !== 'function')) throw new Error('model is not ready');
     return model;
   }
 
   async _generate({ system, message, signal, maxTokensCap, disableThinking = true }) {
     const model = this._model();
-    const response = await model.generate({ system, message, images: [], signal, disableThinking, maxTokensCap });
+    let response;
+    if (typeof model.generate === 'function') {
+      response = await model.generate({ system, message, images: [], signal, disableThinking, maxTokensCap });
+    } else if (typeof model.post === 'function') {
+      // Production ModelAdapter exposes post(); build the chat-completions
+      // payload here so the course-flow adapter is compatible with it.
+      const body = {
+        model: this.modelName,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: message }],
+        max_tokens: Math.max(256, Number(maxTokensCap) || 2048),
+        stream: false,
+        ...(disableThinking ? { thinking: { type: 'disabled' } } : {}),
+      };
+      const data = await model.post('/chat/completions', body, 120000, signal);
+      const choice = data?.choices?.[0] || {};
+      response = { raw: choice?.message?.content ?? '', usage: data?.usage || null, finishReason: choice?.finish_reason || null };
+    } else {
+      throw new Error('model adapter supports neither generate() nor post()');
+    }
+    const usage = response?.usage || response?.actualUsage || null;
     return {
       raw: response?.raw ?? '',
-      usage: response?.usage || response?.actualUsage || null,
-      cost: totalCostCny(model.name || this.modelName, response?.usage || response?.actualUsage || null),
+      usage,
+      finishReason: response?.finishReason || null,
+      cost: usage ? totalCostCny(model.name || this.modelName, usage) : null,
     };
   }
 

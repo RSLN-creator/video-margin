@@ -141,9 +141,13 @@ class ObsidianCourseFlow {
 
   _cuesFromBinding(binding) {
     const rows = Array.isArray(binding?.cues) ? binding.cues : [];
+    const toMs = (msValue, secondsValue) => {
+      if (msValue !== undefined && msValue !== null) return Math.max(0, Math.round(Number(msValue) || 0));
+      return Math.max(0, Math.round((Number(secondsValue) || 0) * 1000));
+    };
     return rows.map((cue, index) => ({
-      startMs: Math.max(0, Math.round(Number(cue?.sourceStartMs ?? cue?.startMs ?? cue?.start) || 0)),
-      endMs: Math.max(0, Math.round(Number(cue?.sourceEndMs ?? cue?.endMs ?? cue?.end) || 0)),
+      startMs: toMs(cue?.sourceStartMs ?? cue?.startMs, cue?.start ?? cue?.from),
+      endMs: toMs(cue?.sourceEndMs ?? cue?.endMs, cue?.end ?? cue?.to),
       text: String(cue?.text ?? cue?.content ?? '').replace(/\s+/g, ' ').trim(),
       source: cue?.source === 'asr' || cue?.source === 'transcript' ? 'asr' : 'platform_subtitle',
       ordinal: index,
@@ -165,9 +169,16 @@ class ObsidianCourseFlow {
     const cues = this._cuesFromBinding(binding);
     if (!cues.length) return { ok: false, reason: 'no-cues' };
     const engine = await this.engine(episodeId);
+    let effectiveCap = softCap;
+    let effectiveReserve = reserveForFinalize;
+    if (effectiveCap === null || effectiveReserve === null) {
+      const quote = await engine.preflight({ title, cues, intervalSec });
+      if (effectiveCap === null) effectiveCap = quote.defaultSoftCap;
+      if (effectiveReserve === null) effectiveReserve = quote.reserveForFinalize;
+    }
     return engine.start({
       title, cues, notePath, intervalSec,
-      budget: { softCap, reserveForFinalize: reserveForFinalize ?? 0 },
+      budget: { softCap: effectiveCap, reserveForFinalize: effectiveReserve ?? 0 },
     });
   }
 

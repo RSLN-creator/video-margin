@@ -103,3 +103,28 @@ test('CourseFlowAI adapter drives the engine end to end with JSON-only model res
   assert.ok(seen.length >= 4);
   assert.equal(ai.costs.checkpoint > 0, true);
 });
+
+test('CourseFlowAI works with production ModelAdapter.post() contract', async () => {
+  const calls = [];
+  const productionModel = {
+    name: 'deepseek-flash',
+    async post(path, body, timeoutMs, signal) {
+      calls.push({ path, body, timeoutMs, hasSignal: Boolean(signal) });
+      assert.equal(path, '/chat/completions');
+      assert.equal(body.model, 'deepseek-flash');
+      assert.equal(body.stream, false);
+      assert.equal(body.thinking.type, 'disabled');
+      assert.equal(body.messages[0].role, 'system');
+      return {
+        choices: [{ message: { content: '```json\n{"facts":[{"kind":"definition","text":"负反馈削弱净输入","evidenceIds":["e1"]}]}\n```' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 1000, completion_tokens: 100 },
+      };
+    },
+  };
+  const ai = new CourseFlowAI({ getModel: () => productionModel });
+  const result = await ai.checkpoint({ point: { title: '反馈', objectives: [] }, evidence: [{ id: 'e1', startMs: 0, text: '负反馈削弱净输入' }] });
+  assert.equal(result.facts[0].text, '负反馈削弱净输入');
+  assert.ok(result.cost > 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].hasSignal, false);
+});

@@ -163,7 +163,15 @@ function composeNote({ raw = '', targetBlocks = {}, ledger: inputLedger = null, 
 
   // Insert new generated blocks before trailing user text that follows the last
   // existing generated block; otherwise append at the end after existing text.
-  const missing = [...targets.keys()].filter((id) => !seen.has(id) && !(ledger.blocks[id]?.ownership === 'user'));
+  const presentIds = new Set(parsed.blocks.map((node) => node.id));
+  // A block that was rendered before and is now absent was deleted by the user.
+  // Remember that deletion and never resurrect it on the next draft/final render.
+  for (const id of Object.keys(ledger.blocks)) {
+    if (!presentIds.has(id) && targets.has(id)) {
+      nextBlocks[id] = { ...ledger.blocks[id], ownership: 'user', hash: ledger.blocks[id].hash };
+    }
+  }
+  const missing = [...targets.keys()].filter((id) => !seen.has(id) && !presentIds.has(id) && !ledger.blocks[id]);
   if (missing.length) {
     let insertAt = out.length;
     const lastBlockIndex = out.map((node, i) => (node.type === 'raw' && /^<!--\s*vm:block\s+/.test(node.raw) && !/^<!--\s*\/vm:block/.test(node.raw) ? i : -1)).filter((i) => i >= 0).pop();

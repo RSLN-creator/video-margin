@@ -178,7 +178,10 @@ class EvidenceLedger {
       totalCount, totalMs, assignedCount, gapCount, unassignedCount,
       assignedMs, gapMs, nonTeachingMs, coveredMs,
       coverageRatio: totalMs > 0 ? coveredMs / totalMs : 0,
-      complete: unassignedCount === 0 && gapCount === 0 && unknownPoint.length === 0,
+      // Every active evidence item has a primary disposition. Explicit gaps are
+      // a valid classification (reported separately), not an unclassified item.
+      complete: unassignedCount === 0 && unknownPoint.length === 0,
+      fullyCovered: unassignedCount === 0 && gapCount === 0 && unknownPoint.length === 0,
       unassigned, unknownPoint,
     };
   }

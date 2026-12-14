@@ -84,10 +84,11 @@ test('binding preflight normalizes real subtitle rows without calling the model'
   const binding = {
     key: 'bilibili:cheese:ep1658778',
     meta: { title: '反馈' },
+    // Real binding.cues (logic.dedupeCues) store seconds in start/end, not ms.
     cues: [
-      { startMs: 0, endMs: 12000, text: '反馈的定义', source: 'subtitle' },
-      { startMs: 12000, endMs: 25000, text: '负反馈的判断', source: 'subtitle' },
-      { startMs: 30000, endMs: 30000, text: '空区间应被过滤' },
+      { start: 0, end: 12.5, text: '反馈的定义', source: 'subtitle' },
+      { start: 12.5, end: 25.2, text: '负反馈的判断', source: 'subtitle' },
+      { start: 30, end: 30, text: '空区间应被过滤' },
     ],
   };
   const file = { path: 'Video Notes/反馈.md', basename: '反馈' };

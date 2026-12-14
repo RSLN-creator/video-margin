@@ -74,6 +74,7 @@ function emptyState(episodeId) {
     config: { recordIntervalSec: 45, maxBatchChars: 12000 },
     pendingConfirm: [],
     pendingUpdate: [],
+    watchedRangesAll: [],
     budgetDegraded: false,
     finalizedAtMs: null,
     lastError: null,
@@ -262,10 +263,11 @@ class CourseFlowEngine {
     this.state.title = title || this.state.title;
     this.state.notePath = notePath;
     this.state.config.recordIntervalSec = Math.max(5, Math.min(300, Math.round(Number(intervalSec) || 45)));
-    const numericSoftCap = Number(budget.softCap ?? this.state.budget.softCap);
+    const rawSoftCap = budget.softCap ?? this.state.budget?.softCap;
+    const numericSoftCap = rawSoftCap === null || rawSoftCap === undefined ? null : Number(rawSoftCap);
     this.state.budget = {
       softCap: Number.isFinite(numericSoftCap) && numericSoftCap >= 0 ? numericSoftCap : null,
-      spent: 0,
+      spent: Number(this.state.budget?.spent || 0),
       reserveForFinalize: Math.max(0, Number(budget.reserveForFinalize || 0)),
     };
     this.state.budgetDegraded = false;
@@ -362,6 +364,7 @@ class CourseFlowEngine {
     const { startMs: start, endMs: end } = normalizeRange(Number(startMs), Number(endMs));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
     this.state.session.watchedRanges = mergeRanges([...this.state.session.watchedRanges, { startMs: start, endMs: end }]);
+    this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), { startMs: start, endMs: end }]);
     return true;
   }
 
@@ -373,6 +376,7 @@ class CourseFlowEngine {
     const next = Number(positionMs) || 0;
     if (playing && next > prev && next - prev <= 5000) {
       session.watchedRanges = mergeRanges([...session.watchedRanges, { startMs: prev, endMs: next }]);
+      this.state.watchedRangesAll = mergeRanges([...(this.state.watchedRangesAll || []), { startMs: prev, endMs: next }]);
     }
     session.positionMs = next;
     session.durationMs = Number(durationMs) || session.durationMs || 0;
@@ -423,8 +427,10 @@ class CourseFlowEngine {
   }
 
   _cost(stage, result) {
-    const direct = Number(result?.cost);
-    if (Number.isFinite(direct) && direct >= 0) return direct;
+    if (result?.cost !== null && result?.cost !== undefined) {
+      const direct = Number(result.cost);
+      if (Number.isFinite(direct) && direct >= 0) return direct;
+    }
     const configured = Number(this.configCosts?.[stage]);
     return Number.isFinite(configured) && configured > 0 ? configured : 0;
   }
@@ -483,7 +489,7 @@ class CourseFlowEngine {
         if (auto) session.lastAutoRequestPlayMs = session.activePlayMs;
         const grouped = new Map();
         for (const entry of batch) {
-          const pointId = this.ledger.dispositionFor(entry.id).pointId;
+          const pointId = this.map.resolvePointId(this.ledger.dispositionFor(entry.id).pointId);
           if (!grouped.has(pointId)) grouped.set(pointId, []);
           grouped.get(pointId).push(entry);
         }
@@ -517,7 +523,7 @@ class CourseFlowEngine {
         }
         session.checkpointedEvidenceIds = [...new Set([...session.checkpointedEvidenceIds, ...processedIds])];
         if (processedIds.length) {
-          if (this.state.finalizedAtMs) {
+          if (this.state.finalizedAtMs || this.state.phase !== 'following') {
             // A published note stays frozen while a later follow session keeps drafts internal.
           } else {
             await this._publishDraft();
@@ -542,7 +548,7 @@ class CourseFlowEngine {
   }
 
   _watchedPointEvidence(pointId) {
-    const ranges = this.state.session?.watchedRanges || [];
+    const ranges = this.state.watchedRangesAll?.length ? this.state.watchedRangesAll : (this.state.session?.watchedRanges || []);
     return this.ledger.activeEntries()
       .filter((entry) => midpointWatched(entry, ranges))
       .filter((entry) => {
@@ -555,13 +561,18 @@ class CourseFlowEngine {
     const localHash = this.map.localDependencyHash(point.id);
     const evidence = this._watchedPointEvidence(point.id);
     const evidenceKey = this._evidenceWatermark(evidence);
+    const pipeline = this._pipelineKey();
     const staged = this.state.staged[point.id];
-    if (staged && staged.localHash === localHash && staged.evidenceWatermark === evidenceKey) return { needs: false, useStaged: true, staged, localHash, evidenceKey, evidence };
+    if (staged && staged.localHash === localHash && staged.evidenceWatermark === evidenceKey && staged.pipeline === pipeline) return { needs: false, useStaged: true, staged, localHash, evidenceKey, evidence, pipeline };
     const record = this.state.records[point.id];
-    if (record?.status === 'final' && record.localHash === localHash && record.evidenceWatermark === evidenceKey) {
-      return { needs: false, useExisting: true, record, localHash, evidenceKey, evidence };
+    if (record?.status === 'final' && record.localHash === localHash && record.evidenceWatermark === evidenceKey && record.pipeline === pipeline) {
+      return { needs: false, useExisting: true, record, localHash, evidenceKey, evidence, pipeline };
     }
-    return { needs: true, localHash, evidenceKey, evidence };
+    return { needs: true, localHash, evidenceKey, evidence, pipeline };
+  }
+
+  _pipelineKey() {
+    return `course-flow/1:${this.ai.modelName || 'default'}:${this.ai.promptVersion || 'p1'}`;
   }
 
   async _handleNaturalEndOnFinalized() {
@@ -595,6 +606,7 @@ class CourseFlowEngine {
   finalize({ trigger = 'manual', signal = null } = {}) {
     this._ensureLoaded();
     if (this.finalizeTask) return this.finalizeTask;
+    if (!this.map) return Promise.resolve({ ok: false, reason: 'not-prepared', status: this.getStatus() });
     if (!['following', 'stopped', 'error', 'finalized', 'pending_update', 'pending_confirm'].includes(this.state.phase)) {
       return Promise.resolve({ ok: false, reason: 'invalid-state' });
     }
@@ -615,9 +627,14 @@ class CourseFlowEngine {
     this.state.lastError = null;
     this.state.lastTransient = '';
     if (this.state.session) this.state.session.playing = false;
-    this.map.finalize();
     await this._save();
     try {
+      // Let an in-flight checkpoint finish writing its facts before we take the
+      // map/evidence snapshot for finalization. Its draft publish is suppressed
+      // because the phase is already finalizing.
+      if (this.inflight) await this.inflight;
+      this.map.finalize();
+      await this._save();
       const failed = [];
       for (const point of this.map.activePoints()) {
         if (controller.signal.aborted) throw Object.assign(new Error('finalize cancelled'), { name: 'AbortError' });
@@ -649,6 +666,7 @@ class CourseFlowEngine {
         const revision = Number(record.revision || 0) + 1;
         this.state.staged[point.id] = {
           pointId: point.id, localHash: info.localHash, evidenceWatermark: info.evidenceKey,
+          pipeline: info.pipeline,
           markdown, keyTakeaways: Array.isArray(result.keyTakeaways) ? result.keyTakeaways.map(String).filter(Boolean) : [],
           evidenceRefs: Array.isArray(result.evidenceRefs) ? result.evidenceRefs.map(String) : [],
           gaps: Array.isArray(result.gaps) ? clone(result.gaps) : [], revision, status: 'staged',
@@ -687,8 +705,8 @@ class CourseFlowEngine {
         for (const { point } of effective) {
           const ledgerBlock = this.state.noteLedger?.blocks?.[point.id];
           const actual = authoritativeBlocks.get(point.id);
-          const changedFinal = ledgerBlock?.stage === 'final' && actual !== undefined && hashContent(actual) !== ledgerBlock.hash;
-          ownedNow.set(point.id, ledgerBlock?.ownership === 'user' || changedFinal);
+          const changedBlock = actual !== undefined && ledgerBlock && hashContent(actual) !== ledgerBlock.hash;
+          ownedNow.set(point.id, ledgerBlock?.ownership === 'user' || Boolean(changedBlock));
         }
         const summaryInputs = effective.map(({ point, record }) => {
           const owned = ownedNow.get(point.id);
@@ -749,12 +767,13 @@ class CourseFlowEngine {
       });
       if (committed?.fileId) this.state.fileId = committed.fileId;
       this.state.noteLedger = composed.ledger;
+      const pendingSet = new Set(composed.pendingConfirm);
       for (const { point } of effective) {
         const staged = this.state.staged[point.id];
         if (!staged) continue;
         const previous = this.state.records[point.id] || {};
         this.state.records[point.id] = {
-          ...staged, status: 'final', facts: previous.facts || [],
+          ...staged, status: pendingSet.has(point.id) ? 'pending_confirm' : 'final', facts: previous.facts || [],
           revision: staged.revision,
         };
       }
@@ -792,8 +811,17 @@ class CourseFlowEngine {
     const id = this.map?.resolvePointId(pointId) || pointId;
     if (!this.state.pendingConfirm.includes(id)) return { ok: false, reason: 'not-pending' };
     if (action === 'keep') {
+      const read = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
+      const block = parseNote(read?.raw || '').blocks.find((node) => node.id === id);
       this.state.pendingConfirm = this.state.pendingConfirm.filter((item) => item !== id);
       if (this.state.noteLedger?.blocks?.[id]) this.state.noteLedger.blocks[id].ownership = 'user';
+      if (block) {
+        const previous = this.state.records[id] || {};
+        this.state.records[id] = {
+          ...previous, status: 'final', markdown: block.content, keyTakeaways: [], evidenceRefs: [],
+          revision: Number(previous.revision || 0), userOwned: true,
+        };
+      }
       this.state.phase = this.state.pendingConfirm.length ? 'pending_confirm' : 'finalized';
       await this._save();
       return { ok: true, action: 'keep', status: this.getStatus() };
