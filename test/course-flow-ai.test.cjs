@@ -1,0 +1,105 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const {
+  CourseFlowAI, parseCheckpointResult, parseOutlineChunk, parsePointResult, parseSummaryResult, splitCueChunks,
+} = require('../ai/course-flow');
+const { CourseFlowStore } = require('../application/course-flow/store');
+const { CourseFlowEngine } = require('../application/course-flow/engine');
+
+test('course-flow AI parsers accept fenced JSON and reject uncited or missing coverage', () => {
+  assert.deepEqual(parseCheckpointResult('```json\n{"facts":[{"kind":"formula","text":"Af≈1/F","evidenceIds":["e1"]}]}\n```', ['e1']).facts[0].evidenceIds, ['e1']);
+  assert.throws(() => parseCheckpointResult('{"facts":[{"text":"编造","evidenceIds":["e2"]}]}', ['e1']), /outside the batch/);
+  assert.throws(() => parseOutlineChunk('{"points":[{"key":"p1","title":"反馈"}],"assignments":{}}', ['e1']), /missed cue e1/);
+  assert.equal(parsePointResult('{"markdown":"### 小标题被拒绝不？\\n\\n正文","keyTakeaways":["结论"]}').markdown.includes('正文'), true);
+  assert.equal(parseSummaryResult('{"markdown":"- 重点"}').markdown, '- 重点');
+});
+
+test('outline chunks overlap and keep every cue covered', () => {
+  const cues = Array.from({ length: 30 }, (_, index) => ({ id: `c${index}`, text: '反馈放大电路' }));
+  const chunks = splitCueChunks(cues, 120, 3);
+  assert.ok(chunks.length > 1);
+  for (let index = 0; index < cues.length; index += 1) {
+    assert.ok(chunks.some((chunk) => chunk.primaryIds.includes(cues[index].id)), `cue c${index} is missing from all chunks`);
+  }
+  for (let index = 1; index < chunks.length; index += 1) assert.ok(chunks[index].start < chunks[index - 1].end, 'chunks overlap');
+});
+
+function json(value) {
+  return { raw: `\`\`\`json\n${JSON.stringify(value)}\n\`\`\``, usage: { prompt_tokens: 1000, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 1000, completion_tokens: 200 } };
+}
+
+test('CourseFlowAI adapter drives the engine end to end with JSON-only model responses', async () => {
+  let now = 0;
+  const cues = [
+    { startMs: 0, endMs: 10000, text: '反馈的定义是把输出送回输入' },
+    { startMs: 10000, endMs: 20000, text: '负反馈削弱净输入' },
+    { startMs: 20000, endMs: 30000, text: '深度负反馈时 Af 约等于 1/F' },
+    { startMs: 30000, endMs: 40000, text: '这门课的资料在评论区' },
+  ];
+  const seen = [];
+  const fakeModel = {
+    name: 'deepseek-flash',
+    async generate(request) {
+      seen.push(request);
+      if (request.system.includes('课程结构编辑')) {
+        const ids = [...request.message.matchAll(/\[(cue-[a-f0-9]+)\]/g)].map((match) => match[1]);
+        return json({
+          points: [
+            { key: 'a', title: '反馈的定义', category: '基础', objectives: ['说出定义'], examples: [{ key: 'e1', title: '判断反馈极性' }] },
+            { key: 'b', title: '深度负反馈', category: '计算', objectives: ['写出近似条件'] },
+          ],
+          assignments: {
+            [ids[0]]: { pointKey: 'a' }, [ids[1]]: { pointKey: 'a' }, [ids[2]]: { pointKey: 'b' }, [ids[3]]: { type: 'non_teaching', reason: '课程资料推销' },
+          },
+          mustHaves: [{ id: 'm1', kind: 'formula', text: '深度负反馈 Af≈1/F 的条件', cueIds: [ids[2]] }],
+        });
+      }
+      if (request.system.includes('随堂记录员')) {
+        const ids = [...request.message.matchAll(/\[(cue-[a-f0-9]+)\]/g)].map((match) => match[1]);
+        return json({ facts: ids.map((id) => ({ kind: 'definition', text: `事实 ${id.slice(-4)}`, evidenceIds: [id] })) });
+      }
+      if (request.system.includes('学科课程主编')) {
+        assert.match(request.message, /必须项/);
+        return json({ markdown: '**正式正文**：负反馈使净输入减小，且需满足 $|1+AF|\\gg1$。', keyTakeaways: ['负反馈削弱净输入'], evidenceRefs: [], gaps: [] });
+      }
+      if (request.system.includes('顶部重点总结')) {
+        return json({ markdown: '- 反馈有正负；深度负反馈近似只在条件下成立。', keyTakeaways: [] });
+      }
+      throw new Error('unexpected system prompt');
+    },
+  };
+  const ai = new CourseFlowAI({ getModel: () => fakeModel });
+  const estimate = await new CourseFlowEngine({ episodeId: 'ep-ai', store: new CourseFlowStore({ read: async () => null, write: async () => {} }), ai, notes: {}, clock: () => now }).preflight({ title: '反馈', cues, intervalSec: 45 });
+  assert.ok(estimate.estimate.low > 0 && estimate.estimate.high >= estimate.estimate.low);
+  assert.ok(estimate.estimate.high <= estimate.estimate.low * 1.5 + 0.02);
+  assert.equal(estimate.reserveForFinalize, estimate.estimate.finalize.high);
+  const rows = new Map();
+  const files = new Map();
+  const store = new CourseFlowStore({ read: async (id) => rows.get(id) ?? null, write: async (id, text) => rows.set(id, text), now: () => now });
+  const notes = {
+    async read({ notePath }) { const file = files.get(notePath); return file ? { exists: true, raw: file.raw, fileId: 'f1' } : { exists: false, raw: '', fileId: null }; },
+    async commit({ notePath, expectedRaw, exists, text }) {
+      const file = files.get(notePath);
+      if (exists && (!file || file.raw !== expectedRaw)) throw new Error('conflict');
+      if (!exists && file) throw new Error('exists');
+      files.set(notePath, { raw: text, fileId: 'f1' });
+      return { fileId: 'f1' };
+    },
+  };
+  const engine = new CourseFlowEngine({ episodeId: 'ep-ai', store, ai, notes, clock: () => now });
+  await engine.load();
+  const started = await engine.start({ title: '反馈', cues, notePath: 'Video Notes/反馈.md', intervalSec: 45, budget: { softCap: estimate.defaultSoftCap, reserveForFinalize: estimate.reserveForFinalize } });
+  assert.equal(started.ok, true, JSON.stringify(started));
+  await engine.markWatched(0, 40000);
+  await engine.checkpointNow();
+  const ended = await engine.handleNaturalEnd({ nowMs: now });
+  assert.equal(ended.ok, true, JSON.stringify(ended));
+  const raw = files.get('Video Notes/反馈.md').raw;
+  assert.match(raw, /## 全课总结/);
+  assert.match(raw, /\*\*正式正文\*\*/);
+  assert.doesNotMatch(raw, /这门课的资料在评论区/);
+  assert.ok(seen.length >= 4);
+  assert.equal(ai.costs.checkpoint > 0, true);
+});

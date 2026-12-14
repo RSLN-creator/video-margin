@@ -33,7 +33,6 @@ const { buildFollowDiagnostic, classifyFollowSession } = require('./ui/follow-di
 const HOME_VIEW_TYPE = 'video-margin-home';
 const { chooseHomeLeaf } = require('./ui/home-model');
 const { chooseFitStep } = require('./ui/toolbar-layout');
-const { computeOverlayAnchor } = require('./ui/overlay-anchor');
 const { WebviewSurfaceTracker, sameSurface } = require('./ui/webview-surface');
 const captureBridge = require('./adapters/capture-bridge');
 const cards = require('./note/cards');
@@ -1588,54 +1587,18 @@ class VideoMarginPlugin extends Plugin {
   }
 
   /**
-   * Place the toolbar over the visible video picture, not over the pane chrome.
+   * Keep the toolbar pinned to the top of the video view.
    *
-   * Local videos use the element box with object-fit letterboxing removed; Web Viewer
-   * guests use the video picture rect reported by WebviewSurfaceTracker. Clamp to the
-   * slot so a narrow split pane never pushes the toolbar out of sight.
+   * Product decision (blueprint v1.2): the overlay is a view-top strip, never
+   * positioned over the video picture. The method name is kept so existing
+   * layout callers continue to converge on the same top-pinned state; stale
+   * inline picture anchors are cleared here.
    */
   alignBarToPicture(s) {
     const bar = s.bar;
     if (!bar) return;
-    const slot = bar.parentElement;
-    if (!slot) { this.clearBarAnchor(bar); return; }
-    const slotRect = slot.getBoundingClientRect();
-    const barRect = bar.getBoundingClientRect?.() || { width: 0, height: 0 };
-    const barWidth = barRect.width || bar.offsetWidth || 0;
-    const barHeight = barRect.height || bar.offsetHeight || 0;
-    if (!(slotRect.width > 0 && slotRect.height > 0 && barWidth > 0 && barHeight > 0)) {
-      this.clearBarAnchor(bar);
-      return;
-    }
-    let pictureRect = null;
+    this.clearBarAnchor(bar);
     const video = s.view?.containerEl?.querySelector?.('video');
-    if (video) {
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
-        const natural = this.naturalPictureRect(video, video.getBoundingClientRect());
-        if (natural && natural.width > 0 && natural.height > 0) pictureRect = natural;
-      }
-    } else {
-      const guest = s.view?.containerEl?.querySelector?.('webview');
-      const surface = this.guestSurfaces?.state(guest);
-      const guestRect = guest?.getBoundingClientRect?.();
-      if (surface?.visible && surface.picture && guestRect && guestRect.width > 0 && guestRect.height > 0) {
-        const scaleX = surface.viewport?.width > 0 ? guestRect.width / surface.viewport.width : 1;
-        const scaleY = surface.viewport?.height > 0 ? guestRect.height / surface.viewport.height : scaleX;
-        pictureRect = {
-          left: guestRect.left + surface.picture.left * scaleX,
-          top: guestRect.top + surface.picture.top * scaleY,
-          width: surface.picture.width * scaleX,
-          height: surface.picture.height * scaleY,
-        };
-      }
-    }
-    const anchor = pictureRect
-      ? computeOverlayAnchor({ pictureRect, slotRect, barWidth, barHeight, inset: 10 })
-      : null;
-    if (!anchor) { this.clearBarAnchor(bar); return; }
-    bar.style.top = `${anchor.top}px`;
-    bar.style.left = `${anchor.left}px`;
-    bar.dataset.anchored = '1';
     if (s.bar?.dataset && !video) {
       const guest = s.view?.containerEl?.querySelector?.('webview');
       const surface = this.guestSurfaces?.state(guest);

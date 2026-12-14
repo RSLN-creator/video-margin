@@ -160,10 +160,11 @@ test('主程序的锚点计算同时支持本地视频与 WebView 视频，且�
   const session = { bar, view };
   PluginClass.prototype.alignBarToPicture.call(state, session);
 
-  // Picture viewport (120,220..920,670) -> slot-relative top 120, center x 500 -> left 350; inset 10.
-  assert.equal(bar.style.top, '130px');
-  assert.equal(bar.style.left, '350px');
-  assert.equal(bar.dataset.anchored, '1');
+  // Blueprint v1.2: the toolbar stays at the view top; it is never anchored to
+  // the video picture rectangle.
+  assert.equal(bar.style.top, '');
+  assert.equal(bar.style.left, '');
+  assert.equal(bar.dataset.anchored, '0');
 
   const localBar = { ...bar, style: { top: '', left: '', removeProperty(name) { this[name] = ''; } }, dataset: {} };
   const localVideo = {
@@ -176,8 +177,8 @@ test('主程序的锚点计算同时支持本地视频与 WebView 视频，且�
   // naturalPictureRect needs top/left fields converted through viewport coords.
   localVideo.getBoundingClientRect = () => ({ left: 20, top: 100, width: 1280, height: 800 });
   PluginClass.prototype.alignBarToPicture.call(state, { bar: localBar, view: localView });
-  assert.equal(localBar.dataset.anchored, '1');
-  assert.ok(Number.parseInt(localBar.style.top, 10) >= 6);
+  assert.equal(localBar.dataset.anchored, '0');
+  assert.equal(localBar.style.top, '');
 });
 
 test('液态玻璃折射画布不靠悬停才显示', () => {
