@@ -1,4 +1,6 @@
-# Video Margin 单管线重建执行计划
+# Video Margin 单管线重建执行计划（历史归档）
+
+> **已被 0.7.0 实际交付取代（2026-12-14）：** 本文件记录重建前的原始计划与假设，不再作为当前路线图。实际状态见 [PROJECT_STATUS](PROJECT_STATUS.md)、[ACCEPTANCE](../ACCEPTANCE.md)；后续计划见 [0.7.0 后续路线](plans/0.7.0-next-phase-plan.md) 与 [计划评估](plans/0.7.0-plan-assessment.md)。其中 ASR“仅预留”等描述已过时：ASR M1 已接入但未真机验收；文件内旧的“只保护 Markdown”硬约束也已由后续规则修正。
 
 - 记录时间：2026-12-14 09:41 PST
 - 状态：待子代理评审；通过后按阶段执行

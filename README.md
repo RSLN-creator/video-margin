@@ -63,6 +63,7 @@ npm run build
 - [验收](ACCEPTANCE.md)：已验证项、未验证项与验收清单。
 - [实现规则](IMPLEMENTATION_RULES.md)：修改代码时不可破坏的边界。
 - [项目状态](docs/PROJECT_STATUS.md)：当前工作树状态与剩余风险。
+- [0.7.x 后续路线](docs/plans/0.7.0-next-phase-plan.md) 与 [计划评估](docs/plans/0.7.0-plan-assessment.md)：先冻结大改动，完成 R1–R3 真机验收，再按新服务接口恢复课堂视觉证据与复习调度。
 - `docs/` 中带日期/阶段前缀的文件多数是历史证据，提到旧 pipeline/视觉/评估不代表当前可用。
 
 ## 许可
