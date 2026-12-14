@@ -1097,6 +1097,13 @@ class VideoMarginPlugin extends Plugin {
   }
 
   destroy(s) {
+    if (s.courseFlow?.engine) {
+      const cf = s.courseFlow;
+      cf.active = false;
+      const phase = cf.engine.state?.phase;
+      if (phase === 'preparing') void cf.engine.cancelPreparation();
+      else if (phase === 'following' || phase === 'stopped') void cf.engine.stop().catch((error) => { console.warn('[video-margin] course-flow stop on destroy failed', error); });
+    }
     if (this.unloading) s.follow?.dispose();
     else s.follow?.stop();
     if (!s.follow?.draining) this.followers.delete(s.follow);
@@ -1900,7 +1907,12 @@ class VideoMarginPlugin extends Plugin {
     if (s.panel) s.panel.dataset.style = this.settings.style;
   }
   toggle(s) {
-    if (s.enabled || s.phase === 'checking') this.stop(s);
+    if (s.courseFlow?.active) {
+      const phase = s.courseFlow.engine?.state?.phase;
+      if (phase === 'finalizing') return;
+      if (phase === 'preparing') { void this.stopCourseFlow(s); return; }
+    }
+    if (s.enabled || s.phase === 'checking' || s.phase === 'preparing') this.stop(s);
     else this.start(s);
   }
 
@@ -1965,6 +1977,7 @@ class VideoMarginPlugin extends Plugin {
       s.label = '';
       this.paint(s);
     }
+    if (s.courseFlow?.active) return;
     if (s.enabled || s.follow?.draining || s.choosingNote) return;
     const token = s.runToken = (s.runToken || 0) + 1;
     s.phase = 'checking';
@@ -2339,7 +2352,12 @@ class VideoMarginPlugin extends Plugin {
       const view = courseFlowModel.failureView(lastError) || { title: '整理未完成', detail: '已保留草稿与证据。', primaryAction: '继续整理' };
       new Notice(`${view.title}：${view.detail}`);
       if (view.target === 'budget') return;
-      if (view.target === 'retry') { await this.manualCourseFlow(s); return; }
+      if (view.target === 'ai-budget') return;
+      if (view.target === 'retry') {
+        if (lastError?.stage === 'prepare') await this.start(s);
+        else await this.manualCourseFlow(s);
+        return;
+      }
     } else if (status.canCancelFinalize) {
       await engine.cancelFinalize();
     }
@@ -2409,7 +2427,10 @@ class VideoMarginPlugin extends Plugin {
         binding, file: binding.file, intervalSec: this.settings.recordIntervalSec,
         softCap: preflight.defaultSoftCap, reserveForFinalize: preflight.reserveForFinalize,
       });
-      if (token !== s.runToken) return;
+      if (token !== s.runToken) {
+        if (engine.state?.phase === 'following') await engine.stop().catch((error) => { console.warn('[video-margin] course-flow late start cleanup failed', error); });
+        return;
+      }
       if (!started.ok) {
         s.courseFlow = null; s.enabled = false; s.phase = 'idle'; s.label = '';
         this.paint(s);
@@ -2428,7 +2449,10 @@ class VideoMarginPlugin extends Plugin {
     const active = s.courseFlow;
     if (!active?.engine) return;
     s.runToken = (s.runToken || 0) + 1;
-    await active.engine.stop();
+    const phase = active.engine.state?.phase;
+    if (phase === 'preparing') await active.engine.cancelPreparation();
+    else if (phase === 'finalizing') await active.engine.cancelFinalize();
+    else await active.engine.stop();
     active.active = false;
     s.enabled = false; s.phase = 'idle'; s.label = '';
     this.paint(s);
@@ -2520,10 +2544,17 @@ class VideoMarginPlugin extends Plugin {
   }
 
   async step(s) {
-    if (s.courseFlow?.active) {
-      const result = await s.courseFlow.engine.checkpointNow();
-      if (result?.reason === 'budget') new Notice('随堂预算已用完；证据仍在保存，成稿预留未动。');
-      else if (result?.reason === 'empty') new Notice('暂时没有新内容');
+    if (this.settings.courseFlowV3) {
+      if (s.courseFlow?.active) {
+        const phase = s.courseFlow.engine?.state?.phase;
+        if (phase !== 'following' && phase !== 'stopped') return;
+        const result = await s.courseFlow.engine.checkpointNow();
+        if (result?.reason === 'budget') new Notice('随堂预算已用完；证据仍在保存，成稿预留未动。');
+        else if (result?.reason === 'empty') new Notice('暂时没有新内容');
+        return;
+      }
+      if (s.phase === 'preparing' || s.phase === 'checking') return;
+      if (!s.enabled) await this.start(s);
       return;
     }
     if (!s.enabled) await this.start(s);
@@ -4195,9 +4226,14 @@ ${payload}`;
       this.paint(s);
       await this.saveData(this.settings);
     };
-    add('记录间隔').setDesc('按播放时间计（秒）').addSlider((slider) => slider
-      .setLimits(5, 300, 5).setValue(recordInterval(this.settings.recordIntervalSec)).setDynamicTooltip()
-      .onChange(async (value) => { this.settings.recordIntervalSec = value; await refresh(); }));
+    add('记录间隔').setDesc('只在视频实际播放时计时；与悬浮窗共用同一组预设').addDropdown((dropdown) => {
+      for (const seconds of courseFlowModel.RECORD_INTERVAL_PRESETS) dropdown.addOption(String(seconds), `${seconds} 秒`);
+      dropdown.setValue(String(courseFlowModel.normalizeRecordInterval(this.settings.recordIntervalSec)))
+        .onChange(async (value) => {
+          this.settings.recordIntervalSec = courseFlowModel.normalizeRecordInterval(Number(value));
+          await refresh();
+        });
+    });
     add('智能截图间隔').setDesc('画面稳定换页时提前记录').addToggle((toggle) => toggle
       .setValue(this.settings.adaptiveInterval).onChange(async (value) => { this.settings.adaptiveInterval = value; await refresh(); }));
     add('播放').addButton((button) => button.setButtonText('立即记一条').onClick(() => this.step(s)));

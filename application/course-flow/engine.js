@@ -283,7 +283,7 @@ class CourseFlowEngine {
       else signal.addEventListener('abort', () => this.abort.abort(), { once: true });
     }
     try {
-      const reuseMap = Boolean(this.map && this.state.finalizedAtMs);
+      const reuseMap = Boolean(this.map);
       if (reuseMap) {
         const undisposed = cueIds.filter((id) => !this.ledger.dispositionFor(id));
         if (undisposed.length) {
@@ -322,7 +322,7 @@ class CourseFlowEngine {
       this.state.phase = 'following';
       this.state.pendingUpdate = [];
       // A published note stays frozen during a later follow session; drafts stay internal.
-      if (!reuseMap) await this._publishDraft();
+      if (!this.state.finalizedAtMs) await this._publishDraft();
       await this._save();
       return { ok: true, status: this.getStatus() };
     } catch (error) {
@@ -820,7 +820,10 @@ class CourseFlowEngine {
       const read = await this.notes.read({ notePath: this.state.notePath, fileId: this.state.fileId, episodeId: this.episodeId });
       const block = parseNote(read?.raw || '').blocks.find((node) => node.id === id);
       this.state.pendingConfirm = this.state.pendingConfirm.filter((item) => item !== id);
-      if (this.state.noteLedger?.blocks?.[id]) this.state.noteLedger.blocks[id].ownership = 'user';
+      if (this.state.noteLedger?.blocks?.[id]) {
+        this.state.noteLedger.blocks[id].ownership = 'user';
+        this.state.noteLedger.blocks[id].stage = 'final';
+      }
       if (block) {
         const previous = this.state.records[id] || {};
         this.state.records[id] = {
@@ -848,9 +851,19 @@ class CourseFlowEngine {
     });
     await this.notes.commit({ episodeId: this.episodeId, notePath: this.state.notePath, fileId: this.state.fileId, expectedRaw: read?.raw ?? null, exists: Boolean(read?.exists), text: composed.text, reason: 'confirm-replace' });
     this.state.noteLedger = composed.ledger;
+    const replacedRecord = this.state.records[id] || {};
+    this.state.records[id] = { ...replacedRecord, ...staged, status: 'final' };
+    this.state.summary = null;
+    this.state.stagedSummary = null;
     this.state.pendingConfirm = this.state.pendingConfirm.filter((item) => item !== id);
     this.state.phase = this.state.pendingConfirm.length ? 'pending_confirm' : 'finalized';
     await this._save();
+    if (!this.state.pendingConfirm.length) {
+      // The first summary described the preserved user draft. Re-select the
+      // summary from the replacement final body before reporting completion.
+      const refreshed = await this.finalize({ trigger: 'manual' });
+      if (refreshed?.status) return { ok: true, action: 'replace', status: refreshed.status };
+    }
     return { ok: true, action: 'replace', status: this.getStatus() };
   }
 

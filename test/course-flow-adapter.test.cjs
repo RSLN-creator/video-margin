@@ -149,7 +149,8 @@ test('playback bridge reports watched intervals, ticks pacing and finalizes only
   assert.deepEqual(log, [['report', { positionMs: 30000, durationMs: 60000, playing: true, ended: false }], ['tick', true]]);
   log.length = 0;
   const ended = await flow.onPlaybackSample('ep-sample', { positionMs: 60000, durationMs: 60000, playing: false, ended: true, nowMs: 2000 });
-  assert.equal(ended.finish.ok, true);
+  assert.equal(ended.finish && typeof ended.finish.then, 'function', 'natural finalize must be backgrounded, not awaited by sampler');
+  assert.equal((await ended.finish).ok, true);
   assert.deepEqual(log.map((item) => item[0]), ['report', 'tick', 'end']);
   assert.equal(ended.status.phase, 'finalized');
 });

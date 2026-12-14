@@ -203,7 +203,10 @@ class ObsidianCourseFlow {
     const tickResult = await engine.tick({ nowMs, playing });
     let finish = null;
     if (reported.ended && ['following', 'stopped', 'pending_update'].includes(engine.state.phase)) {
-      finish = await engine.handleNaturalEnd({ nowMs });
+      // Start finalization in the background so the sampler can immediately
+      // render 整理中 and expose cancel; the UI must never wait for model I/O.
+      finish = engine.handleNaturalEnd({ nowMs });
+      finish.catch((error) => { console.warn('[video-margin] course-flow natural finalize failed', error); });
     }
     return { ok: true, tick: tickResult, finish, status: engine.getStatus() };
   }

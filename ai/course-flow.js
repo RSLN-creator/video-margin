@@ -8,6 +8,8 @@
 
 const { modelCost } = require('../pricing');
 
+const COURSE_FLOW_PROMPT_VERSION = 'cf-2026-12-14.1';
+
 function parseJsonLoose(raw) {
   const text = String(raw ?? '').replace(/^\s*```(?:json|markdown|md)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
   let parseError = null;
@@ -267,6 +269,7 @@ class CourseFlowAI {
     this.getModel = getModel;
     this.modelName = modelName;
     this.maxChunkChars = maxChunkChars;
+    this.promptVersion = COURSE_FLOW_PROMPT_VERSION;
     // Conservative preflight estimates used by the engine before actual usage
     // is returned. Actual spend is settled from each response's usage.
     this.costs = { checkpoint: 0.02, writePoint: 0.15, summary: 0.05 };
@@ -423,5 +426,5 @@ function hitPointKey(assignments, cueId) {
 module.exports = {
   CourseFlowAI, parseJsonLoose, parseOutlineChunk, parseMergeResult, parseCheckpointResult, parsePointResult, parseSummaryResult,
   buildOutlineMessage, buildMergeMessage, buildCheckpointMessage, buildPointMessage, buildSummaryMessage,
-  splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, totalCostCny,
+  splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, totalCostCny, COURSE_FLOW_PROMPT_VERSION,
 };
