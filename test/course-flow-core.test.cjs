@@ -438,3 +438,21 @@ test('loop-back from an armed near-end playback reports natural end; user drag-b
   const loop = engine.reportPlayback({ positionMs: 0, durationMs: 40000, playing: true });
   assert.equal(loop.ended, true, 'near-end armed playback jumping back to zero is a loop completion');
 });
+
+test('course-flow store skips byte-identical snapshots while state is unchanged', async () => {
+  const writes = [];
+  const store = new CourseFlowStore({
+    read: async () => null,
+    write: async (id, text) => { writes.push({ id, bytes: text.length }); },
+    now: (() => { let tick = 0; return () => ++tick; })(),
+  });
+  const state = { phase: 'idle', list: [1, 2, 3] };
+  await store.save('ep', state);
+  await store.save('ep', state);
+  await store.save('ep', state);
+  assert.equal(writes.length, 1, 'no-op saves must not rewrite the snapshot');
+  state.phase = 'following';
+  await store.save('ep', state);
+  assert.equal(writes.length, 2);
+  assert.ok(writes[1].bytes <= writes[0].bytes + 10);
+});

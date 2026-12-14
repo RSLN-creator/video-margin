@@ -19,6 +19,7 @@ class CourseFlowStore {
     this.write = write;
     this.now = now;
     this.tails = new Map();
+    this.lastSerialized = new Map();
     this.lastBackgroundError = null;
   }
 
@@ -41,8 +42,16 @@ class CourseFlowStore {
     const previous = this.tails.get(episodeId) || Promise.resolve();
     const rememberFailure = (error) => { this.lastBackgroundError = String(error?.message || error); };
     const task = previous.catch(rememberFailure).then(async () => {
-      const payload = { ...clone(state), schemaVersion: SCHEMA_VERSION, episodeId, updatedAtMs: this.now() };
-      await this.write(episodeId, `${JSON.stringify(payload, null, 2)}\n`);
+      const base = { ...clone(state), schemaVersion: SCHEMA_VERSION, episodeId };
+      const fingerprint = JSON.stringify(base);
+      const payload = { ...base, updatedAtMs: this.now() };
+      // Persist a compact snapshot and skip byte-identical rewrites. The full
+      // append-only evidence WAL split is tracked as a separate refactor; this
+      // guard already makes no-op saves produce zero storage writes.
+      if (this.lastSerialized.get(episodeId) !== fingerprint) {
+        await this.write(episodeId, `${JSON.stringify(payload)}\n`);
+        this.lastSerialized.set(episodeId, fingerprint);
+      }
       return payload;
     });
     this.tails.set(episodeId, task);

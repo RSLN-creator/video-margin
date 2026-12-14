@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { createNotesPort, ObsidianCourseFlow, safeKey } = require('../adapters/obsidian-course-flow');
+const { createNotesPort, ObsidianCourseFlow, safeKey, cleanupLegacyArtifacts } = require('../adapters/obsidian-course-flow');
 
 function fakeVault() {
   const files = new Map();
@@ -153,4 +153,19 @@ test('playback bridge reports watched intervals, ticks pacing and finalizes only
   assert.equal((await ended.finish).ok, true);
   assert.deepEqual(log.map((item) => item[0]), ['report', 'tick', 'end']);
   assert.equal(ended.status.phase, 'finalized');
+});
+
+test('legacy cleanup removes old plugin state recursively but never touches user markdown', async () => {
+  const { vault, files, adapter } = fakeVault();
+  const a = { async write(path, text) { const folder = path.split('/').slice(0, -1).join('/'); let cur = ''; for (const part of folder.split('/')) { cur = cur ? `${cur}/${part}` : part; if (!(await adapter.exists(cur))) await adapter.mkdir(cur); } files.set(path, text); } };
+  await a.write('.obsidian/plugins/video-margin/pipeline2/job-store.json', '{}');
+  await a.write('.obsidian/plugins/video-margin/note-ledger.json', '{}');
+  await a.write('.obsidian/plugins/video-margin/_backup/old.md', 'old');
+  await a.write('Video Notes/user.md', 'keep me');
+  const removed = await cleanupLegacyArtifacts({ app: { vault } });
+  assert.ok(removed.some((path) => path.endsWith('/pipeline2')));
+  assert.equal(files.has('.obsidian/plugins/video-margin/pipeline2/job-store.json'), false);
+  assert.equal(files.has('.obsidian/plugins/video-margin/note-ledger.json'), false);
+  assert.equal(files.has('.obsidian/plugins/video-margin/_backup/old.md'), false);
+  assert.equal(files.get('Video Notes/user.md'), 'keep me');
 });
