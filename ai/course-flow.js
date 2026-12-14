@@ -204,10 +204,11 @@ function parseCheckpointResult(raw, allowedEvidenceIds) {
   };
 }
 
-const WRITE_SYSTEM = `你是严谨的学科课程主编。用给定知识点的全部证据、事实卡、必须项写成可直接复习的精讲正文。
-只输出 JSON：{"markdown":"该知识点的 Markdown 正文（不含总标题）","keyTakeaways":["1-2 条带证据的结论"],"evidenceRefs":["<支持的 evidenceId>"],"gaps":[{"reason":"证据不足而无法确认的内容","evidenceIds":[]}]}
+const WRITE_SYSTEM = `你是严谨的学科课程主编。用给定知识点的全部证据、事实卡、必须项写成可直接复习的结构化精讲内容。
+只输出 JSON：{"oneLine":"一句话结论","definition":"可选的定义/核心解释","conditions":["成立条件/判据"],"steps":["按先后顺序的推导或判断步骤，每步写操作与依据"],"formulas":[{"formula":"公式（LaTeX 或纯文本）","condition":"适用条件"}],"compare":[{"item":"对象","point":"要点"}],"examples":[{"title":"例题名","problem":"题干条件","steps":["解答步骤"],"result":"结果"}],"pitfalls":["易错点/易混点"],"keyTakeaways":["1-2 条带证据的结论"],"evidenceRefs":["<支持的 evidenceId>"],"evidence":[{"atMs":0,"quote":"可选回看定位的短句"}],"gaps":[{"reason":"证据不足而无法确认的内容","evidenceIds":[]}]}
 写作规则：
 - 按适用字段写：结论/定义、前提条件、推导步骤（操作+依据）、公式及适用范围、易错/反例、例题解法。不要空字段套话，不写寒暄、广告、课程安排、素材旁白；不写“本段/画面中/左图/右图/老师讲到”。
+- 只填有证据且适用的字段，未用字段给空数组或省略；oneLine 必须一句话说清本点核心，不能只是标题复述。
 - 每个数字、公式、符号、极性、单位和例题结论必须有证据；证据没讲完的标入 gaps，不补造、不猜全。课堂未展开的例题如实写课堂给出的部分。
 - 例题写清题干条件、分析步骤、推导、结果；不自行新增图片链接或占位符。
 - 同一结论、条件、范围只写一次；不同成立条件要并列讲清，不合并掉条件。精简是同一知识点只讲一次，不是删推导。
@@ -226,15 +227,73 @@ function buildPointMessage({ point, evidence = [], facts = [], mustHaves = [], e
   return parts.join('\n\n');
 }
 
+function textList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+}
+
+/** Deterministic layout for structured point content: soft callouts + short blocks. */
+function renderStructuredPoint(data = {}) {
+  const out = [];
+  const oneLine = String(data.oneLine || '').trim();
+  if (oneLine) out.push(`> [!abstract] 一句话结论\n> ${oneLine}`);
+  const definition = String(data.definition || '').trim();
+  if (definition) out.push(`**定义与核心**\n\n${definition}`);
+  const conditions = textList(data.conditions);
+  if (conditions.length) out.push(`**成立条件**\n\n${conditions.map((item) => `- ${item}`).join('\n')}`);
+  const steps = textList(data.steps);
+  if (steps.length) out.push(`**推导与步骤**\n\n${steps.map((item, index) => `${index + 1}. ${item}`).join('\n')}`);
+  const formulas = Array.isArray(data.formulas) ? data.formulas.filter((item) => item && (item.formula || typeof item === 'string')) : [];
+  if (formulas.length) {
+    out.push(`**公式与条件**\n\n${formulas.map((item) => {
+      if (typeof item === 'string') return `$$${item.trim()}$$`;
+      const condition = String(item.condition || '').trim();
+      return `$$${String(item.formula || '').trim()}$$\n\n适用条件：${condition || '见上文'}`;
+    }).join('\n\n')}`);
+  }
+  const compare = Array.isArray(data.compare) ? data.compare.filter((item) => item && (item.item || item.point)) : [];
+  if (compare.length) {
+    out.push(`**对比**\n\n| 对象 | 要点 |\n| --- | --- |\n${compare.map((item) => `| ${String(item.item || '').replace(/\|/g, '\\|')} | ${String(item.point || '').replace(/\|/g, '\\|')} |`).join('\n')}`);
+  }
+  const examples = Array.isArray(data.examples) ? data.examples.filter((item) => item && (item.title || item.problem || item.result || (Array.isArray(item.steps) && item.steps.length))) : [];
+  for (const [index, example] of examples.entries()) {
+    const lines = [`> [!example] ${String(example.title || `例题 ${index + 1}`).trim()}`];
+    const problem = String(example.problem || '').trim();
+    if (problem) lines.push(`> **题目**：${problem.replace(/\n/g, '\n> ')}`);
+    const exSteps = textList(example.steps);
+    if (exSteps.length) lines.push(`> **解**：${exSteps.map((item, i) => `\n> ${i + 1}. ${item}`).join('')}`);
+    const result = String(example.result || '').trim();
+    if (result) lines.push(`> **结果**：${result}`);
+    out.push(lines.join('\n'));
+  }
+  const pitfalls = textList(data.pitfalls);
+  if (pitfalls.length) out.push(`> [!warning] 易错点\n${pitfalls.map((item) => `> - ${item}`).join('\n')}`);
+  const evidence = Array.isArray(data.evidence) ? data.evidence.filter((item) => item && Number.isFinite(Number(item.atMs))) : [];
+  if (evidence.length) {
+    const times = [...new Set(evidence.map((item) => formatClock(Number(item.atMs))))];
+    out.push(`回看：${times.join('、')}`);
+  }
+  return out.join('\n\n').trim();
+}
+
 function parsePointResult(raw) {
   const parsed = parseJsonLoose(raw);
-  const markdown = stripFence(parsed?.markdown || '');
+  const structured = [
+    parsed?.oneLine, parsed?.definition,
+    ...(Array.isArray(parsed?.conditions) ? parsed.conditions : []),
+    ...(Array.isArray(parsed?.steps) ? parsed.steps : []),
+    ...(Array.isArray(parsed?.formulas) ? parsed.formulas : []),
+    ...(Array.isArray(parsed?.examples) ? parsed.examples : []),
+    ...(Array.isArray(parsed?.pitfalls) ? parsed.pitfalls : []),
+  ].some((value) => (typeof value === 'string' ? value.trim() : Boolean(value)));
+  const markdown = structured ? renderStructuredPoint(parsed) : stripFence(parsed?.markdown || '');
   if (!markdown) throw new Error('point result markdown is empty');
   return {
     markdown,
     keyTakeaways: Array.isArray(parsed.keyTakeaways) ? parsed.keyTakeaways.map(String).map((item) => item.trim()).filter(Boolean) : [],
     evidenceRefs: Array.isArray(parsed.evidenceRefs) ? parsed.evidenceRefs.map(String) : [],
     gaps: Array.isArray(parsed.gaps) ? parsed.gaps : [],
+    structured: structured ? parsed : null,
   };
 }
 
@@ -462,6 +521,6 @@ function hitPointKey(assignments, cueId) {
 module.exports = {
   CourseFlowAI, parseJsonLoose, parseOutlineChunk, parseMergeResult, parseCheckpointResult, parsePointResult, parseSummaryResult,
   buildOutlineMessage, buildMergeMessage, buildCheckpointMessage, buildPointMessage, buildSummaryMessage,
-  buildRouteMessage, parseRouteResult, splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, ROUTE_SYSTEM,
+  buildRouteMessage, parseRouteResult, renderStructuredPoint, splitCueChunks, OUTLINE_SYSTEM, CHECKPOINT_SYSTEM, WRITE_SYSTEM, SUMMARY_SYSTEM, ROUTE_SYSTEM,
   totalCostCny, COURSE_FLOW_PROMPT_VERSION,
 };

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
   CourseFlowAI, parseCheckpointResult, parseOutlineChunk, parsePointResult, parseSummaryResult, splitCueChunks,
-  parseRouteResult,
+  parseRouteResult, renderStructuredPoint,
 } = require('../ai/course-flow');
 const { CourseFlowStore } = require('../application/course-flow/store');
 const { CourseFlowEngine } = require('../application/course-flow/engine');
@@ -17,6 +17,25 @@ test('course-flow AI parsers accept fenced JSON and reject uncited or missing co
   assert.equal(parseSummaryResult('{"markdown":"- 重点"}').markdown, '- 重点');
   assert.deepEqual(parseRouteResult('{"assignments":{"e1":{"pointId":"kp-1"},"e2":{"type":"non_teaching","reason":"广告"}}}', [{ id: 'kp-1' }], ['e1', 'e2']).assignments, { e1: { pointId: 'kp-1' }, e2: { type: 'non_teaching', reason: '广告' } });
   assert.throws(() => parseRouteResult('{"assignments":{"e1":{"pointId":"kp-9"}}}', [{ id: 'kp-1' }], ['e1']), /unknown point/);
+});
+
+test('structured point renderer creates readable soft-callout note blocks deterministically', () => {
+  const md = renderStructuredPoint({
+    oneLine: '开环比较器没有负反馈，虚短不成立。', definition: '输出只有高、低饱和电平。',
+    conditions: ['开环工作', '非线性区'], steps: ['判断反馈通路', '比较输入与门限'],
+    formulas: [{ formula: 'u_O=+U_{OM}', condition: 'u_P>u_N' }],
+    examples: [{ title: '过零比较器', problem: 'u_I 与零比较', steps: ['u_I>0 输出高电平'], result: '输出为方波' }],
+    pitfalls: ['不要使用虚短'], evidence: [{ atMs: 754000, quote: '虚短不成立' }],
+  });
+  assert.match(md, /> \[!abstract\] 一句话结论\n> 开环比较器/);
+  assert.match(md, /1\. 判断反馈通路\n2\. 比较输入与门限/);
+  assert.match(md, /\$\$u_O=\+U_\{OM\}\$\$\n\n适用条件：u_P>u_N/);
+  assert.match(md, /> \[!example\] 过零比较器/);
+  assert.match(md, /> \[!warning\] 易错点/);
+  assert.match(md, /回看：12:34/);
+  const parsed = parsePointResult(JSON.stringify({ oneLine: '结论先写', keyTakeaways: ['结论'], evidenceRefs: ['e1'] }));
+  assert.match(parsed.markdown, /^> \[!abstract\] 一句话结论/);
+  assert.equal(parsed.structured.keyTakeaways[0], '结论');
 });
 
 test('outline chunks overlap and keep every cue covered', () => {
