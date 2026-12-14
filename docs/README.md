@@ -9,7 +9,7 @@
 - [ACCEPTANCE](../ACCEPTANCE.md)：已验证项与尚未验证的真机验收。
 - [IMPLEMENTATION_RULES](../IMPLEMENTATION_RULES.md)：修改代码的硬边界。
 - [PROJECT_STATUS](PROJECT_STATUS.md)：当前版本、交付状态与剩余风险。
-- [0.7.x 后续路线](plans/0.7.0-next-phase-plan.md) 与 [计划评估/讨论](plans/0.7.0-plan-assessment.md)：冻结大改动，R0 文档校准后先做 R1–R3 真机/付费/教学质量验收，R4 才按服务接口恢复视觉证据与复习闭环。
+- [0.7.x 后续路线](plans/0.7.0-next-phase-plan.md) 与 [计划评估/讨论](plans/0.7.0-plan-assessment.md)：冻结大改动；继承 #233/#117 历史真实基线，R1a（无模型费用）/R1b（授权文本）/R2（单独授权 ASR）/R3（批次授权的五类真实课程）→ R4 服务化恢复课堂视觉证据与复习调度。当前仅规划，R1a 尚未执行。
 
 测试数、测试文件数统一以 `node tools/test-counts.cjs` 为准。
 
