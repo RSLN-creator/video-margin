@@ -1,12 +1,20 @@
 # Video Margin — Project Status and Acceptance Gate
 
+## Current preview · 2026-12-27
+
+- **Version:** [0.5.0 public preview](../manifest.json) for Obsidian Desktop. The [README](../README.md) is the installation and feature entry point. Knowledge-point drafting remains experimental and off by default.
+- **Acceptance:** [#233](https://github.com/RSLN-creator/video-margin/issues/233) is still open. A successful [verification run](https://github.com/RSLN-creator/video-margin/actions/runs/49341010602) for `d0dbdfd3` is not a new real-vault acceptance test. Use a disposable or backed-up vault for that gate.
+- **Reading the evidence:** the detailed results below are the 0.4.12 snapshot, not tests rerun on the 0.5.0 build.
+
+## Historical acceptance snapshot · 0.4.12
+
 **Snapshot date:** 2026-12-12 (America/Los_Angeles)  
 **Repository:** [RSLN-creator/video-margin](https://github.com/RSLN-creator/video-margin)  
 **Reviewed main commit:** `70ad34f0c739e182e41e2b81abc19d4ee38af41f`  
 **Plugin version:** `0.4.12`  
 **Product gate:** [Issue #233](https://github.com/RSLN-creator/video-margin/issues/233)
 
-> This page is the current status index. Historical experiment documents are evidence records, not a live declaration that every listed capability is complete.
+> This section records the December 12 baseline. Its version, issue references and test observations describe that snapshot.
 >
 > **Decision: NOT READY for final human acceptance.** The core follow-to-note path has substantial real-vault evidence, but the final gate remains open. Continue with controlled human acceptance in a disposable or backed-up vault; do not describe this as a fully released product.
 
